@@ -27,7 +27,10 @@ import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifac
 import { indexSessionOnLane } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import { LINK_DOWN_ESCALATION_MS } from "@/lib/link-down-escalation";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import type {
@@ -312,6 +315,76 @@ describe("CollabTileBody syncing strip", () => {
     mountTile(handle);
     expect(screen.getByTestId(STRIP_ID)).toBeTruthy();
     expect(screen.getByTestId("editor-content")).toBeTruthy();
+  });
+});
+
+describe("CollabTileBody with edits kept on the device", () => {
+  const UNSAVED = "Your latest changes aren't saved yet.";
+  let waiting = false;
+  const listeners = new Set<() => void>();
+
+  function setWaiting(next: boolean): void {
+    waiting = next;
+    act(() => {
+      for (const listener of listeners) listener();
+    });
+  }
+
+  function pass(ms: number): void {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    waiting = false;
+    const registry = getOpenEpicRegistry();
+    vi.spyOn(registry, "hasWaitingHeldEdits").mockImplementation(
+      (epicId, artifactId) =>
+        waiting && epicId === "epic-1" && artifactId === ARTIFACT_ID,
+    );
+    vi.spyOn(registry, "subscribe").mockImplementation((listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    });
+    editor = new Editor({ extensions: [StarterKit], content: "<p>Notes</p>" });
+  });
+
+  afterEach(() => {
+    cleanup();
+    editor?.destroy();
+    editor = null;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("says after a second that the changes aren't saved, until the edits are back", () => {
+    waiting = true;
+    mountTile(makeHandle());
+    pass(999);
+    expect(screen.queryByRole("status")).toBeNull();
+    pass(1);
+    expect(screen.getByRole("status").textContent).toBe(UNSAVED);
+
+    setWaiting(false);
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("says nothing about edits that are back within the second", () => {
+    waiting = true;
+    mountTile(makeHandle());
+    pass(500);
+    setWaiting(false);
+    pass(60_000);
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("says nothing when no edits wait", () => {
+    mountTile(makeHandle());
+    pass(60_000);
+    setWaiting(false);
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });
 

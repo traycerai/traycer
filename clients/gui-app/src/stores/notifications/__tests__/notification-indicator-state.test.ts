@@ -12,7 +12,9 @@ import type {
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   indicatorHasUnread,
+  mergeIndicatorStateResponses,
   mergeLocalPartitionIntoCloudIndicators,
+  NotificationIndicatorAccumulator,
   selectCloudNotificationIndicatorProjection,
   selectCloudNotificationIndicators,
   selectNotificationIndicatorState,
@@ -33,6 +35,7 @@ function counted(unreadCount: number | null): HostNotificationsIndicatorState {
     unreadFailure: false,
     unreadDone: false,
     unreadCount,
+    unreadWorthReading: false,
   };
 }
 
@@ -66,6 +69,7 @@ describe("notification indicator state", () => {
             pendingInterview: false,
             unreadDone: true,
             unreadCount: 1,
+            unreadWorthReading: true,
           },
         },
       },
@@ -641,6 +645,7 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: false,
       unreadDone: true,
       unreadCount: 2,
+      unreadWorthReading: true,
     });
   });
 
@@ -673,6 +678,7 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: true,
       unreadDone: false,
       unreadCount: 2,
+      unreadWorthReading: false,
     });
   });
 
@@ -733,6 +739,7 @@ describe("cloud notification indicator derivation", () => {
           unreadFailure: true,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         });
       });
 
@@ -987,6 +994,7 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: false,
       unreadDone: true,
       unreadCount: 2,
+      unreadWorthReading: true,
     });
   });
 
@@ -1021,6 +1029,7 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: true,
       unreadDone: true,
       unreadCount: 2,
+      unreadWorthReading: true,
     });
   });
 
@@ -1164,6 +1173,7 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: true,
       unreadDone: true,
       unreadCount: 2,
+      unreadWorthReading: true,
     });
   });
 
@@ -1181,6 +1191,7 @@ describe("cloud notification indicator derivation", () => {
             unreadFailure: true,
             unreadDone: true,
             unreadCount: 1,
+            unreadWorthReading: true,
           },
         },
         chats: {},
@@ -1329,6 +1340,7 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: false,
       unreadDone: false,
       unreadCount: 1,
+      unreadWorthReading: false,
     });
   });
 
@@ -1393,6 +1405,224 @@ describe("cloud notification indicator derivation", () => {
     );
 
     expect(result.chats).toEqual({});
+  });
+
+  describe("whether an unread completion is worth reading", () => {
+    /** An unread reply, carrying the sender's mark where it has one. */
+    function replied(input: {
+      readonly entryId: string;
+      readonly chatId: string;
+      readonly reading: string | undefined;
+      readonly readAt: number | null;
+    }): HostNotificationsCloudFeedRow {
+      const row = stoppedAt({
+        entryId: input.entryId,
+        severity: "done",
+        readAt: input.readAt,
+        updatedAt: 1,
+        chatId: input.chatId,
+      });
+      return {
+        ...row,
+        entry: {
+          ...row.entry,
+          payload: {
+            kind: "chat",
+            epicId: "epic-1",
+            chatId: input.chatId,
+            outcome: "completed",
+            // A mark is read only from a payload that parses as a chat's.
+            agentName: "Release bot",
+            taskTitle: "Release",
+            personReply: {
+              preview: "Done",
+              count: 1,
+              reading: input.reading,
+            },
+          },
+        },
+      };
+    }
+
+    const skippable = replied({
+      entryId: "skippable",
+      chatId: "chat-1",
+      reading: "skippable",
+      readAt: null,
+    });
+
+    it.each([
+      { name: "marked skippable", reading: "skippable", worth: false },
+      { name: "marked must_read", reading: "must_read", worth: true },
+      { name: "with no mark", reading: undefined, worth: true },
+      { name: "with an unknown mark", reading: "read_later", worth: true },
+    ])("reads an unread reply $name as $worth", ({ reading, worth }) => {
+      const result = selectCloudNotificationIndicatorProjection(
+        rowsById([
+          replied({
+            entryId: "reply",
+            chatId: "chat-1",
+            reading,
+            readAt: null,
+          }),
+        ]),
+        [],
+        ["chat-1"],
+      );
+
+      expect(result.aggregate.chats["chat-1"]).toMatchObject({
+        unreadDone: true,
+        unreadWorthReading: worth,
+      });
+    });
+
+    it("does not count a reply already read on another computer", () => {
+      const read = replied({
+        entryId: "read",
+        chatId: "chat-1",
+        reading: "must_read",
+        readAt: 5,
+      });
+      const result = selectCloudNotificationIndicators(
+        rowsById([{ ...read, originHostId: "host-a" }, skippable]),
+        [],
+        ["chat-1"],
+      );
+
+      expect(result.chats["chat-1"]).toMatchObject({
+        unreadDone: true,
+        unreadWorthReading: false,
+      });
+    });
+
+    it("lights the task when one of its chats holds a reply worth reading, and each chat by its own", () => {
+      const result = selectCloudNotificationIndicators(
+        rowsById([
+          skippable,
+          replied({
+            entryId: "must-read",
+            chatId: "chat-2",
+            reading: "must_read",
+            readAt: null,
+          }),
+        ]),
+        ["epic-1"],
+        ["chat-1", "chat-2"],
+      );
+
+      expect(result.epics["epic-1"].unreadWorthReading).toBe(true);
+      expect(result.chats["chat-1"].unreadWorthReading).toBe(false);
+      expect(result.chats["chat-2"].unreadWorthReading).toBe(true);
+    });
+
+    const lit = (
+      unreadWorthReading: boolean | null,
+    ): HostNotificationsIndicatorState => ({
+      ...counted(1),
+      unreadDone: true,
+      unreadWorthReading,
+    });
+    const unlit = (
+      unreadWorthReading: boolean | null,
+    ): HostNotificationsIndicatorState => ({
+      ...counted(0),
+      unreadWorthReading,
+    });
+
+    it.each([
+      {
+        name: "worth and skippable",
+        left: lit(true),
+        right: lit(false),
+        joined: true,
+      },
+      {
+        name: "unknown and skippable",
+        left: lit(null),
+        right: lit(false),
+        joined: null,
+      },
+      {
+        name: "unknown and worth",
+        left: lit(null),
+        right: lit(true),
+        joined: true,
+      },
+      {
+        name: "skippable and skippable",
+        left: lit(false),
+        right: lit(false),
+        joined: false,
+      },
+      {
+        name: "unlit unknown and skippable",
+        left: unlit(null),
+        right: lit(false),
+        joined: false,
+      },
+      {
+        name: "unlit worth and skippable",
+        left: unlit(true),
+        right: lit(false),
+        joined: false,
+      },
+    ])(
+      "joins two computers' answers, $name, to $joined in either order",
+      ({ left, right, joined }) => {
+        for (const [first, second] of [
+          [left, right],
+          [right, left],
+        ]) {
+          const firstAnswer = { epics: {}, chats: { "chat-1": first } };
+          const secondAnswer = { epics: {}, chats: { "chat-1": second } };
+          const accumulator = new NotificationIndicatorAccumulator({
+            epics: {},
+            chats: {},
+          });
+          accumulator.merge("host-a", firstAnswer);
+          accumulator.merge("host-b", secondAnswer);
+
+          expect(
+            mergeIndicatorStateResponses(firstAnswer, secondAnswer).chats[
+              "chat-1"
+            ].unreadWorthReading,
+          ).toBe(joined);
+          expect(
+            accumulator.snapshot().chats["chat-1"].unreadWorthReading,
+          ).toBe(joined);
+        }
+      },
+    );
+
+    it.each([
+      { name: "worth reading", fromHost: lit(true), joined: true },
+      { name: "unknown", fromHost: lit(null), joined: null },
+      { name: "unlit", fromHost: unlit(null), joined: false },
+    ])(
+      "joins a skippable cloud row with a host answer that is $name",
+      ({ fromHost, joined }) => {
+        const projection = selectCloudNotificationIndicatorProjection(
+          rowsById([skippable]),
+          [],
+          ["chat-1"],
+        );
+
+        const merged = mergeLocalPartitionIntoCloudIndicators(
+          {
+            ...projection.aggregate,
+            byOriginHostId: projection.byOriginHostId,
+          },
+          { epics: {}, chats: { "chat-1": fromHost }, complete: true },
+          "host-b",
+          { epicIds: [], chatIds: ["chat-1"] },
+        );
+
+        expect(merged.chats["chat-1"].unreadWorthReading).toBe(joined);
+        expect(
+          merged.byOriginHostId?.["host-b"].chats["chat-1"].unreadWorthReading,
+        ).toBe(joined);
+      },
+    );
   });
 });
 
@@ -1550,20 +1780,22 @@ describe("an entity's unread count", () => {
     // The answer a v1.1 host actually yields after the protocol bridge: no
     // counts and no word on completeness. Hand-building `complete: true` with
     // null counts describes no host that exists.
-    const bridged = hostRpcRegistry[
-      "host.notifications.indicatorState"
-    ][1].versions[2].upgradeFromPreviousVersion.upgradeResponse({
-      epics: {},
-      chats: {
-        "thread-1": {
-          pendingApproval: false,
-          pendingInterview: false,
-          pendingFork: false,
-          unreadFailure: false,
-          unreadDone: true,
+    const { versions } =
+      hostRpcRegistry["host.notifications.indicatorState"][1];
+    const bridged = versions[3].upgradeFromPreviousVersion.upgradeResponse(
+      versions[2].upgradeFromPreviousVersion.upgradeResponse({
+        epics: {},
+        chats: {
+          "thread-1": {
+            pendingApproval: false,
+            pendingInterview: false,
+            pendingFork: false,
+            unreadFailure: false,
+            unreadDone: true,
+          },
         },
-      },
-    });
+      }),
+    );
     expect(bridged.complete).toBeNull();
 
     const merged = mergeLocalPartitionIntoCloudIndicators(
@@ -1573,7 +1805,11 @@ describe("an entity's unread count", () => {
       { epicIds: [], chatIds: ["thread-1"] },
     );
 
-    const unknown = { ...counted(null), unreadDone: true };
+    const unknown = {
+      ...counted(null),
+      unreadDone: true,
+      unreadWorthReading: null,
+    };
     expect(merged.chats).toEqual({ "thread-1": unknown });
     expect(merged.byOriginHostId?.["host-b"].chats).toEqual({
       "thread-1": unknown,

@@ -262,7 +262,8 @@ interface SecretsAnswer extends EnvironmentAnswer {
   readonly withheld: readonly string[];
 }
 
-async function send(
+/** Takes no signal, so nothing can cancel a write. */
+function send(
   cloud: EnvironmentCloud,
   environmentId: string,
   method: EnvironmentHttpMethod,
@@ -270,12 +271,33 @@ async function send(
   body: unknown,
   secretValue: string | null,
 ): Promise<SecretsAnswer> {
+  return sendUntil(
+    cloud,
+    environmentId,
+    method,
+    suffix,
+    body,
+    secretValue,
+    null,
+  );
+}
+
+async function sendUntil(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  method: EnvironmentHttpMethod,
+  suffix: string,
+  body: unknown,
+  secretValue: string | null,
+  signal: AbortSignal | null,
+): Promise<SecretsAnswer> {
   const sent = await sendEnvironmentRequestWithBearer(
     cloud,
     "secrets",
     method,
     `${environmentPath(environmentId)}/secrets${suffix}`,
     body,
+    signal,
   );
   return {
     ...sent.answer,
@@ -311,17 +333,20 @@ function answerAs<T>(answer: SecretsAnswer, schema: z.ZodType<T>): T {
 
 const id = (value: string): string => `/${encodeURIComponent(value)}`;
 
+/** The whole list, given up once `signal` aborts. */
 export async function listSecrets(
   cloud: EnvironmentCloud,
   environmentId: string,
+  signal: AbortSignal | null,
 ): Promise<SecretsList> {
-  const answer = await send(
+  const answer = await sendUntil(
     cloud,
     environmentId,
     "GET",
     `?include=${SECRETS_LIST_INCLUDES.join(",")}&omit=${SECRETS_LIST_OMITS.join(",")}`,
     null,
     null,
+    signal,
   );
   const list = answerAs(answer, authnSecretsListSchema);
   const result = secretsListSchema.safeParse({

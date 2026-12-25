@@ -158,6 +158,9 @@ export function GithubMentionFilterPopover(
         </PopoverTrigger>
       </TooltipWrapper>
       <PopoverContent
+        // Part of the menu that opens it, so a tap in here is not a tap
+        // outside that menu (`use-dismiss-menu-on-phone.ts`).
+        data-text-entry-popup=""
         layout="bare"
         align="end"
         side="bottom"

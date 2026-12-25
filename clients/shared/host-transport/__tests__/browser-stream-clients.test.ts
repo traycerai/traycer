@@ -30,6 +30,7 @@ import type {
 } from "../ws-stream-factory";
 import { BrowserScreencastStreamClient } from "../browser-screencast-stream-client";
 import { BrowserSessionsStreamClient } from "../browser-sessions-stream-client";
+import { FakeStreamClient } from "../__testing__/fake-stream-client";
 import type {
   StreamCloseReason,
   StreamConnectionStatus,
@@ -341,6 +342,29 @@ describe("BrowserSessionsStreamClient", () => {
     stream.close();
     stream.sendClientFrame(CLOSE_TAB_FRAME);
     expect(sockets[0].textSent).toHaveLength(beforeClose + 1);
+  });
+
+  it("reports sendsFingerPairs only from browser.sessions 2.13, and not before a version is negotiated", () => {
+    const wsStreamClient = new FakeStreamClient(false);
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient,
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    const session = wsStreamClient.sessions[0];
+    if (session === undefined) throw new Error("expected a subscribed session");
+
+    expect(stream.sendsFingerPairs()).toBe(false);
+
+    session.negotiatedSchemaVersion = { major: 2, minor: 12 };
+    expect(stream.sendsFingerPairs()).toBe(false);
+
+    session.negotiatedSchemaVersion = { major: 2, minor: 13 };
+    expect(stream.sendsFingerPairs()).toBe(true);
+    stream.close();
   });
 });
 
@@ -893,7 +917,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 12 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 13 });
     expect(subscribeFrame.params).toEqual({ scope: { kind: "independent" } });
 
     stream.close();
@@ -1089,7 +1113,7 @@ describe("browser.sessions epic scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 12 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 13 });
     expect(subscribeFrame.params).toEqual({
       scope: { kind: "epic", epicId: "epic-1" },
     });

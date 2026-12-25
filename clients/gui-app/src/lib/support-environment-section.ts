@@ -32,7 +32,10 @@ export interface SupportEnvironmentSection {
   readonly setupAttempts: readonly SupportEnvironmentSetupAttempt[] | null;
   /** `null` until the account policy was read. Never its body. */
   readonly policy: SupportEnvironmentPolicy | null;
-  /** `null` until the host's secrets were listed. */
+  /**
+   * Read only while a report is open, and added as it is sent: `null` until
+   * the host's secrets were listed, then what had answered by then.
+   */
   readonly rotations: readonly SupportEnvironmentRotation[] | null;
   /**
    * The host's recent same-principal refusals, newest first; `null` until read
@@ -165,7 +168,7 @@ function id(value: string): string {
   return capped(value, SUPPORT_ENVIRONMENT_TEXT_MAX.id);
 }
 
-/** One secret's name with its rotation read, as the bridge collects them. */
+/** One secret's name with its rotation read. */
 export interface SupportEnvironmentRotationRead {
   readonly secretName: string;
   readonly rotation: EnvironmentSecretsRotationResponse["rotation"];
@@ -177,8 +180,6 @@ export interface SupportEnvironmentReads {
   readonly setupAttempts: readonly SetupAttempt[] | null;
   /** The account policy's source and read state, as its panel reads them. */
   readonly policy: SupportEnvironmentPolicy | null;
-  /** `null` until listed; a secret with no rotation is left out. */
-  readonly rotations: readonly SupportEnvironmentRotationRead[] | null;
   /** `null` until read, or on a host older than the read. */
   readonly reachDiagnostics: EnvironmentReachDiagnosticsResponse | null;
 }
@@ -215,6 +216,26 @@ function rotationProducer(
     status: code(producer.status),
     evidence,
   };
+}
+
+/** The section's rotations; a secret with no rotation is left out. */
+export function supportEnvironmentRotations(
+  reads: readonly SupportEnvironmentRotationRead[],
+): readonly SupportEnvironmentRotation[] {
+  return reads.flatMap((read) =>
+    read.rotation === null
+      ? []
+      : [
+          {
+            secretName: capped(
+              read.secretName,
+              SUPPORT_ENVIRONMENT_TEXT_MAX.secretName,
+            ),
+            state: code(read.rotation.state),
+            producers: read.rotation.producers.map(rotationProducer),
+          },
+        ],
+  );
 }
 
 /** Builds the section from the selected host's reads, field by field. */
@@ -277,23 +298,7 @@ export function supportEnvironmentSection(
             teamState: nullableCode(reads.policy.teamState),
             teamPolicyVersion: nullableCode(reads.policy.teamPolicyVersion),
           },
-    rotations:
-      reads.rotations === null
-        ? null
-        : reads.rotations.flatMap((read) =>
-            read.rotation === null
-              ? []
-              : [
-                  {
-                    secretName: capped(
-                      read.secretName,
-                      SUPPORT_ENVIRONMENT_TEXT_MAX.secretName,
-                    ),
-                    state: code(read.rotation.state),
-                    producers: read.rotation.producers.map(rotationProducer),
-                  },
-                ],
-          ),
+    rotations: null,
     reachDenials:
       reads.reachDiagnostics === null
         ? null

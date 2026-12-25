@@ -75,7 +75,6 @@ function ticketEntry() {
     kind: "ticket",
     ...COMMON_FIELDS,
     artifactRoomId: "artifact-room-0",
-    assignee: "user-1",
     status: 2,
   };
 }
@@ -106,6 +105,13 @@ const MARKDOWN_ENTRIES = [
   specEntry(),
   ticketEntry(),
   storyEntry(),
+  reviewEntry(),
+];
+/** The four as an older version has them: a ticket and a story name an assignee. */
+const OLDER_MARKDOWN_ENTRIES = [
+  specEntry(),
+  { ...ticketEntry(), assignee: "user-1" },
+  { ...storyEntry(), assignee: "user-1" },
   reviewEntry(),
 ];
 const NEW_ENTRIES = [htmlEntry(), canvasEntry(), fileEntry()];
@@ -201,7 +207,7 @@ describe("epic artifact unions", () => {
     for (const entry of NEW_ENTRIES) {
       expect(epicArtifactSchemaPreHtml.safeParse(entry).success).toBe(false);
     }
-    for (const entry of MARKDOWN_ENTRIES) {
+    for (const entry of OLDER_MARKDOWN_ENTRIES) {
       expect(epicArtifactSchemaPreHtml.safeParse(entry).success).toBe(true);
     }
   });
@@ -288,7 +294,7 @@ describe("layout and relativePath", () => {
   });
 
   it("frozen pre-html union output carries no layout or relativePath key", () => {
-    for (const entry of MARKDOWN_ENTRIES) {
+    for (const entry of OLDER_MARKDOWN_ENTRIES) {
       const parsed = epicArtifactSchemaPreHtml.parse({
         ...entry,
         layout: "file",
@@ -472,7 +478,7 @@ describe("artifactObjectStatusSchema", () => {
 });
 
 describe("buildDeletedEpicArtifact", () => {
-  it("builds an html tombstone with its head and layout, a null room and null assignee and status, and no relativePath key when the entry has none", () => {
+  it("builds an html tombstone with its head and layout, a null room and null status, and no relativePath key when the entry has none", () => {
     const html = htmlArtifactSchema.parse(htmlEntry());
     const tombstone = buildDeletedEpicArtifact(html, DELETED_AT);
     expect(tombstone).toStrictEqual({
@@ -486,7 +492,6 @@ describe("buildDeletedEpicArtifact", () => {
       parentId: null,
       createdAt: 1000,
       createdManually: false,
-      assignee: null,
       status: null,
       layout: "folder",
       head: HEAD,
@@ -519,7 +524,6 @@ describe("buildDeletedEpicArtifact", () => {
     expect(tombstone).toMatchObject({
       kind: "html",
       artifactRoomId: "artifact-room-0",
-      assignee: null,
       status: null,
     });
     expect(deletedEpicArtifactSchema.safeParse(tombstone).success).toBe(true);
@@ -537,7 +541,6 @@ describe("buildDeletedEpicArtifact", () => {
       kind: "file",
       artifactRoomId: null,
       deletionUnderstood: true,
-      assignee: null,
       status: null,
       layout: "file",
       relativePath: "docs/data.csv",
@@ -564,7 +567,6 @@ describe("buildDeletedEpicArtifact", () => {
       kind: "canvas",
       artifactRoomId: "artifact-room-0",
       deletionUnderstood: true,
-      assignee: null,
       status: null,
       layout: "folder",
       relativePath: "boards/art-1",
@@ -604,19 +606,17 @@ describe("buildDeletedEpicArtifact", () => {
       parentId: null,
       createdAt: 1000,
       createdManually: false,
-      assignee: null,
       status: null,
       layout: "file",
     });
   });
 
-  it("still carries assignee and status on a ticket tombstone", () => {
+  it("still carries status on a ticket tombstone", () => {
     const ticket = ticketArtifactSchema.parse(ticketEntry());
     const tombstone = buildDeletedEpicArtifact(ticket, DELETED_AT);
     expect(tombstone).toMatchObject({
       kind: "ticket",
       artifactRoomId: "artifact-room-0",
-      assignee: "user-1",
       status: 2,
     });
   });

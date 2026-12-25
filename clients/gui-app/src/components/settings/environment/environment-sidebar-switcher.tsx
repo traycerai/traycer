@@ -53,6 +53,7 @@ import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-lis
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import {
   environmentPickValue,
+  environmentSectionShown,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import type { SettingsSectionId } from "@/lib/settings-sections";
@@ -126,6 +127,13 @@ export function EnvironmentSidebarGroupTop(
     localRows: status.picker.localRows,
   });
 
+  const openSectionAfterSwitch = (target: ResolvedEnvironmentPick): void => {
+    const next = resolveTargetSectionForEnvironmentSwitch(target, section);
+    if (next === section) return;
+    if (props.mode.kind === "modal") props.mode.onSelect(next);
+    else navigateToSettingsSection(next);
+  };
+
   const mobile = props.variant === "mobile-list";
   const card = (
     <>
@@ -190,13 +198,7 @@ export function EnvironmentSidebarGroupTop(
           onPick={(target) => {
             setPick(target);
             clearAfterSwitch();
-            const next = resolveTargetSectionForEnvironmentSwitch(
-              target,
-              section,
-            );
-            if (next === section) return;
-            if (props.mode.kind === "modal") props.mode.onSelect(next);
-            else navigateToSettingsSection(next);
+            openSectionAfterSwitch(target);
           }}
         >
           {card}
@@ -209,6 +211,11 @@ export function EnvironmentSidebarGroupTop(
           onClick={() => {
             setPick(returnTarget.pick);
             clearAfterSwitch();
+            if (
+              section !== null &&
+              !environmentSectionShown(returnTarget.pick, section)
+            )
+              openSectionAfterSwitch(returnTarget.pick);
           }}
           className="mx-3 inline-flex min-w-0 items-center gap-1 rounded py-1 text-ui-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >

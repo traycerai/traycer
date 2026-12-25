@@ -21,7 +21,10 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import type { ReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
-import type { PendingLandingSourceRef } from "@/lib/sandboxes/pending-landing-source-ref";
+import {
+  registerLandingSourceHolder,
+  type PendingLandingSourceRef,
+} from "@/lib/sandboxes/pending-landing-source-ref";
 import type { SandboxSetupFixFile } from "@/lib/sandboxes/sandbox-setup-fix-file";
 import type { SandboxSetupDraftStage } from "@/lib/sandboxes/sandbox-setup-draft-stage";
 import type { SandboxSetupDraftOrigin } from "@/stores/home/landing-draft-store";
@@ -192,6 +195,12 @@ export interface PendingSandboxSend {
   /** The message as plain text, for the pending bubble and the fallback name. */
   readonly text: string;
   readonly settings: ChatRunSettings;
+  /**
+   * The person chose no account: `settings` has the one the box showed by
+   * itself. Delivery applies the box's default-account rule to the sandbox's
+   * own list, and a return keeps the draft following that rule.
+   */
+  readonly accountFollowsDefault?: true;
   readonly createdAt: number;
   /**
    * The task exists: the create or wake may start. `false` from a landing
@@ -1458,6 +1467,12 @@ registerExtraImageRootSource({
         : [],
     ),
 });
+
+registerLandingSourceHolder((draftId) =>
+  Object.values(usePendingSandboxSendStore.getState().sends).some(
+    (send) => send.landingSource?.draftId === draftId,
+  ),
+);
 
 /** The stage key a pending send's create runs under. */
 export function pendingSendSurfaceKey(id: string): string {

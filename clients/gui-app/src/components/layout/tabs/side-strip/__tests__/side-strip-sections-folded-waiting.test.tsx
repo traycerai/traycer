@@ -429,6 +429,7 @@ describe("a row that needs the person while it waits in another section", () => 
         unreadFailure: false,
         unreadDone: true,
         unreadCount: 1,
+        unreadWorthReading: true,
       },
     };
     const strip = (

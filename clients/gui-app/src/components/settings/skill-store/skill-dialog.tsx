@@ -272,7 +272,7 @@ function CopyAppliesTo(props: {
     name: ownerEnvironmentName(skill.owner),
     personal: skill.owner.kind === "user",
   };
-  const apply = useSkillAppliesTo(environment, {
+  const apply = useSkillAppliesTo(props.pageEnvironmentId, environment, {
     skillId: skill.skillId,
     name: skill.inUse.name,
   });

@@ -27,7 +27,14 @@ function Picture(props: { readonly author: Author }): ReactNode {
   const { author } = props;
   if (author.source !== null) return <GitBranch className="size-3.5" />;
   const agent = agentShown(author);
-  if (agent !== null) return <AgentMark agent={agent} size="column" />;
+  if (agent !== null)
+    return (
+      <AgentMark
+        agent={agent}
+        taskId={author.agent?.taskId ?? null}
+        size="column"
+      />
+    );
   return (
     <PersonAvatar
       userId={null}

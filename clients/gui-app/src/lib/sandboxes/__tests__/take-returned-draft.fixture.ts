@@ -363,6 +363,8 @@ async function runMain(
     await vi.advanceTimersByTimeAsync(nextStepMs());
     await nextTurn();
     await m.main.flush();
+    // A write to the real disk takes real time, which these steps don't count.
+    await m.ledger.disk.flush();
   }
 }
 

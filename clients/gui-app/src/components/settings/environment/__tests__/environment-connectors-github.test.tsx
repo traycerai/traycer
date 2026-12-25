@@ -787,14 +787,15 @@ describe("GitHub beside the tools read", () => {
 
     await userEvent.click(turnOn);
 
-    // Turn on alone spins, and the line's menu waits for it.
-    await waitFor(() => expect(spinningButtons(card)).toEqual([turnOn]));
-    expect(spinners(card)).toHaveLength(1);
+    // Turn on hides at once, focus moves to the line's menu, and the menu spins until settled.
+    const more = within(card).getByRole("button", { name: /^More for /u });
+    await waitFor(() => expect(spinningButtons(card)).toEqual([more]));
     expect(
-      within(card)
-        .getByRole("button", { name: /^More for /u })
-        .getAttribute("aria-disabled"),
-    ).toBe("true");
+      within(card).queryByRole("button", { name: "Turn on Legacy GitHub" }),
+    ).toBeNull();
+    expect(spinners(card)).toHaveLength(1);
+    expect(more.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(more);
 
     held.resolve();
     await waitForOffer(() =>
@@ -802,6 +803,7 @@ describe("GitHub beside the tools read", () => {
         "Disconnect",
       ]),
     );
+    await waitFor(() => expect(spinningButtons(card)).toEqual([]));
 
     expect(writes()).toEqual([
       {

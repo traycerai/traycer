@@ -58,7 +58,7 @@ const EXISTING_MINORS = [0, 1, 2, 3, 4, 5, 6, 7] as const;
 describe("browser.sessions@2.8 hybrid desktop identity contract", () => {
   it("registers 2.8 after every existing minor without changing older contracts", () => {
     const line = hostStreamRpcRegistry["browser.sessions"][2];
-    expect(line.latestMinor).toBe(12);
+    expect(line.latestMinor).toBe(13);
     expect(line.versions[8]?.contract).toBe(browserSessionsV28);
     expect(browserSessionsV28.schemaVersion).toEqual({ major: 2, minor: 8 });
   });

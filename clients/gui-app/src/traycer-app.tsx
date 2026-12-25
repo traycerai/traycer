@@ -54,6 +54,7 @@ import { LandingTerminalTombstoneRecoveryBridge } from "@/providers/landing-term
 import { EpicTabExistenceReconciler } from "@/providers/epic-tab-existence-reconciler";
 import { PoolSessionMount } from "@/providers/pool-session-mount";
 import { ChatServingWitnessProvider } from "@/providers/chat-serving-witness-provider";
+import { CloudDraftChangesMount } from "@/providers/cloud-draft-changes-mount";
 import { EnvironmentArmScopeMount } from "@/providers/environment-arm-scope-mount";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import { EpicSessionControllerBridge } from "@/providers/epic-session-controller-bridge";
@@ -76,6 +77,7 @@ import { RateLimitPollProvider } from "@/providers/rate-limit-poll-provider";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { SupportContextRegistryBridge } from "@/providers/support-context-registry-bridge";
 import { SupportEnvironmentBridge } from "@/providers/support-environment-bridge";
+import { SupportRotationsRead } from "@/providers/support-rotations-read";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { WindowsBridgeAuthSessionBridge } from "@/providers/windows-bridge-auth-session";
 import { WindowsBridgeProvider } from "@/providers/windows-bridge-provider";
@@ -273,6 +275,9 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                         that clears a refusal is heard while the error screen
                         is up, for as long as the runtime lives. */}
                       <DoorClearStatusRead />
+                      {/* As far up, so a report opened on the error screen
+                        still reads what it sends. */}
+                      <SupportRotationsRead />
                       <HostCompatibilityProvider>
                         <AppHostReadinessController
                           router={router}
@@ -362,6 +367,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                   <HostStreamProvider>
                     <ProfileUsageRetirementsMount />
                     <PoolDraftsIngestMount />
+                    <CloudDraftChangesMount />
                     <HostScopeReady scope="default-host">
                       <WorktreeChangedStreamMount />
                       <ProvidersChangedDefaultHostMount />

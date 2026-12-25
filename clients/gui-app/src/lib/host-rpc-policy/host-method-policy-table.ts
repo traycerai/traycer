@@ -20,6 +20,7 @@ import { DRAFT_BLOB_PUT_RESPONSE_TIMEOUT_MS } from "@/lib/drafts/draft-blob-tran
 import { moveIsRunning } from "@/lib/environment/move-in-progress";
 import { ARTIFACT_IMAGE_PREPARE_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/artifact-image-prepare-response-timeout";
 import { CATALOG_LIST_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/catalog-list-response-timeout";
+import { CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-content-read-response-timeout";
 import { CHAT_FILE_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-file-read-response-timeout";
 import { HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/host-service-register-response-timeout";
 import { PROVIDER_PACK_DISCOVERY_CHECK_TIMEOUT_MS } from "@/lib/host-rpc-policy/provider-pack-discovery-check-timeout";
@@ -1630,7 +1631,13 @@ export const HOST_METHOD_POLL_TABLE = {
   // same bytes forever and a hash that missed is re-driven by the image blob
   // cache's own retry ladder (`use-image-blob-url.ts`), not by a cadence. An
   // interval here would re-fetch megabytes to re-learn a constant.
-  "epic.readChatAttachment": { ...LATEST_SCHEDULING, poll: null },
+  "epic.readChatAttachment": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS,
+    // Someone who comes back must not wait behind the read they left.
+    releaseCancelledLatestRead: true,
+    poll: null,
+  },
   // A file attachment's bytes, fetched when its chip is opened. Content-addressed
   // like the image read, so nothing polls it. Its 64 MiB cap needs the same
   // response budget as `drafts.putBlob`.
@@ -1709,7 +1716,13 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.listChatPublicationTargets": { ...LATEST_SCHEDULING, poll: null },
   // One-shot read: the doc content of an unreachable owner's chat cannot
   // change while its owner is away.
-  "epic.chatReplicaRead": { ...LATEST_SCHEDULING, poll: null },
+  "epic.chatReplicaRead": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS,
+    // As for the chat's images.
+    releaseCancelledLatestRead: true,
+    poll: null,
+  },
   // A write the person's send waits on: each call runs, in order, and a
   // second one for a chat already back answers `not-evicted` at once.
   "epic.hydrateChat": {
@@ -2956,6 +2969,36 @@ export const HOST_METHOD_POLL_TABLE = {
   // session; no GUI reads them yet.
   "environment.list": { ...LATEST_SCHEDULING, poll: null },
   "environment.host.read": { ...LATEST_SCHEDULING, poll: null },
+  // Marks drawn from a sheet follow the hash its list gives it.
+  "environment.configuration.spriteSheets.list": {
+    ...LATEST_SCHEDULING,
+    poll: CONFIGURATION_READ_POLL,
+  },
+  // Polled only for a computer whose list gives no hash to follow: each read
+  // carries the whole image.
+  "environment.configuration.spriteSheets.read": {
+    ...LATEST_SCHEDULING,
+    poll: {
+      kind: "fixed",
+      intervalMs: 5 * MINUTE_MS,
+      requiresWindowAttention: true,
+    },
+  },
+  "environment.configuration.spriteSheets.add": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "environment.configuration.spriteSheets.remove": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "environment.configuration.spriteSheets.setDefault": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "environment.binding.read": { ...LATEST_SCHEDULING, poll: null },
   "environment.host.list": {
     ...LATEST_SCHEDULING,

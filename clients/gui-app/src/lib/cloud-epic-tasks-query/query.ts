@@ -49,6 +49,10 @@ import {
   historyReadSequence,
 } from "@/lib/cloud-epic-tasks-query/history-read-fence";
 import { CloudEpicTasksRequestContextTimeoutError } from "@/lib/cloud-epic-tasks-query/request-context-timeout-error";
+import {
+  answerReplacing,
+  unaskedReaderOf,
+} from "@/lib/cloud-epic-tasks-query/unasked-first-page-read";
 import { CloudEpicTasksVerdictWithdrawnError } from "@/lib/cloud-epic-tasks-query/verdict-withdrawn-error";
 import {
   negotiatedListTasksSortsByCreated,
@@ -85,6 +89,7 @@ import {
   type HistoryHostContribution,
 } from "@/lib/history-composition/compose-history-page";
 import {
+  lastHistoryContribution,
   noteHistoryContribution,
   noteUnfilteredHistoryContributionPending,
   readHistoryHostContribution,
@@ -96,6 +101,7 @@ import {
 } from "@/lib/history-search";
 import { dedupSortWorkspaces } from "@/components/home/data/home-page.data";
 import {
+  cloudEpicTasksCursorReadSteps,
   cloudEpicTasksFirstPageDispatchKeepsPages,
   cloudEpicTasksHasPendingReopen,
   cloudEpicTasksPageGeneration,
@@ -350,8 +356,15 @@ export function fetchCloudEpicTasksFirstPageByHostId(
       if (contributionResult.status === "rejected") {
         throw contributionResult.reason;
       }
+      const kept =
+        contributionResult.value.kind === "absent"
+          ? keptHistoryContribution(localTarget, userId, {
+              filters: options.request.filters,
+              abortSignal: options.abortSignal,
+            })
+          : null;
       const composition: Omit<ComposeHistoryPageInput, "page"> = {
-        contribution: contributionResult.value,
+        contribution: kept ?? contributionResult.value,
         contributingPeerId: localTarget?.hostId ?? null,
         sort: options.request.sort,
         query: options.request.filters?.query,
@@ -416,15 +429,30 @@ export function fetchCloudEpicTasksFirstPageByHostId(
         options.queryClient,
         readSequence,
         admitCloudEpicTasksFirstPage(
-          composeHistoryPage({
-            ...composition,
-            page: historyPageFromAddress(page, hostId),
-          }),
+          composeComputerPage(
+            { ...composition, page: historyPageFromAddress(page, hostId) },
+            kept !== null,
+          ),
           { hostId, userId },
         ),
       );
     },
   );
+}
+
+/**
+ * A computer's own page with its contribution. One only kept from before gives
+ * way to a settled page that says which local rows there are now, or none.
+ */
+function composeComputerPage(
+  input: ComposeHistoryPageInput,
+  isKept: boolean,
+): HistoryListedPage {
+  const stated = input.page.completeness;
+  const statesLocalRows =
+    stated?.cloudPage === "settled" &&
+    (stated.localRows === "none" || stated.localRows === "present");
+  return isKept && statesLocalRows ? input.page : composeHistoryPage(input);
 }
 
 /**
@@ -542,6 +570,40 @@ function historyLocalTarget(listHostId: string): HistoryLocalTarget | null {
 }
 
 /**
+ * For each first page read that gives way to cursor reads, whether one of them
+ * has started or ended on its page since it began.
+ */
+const cursorReadCrossings = new WeakMap<AbortSignal, () => boolean>();
+
+function wasCrossedByCursorRead(signal: AbortSignal | undefined): boolean {
+  return signal !== undefined && cursorReadCrossings.get(signal)?.() === true;
+}
+
+/**
+ * What the computer contributed before a read nobody asked for that could not
+ * ask it. Such a failure says nothing about its rows, so they stay.
+ */
+function keptHistoryContribution(
+  target: HistoryLocalTarget | null,
+  userId: string,
+  options: {
+    readonly filters: ListCloudTasksRequest["filters"];
+    readonly abortSignal: AbortSignal | undefined;
+  },
+): HistoryHostContribution | null {
+  const { filters, abortSignal } = options;
+  if (
+    target === null ||
+    abortSignal === undefined ||
+    unaskedReaderOf(abortSignal) === null
+  ) {
+    return null;
+  }
+  const last = lastHistoryContribution(userId, target.hostId, filters);
+  return last?.kind === "contributed" ? last : null;
+}
+
+/**
  * The host's contribution to one History page, read under the same
  * request-context rule as the page: it waits for, or requires, a context
  * naming the page's user and refuses one that names anyone else, exactly as
@@ -571,6 +633,8 @@ async function readHistoryContributionForPage(
     );
   }
   const unfiltered = options.filters === null;
+  const keepsLast = (): boolean =>
+    keptHistoryContribution(target, userId, options) !== null;
   const held: { abandon: (() => void) | null } = { abandon: null };
   const readStartedAt = startUnfilteredHistoryContributionRead();
   try {
@@ -580,6 +644,7 @@ async function readHistoryContributionForPage(
       signal: options.abortSignal,
       onIncomplete: unfiltered
         ? () => {
+            if (keepsLast()) return;
             held.abandon = noteUnfilteredHistoryContributionPending(
               userId,
               hostId,
@@ -587,6 +652,9 @@ async function readHistoryContributionForPage(
           }
         : null,
     });
+    // Its page will be dropped, and these rows would change the list alone.
+    if (wasCrossedByCursorRead(options.abortSignal)) return contribution;
+    if (contribution.kind === "absent" && keepsLast()) return contribution;
     if (unfiltered || readProcessHostRpcTierPlan().pool !== null) {
       noteHistoryContribution(userId, hostId, {
         filters: options.filters,
@@ -805,6 +873,7 @@ export function cloudEpicTasksFirstPageQueryOptions(
       const queryKey = cloudEpicTasksQueryKey(hostId, userId, request);
       const identity = cloudEpicTasksPageIdentity(hostId, userId, request);
       const pendingReopenSeq = cloudEpicTasksPendingReopenSeq(identity);
+      const held = client.getQueryData<ListTasksResponse>(queryKey);
       // Query dispatch, not a consumer-owned wrapper, defines this page's
       // replacement boundary. Any active invalidation or raw Query.refetch
       // therefore clears retained cursor pages before either its first page or
@@ -812,7 +881,7 @@ export function cloudEpicTasksFirstPageQueryOptions(
       // the exception, and it needs the page it replaces to say which rows
       // leave it.
       const replacedPage = cloudEpicTasksFirstPageDispatchKeepsPages(identity)
-        ? client.getQueryData<ListTasksResponse>(queryKey)
+        ? held
         : undefined;
       if (replacedPage === undefined) {
         resetCloudEpicTasksPageIdentity(identity);
@@ -831,13 +900,38 @@ export function cloudEpicTasksFirstPageQueryOptions(
               previousFirstPage: replacedPage,
             },
       );
-      const firstPage = fetchCloudEpicTasksFirstPageByHostId(hostId, userId, {
+      // A read nobody asked for waits for the whole answer: the local half
+      // alone is less than the page on screen, and its cloud half can fail.
+      const unaskedReader = unaskedReaderOf(signal);
+      if (unaskedReader === "list") {
+        const steps = cloudEpicTasksCursorReadSteps(identity);
+        cursorReadCrossings.set(
+          signal,
+          () => cloudEpicTasksCursorReadSteps(identity) !== steps,
+        );
+      }
+      const keptUnlessReplaced =
+        unaskedReader !== null &&
+        held !== undefined &&
+        held.completeness?.cloudPage !== "pending"
+          ? held
+          : null;
+      const answer = fetchCloudEpicTasksFirstPageByHostId(hostId, userId, {
         request,
         abortSignal: signal,
-        localFirstPhase: "initial",
+        localFirstPhase: keptUnlessReplaced === null ? "initial" : "revalidate",
         requestContextPolicy: "wait",
         queryClient: client,
       });
+      const firstPage =
+        keptUnlessReplaced === null
+          ? answer
+          : answerReplacing(keptUnlessReplaced, answer, {
+              signal,
+              wasExtended: () => wasCrossedByCursorRead(signal),
+              isStale: () =>
+                client.getQueryState(queryKey)?.isInvalidated === true,
+            });
       return firstPage.then((page) => {
         // Fresh unaliased wrapper so only this fetch's own `setData` write
         // triggers `applyPendingFirstPageCommit`, never a manual patch or an

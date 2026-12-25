@@ -1096,7 +1096,7 @@ function HostProvidersFrame(props: {
         <ProvidersLayout
           providerId={props.activeProvider}
           // A host view opens on a provider, as Manage for <host> does.
-          phone={{ kind: "list", revealKey: 0, onReopen: () => undefined }}
+          phone={{ revealKey: 0, onReopen: () => undefined }}
           statusFilter={false}
           rows={props.enabledProviders.map((providerId) => ({
             providerId,

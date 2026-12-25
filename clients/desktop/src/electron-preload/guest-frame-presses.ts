@@ -13,6 +13,7 @@ import {
 import {
   GUEST_FRAMES_KEY,
   isOnFrameContent,
+  pointInFrame,
   type GuestFrames,
 } from "../ipc-contracts/guest-frames";
 import { claimButtonOf, claimPresses, pressedAt } from "./press-claims";
@@ -98,10 +99,13 @@ export function answerEmbedQuestions(): void {
       const first = found?.id === again.id ? found : null;
       const tellPlace = (): void => {
         const place = placeOf(first?.frame ?? null);
-        const hasMoved =
-          place?.left !== first?.place?.left ||
-          place?.top !== first?.place?.top;
-        tell(true, hasMoved && isZoomedIn() ? null : place);
+        const before = first?.place ?? null;
+        const isGone =
+          place !== null &&
+          before !== null &&
+          isZoomedIn() &&
+          hasMoved(before, place);
+        tell(true, isGone ? null : place);
       };
       if (!again.mayHaveScrolled) tellPlace();
       // The next frame can have begun before the scroll. Sent to a place from
@@ -124,17 +128,39 @@ function isZoomedIn(): boolean {
   return width < document.documentElement.clientWidth - 1;
 }
 
+/** How far measured corners may differ without a movement. */
+const MOVED_PX = 0.5;
+
+/** Whether the corner of the embedded page moved. Its size alone can change. */
+function hasMoved(before: GuestEmbedPlace, now: GuestEmbedPlace): boolean {
+  const was = cornerOf(before);
+  const is = cornerOf(now);
+  return !(Math.hypot(is.x - was.x, is.y - was.y) <= MOVED_PX);
+}
+
+/** Where in the window the embedded page's own corner is drawn. */
+function cornerOf({ origin, perX, perY }: GuestEmbedPlace): {
+  readonly x: number;
+  readonly y: number;
+} {
+  const area = perX.x * perY.y - perX.y * perY.x;
+  return {
+    x: (origin.y * perY.x - origin.x * perY.y) / area,
+    y: (origin.x * perX.y - origin.y * perX.x) / area,
+  };
+}
+
 /**
- * Where the page `frame` holds is. Null for one the window does not list, and
- * for one drawn other than upright, which can begin under the finger.
+ * Where the page `frame` holds is. Null for one the window does not list, for
+ * one drawn with no size, and for one in perspective, which no
+ * `GuestEmbedPlace` can tell.
  */
 function placeOf(frame: Element | null): GuestEmbedPlace | null {
   if (
     !(
       frame instanceof HTMLIFrameElement || frame instanceof HTMLFrameElement
     ) ||
-    frame.contentWindow === null ||
-    !isUpright(frame)
+    frame.contentWindow === null
   )
     return null;
   // Those in shadow roots are left out of the window's list.
@@ -142,53 +168,43 @@ function placeOf(frame: Element | null): GuestEmbedPlace | null {
     { length: window.length },
     (_, at) => window[at],
   ).indexOf(frame.contentWindow);
-  if (index === -1) return null;
   const box = frame.getBoundingClientRect();
-  const style = getComputedStyle(frame);
+  if (index === -1 || box.width === 0 || box.height === 0) return null;
+  const corner = pointInFrame(frame, box.left, box.top);
+  const across = pointInFrame(frame, box.right, box.top);
+  const below = pointInFrame(frame, box.left, box.bottom);
+  const opposite = pointInFrame(frame, box.right, box.bottom);
+  const bend = Math.hypot(
+    corner.x + opposite.x - across.x - below.x,
+    corner.y + opposite.y - across.y - below.y,
+  );
+  if (bend > MAX_BEND_PX) return null;
+  const perX = {
+    x: (across.x - corner.x) / box.width,
+    y: (across.y - corner.y) / box.width,
+  };
+  const perY = {
+    x: (below.x - corner.x) / box.height,
+    y: (below.y - corner.y) / box.height,
+  };
   const view = window.visualViewport;
-  const scaleX = box.width / frame.offsetWidth;
-  const scaleY = box.height / frame.offsetHeight;
+  const right = (view?.offsetLeft ?? 0) - box.left;
+  const down = (view?.offsetTop ?? 0) - box.top;
   return {
     index,
     count: window.length,
-    left:
-      box.left +
-      (frame.clientLeft + parseFloat(style.paddingLeft)) * scaleX -
-      (view?.offsetLeft ?? 0),
-    top:
-      box.top +
-      (frame.clientTop + parseFloat(style.paddingTop)) * scaleY -
-      (view?.offsetTop ?? 0),
-    scaleX,
-    scaleY,
+    origin: {
+      x: corner.x + right * perX.x + down * perY.x,
+      y: corner.y + right * perX.y + down * perY.y,
+    },
+    perX,
+    perY,
     pageScale: view?.scale ?? 1,
   };
 }
 
-/** A computed `transform` that does more than move and enlarge. */
-const TURNS = /^matrix(3d|\((?!\d\S*, 0, 0, \d))/;
-
-/** Whether `element` is drawn neither turned, mirrored nor slanted. */
-function isUpright(element: Element | null): boolean {
-  for (let at = element; at !== null; at = outerElement(at)) {
-    const { offsetPath, rotate, scale, transform } = getComputedStyle(at);
-    if (
-      TURNS.test(transform) ||
-      /[1-9]/.test(rotate) ||
-      /-/.test(scale) ||
-      /\(/.test(offsetPath)
-    )
-      return false;
-  }
-  return true;
-}
-
-/** The element `element` is drawn in, also from inside an open shadow root. */
-function outerElement(element: Element): Element | null {
-  if (element.assignedSlot !== null) return element.assignedSlot;
-  const parent = element.parentNode;
-  return parent instanceof ShadowRoot ? parent.host : element.parentElement;
-}
+/** Four corners told to a 64th of a pixel each miss a flat drawing by less. */
+const MAX_BEND_PX = 1;
 
 /** Whether `target` holds a page this one can read, which shares its process. */
 function isInThisProcess(target: Element | null): boolean {
@@ -225,7 +241,7 @@ function isFrameUnder(
     target instanceof HTMLElement &&
     (target.localName === "iframe" || target.localName === "frame")
   )
-    return isOnFrameContent(target, x, y);
+    return isOnFrameContent(target, pointInFrame(target, x, y));
   // An element with a closed shadow root stands for all that is in it.
   return !window.dispatchEvent(
     new CustomEvent(question, { cancelable: true, detail: { x, y } }),

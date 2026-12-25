@@ -1,3 +1,5 @@
+import type { FramePoint } from "./guest-frames";
+
 /**
  * Main asks a browser guest's preload which embedded page of another process is
  * at a point. Electron's own channel, because Chromium lets the debugger ask
@@ -24,17 +26,17 @@ export interface GuestEmbedAgain {
   readonly mayHaveScrolled: boolean;
 }
 
-/** An embedded page in the tab's own page, which shows it upright. */
+/** An embedded page in the tab's own page, which can draw it turned. */
 export interface GuestEmbedPlace {
   /** Its place among the `count` pages embedded directly in the tab's own. */
   readonly index: number;
   readonly count: number;
-  /** Its corner, in CSS pixels of the visual viewport. */
-  readonly left: number;
-  readonly top: number;
-  /** How large the tab's own page draws it. */
-  readonly scaleX: number;
-  readonly scaleY: number;
+  /** Where the visual viewport's corner is in it. */
+  readonly origin: FramePoint;
+  /** How far one CSS pixel to the right in the viewport goes in it. */
+  readonly perX: FramePoint;
+  /** The same for one down. */
+  readonly perY: FramePoint;
   /** How far the tab's own page is pinched in. */
   readonly pageScale: number;
 }

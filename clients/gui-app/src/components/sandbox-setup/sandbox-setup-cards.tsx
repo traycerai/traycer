@@ -18,6 +18,7 @@ import {
   SandboxSetupVersionBadge,
   SandboxSetupWorking,
 } from "./sandbox-setup-version-card";
+import { useReadAgainPress } from "./use-read-again-press";
 
 export function SandboxSetupError(props: {
   readonly operation: keyof typeof setupErrorText;
@@ -38,11 +39,11 @@ export function SandboxSetupRefused(props: SandboxSetupRefusal) {
   );
 }
 
-/** A failed setup read, with its Retry. */
+/** A setup read that failed with nothing to show, with its Retry. */
 export function SandboxSetupReadFailed(props: {
-  readonly retrying: boolean;
-  readonly onRetry: () => void;
+  readonly onRetry: () => Promise<unknown>;
 }) {
+  const { press, working } = useReadAgainPress(props.onRetry);
   return (
     <div className="flex flex-wrap items-center gap-2">
       <SandboxSetupError operation="load" />
@@ -50,11 +51,11 @@ export function SandboxSetupReadFailed(props: {
         type="button"
         variant="outline"
         size="sm"
-        disabled={props.retrying}
-        onClick={props.onRetry}
+        disabled={working}
+        onClick={press}
       >
         Retry
-        {props.retrying ? <SandboxSetupWorking /> : null}
+        {working ? <SandboxSetupWorking /> : null}
       </Button>
     </div>
   );

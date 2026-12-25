@@ -250,6 +250,7 @@ function RecipientMark(props: { readonly recipient: Recipient }): ReactNode {
     <BotMascot
       chatId={recipient.chatId}
       appearance={recipient.appearance}
+      taskId={null}
       size="xs"
     />
   ) : (

@@ -59,14 +59,15 @@ export function readComposerMenuReservedEdges(): ComposerMenuReservedEdges {
  * The fewest result rows a menu kept clear of the composer's row still shows:
  * what `clearOfRow`'s `rowsHeightPx` has to hold.
  */
-export const COMPOSER_MENU_ROWS_ABOVE_ROW = 3;
+export const COMPOSER_MENU_ROWS_ABOVE_ROW = 2;
 
 /**
  * `reserved` with the composer's own row added to the bottom edge, so the menu
  * ends above it: on the keyboard focus layout's one row, the query being typed
- * sits in that row, and a menu over it hides what the person types. The row
+ * sits in that row, and a menu over it hides what the person types. Off that
+ * layout, a phone's menu keeps clear of the typed line the same way. The row
  * comes off only while the room above it, between the gutters, still holds the
- * menu down to its third result row (`rowsHeightPx`, measured from the menu's
+ * menu down to its second result row (`rowsHeightPx`, measured from the menu's
  * top, header included). With less room the rows win: the menu keeps
  * `reserved` and runs over the row.
  */

@@ -418,3 +418,39 @@ describe.each([7, 8])("servers of minor %i that never refuse", (minor) => {
     expect(placingsOf(rig.computerBodyLanes())).toHaveLength(1);
   }, 30_000);
 });
+
+describe("position-retired self-cancelled edits absent from the server record", () => {
+  const removeX = edits.remove(0, "xq");
+
+  it("bridges the clock and deletion across a move to another store", async () => {
+    serial += 1;
+    const name = `pos-gone-move-${String(serial)}`;
+    const rig = await openReleaseRig({
+      name,
+      paragraphs: [START],
+      minors: MINORS,
+      staysOnComputer: false,
+    });
+    // Record the server's state before the self-cancelled edit (simulating a
+    // host clean-fold no-op that acknowledges a position without updating the
+    // saved revision record).
+    rig.serversRecordWhatArrived("answered");
+    for (const edit of [...typing(" xq"), removeX]) await rig.type(edit);
+    while (rig.poolDelivery().owed) await rig.poolAnswers(70, undefined);
+
+    for (const edit of typing(" cat")) await rig.type(edit);
+    const { client, holds } = readShown(rig);
+    await rig.poolLeaves();
+    await rig.computerSeeds({ paragraphs: [START], position: 71 });
+    await rig.drive();
+    expect(rig.computerSaved()).toEqual([`${START} cat`]);
+
+    const [placed, ...more] = placingsOf(rig.computerBodyLanes());
+    expect(more).toEqual([]);
+    expect(placed.onPublishedSeq).toBe(71);
+    expect(placed.sessions).toHaveLength(1);
+    const { sv, ds } = snapshotOf(placed.sessions[0].snapshotBase64);
+    expect(sv).toEqual(new Map([[client, holds.sv.get(client)]]));
+    expect(Y.equalDeleteSets(ds, holds.ds)).toBe(true);
+  }, 30_000);
+});

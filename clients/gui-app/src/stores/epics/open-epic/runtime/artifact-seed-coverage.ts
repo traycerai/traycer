@@ -10,6 +10,7 @@ import {
   type SessionRecords,
 } from "./session-records";
 import type { AcknowledgedBodyCarry } from "./worker/named-body-obligations";
+import type { OwedBodyWork } from "./worker/owed-body-work";
 import { readArtifactBodyReplayProof } from "./worker/stage-artifact-body-replay";
 
 export interface AcknowledgedArchiveProof {
@@ -97,4 +98,32 @@ export function proveAcknowledgedArchive(
   } finally {
     doc.destroy();
   }
+}
+
+/**
+ * Notes position-covered edits that cancelled themselves (letters typed and
+ * deleted again within position-covered edits of the same source document),
+ * so the window's placed statement bridges the clock gap without re-placing
+ * cancelled text. Letters already reached by a server record are filtered
+ * out when the statement is built.
+ */
+export function notePositionRetiredSelfDeletions(
+  archive: readonly AcknowledgedBodyCarry[],
+  seedPublishedSeq: number | undefined,
+  work: Pick<OwedBodyWork, "noteGone">,
+): void {
+  if (archive.length === 0 || seedPublishedSeq === undefined) return;
+  const byDoc = new Map<string, Uint8Array[]>();
+  for (const cut of archive) {
+    if (
+      cut.source.restored ||
+      !positionCoversAcknowledgement(cut.publishedSeq, seedPublishedSeq)
+    ) {
+      continue;
+    }
+    const known = byDoc.get(cut.source.sourceDocGuid) ?? [];
+    known.push(cut.source.rawUpdate);
+    byDoc.set(cut.source.sourceDocGuid, known);
+  }
+  for (const [docGuid, updates] of byDoc) work.noteGone(docGuid, updates);
 }

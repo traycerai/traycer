@@ -47,6 +47,14 @@ export function returnToConnector(opener: HTMLElement): () => void {
   };
 }
 
+/** Puts focus on the "⋯" of `control`'s connector, before `control` is gone. */
+export function focusConnectorMenu(control: Element): void {
+  control
+    .closest("[data-connector]")
+    ?.querySelector<HTMLElement>("[data-connector-menu]")
+    ?.focus();
+}
+
 /**
  * Keeps focus with the connector it was on while the connector moves between
  * its tile and its row and its buttons change. A control that is only disabled

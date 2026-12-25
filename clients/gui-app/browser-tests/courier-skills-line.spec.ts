@@ -53,3 +53,19 @@ test("a press on a row of workers' changes opens who on the workers and what on 
     await expect(entries).toHaveCount(0);
   }
 });
+
+test("a turn that is only a decision nobody can tell yet takes no room between the messages around it", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("courier-documents-line")}?case=undecided-skill`);
+  const row = (index: number) =>
+    page.locator(`[data-row-key="message-${String(index)}"]`);
+  await expect(row(3)).toBeVisible();
+  await nextFrames(page, 2);
+
+  await expect(page.locator("[data-courier-skill-line]")).toHaveCount(0);
+  const before = await boxOf(row(1));
+  const after = await boxOf(row(3));
+  expect((await boxOf(row(2))).height).toBe(0);
+  expect(after.y).toBeCloseTo(before.y + before.height, 0);
+});

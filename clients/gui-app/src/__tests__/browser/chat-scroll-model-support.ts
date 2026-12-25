@@ -106,10 +106,16 @@ export interface SliceIntegrityReport {
   readonly frames: number;
   readonly emptyHydratedRows: readonly string[];
   readonly followWithZeroRows: readonly string[];
+  /** Follow granted at the bottom of a slice that is not the chat's tail, or
+   *  a screen or more above the end. */
+  readonly followAwayFromEnd: readonly string[];
 }
 
 export interface ChatScrollModelProbe {
   watchSliceIntegrity?: () => () => SliceIntegrityReport;
+  /** Whether the slice the list holds ends in the chat's last row. Windowed
+   *  line only, with `?sliceIntegrity=1`. */
+  listHoldsLastRow?: () => boolean;
   /** `legacy`: every row hydrated. `windowed`: production's line. */
   line: () => "legacy" | "windowed";
   /** One streamed token into the last reply. */

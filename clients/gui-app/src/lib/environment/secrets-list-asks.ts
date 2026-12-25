@@ -24,10 +24,11 @@ function askBehind(data: unknown): number | null {
 export async function askSecretsList(
   cloud: EnvironmentCloud,
   environmentId: string,
+  signal: AbortSignal | null,
 ): Promise<SecretsList> {
   asks += 1;
   const ask = asks;
-  const list = await listSecrets(cloud, environmentId);
+  const list = await listSecrets(cloud, environmentId, signal);
   askOf.set(list, ask);
   return list;
 }

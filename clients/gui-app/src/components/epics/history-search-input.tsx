@@ -33,7 +33,8 @@ export interface HistorySearchBoxProps {
   readonly onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
   /** Off while selecting, when Escape is not the search box's to take. */
   readonly clearOnEscape: boolean;
-  readonly isFetching: boolean;
+  /** The typed query is being answered, not any read of the list. */
+  readonly isSearching: boolean;
   readonly focusOnMount: boolean;
 }
 
@@ -62,7 +63,7 @@ export function HistorySearchInput(
     <div className={cn("min-w-0", PLACEMENT_CLASS[placement])}>
       <InputGroup>
         <InputGroupAddon align="inline-start">
-          {props.isFetching ? (
+          {props.isSearching ? (
             <AgentSpinningDots
               testId="epics-list-search-spinner"
               variant="orbit"

@@ -144,6 +144,9 @@ const flow: FlowCapture = vi.hoisted(() => ({
   onMoveEnd: null,
 }));
 
+vi.mock("@/hooks/agent/use-image-waits-for-computer", () => ({
+  useImageWaitsForComputer: () => null,
+}));
 vi.mock("@xyflow/react", async () => {
   const { createContext, useContext, useEffect } = await import("react");
   const NodeIdContext = createContext<string | null>(null);

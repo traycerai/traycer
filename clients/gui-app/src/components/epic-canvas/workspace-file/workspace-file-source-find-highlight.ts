@@ -19,6 +19,7 @@
 import {
   getHighlights,
   RangeHighlighter,
+  THEME_HIGHLIGHT,
 } from "@/lib/find-engine/range-highlighter";
 
 export interface SourceFindRange {
@@ -136,7 +137,7 @@ export function paintSourceFindHighlights(args: {
   if (getHighlights() === null) return;
   let highlighter = sourceHighlighters.get(args.root);
   if (highlighter === undefined) {
-    highlighter = new RangeHighlighter();
+    highlighter = new RangeHighlighter(THEME_HIGHLIGHT);
     sourceHighlighters.set(args.root, highlighter);
   }
   const spans = collectTextSpans(args.root);

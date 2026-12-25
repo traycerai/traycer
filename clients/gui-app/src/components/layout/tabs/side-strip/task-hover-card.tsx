@@ -650,6 +650,7 @@ function CardBotRow(props: {
         <BotMascot
           chatId={bot.chat.id}
           appearance={bot.chat.appearance ?? null}
+          taskId={props.taskId}
           size="xs"
         />
         {props.reason === null ? (

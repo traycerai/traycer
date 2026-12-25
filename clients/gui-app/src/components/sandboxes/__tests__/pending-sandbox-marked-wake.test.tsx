@@ -124,7 +124,8 @@ describe("a marked claim whose sandbox rests, woken by the person's Retry", () =
     await waitFor(() => {
       expect(
         within(line).getByText(
-          sandboxWakeRefusalMessage(SANDBOX_START_SLOT_UNAVAILABLE) ?? "",
+          sandboxWakeRefusalMessage(SANDBOX_START_SLOT_UNAVAILABLE, false) ??
+            "",
         ),
       ).toBeDefined();
     });

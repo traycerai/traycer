@@ -28,7 +28,7 @@ import { savedLandingSends } from "../../../../../desktop/src/electron-main/desk
 // busy machine. Loaded here, it counts against no case.
 import "@/lib/epics/held-landing-sends";
 
-it.each(["refusal", "reconnect", "accepted then reconnect"] as const)(
+it.each(["refusal", "accepted then reconnect"] as const)(
   "publishes a hosted draft returned after %s before deleting the old row",
   async (cause) => {
     const { main, ledger, renderer: first } = await start();
@@ -59,24 +59,22 @@ it.each(["refusal", "reconnect", "accepted then reconnect"] as const)(
             false,
           );
         } else {
-          if (cause === "accepted then reconnect") {
-            const frame = second.session.sent.find(
-              (entry) => entry.kind === "send",
-            );
-            if (frame === undefined)
-              throw new Error("expected the first Send frame");
-            second.session.callbacks().onActionAck({
-              ...base,
-              kind: "actionAck",
-              action: "send",
-              status: "accepted",
-              reason: null,
-              code: null,
-              backgroundStopTaskIds: [],
-              clientActionId: frame.clientActionId,
-              token: null,
-            });
-          }
+          const frame = second.session.sent.find(
+            (entry) => entry.kind === "send",
+          );
+          if (frame === undefined)
+            throw new Error("expected the first Send frame");
+          second.session.callbacks().onActionAck({
+            ...base,
+            kind: "actionAck",
+            action: "send",
+            status: "accepted",
+            reason: null,
+            code: null,
+            backgroundStopTaskIds: [],
+            clientActionId: frame.clientActionId,
+            token: null,
+          });
           const callbacks = second.session.callbacks();
           callbacks.onConnectionStatus("reconnecting", null, null, null);
           second.chat.emitLegacySnapshot(callbacks, identity, {

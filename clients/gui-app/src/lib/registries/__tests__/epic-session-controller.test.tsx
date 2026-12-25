@@ -3430,7 +3430,7 @@ function poolStateSnapshotWithArtifact(
   const artifactKind = options.artifactKind ?? "spec";
   const includeParent = options.includeParent ?? false;
   const parentCreatedAt = options.parentCreatedAt ?? 1000;
-  const artifactRecord =
+  const olderArtifactRecord =
     artifactKind === "ticket"
       ? {
           kind: "ticket",
@@ -3494,7 +3494,7 @@ function poolStateSnapshotWithArtifact(
     epicMeta: { revision: 0, meta: { title, updatedAt: 1000 } },
     artifactRecords: includeParent
       ? [
-          artifactRecord,
+          olderArtifactRecord,
           ...additionalArtifactRecords,
           {
             kind: "spec",
@@ -3508,7 +3508,7 @@ function poolStateSnapshotWithArtifact(
             revision: 1,
           },
         ]
-      : [artifactRecord, ...additionalArtifactRecords],
+      : [olderArtifactRecord, ...additionalArtifactRecords],
     deletedArtifacts: [],
     commentThreads: [],
   });

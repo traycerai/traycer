@@ -398,6 +398,7 @@ vi.mock("@/stores/epics/canvas/store", () => ({
         if (testState.titleWriteError !== null) throw testState.titleWriteError;
       }),
       clearChatTitlePending: vi.fn(),
+      closeConfirmedDeletedAgentTiles: vi.fn(),
     }),
   },
 }));

@@ -5,10 +5,15 @@ import { buildProtocolSurface } from "@traycer/protocol/framework/surface-build"
 import { validateVersionedRpcRegistry } from "@traycer/protocol/framework/versioned-rpc";
 import { validateVersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
-  hostFactoryDashboardGetDowngradeV20ToV10,
+  hostFactoryDashboardEditUpgradeV10ToV11,
+  hostFactoryDashboardGetDowngradeV21ToV10,
   hostFactoryDashboardGetUpgradeV10ToV20,
-  hostFactoryDashboardResetDowngradeV20ToV10,
+  hostFactoryDashboardGetUpgradeV20ToV21,
+  hostFactoryDashboardRequestUpgradeV10ToV11,
+  hostFactoryDashboardResetDowngradeV21ToV10,
   hostFactoryDashboardResetUpgradeV10ToV20,
+  hostFactoryDashboardResetUpgradeV20ToV21,
+  hostFactoryDashboardUndoUpgradeV10ToV11,
   hostWorkItemsListDowngradeV20ToV10,
   hostWorkItemsListUpgradeV10ToV20,
   hostWorkItemsReadUpgradeV10ToV11,
@@ -19,6 +24,8 @@ import {
 } from "@traycer/protocol/host/factory-dashboard/dashboard-config";
 import {
   factoryDashboardSchemaV2,
+  factoryDashboardSchemaV20,
+  type FactoryDashboardRequest,
   type FactoryDashboardTab,
   type HostFactoryDashboardResetRequestV20,
 } from "@traycer/protocol/host/factory-dashboard/dashboard-tabs";
@@ -150,7 +157,7 @@ describe("host.factory.dashboard.get: a @1 client on a @2 host", () => {
     };
 
     const answer = downgraded(
-      hostFactoryDashboardGetDowngradeV20ToV10.downgradeResponse(
+      hostFactoryDashboardGetDowngradeV21ToV10.downgradeResponse(
         dashboardWith([overview, work, release]),
       ),
     );
@@ -191,7 +198,7 @@ describe("host.factory.dashboard.get: a @1 client on a @2 host", () => {
     };
 
     const answer = downgraded(
-      hostFactoryDashboardGetDowngradeV20ToV10.downgradeResponse(
+      hostFactoryDashboardGetDowngradeV21ToV10.downgradeResponse(
         dashboardWith([work]),
       ),
     );
@@ -275,7 +282,7 @@ describe("host.factory.dashboard.get: a @1 client on a @2 host", () => {
     const answer = factoryDashboardSchemaV2.parse(dashboardWith([work]));
 
     expect(
-      hostFactoryDashboardGetDowngradeV20ToV10.downgradeResponse(answer),
+      hostFactoryDashboardGetDowngradeV21ToV10.downgradeResponse(answer),
     ).toEqual({ ok: true, value: factoryDashboardConfigSchema.parse(today) });
   });
 
@@ -297,7 +304,7 @@ describe("host.factory.dashboard.get: a @1 client on a @2 host", () => {
     };
 
     const answer = downgraded(
-      hostFactoryDashboardGetDowngradeV20ToV10.downgradeResponse(
+      hostFactoryDashboardGetDowngradeV21ToV10.downgradeResponse(
         dashboardWith([work]),
       ),
     );
@@ -329,7 +336,7 @@ describe("host.factory.dashboard.get: a @1 client on a @2 host", () => {
     };
 
     const answer = downgraded(
-      hostFactoryDashboardGetDowngradeV20ToV10.downgradeResponse(
+      hostFactoryDashboardGetDowngradeV21ToV10.downgradeResponse(
         dashboardWith([work]),
       ),
     );
@@ -342,7 +349,7 @@ describe("host.factory.dashboard.get: a @1 client on a @2 host", () => {
 
   it("reads the @1 defaults where Work was removed", () => {
     expect(
-      hostFactoryDashboardGetDowngradeV20ToV10.downgradeResponse(
+      hostFactoryDashboardGetDowngradeV21ToV10.downgradeResponse(
         dashboardWith([overview, release]),
       ),
     ).toEqual({ ok: true, value: UNCHANGED_V1 });
@@ -351,10 +358,11 @@ describe("host.factory.dashboard.get: a @1 client on a @2 host", () => {
 
 describe("host.factory.dashboard.get: a @1 host's answer", () => {
   it("comes back unchanged after an upgrade and a downgrade", () => {
-    const upgraded =
-      hostFactoryDashboardGetUpgradeV10ToV20.upgradeResponse(SAVED_V1);
+    const upgraded = hostFactoryDashboardGetUpgradeV20ToV21.upgradeResponse(
+      hostFactoryDashboardGetUpgradeV10ToV20.upgradeResponse(SAVED_V1),
+    );
     expect(
-      hostFactoryDashboardGetDowngradeV20ToV10.downgradeResponse(upgraded),
+      hostFactoryDashboardGetDowngradeV21ToV10.downgradeResponse(upgraded),
     ).toEqual({ ok: true, value: SAVED_V1 });
   });
 
@@ -416,7 +424,7 @@ describe("host.factory.dashboard.reset", () => {
     widgetIds: ["messages"],
   };
   const { downgradeRequest, downgradeResponse } =
-    hostFactoryDashboardResetDowngradeV20ToV10;
+    hostFactoryDashboardResetDowngradeV21ToV10;
 
   it("upgrades to a reset of Work at its version", () => {
     expect(
@@ -448,8 +456,9 @@ describe("host.factory.dashboard.reset", () => {
 
   it("keeps a stale answer's outcome and dashboard both ways", () => {
     const stale = { outcome: "stale", dashboard: SAVED_V1 } as const;
-    const upgraded =
-      hostFactoryDashboardResetUpgradeV10ToV20.upgradeResponse(stale);
+    const upgraded = hostFactoryDashboardResetUpgradeV20ToV21.upgradeResponse(
+      hostFactoryDashboardResetUpgradeV10ToV20.upgradeResponse(stale),
+    );
     expect(upgraded).toMatchObject({ outcome: "stale", refusal: null });
     expect(downgradeResponse(upgraded)).toEqual({ ok: true, value: stale });
   });
@@ -625,12 +634,109 @@ describe("registry lines", () => {
   });
 });
 
+describe("a dashboard's previewCalls", () => {
+  const before = factoryDashboardSchemaV20.parse(
+    dashboardWith([defaultTab("work")]),
+  );
+  const write = { outcome: "applied" as const, refusal: null };
+  const request: FactoryDashboardRequest = {
+    requestId: "request-1",
+    about: { kind: "newTab", copyOf: null },
+    note: "Asked in chat",
+    agentId: "agent-1",
+    state: "preview",
+    reason: null,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  it("are unknown from a computer before them, in every answer with a dashboard", () => {
+    const dashboard = { ...before, previewCalls: null };
+    const answer = { ...write, dashboard: before };
+    expect(
+      hostFactoryDashboardGetUpgradeV20ToV21.upgradeResponse(before),
+    ).toEqual(dashboard);
+    for (const upgrade of [
+      hostFactoryDashboardResetUpgradeV20ToV21,
+      hostFactoryDashboardEditUpgradeV10ToV11,
+      hostFactoryDashboardUndoUpgradeV10ToV11,
+    ]) {
+      expect(upgrade.upgradeResponse(answer)).toEqual({ ...write, dashboard });
+    }
+    expect(
+      hostFactoryDashboardRequestUpgradeV10ToV11.upgradeResponse({
+        ...answer,
+        request,
+      }),
+    ).toEqual({ ...write, dashboard, request });
+  });
+
+  it("are unknown from a server that leaves them out", () => {
+    expect(before).not.toHaveProperty("previewCalls");
+    expect(factoryDashboardSchemaV2.parse(before).previewCalls).toBeNull();
+  });
+});
+
 function shapeHash(schema: unknown): string {
   return createHash("sha256")
     .update(JSON.stringify(schema))
     .digest("hex")
     .slice(0, 16);
 }
+
+function shapeHashes(
+  method: Extract<keyof typeof hostRpcRegistry, string>,
+  version: string,
+) {
+  const surface = buildProtocolSurface({
+    unary: { [method]: hostRpcRegistry[method] },
+    unaryFloorMethodNames: [],
+    stream: {},
+  });
+  const shapes = surface.optionalUnary[method].schemas[version];
+  return {
+    request: shapeHash(shapes.request),
+    response: shapeHash(shapes.response),
+  };
+}
+
+describe("the dashboard before previewCalls", () => {
+  // Read from the registry at `origin/main` bee4087ddd, before the new minor.
+  it.each([
+    [
+      "host.factory.dashboard.get",
+      "2.0",
+      "0cde439bb7fc084b",
+      "b923d3e9331d59c0",
+    ],
+    [
+      "host.factory.dashboard.reset",
+      "2.0",
+      "6c734e982b4e06af",
+      "46a4b4af8fa4172e",
+    ],
+    [
+      "host.factory.dashboard.edit",
+      "1.0",
+      "ddcc7bd3757fdb66",
+      "46a4b4af8fa4172e",
+    ],
+    [
+      "host.factory.dashboard.undo",
+      "1.0",
+      "6cd580a65bc16447",
+      "46a4b4af8fa4172e",
+    ],
+    [
+      "host.factory.dashboard.request",
+      "1.0",
+      "3ed6ecdc2278910e",
+      "d4dc416e7d0892b6",
+    ],
+  ] as const)("%s@%s is unchanged", (method, version, request, response) => {
+    expect(shapeHashes(method, version)).toEqual({ request, response });
+  });
+});
 
 describe("@1.0 shapes released apps read", () => {
   // Read from the registry at `origin/main` 4170efb7b4, before `@2`. These
@@ -647,15 +753,6 @@ describe("@1.0 shapes released apps read", () => {
     ["host.work.items.list", "d249ef72ee794c1c", "1925f367d0619c15"],
     ["host.work.items.read", "383f5b8a55dc4d65", "314c77e5fd8131ee"],
   ] as const)("%s@1.0 is unchanged", (method, request, response) => {
-    const surface = buildProtocolSurface({
-      unary: { [method]: hostRpcRegistry[method] },
-      unaryFloorMethodNames: [],
-      stream: {},
-    });
-    const shapes = surface.optionalUnary[method].schemas["1.0"];
-    expect({
-      request: shapeHash(shapes.request),
-      response: shapeHash(shapes.response),
-    }).toEqual({ request, response });
+    expect(shapeHashes(method, "1.0")).toEqual({ request, response });
   });
 });

@@ -1,3 +1,4 @@
+import { CancelledError } from "@tanstack/react-query";
 import type {
   ListedSecretRemoval,
   SecretsList,
@@ -205,26 +206,38 @@ async function singleSecretDetails(
  * `staleTime: 0` keeps the read itself. Every open asks authn again, as
  * the direct call did, so the answer is as fresh and as authorized as before;
  * the cache holds the result, never a licence to skip the request.
+ *
+ * It shares a read the page already has out. A refresh that replaces that read
+ * cancels it here, and the replacement is joined instead: let through, the
+ * cancel would leave Details loading, since TanStack takes it for its own.
  */
 async function readSecretsList(
   environmentId: string,
   context: DetailsProviderContext,
 ): Promise<SecretsList> {
   const viewerId = useAuthStore.getState().contextMetadata?.userId ?? "";
-  // `environmentCloud` is the sign-in of the viewer the key already names.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
-  return context.queryClient.fetchQuery({
-    ...environmentCloudQuery(
-      "environment.secrets.list",
-      { environmentId },
-      viewerId,
-      [],
-    ),
-    queryFn: () =>
-      context.environmentCloud("environment.secrets.list", { environmentId }),
-    staleTime: 0,
-    retry: false,
-  });
+  for (;;) {
+    try {
+      // `environmentCloud` is the sign-in of the viewer the key already names.
+      // eslint-disable-next-line @tanstack/query/exhaustive-deps
+      return await context.queryClient.fetchQuery({
+        ...environmentCloudQuery(
+          "environment.secrets.list",
+          { environmentId },
+          viewerId,
+          [],
+        ),
+        queryFn: () =>
+          context.environmentCloud("environment.secrets.list", {
+            environmentId,
+          }),
+        staleTime: 0,
+        retry: false,
+      });
+    } catch (error) {
+      if (!(error instanceof CancelledError)) throw error;
+    }
+  }
 }
 
 /**

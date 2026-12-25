@@ -296,7 +296,9 @@ describe("<DraftsDialog />", () => {
     if (draft === undefined || draft.draftId === null) {
       throw new Error("expected the chat draft to be saved");
     }
-    composerDraftRememberSynced(draft.draftId, 1, draft.generation, "host-a");
+    composerDraftRememberSynced(draft.draftId, 1, draft.generation, {
+      ownerHostId: "host-a",
+    });
     renderDialog({ activeEpicId: null, onClose: noop });
     expect(screen.getByRole("option").textContent).toContain("Ask about the");
 

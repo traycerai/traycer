@@ -5,14 +5,10 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { McpListData } from "@/hooks/providers/native-response-map";
 import type { HostRpcRegistry } from "@/lib/host";
 import { subscribeToQueryFamily } from "@/lib/query/subscribe-to-query-family";
 import { hostQueryKeys } from "@/lib/query-keys";
-import {
-  CLASSIC_PROVIDERS_LIST_PARAMS,
-  providersNativeQueryKeys,
-} from "@/lib/query-keys/providers-native-query-keys";
+import { CLASSIC_PROVIDERS_LIST_PARAMS } from "@/lib/query-keys/providers-native-query-keys";
 
 type Catalog = ResponseOfMethod<HostRpcRegistry, "providers.list">;
 type Variables = ResponseOfMethod<HostRpcRegistry, "config.env.list">;
@@ -22,36 +18,6 @@ function cached<T>(client: QueryClient, key: QueryKey): T | undefined {
   return state?.status === "success" && !state.isInvalidated
     ? state.data
     : undefined;
-}
-
-// Local Connectors lists global MCP servers per provider. A partial set
-// of cached lists (or a project/account-specific list) is not a total.
-function connectorCount(
-  client: QueryClient,
-  hostId: string,
-  catalog: Catalog,
-): number | null {
-  let count = 0;
-  for (const provider of catalog.providers) {
-    if (!provider.nativeCapabilities.supportedTabs.includes("mcp")) continue;
-    const list = cached<McpListData>(
-      client,
-      providersNativeQueryKeys.mcpList(hostId, {
-        providerId: provider.providerId,
-        scope: "global",
-        workspaceRoot: null,
-      }),
-    );
-    if (
-      !list ||
-      list.refreshError !== null ||
-      list.coverage?.complete === false ||
-      list.notices.some((notice) => notice.blocking)
-    )
-      return null;
-    count += list.servers.length;
-  }
-  return count;
 }
 
 function countWord(count: number, noun: string): string {
@@ -83,8 +49,6 @@ function localCounts(client: QueryClient, hostId: string): string {
         "provider",
       ),
     );
-    const connectors = connectorCount(client, hostId, catalog);
-    if (connectors !== null) counts.push(countWord(connectors, "connector"));
   }
   if (variables !== undefined)
     counts.push(countWord(variables.entries.length, "variable"));

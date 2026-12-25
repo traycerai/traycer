@@ -1,6 +1,10 @@
+const toastCall = vi.hoisted(() => vi.fn<(message: string) => void>());
+vi.mock("sonner", () => ({ toast: toastCall }));
+
 // First: its mocks must be registered before anything loads what they replace.
 import {
   drawn,
+  ENV,
   host,
   mountSecretsPage,
   openGate,
@@ -10,15 +14,16 @@ import {
   settled,
   type MountedPage,
 } from "@/components/settings/secrets/__tests__/secrets-page-environment-test-support";
-import { screen, waitFor, within } from "@testing-library/react";
+import { renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   personalPoolSource,
   requireTeamHostBinding,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { otherComputerClient } from "@/hooks/environment/__tests__/other-computer";
+import { useLiveSecretsQuery } from "@/hooks/environment/use-live-secrets-query";
 import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-copy";
 
 /**
@@ -66,6 +71,10 @@ async function openWaitingKey(
 function retryButton(row: HTMLElement): HTMLElement {
   return within(row).getByRole("button", { name: "Retry" });
 }
+
+beforeEach(() => {
+  toastCall.mockClear();
+});
 
 describe("Retry cleanup while the computer has not read the removal", () => {
   it("shows why the Retry was refused at once", async () => {
@@ -156,5 +165,35 @@ describe("Retry cleanup while the computer has not read the removal", () => {
       expect(retryButton(row)).toHaveProperty("disabled", false),
     );
     expect(versionReads()).toBeGreaterThan(before + 1);
+  });
+
+  it("says who it still waits for when another page has read the keys' names alone", async () => {
+    const { page, row, handOver } = await openWaitingKey(
+      [host("dev-box", "requested", false)],
+      false,
+    );
+    const names = renderHook(
+      () =>
+        useLiveSecretsQuery({
+          environmentId: ENV,
+          secretId: null,
+          enabled: true,
+        }),
+      { wrapper: page.harness.Wrapper },
+    );
+    await waitFor(() => expect(names.result.current.data).toEqual([]));
+    handOver.resolve();
+
+    await userEvent.setup().click(retryButton(row));
+
+    await waitFor(() =>
+      expect(toastCall.mock.calls).toEqual([
+        [
+          "Still waiting for dev-box. It deletes its copy the next time it's reachable.",
+        ],
+      ]),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    await settled(page.harness);
   });
 });

@@ -465,6 +465,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
                   pendingInterview: false,
                   unreadDone: false,
                   unreadCount: 1,
+                  unreadWorthReading: false,
                 },
               }
             : {},

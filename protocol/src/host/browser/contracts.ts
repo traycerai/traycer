@@ -3580,6 +3580,23 @@ export const browserSessionsV212 = defineStreamRpcContract({
   clientFrameSchema: browserSessionsClientFrameSchema,
 });
 
+/**
+ * 2.13: one touch step can move both fingers of a pinch, and the desktop zooms
+ * once for the pair. Frames are 2.12's; an app on 2.12 or older zooms for each
+ * finger, so it gets one moved finger per step.
+ */
+export const BROWSER_SESSIONS_PAIRED_TOUCH_MINOR = 13;
+export const browserSessionsV213 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SESSIONS_PAIRED_TOUCH_MINOR,
+  } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameSchema,
+  clientFrameSchema: browserSessionsClientFrameSchema,
+});
+
 /** One site the user's stored primary profile still holds cookies for. */
 export const browserSavedLoginSiteSchema = lazySchema(() =>
   z
@@ -4278,7 +4295,7 @@ const browserScreencastTouchViewFields = {
   documentRevision: lazySchema(() => z.number().int().nonnegative()),
 };
 
-export const browserScreencastServerFrameSchema = lazySchema(() =>
+export const browserScreencastServerFrameV28Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserScreencastV27ServerSchemas(),
     z
@@ -4347,6 +4364,28 @@ export const browserScreencastServerFrameSchema = lazySchema(() =>
         armEpoch: z.number().int().nonnegative(),
         seq: z.number().int().nonnegative(),
         text: z.string().max(BROWSER_CLIPBOARD_TEXT_MAX_LENGTH).nullable(),
+      })
+      .strict(),
+  ]),
+);
+/**
+ * Names the first picture of a page, so a viewer can tell it from the pictures
+ * of the page before that are still on their way. Every epoch published while
+ * a video round lives ends in a mark, a mark without a timestamp, or a newer
+ * epoch.
+ */
+export const browserScreencastServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastServerFrameV28Schema.options,
+    z
+      .object({
+        kind: z.literal("videoMark"),
+        ...textFrameFields,
+        epoch: z.number().int().nonnegative(),
+        negotiationId: z.number().int().nonnegative(),
+        // The RTP timestamp of the first picture of `epoch` in this round.
+        // `null`: the host cannot name one, and the viewer decides alone.
+        rtpTimestamp: z.number().int().min(0).max(0xffff_ffff).nullable(),
       })
       .strict(),
   ]),
@@ -4930,13 +4969,30 @@ const browserScreencastNumberedKeyboardSchema = lazySchema(() =>
     }),
 );
 
-/** The live client line: 2.10's, with a key that may carry `editSeq`. */
-export const browserScreencastClientFrameSchema = lazySchema(() =>
+/** 2.10's frames, with a key that may carry `editSeq`. */
+const browserScreencastClientFrameV211Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserScreencastNumberedKeyboardSchema,
     ...withoutArms(browserScreencastClientFrameV210Schema.options, [
       browserScreencastStampedKeyboardSchema,
     ]),
+  ]),
+);
+/** The live client line: 2.11's, and the viewer's request for a `videoMark`. */
+export const browserScreencastClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastClientFrameV211Schema.options,
+    z
+      .object({
+        // The viewer waits for the mark of the epoch it holds and may have
+        // missed it: it was hidden, or its transport was replaced. The host
+        // answers with a mark of a newer picture, or with its newer epoch.
+        kind: z.literal("videoMarkNeeded"),
+        ...textFrameFields,
+        epoch: z.number().int().nonnegative(),
+        negotiationId: z.number().int().nonnegative(),
+      })
+      .strict(),
   ]),
 );
 export type BrowserScreencastClientFrame = z.infer<
@@ -5052,7 +5108,7 @@ export const browserScreencastV28 = defineStreamRpcContract({
     minor: BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
-  serverFrameSchema: browserScreencastServerFrameSchema,
+  serverFrameSchema: browserScreencastServerFrameV28Schema,
   clientFrameSchema: browserScreencastClientFrameV28Schema,
 });
 
@@ -5072,7 +5128,7 @@ export const browserScreencastV29 = defineStreamRpcContract({
     minor: BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
-  serverFrameSchema: browserScreencastServerFrameSchema,
+  serverFrameSchema: browserScreencastServerFrameV28Schema,
   clientFrameSchema: browserScreencastClientFrameV28Schema,
 });
 
@@ -5093,7 +5149,7 @@ export const browserScreencastV210 = defineStreamRpcContract({
     minor: BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
-  serverFrameSchema: browserScreencastServerFrameSchema,
+  serverFrameSchema: browserScreencastServerFrameV28Schema,
   clientFrameSchema: browserScreencastClientFrameV210Schema,
 });
 
@@ -5111,6 +5167,42 @@ export const browserScreencastV211 = defineStreamRpcContract({
   schemaVersion: {
     major: 2,
     minor: BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameV28Schema,
+  clientFrameSchema: browserScreencastClientFrameV211Schema,
+});
+
+/**
+ * From 2.12 the host names the first picture of each page (`videoMark`), and
+ * a viewer that may have missed it asks again (`videoMarkNeeded`). Both sides'
+ * strict frames reject the new kinds before 2.12, so neither sends its own
+ * below a negotiated 2.12. The other frames are 2.11's.
+ */
+export const BROWSER_SCREENCAST_VIDEO_MARK_MINOR = 12;
+export const browserScreencastV212 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_VIDEO_MARK_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameSchema,
+  clientFrameSchema: browserScreencastClientFrameSchema,
+});
+
+/**
+ * From 2.13 a viewer's live connection takes the servers of a re-offer
+ * (`sdpOffer.iceServers`), so the host can renew the relay's credentials on it.
+ * A 2.12 viewer keeps the servers of its first offer and needs a new round.
+ * The frames are 2.12's.
+ */
+export const BROWSER_SCREENCAST_RENEWED_SERVERS_MINOR = 13;
+export const browserScreencastV213 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_RENEWED_SERVERS_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameSchema,

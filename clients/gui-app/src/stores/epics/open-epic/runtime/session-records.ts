@@ -35,6 +35,12 @@ export const NO_SESSION_RECORDS: SessionRecords = new Map();
 export const SESSION_RECORDS_WAIT_MS = 60_000;
 
 /**
+ * How long the app pauses before asking again when a computer could not read
+ * an earlier document's records and said asking again may help.
+ */
+export const SESSION_RECORDS_ASK_AGAIN_MS = 2_000;
+
+/**
  * `records` for a document that changed after the server gave them. The edits
  * they name are in it. The others cannot be taken as missing: the change may
  * have been another server's version that holds them, which looks here just

@@ -21,8 +21,8 @@ import {
   typeScript,
   saveButton,
   openMenu,
+  openHistoryBuilds,
   closeMenu,
-  menuItems,
   notifyInline,
   refetchAndRender,
   callsReach,
@@ -67,7 +67,6 @@ import {
 import { sandboxSetupProposalStamp } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 import { createAppQueryClient } from "@/lib/query-client";
-import { formatCredits } from "@/lib/sandboxes/sandbox-pricing";
 
 function selectOs(label: PlatformLabel): void {
   fireEvent.mouseDown(screen.getByRole("tab", { name: label }), { button: 0 });
@@ -77,45 +76,16 @@ function imageStatus(): string {
   return screen.getByTestId("sandbox-setup-image-status").textContent;
 }
 
-function buildRows(): HTMLElement[] {
-  return within(screen.getByRole("region", { name: "Builds" })).getAllByRole(
-    "listitem",
-  );
-}
-
-function buildRow(text: string): HTMLElement {
-  const row = within(screen.getByRole("region", { name: "Builds" }))
-    .getByText(text)
-    .closest("li");
-  if (row === null) throw new Error("Build row is missing");
-  return row;
-}
-
-function openBuildMenu(row: HTMLElement): HTMLElement {
-  return openMenu(
-    within(row).getByRole("button", { name: /^Actions for the / }),
-  );
-}
-
-function buildMenuItems(row: HTMLElement): string[] {
-  const menu = openBuildMenu(row);
-  const items = menuItems(menu);
-  closeMenu(menu);
-  return items;
-}
-
 function openScriptMenu(label: PlatformLabel): HTMLElement {
   return openMenu(
     screen.getByRole("button", { name: `More for the ${label} script` }),
   );
 }
 
-/** Opens the log of the one build listed, once its row is. */
+/** Opens the log of the one build the newest version has. */
 async function openOnlyBuildLog(): Promise<void> {
-  const menu = openMenu(
-    await screen.findByRole("button", { name: /^Actions for the / }),
-  );
-  fireEvent.click(within(menu).getByRole("menuitem", { name: "Open log" }));
+  const builds = await openHistoryBuilds();
+  fireEvent.click(within(builds).getByRole("button", { name: /^Log from / }));
 }
 
 function setupBuild(input: {
@@ -169,10 +139,9 @@ describe("sandbox setup Settings boundary", () => {
     });
     renderSettings(queryClient());
 
-    expect(await screen.findByText("Replaced")).toBeTruthy();
-    const menu = openBuildMenu(buildRow("Replaced"));
-    expect(menuItems(menu)).toEqual(["Open log"]);
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "Open log" }));
+    const builds = await openHistoryBuilds();
+    expect(within(builds).getByRole("img", { name: "Replaced" })).toBeTruthy();
+    fireEvent.click(within(builds).getByRole("button", { name: /^Log from / }));
     expect(await screen.findByText("end")).toBeTruthy();
     expect(screen.getByText("Recorded failure detail")).toBeTruthy();
     const scroll = screen.getByRole("region", { name: "Open log" });
@@ -204,7 +173,6 @@ describe("sandbox setup Settings boundary", () => {
     });
     const client = queryClient();
     renderSettings(client);
-    expect(await screen.findByText("Replaced")).toBeTruthy();
     await openOnlyBuildLog();
     expect(await screen.findByText("initial tail")).toBeTruthy();
 
@@ -391,187 +359,7 @@ describe("sandbox setup Settings boundary", () => {
     }
   });
 
-  it("uses closed failure kinds for Fix and Replaced in mixed history", async () => {
-    state.fixOpenerAvailable = true;
-    const failures = ["script", "platform", "stopped", "replaced"] as const;
-    const failed = failures.map((failureKind, index) =>
-      proposalBuild({
-        versionId:
-          index === 0
-            ? versionId
-            : `55555555-5555-4555-8555-55555555555${index}`,
-        os: "linux",
-        turnOnCount: 4,
-        state: "failed",
-        failureKind,
-      }),
-    );
-    const previous = proposalBuild({
-      versionId: "55555555-5555-4555-8555-555555555559",
-      os: "linux",
-      turnOnCount: 4,
-      state: "built",
-      failureKind: null,
-    });
-    state.builds = [...failed, previous];
-    state.accountResponses.set("settings", {
-      status: 200,
-      body: {
-        ...approvedSettings,
-        history: state.builds.map((build, index) => ({
-          ...approvedSettings.approved,
-          versionId: build.versionId,
-          approver: {
-            ...approvedSettings.approved.approver,
-            displayName: `approver-${index}`,
-          },
-        })),
-      },
-    });
-    renderSettings(queryClient());
-    await screen.findByRole("region", { name: "Builds" });
-    for (const [index, build] of state.builds.entries()) {
-      const row = buildRow(`Linux · by approver-${index}`);
-      const items = buildMenuItems(row);
-      expect(items).toContain("Open log");
-      expect(items.includes("Fix with an agent")).toBe(
-        build.failureKind === "script",
-      );
-      expect(within(row).queryByText("Replaced") !== null).toBe(
-        build.failureKind === "replaced",
-      );
-    }
-  });
-
-  it("shows five builds, then five more for each press of Show older until none are left", async () => {
-    // Listed oldest first, so the order on screen is the list's own.
-    state.builds = Array.from({ length: 12 }, (_, index) => ({
-      ...proposalBuild({
-        versionId,
-        os: "linux",
-        turnOnCount: 4,
-        state: "built",
-        failureKind: null,
-      }),
-      buildId: `build-${index}`,
-      endedAt: index + 1,
-      costMillicredits: (index + 1) * 1000,
-    }));
-    renderSettings(queryClient());
-    const builds = within(
-      await screen.findByRole("region", { name: "Builds" }),
-    );
-    const rowMenus = () =>
-      builds.getAllByRole("button", { name: /^Actions for the / });
-    expect(rowMenus()).toHaveLength(5);
-
-    fireEvent.click(builds.getByRole("button", { name: "Show older" }));
-    expect(
-      builds.getAllByText(/ credits$/).map((cost) => cost.textContent),
-    ).toEqual(
-      [12, 11, 10, 9, 8, 7, 6, 5, 4, 3].map(
-        (credits) => `${formatCredits(credits * 1000)} credits`,
-      ),
-    );
-
-    fireEvent.click(builds.getByRole("button", { name: "Show older" }));
-    expect(rowMenus()).toHaveLength(12);
-    expect(builds.queryByRole("button", { name: "Show older" })).toBeNull();
-  });
-
-  it("announces a build outcome from its dot only when the row does not show it as text", async () => {
-    state.builds = (
-      [
-        { state: "failed", failureKind: "script", endedAt: 3 },
-        { state: "built", failureKind: null, endedAt: 2 },
-        { state: "failed", failureKind: "stopped", endedAt: 1 },
-      ] as const
-    ).map(({ endedAt, ...outcome }) => ({
-      ...proposalBuild({
-        versionId,
-        os: "linux",
-        turnOnCount: 4,
-        ...outcome,
-      }),
-      endedAt,
-    }));
-    renderSettings(queryClient());
-    await screen.findByRole("region", { name: "Builds" });
-    const [failed, built, stopped] = buildRows();
-
-    expect(within(built).getByRole("img", { name: "Built" })).toBeTruthy();
-    expect(within(built).queryByText("Built")).toBeNull();
-    expect(within(stopped).getByRole("img", { name: "Stopped" })).toBeTruthy();
-    expect(within(stopped).queryByText("Stopped")).toBeNull();
-    expect(within(failed).getByText("Failed")).toBeTruthy();
-    expect(within(failed).queryByRole("img")).toBeNull();
-  });
-
-  it("says Queued in a queued build's row only while the build has no time to show", async () => {
-    const queued = proposalBuild({
-      versionId,
-      os: "linux",
-      turnOnCount: 4,
-      state: "queued",
-      failureKind: null,
-    });
-    state.builds = [
-      { ...queued, buildId: "timed" },
-      { ...queued, buildId: "untimed", startedAt: null, endedAt: null },
-    ];
-    renderSettings(queryClient());
-    await screen.findByRole("region", { name: "Builds" });
-    const [untimed, timed] = buildRows();
-
-    expect(within(untimed).getByText("Queued")).toBeTruthy();
-    expect(within(untimed).queryByRole("img")).toBeNull();
-    expect(within(timed).queryByText("Queued")).toBeNull();
-    expect(within(timed).getByRole("img", { name: "Queued" })).toBeTruthy();
-  });
-
-  it("keeps an open log open when a newer build pushes its row out of the shown rows", async () => {
-    const build = proposalBuild({
-      versionId,
-      os: "linux",
-      turnOnCount: 4,
-      state: "built",
-      failureKind: null,
-    });
-    const buildEndedAt = (at: number) => ({
-      ...build,
-      buildId: `build-${at}`,
-      endedAt: at,
-    });
-    state.builds = [5, 4, 3, 2, 1].map(buildEndedAt);
-    state.logPages.set(null, {
-      text: "the oldest build's log\n",
-      before: null,
-      detail: null,
-    });
-    const client = queryClient();
-    renderSettings(client);
-    await screen.findByRole("region", { name: "Builds" });
-    const oldest = buildRows()[4];
-    fireEvent.click(
-      within(openBuildMenu(oldest)).getByRole("menuitem", { name: "Open log" }),
-    );
-    expect(await screen.findByText("the oldest build's log")).toBeTruthy();
-
-    state.builds = [buildEndedAt(6), ...state.builds];
-    await refetchAndRender(client, {
-      queryKey: sandboxSetupQueryKeys.environment(state.userId, environmentId),
-    });
-
-    expect(oldest.isConnected).toBe(false);
-    expect(
-      within(screen.getByRole("dialog")).getByText("the oldest build's log"),
-    ).toBeTruthy();
-    expect(state.logReads).toEqual([
-      { environmentId, buildId: "build-1", before: null },
-    ]);
-  });
-
-  it("uses the newest build across the Builds list and the stamped card", async () => {
+  it("offers no Fix for a version whose newest build built, in Settings or the stamped card", async () => {
     state.fixOpenerAvailable = true;
     const olderFailure = {
       ...proposalBuild({
@@ -620,9 +408,13 @@ describe("sandbox setup Settings boundary", () => {
       within(card).queryByRole("button", { name: "Fix with an agent" }),
     ).toBeNull();
 
-    const rows = buildRows();
-    if (rows.length < 2) throw new Error("Expected the earlier build row");
-    expect(buildMenuItems(rows[1])).toEqual(["Open log"]);
+    const builds = await openHistoryBuilds();
+    expect(
+      within(builds).getAllByRole("button", { name: /^Log from / }),
+    ).toHaveLength(2);
+    expect(
+      screen.queryByRole("button", { name: "Fix with an agent" }),
+    ).toBeNull();
     client.clear();
   });
 
@@ -681,7 +473,13 @@ describe("sandbox setup Settings boundary", () => {
     renderSettings(client);
     renderStampedProposal(client);
 
-    await screen.findByRole("region", { name: "Builds" });
+    const box = within(
+      await screen.findByRole("region", { name: "Setup script" }),
+    );
+    expect(
+      await box.findByRole("button", { name: "Fix with an agent" }),
+    ).toBeTruthy();
+    expect(box.getByRole("button", { name: "Log" })).toBeTruthy();
     expect(
       client.getQueryData(
         sandboxSetupQueryKeys.settings(state.auth, "setup-user", {
@@ -707,12 +505,71 @@ describe("sandbox setup Settings boundary", () => {
     expect(
       within(proposalCard).getByRole("button", { name: "Rebuild" }),
     ).toBeTruthy();
-    expect(buildMenuItems(buildRows()[0])).toContain("Fix with an agent");
     const repositories = screen.getByRole("region", { name: "Repositories" });
     expect(within(repositories).getByText("acme/widget")).toBeTruthy();
     expect(within(repositories).getByText("Build failed")).toBeTruthy();
     client.clear();
   });
+
+  it.each([
+    { failureKind: "script", fixOffered: true },
+    { failureKind: "platform", fixOffered: false },
+  ])(
+    "shows a failed rebuild of the version in use after a $failureKind failure, its repositories unmarked",
+    async ({ failureKind, fixOffered }) => {
+      state.fixOpenerAvailable = true;
+      state.accountResponses.set("settings", {
+        status: 200,
+        body: {
+          ...approvedSettings,
+          approved: { ...approvedSettings.approved, script: "npm ci" },
+          running: {
+            versionId,
+            approvalNumber: 3,
+            buildNumber: 4,
+            heldLock: null,
+            repositories: sandboxSetupProposalStamp.repositories,
+          },
+        },
+      });
+      state.builds = [
+        proposalBuild({
+          versionId,
+          os: "linux",
+          turnOnCount: 4,
+          state: "failed",
+          failureKind,
+        }),
+        setupBuild({
+          buildId: "in-use",
+          versionId,
+          os: "linux",
+          buildNumber: 4,
+          approvalNumber: 3,
+        }),
+      ];
+      renderSettings(queryClient());
+
+      const box = within(
+        await screen.findByRole("region", { name: "Setup script" }),
+      );
+      expect(
+        await box.findByText(/^New sandboxes still use the image from /),
+      ).toBeTruthy();
+      expect(imageStatus()).toBe("Build failed");
+      expect(box.getByRole("button", { name: "Log" })).toBeTruthy();
+      expect(
+        box.queryByRole("button", { name: "Fix with an agent" }) !== null,
+      ).toBe(fixOffered);
+      const repositories = within(
+        screen.getByRole("region", { name: "Repositories" }),
+      );
+      expect(repositories.getAllByRole("listitem")).toHaveLength(
+        sandboxSetupProposalStamp.repositories.length,
+      );
+      expect(repositories.queryByText("Build failed")).toBeNull();
+    },
+  );
 
   const currentScript = "echo current";
 
@@ -984,7 +841,7 @@ describe("sandbox setup Settings boundary", () => {
     client.clear();
   });
 
-  it("shows a viewer the script read only, with only Open log on a build", async () => {
+  it("shows a viewer the script read only, with only the log on a build", async () => {
     state.fixOpenerAvailable = true;
     state.accountResponses.set("settings", {
       status: 200,
@@ -1011,7 +868,7 @@ describe("sandbox setup Settings boundary", () => {
       }),
     ];
     renderSettings(queryClient());
-    await screen.findByRole("region", { name: "Builds" });
+    await screen.findByRole("button", { name: "History" });
 
     const editor = scriptEditor("Linux");
     expect(scriptText(editor)).toBe(currentScript);
@@ -1023,20 +880,31 @@ describe("sandbox setup Settings boundary", () => {
     ).toBeNull();
     expect(screen.getByText(/Only editors can change it\./)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Members" })).toBeTruthy();
-    expect(buildRows().map(buildMenuItems)).toEqual([
-      ["Open log"],
-      ["Open log"],
-    ]);
+    expect(screen.getByRole("button", { name: "Log" })).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Fix with an agent" }),
+    ).toBeNull();
+
+    await openHistoryBuilds();
+    const versions = screen.getAllByRole("button", {
+      name: /built once|did not build/,
+    });
+    expect(versions).toHaveLength(2);
+    for (const version of versions) {
+      fireEvent.click(version);
+      expect(screen.getByRole("button", { name: /^Log from / })).toBeTruthy();
+      expect(
+        screen.queryByRole("button", {
+          name: /^(Fix with an agent|Use this version)$/,
+        }),
+      ).toBeNull();
+    }
   });
 
-  it("marks only the system with an approved setup, and tells a viewer given no script that only editors can see it", async () => {
+  it("tells a viewer given no script that only editors can see it", async () => {
     state.accountResponses.set("settings", {
       status: 200,
       body: { ...approvedSettings, canEdit: false },
-    });
-    state.accountResponses.set("windows-settings", {
-      status: 200,
-      body: { ...approvedSettings, canEdit: false, approved: null },
     });
     renderSettings(queryClient());
 
@@ -1044,10 +912,6 @@ describe("sandbox setup Settings boundary", () => {
       await screen.findByText("Only editors can see the script."),
     ).toBeTruthy();
     expect(screen.queryByRole("textbox")).toBeNull();
-    const windowsTab = await screen.findByRole("tab", { name: "Windows" });
-    const linuxTab = screen.getByRole("tab", { name: "Linux" });
-    expect(linuxTab.querySelector("[aria-hidden]")).not.toBeNull();
-    expect(windowsTab.querySelector("[aria-hidden]")).toBeNull();
   });
 
   it.each([
@@ -1101,7 +965,6 @@ describe("sandbox setup Settings boundary", () => {
     const name = await screen.findByText("Acme/Widget");
     const row = name.closest("li");
     if (row === null) throw new Error("Repository row is missing");
-    expect(within(row).getByText("Included")).toBeTruthy();
     expect(within(row).queryByText("Waiting")).toBeNull();
     expect(screen.queryAllByText(/^acme\/widget$/i)).toHaveLength(1);
   });
@@ -1140,7 +1003,7 @@ describe("sandbox setup Settings boundary", () => {
     ["500", { status: 500, body: { statusCode: 500 } }],
     ["offline", null],
   ] as const)(
-    "shows a Settings service error for %s only once setup has answered on",
+    "shows a Settings service error for %s, in the box of the system that failed, only once setup has answered on",
     async (_label, response) => {
       const failChecks = () => {
         if (response !== null) state.accountResponses.set("settings", response);
@@ -1171,14 +1034,16 @@ describe("sandbox setup Settings boundary", () => {
       expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.queryByRole("region", { name: "Setup" })).toBeNull();
 
+      // Linux alone is read again, so Windows stays without an answer.
       state.offline = false;
       state.accountResponses.delete("settings");
-      await refetchAndRender(client, environment);
-      expect(await screen.findByRole("region", { name: "Setup" })).toBeTruthy();
+      await refetchAndRender(client, { queryKey: linuxSettings, exact: true });
+      expect(screen.queryByRole("alert")).toBeNull();
 
-      failChecks();
-      await refetchAndRender(client, environment);
-      expect(screen.getByText("Could not load setup.")).toBeTruthy();
+      selectOs("Windows");
+      const box = within(screen.getByRole("region", { name: "Setup script" }));
+      expect(box.getByRole("alert").textContent).toBe("Could not load setup.");
+      expect(box.getByRole("button", { name: "Retry" })).toBeTruthy();
     },
   );
 
@@ -1686,7 +1551,7 @@ describe("sandbox setup Settings boundary", () => {
   });
 
   it.each(["reuses the image", "runs a build"])(
-    "keeps the running image's build in use until a save that %s has its own",
+    "says how old the running image is until a save that %s has its own",
     async (buildMode) => {
       const reuse = buildMode === "reuses the image";
       const previousVersionId = "33333333-3333-4333-8333-333333333333";
@@ -1696,18 +1561,10 @@ describe("sandbox setup Settings boundary", () => {
         ...approvedSettings.approved,
         versionId: previousVersionId,
         approvalNumber: 2,
-        approver: {
-          ...approvedSettings.approved.approver,
-          displayName: "Earlier editor",
-        },
         repositories: [previousRepository],
       };
       const nextApproval = {
         ...approvedSettings.approved,
-        approver: {
-          ...approvedSettings.approved.approver,
-          displayName: "Later editor",
-        },
         repositories: [previousRepository, addedRepository],
       };
       const now = Date.now();
@@ -1776,12 +1633,6 @@ describe("sandbox setup Settings boundary", () => {
           repositories: nextApproval.repositories,
         },
       };
-      const expectImage = (status: string, approver: string) => {
-        expect(imageStatus()).toBe(status);
-        expect(screen.getByText("In use").closest("li")?.textContent).toContain(
-          `Linux · by ${approver}`,
-        );
-      };
       const previousReady = "Image ready · built 5m ago";
       const started = `Building · started ${reuse ? "just now" : "4m ago"}`;
 
@@ -1825,121 +1676,38 @@ describe("sandbox setup Settings boundary", () => {
         );
         const view = renderSettings(client);
         await act(() => loaded);
-        expectImage(previousReady, "Earlier editor");
+        expect(imageStatus()).toBe(previousReady);
 
         if (settingsFirst) {
           await readSettings(approved);
-          expectImage("Building", "Earlier editor");
+          expect(imageStatus()).toBe("Building");
           await readBuilds(queued);
         } else {
           await readBuilds(queued);
-          expectImage(previousReady, "Earlier editor");
+          expect(imageStatus()).toBe(previousReady);
           await readSettings(approved);
         }
-        expectImage("Building", "Earlier editor");
+        expect(imageStatus()).toBe("Building");
         await readBuilds(running);
-        expectImage(started, "Earlier editor");
+        expect(imageStatus()).toBe(started);
 
         if (settingsFirst) {
           await readSettings(accepted);
-          expectImage(started, "Earlier editor");
+          expect(imageStatus()).toBe(started);
           await readBuilds(completedBuild);
         } else {
           await readBuilds(completedBuild);
-          expectImage(previousReady, "Earlier editor");
+          expect(imageStatus()).toBe(previousReady);
           await readSettings(accepted);
         }
-        expectImage(
+        expect(imageStatus()).toBe(
           `Image ready · built ${reuse ? "5m ago" : "just now"}`,
-          "Later editor",
         );
         view.unmount();
         client.clear();
       }
     },
   );
-
-  it("marks one running build per OS and selects the exact older build id", async () => {
-    const runningVersionId = "33333333-3333-4333-8333-333333333333";
-    const oldVersionId = "44444444-4444-4444-8444-444444444444";
-    state.accountResponses.set("settings", {
-      status: 200,
-      body: {
-        ...settings,
-        approved: {
-          versionId: runningVersionId,
-          approvalNumber: 2,
-          approvedAt: "2026-11-28T00:00:00.000Z",
-          approver: {
-            userId: "22222222-2222-4222-8222-222222222222",
-            displayName: "Owner",
-          },
-          repositories: [{ owner: "org", repo: "private-project" }],
-          script: "npm ci",
-        },
-        running: {
-          versionId: runningVersionId,
-          approvalNumber: 2,
-          buildNumber: 4,
-          heldLock: null,
-          repositories: [{ owner: "org", repo: "private-project" }],
-        },
-      },
-    });
-    state.builds = [
-      setupBuild({
-        buildId: "linux-running",
-        versionId: runningVersionId,
-        os: "linux",
-        buildNumber: 4,
-        approvalNumber: 2,
-      }),
-      setupBuild({
-        buildId: "linux-old",
-        versionId: oldVersionId,
-        os: "linux",
-        buildNumber: 3,
-        approvalNumber: 1,
-      }),
-      setupBuild({
-        buildId: "windows-running",
-        versionId: runningVersionId,
-        os: "windows",
-        buildNumber: 4,
-        approvalNumber: 2,
-      }),
-      setupBuild({
-        buildId: "windows-old",
-        versionId: oldVersionId,
-        os: "windows",
-        buildNumber: 3,
-        approvalNumber: 1,
-      }),
-    ];
-    renderSettings(queryClient());
-
-    expect(await screen.findAllByText("In use")).toHaveLength(2);
-    const idle = buildRows().filter(
-      (row) => within(row).queryByText("In use") === null,
-    );
-    expect(idle).toHaveLength(2);
-    for (const row of buildRows())
-      expect(buildMenuItems(row).includes("Use this")).toBe(idle.includes(row));
-    const linuxOld = idle.find((row) => row.textContent.includes("Linux"));
-    if (linuxOld === undefined)
-      throw new Error("expected the older Linux build row");
-    const selected = callsReach(() => state.selectedBuilds.length > 0);
-    fireEvent.click(
-      within(openBuildMenu(linuxOld)).getByRole("menuitem", {
-        name: "Use this",
-      }),
-    );
-
-    await act(() => selected);
-    expect(state.selectedBuilds).toEqual([
-      { environmentId, buildId: "linux-old", turnOnCount: 4 },
-    ]);
-  });
 });
 
 describe("sandbox setup Settings through failed checks", () => {
@@ -1966,7 +1734,7 @@ describe("sandbox setup Settings through failed checks", () => {
   }
 
   it.each(["settings", "builds"] as const)(
-    "keeps the section and the script's unsaved text through one failed %s poll and its retry",
+    "keeps the section and the script's unsaved text, with no error, through one failed %s poll",
     async (failing) => {
       editableSettings();
       const client = appClientOnFakeTime();
@@ -1983,17 +1751,14 @@ describe("sandbox setup Settings through failed checks", () => {
       else state.buildsReply = "no-response";
       await failedPollAndRetry();
 
-      const error = screen.getByText("Could not load setup.");
-      expect(error.closest("section")).toBe(
-        screen.getByRole("region", { name: "Setup" }),
-      );
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
       expect(scriptEditor("Linux")).toBe(editor);
       expect(scriptText(editor)).toBe("npm ci && npm test");
 
       editableSettings();
       state.buildsReply = "ok";
       await act(() => vi.advanceTimersByTimeAsync(5_000));
-      expect(screen.queryByText("Could not load setup.")).toBeNull();
       expect(scriptText(editor)).toBe("npm ci && npm test");
       client.clear();
     },
@@ -2116,7 +1881,7 @@ describe("sandbox setup Settings through failed checks", () => {
     },
   );
 
-  it("keeps an open review through one failed Settings poll and its retry", async () => {
+  it("keeps an open review, with no error, through one failed Settings poll", async () => {
     state.accountResponses.set("version", {
       status: 200,
       body: contentProposal("sent"),
@@ -2138,7 +1903,7 @@ describe("sandbox setup Settings through failed checks", () => {
     expect(
       within(dialog).getByText("Setup for traycer and traycer-website"),
     ).toBeTruthy();
-    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
     client.clear();
   });
 
@@ -2373,7 +2138,7 @@ describe("sandbox setup Settings through failed checks", () => {
     client.clear();
   });
 
-  it("keeps Settings that said on, with the error, and reads them at the backing-off rate once a later answer does not parse", async () => {
+  it("keeps Settings that said on, with no error yet, and reads them at the backing-off rate once a later answer does not parse", async () => {
     const client = appClientOnFakeTime();
     renderSettings(client);
     await settle();
@@ -2386,17 +2151,20 @@ describe("sandbox setup Settings through failed checks", () => {
     expect(
       await requestSeconds(linuxSettingsRequests, linuxSettingsRequests(), 45),
     ).toEqual([5, 6, 11, 12, 22, 23, 43, 44]);
-    expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
-    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Review" })).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
 
-    state.accountResponses.delete("settings");
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { ...settings, waiting: [] },
+    });
     await act(() => vi.advanceTimersByTimeAsync(40_000));
     expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
-    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
     client.clear();
   });
 
-  it("keeps Settings that said on, with the error, and reads them again on the next poll after one poll is refused 403 setup_person_required, with no focus", async () => {
+  it("keeps Settings that said on, with no error, and reads them again on the next poll after one poll is refused 403 setup_person_required, with no focus", async () => {
     const client = appClientOnFakeTime();
     renderSettings(client);
     await settle();
@@ -2407,34 +2175,48 @@ describe("sandbox setup Settings through failed checks", () => {
       body: { statusCode: 403, code: "setup_person_required" },
     });
     await failedPollAndRetry();
-    expect(screen.getByText("Could not load setup.")).toBeTruthy();
-    expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Review" })).toHaveLength(1);
 
-    state.accountResponses.delete("settings");
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { ...settings, waiting: [] },
+    });
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     await settle();
     expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
-    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
     client.clear();
   });
 
-  it("keeps a held builds list, with the error, and reads it at the backing-off rate once a later read is unavailable, then recovers with no focus", async () => {
+  it("keeps a held builds list, with no error yet, and reads it at the backing-off rate once a later read is unavailable, then recovers with no focus", async () => {
+    state.builds = [
+      proposalBuild({
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        state: "built",
+        failureKind: null,
+      }),
+    ];
     const client = appClientOnFakeTime();
     renderSettings(client);
     await settle();
-    expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "History" })).toBeTruthy();
     const builds = () => state.buildListCalls.length;
 
     state.buildsReply = "unavailable";
     expect(await requestSeconds(builds, builds(), 45)).toEqual([
       5, 6, 11, 12, 22, 23, 43, 44,
     ]);
-    expect(screen.getByText("Could not load setup.")).toBeTruthy();
-    expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "History" })).toBeTruthy();
 
+    // With no build left, the script has no history to open.
     state.buildsReply = "ok";
+    state.builds = [];
     await act(() => vi.advanceTimersByTimeAsync(40_000));
-    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "History" })).toBeNull();
     client.clear();
   });
 
@@ -2458,7 +2240,6 @@ describe("sandbox setup Settings through failed checks", () => {
     const beforeRecovery = linuxSettingsRequests();
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(linuxSettingsRequests()).toBe(beforeRecovery + 1);
-    expect(screen.queryByText("Could not load setup.")).toBeNull();
 
     // From 23: the 5 s poll fails at 27 (retry at 28), and the new streak's
     // next fetch comes 5 s after it, at 33, then 10 s after that, at 44. A
@@ -2470,7 +2251,6 @@ describe("sandbox setup Settings through failed checks", () => {
     expect(
       await requestSeconds(linuxSettingsRequests, linuxSettingsRequests(), 26),
     ).toEqual([4, 5, 10, 11, 21, 22]);
-    expect(screen.getByText("Could not load setup.")).toBeTruthy();
     client.clear();
   });
 
@@ -2523,11 +2303,10 @@ describe("sandbox setup Settings through failed checks", () => {
     expect(await requestSeconds(linuxSettingsRequests, seen, 13)).toEqual([
       0, 1, 11, 12,
     ]);
-    expect(screen.getByText("Could not load setup.")).toBeTruthy();
     client.clear();
   });
 
-  it("shows the error beside the kept section about a minute into a hung builds poll", async () => {
+  it("keeps the section, with no error, and reads again after a builds poll hangs past its bound", async () => {
     const client = appClientOnFakeTime();
     renderSettings(client);
     await settle();
@@ -2541,12 +2320,13 @@ describe("sandbox setup Settings through failed checks", () => {
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     await act(() => vi.advanceTimersByTimeAsync(62_000));
 
-    expect(screen.getByText("Could not load setup.").closest("section")).toBe(
-      section,
-    );
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(
       screen.getByRole("region", { name: "Setup" }).closest("section"),
     ).toBe(section);
+    // The first read, the hung one, its retry, then the next poll.
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(state.buildListCalls).toHaveLength(4);
     client.clear();
   });
 
@@ -2612,7 +2392,7 @@ describe("sandbox setup Settings through failed checks", () => {
     expect(rebuildItem("Linux").getAttribute("aria-disabled")).toBeNull();
   });
 
-  it("keeps Use this after a use answered with a missing route", async () => {
+  it("keeps Use this version after a use answered with a missing route", async () => {
     const runningVersionId = "33333333-3333-4333-8333-333333333333";
     state.accountResponses.set("settings", {
       status: 200,
@@ -2647,20 +2427,22 @@ describe("sandbox setup Settings through failed checks", () => {
     state.writeReply = "route-missing";
     renderSettings(queryClient());
 
-    await screen.findByRole("region", { name: "Builds" });
-    const useItem = () => {
-      const old = buildRows().find(
-        (row) => within(row).queryByText("In use") === null,
-      );
-      if (old === undefined) throw new Error("expected the older build row");
-      return within(openBuildMenu(old)).getByRole("menuitem", {
-        name: "Use this",
+    fireEvent.click(await screen.findByRole("button", { name: "History" }));
+    const other = screen
+      .getAllByRole("button", { name: /built once/ })
+      .find((version) => !version.textContent.includes("In use"));
+    if (other === undefined) throw new Error("expected the other version");
+    fireEvent.click(other);
+    const use = () =>
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "Use this version",
       });
-    };
-    fireEvent.click(useItem());
+    fireEvent.click(use());
 
     expect(await screen.findByText("Could not save setup.")).toBeTruthy();
-    expect(state.selectedBuilds).toHaveLength(1);
-    expect(useItem().getAttribute("aria-disabled")).toBeNull();
+    expect(state.selectedBuilds).toEqual([
+      { environmentId, buildId: "linux-old", turnOnCount: 4 },
+    ]);
+    expect(use().disabled).toBe(false);
   });
 });

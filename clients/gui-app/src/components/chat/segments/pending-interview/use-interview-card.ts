@@ -26,6 +26,7 @@ import {
 } from "@/components/epic-tabs/pane-visibility-context";
 import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 import {
+  discardInterviewDraft,
   readInterviewDraftSnapshot,
   selectInterviewDraft,
   useInterviewDraftStore,
@@ -173,7 +174,6 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
     selectInterviewDraft(state.draftsByAddress, draftAddress, blockId),
   );
   const saveStoredDraft = useInterviewDraftStore((state) => state.saveDraft);
-  const clearStoredDraft = useInterviewDraftStore((state) => state.clearDraft);
 
   useEffect(() => {
     if (hostId === null || hostId === undefined) return;
@@ -313,7 +313,7 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
     nextDrafts: ReadonlyArray<DraftAnswer>,
   ) => {
     if (nextPageIndex === 0 && !nextDrafts.some(draftHasState)) {
-      clearStoredDraft(draftAddress, blockId);
+      discardInterviewDraft(draftAddress, blockId);
       return;
     }
     saveStoredDraft(draftAddress, blockId, {

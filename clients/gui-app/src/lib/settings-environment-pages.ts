@@ -128,16 +128,24 @@ function isEnvironmentPageId(value: string): value is EnvironmentPageId {
 
 /**
  * Pages a kind of configuration does not offer. Personal and a Local row have
- * no members or message review queue. A Local row also hides Sandboxes and Storage, which belong only
- * to a cloud configuration; Connectors stays visible on Local and reads that
- * computer's own provider servers, and Skills shows Personal's there.
+ * no members or message review queue. A Local row also hides Connectors,
+ * Secrets, Sandboxes and Storage, which belong only to a cloud configuration:
+ * a computer's own MCP servers are in Providers, under each provider's MCP
+ * tab. Skills shows Personal's there.
  */
 const PAGES_HIDDEN_BY_PICK: Readonly<
   Record<EnvironmentPick["kind"], ReadonlySet<EnvironmentPageId>>
 > = {
   unresolved: new Set(["members", "message-review"]),
   personal: new Set(["members", "message-review"]),
-  local: new Set(["members", "message-review", "sandboxes", "storage"]),
+  local: new Set([
+    "members",
+    "message-review",
+    "mcp-servers",
+    "secrets",
+    "sandboxes",
+    "storage",
+  ]),
   team: new Set(),
 };
 

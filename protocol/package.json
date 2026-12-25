@@ -26,6 +26,7 @@
     "./host-transport/mux": "./src/host-transport/mux.ts",
     "./host-transport/resume-ledger": "./src/host-transport/resume-ledger.ts",
     "./host-transport/chunking": "./src/host-transport/chunking.ts",
+    "./host-transport/bulk-send-window": "./src/host-transport/bulk-send-window.ts",
     "./host-transport/backoff": "./src/host-transport/backoff.ts",
     "./host-transport/dial-priority": "./src/host-transport/dial-priority.ts",
     "./host-transport/dispatch-lifetime": "./src/host-transport/dispatch-lifetime.ts",
@@ -120,6 +121,10 @@
       "./host-transport/chunking": {
         "types": "./dist/src/host-transport/chunking.d.ts",
         "import": "./dist/src/host-transport/chunking.js"
+      },
+      "./host-transport/bulk-send-window": {
+        "types": "./dist/src/host-transport/bulk-send-window.d.ts",
+        "import": "./dist/src/host-transport/bulk-send-window.js"
       },
       "./host-transport/backoff": {
         "types": "./dist/src/host-transport/backoff.d.ts",

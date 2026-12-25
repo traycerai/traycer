@@ -1493,7 +1493,11 @@ describe("BrowserViewAgentFocus", () => {
   it("asks the page nothing about its focus for a touch while it loads, and does for a key", async () => {
     const h = new FocusHarness();
     Object.defineProperty(h.entryContents, "mainFrame", {
-      value: { processId: 1, framesInSubtree: [{ processId: 1 }] },
+      value: {
+        processId: 1,
+        isDestroyed: () => false,
+        framesInSubtree: [{ processId: 1, isDestroyed: () => false }],
+      },
     });
     h.isPageChanging = true;
 
@@ -1524,7 +1528,11 @@ describe("BrowserViewAgentFocus", () => {
     async ({ command, result, asks }) => {
       const h = new FocusHarness();
       Object.defineProperty(h.entryContents, "mainFrame", {
-        value: { processId: 1, framesInSubtree: [{ processId: 1 }] },
+        value: {
+          processId: 1,
+          isDestroyed: () => false,
+          framesInSubtree: [{ processId: 1, isDestroyed: () => false }],
+        },
       });
       h.isPageChanging = true;
 

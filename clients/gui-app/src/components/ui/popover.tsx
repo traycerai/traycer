@@ -3,7 +3,8 @@
 import * as React from "react";
 import { Popover as PopoverPrimitive } from "radix-ui";
 
-import { usePaneAwareContentGuard } from "@/components/epic-tabs/pane-visibility-context";
+import { usePaneCloseAutoFocusGuard } from "@/components/epic-tabs/pane-visibility-context";
+import { PaneFocusedContent } from "@/components/ui/pane-focused-content";
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
@@ -89,12 +90,7 @@ function PopoverContent({
   children,
   ...props
 }: PopoverContentProps) {
-  // Keep a pane's controlled root open state intact while its document portal is
-  // not allowed to present over the focused split partner: un-present by
-  // unmounting the portal (leaving the root open, so it re-presents on refocus).
-  // The close-autofocus half lives in `usePaneAwareContentGuard`.
-  const { paneFocused, handleCloseAutoFocus } =
-    usePaneAwareContentGuard(onCloseAutoFocus);
+  const handleCloseAutoFocus = usePaneCloseAutoFocusGuard(onCloseAutoFocus);
   // Concealed region (see `portal-concealment-context`): the portal's DOM
   // escapes the region's own concealment, so it un-presents here and
   // re-presents intact when the region returns.
@@ -113,53 +109,55 @@ function PopoverContent({
   // paints beneath it (see `surface-overlay-container-context`).
   const surfaceContainer = useSurfaceOverlayContainerEl();
   const contentRef = useDialogSurfaceRef(useOverlayDragSuppressionRef(ref));
-  if (!paneFocused || concealed) return null;
+  if (concealed) return null;
   const portalContainer =
     container ?? dialogBoundary ?? surfaceContainer ?? null;
   return (
     <PopoverPrimitive.Portal container={portalContainer ?? undefined}>
-      <PopoverPrimitive.Content
-        ref={contentRef}
-        data-slot="popover-content"
-        data-appearance={appearance}
-        data-layout={layout}
-        align={align}
-        sideOffset={sideOffset}
-        collisionPadding={collisionPadding ?? safeAreaInsets}
-        className={cn(
-          // The cap is Radix's available height at every width, including phone
-          // landscape. `overflow-y-auto` is the fallback scroll. A caller that
-          // pins a footer puts `min-h-0 overflow-y-auto` on the list so this
-          // box stays within the cap and the footer does not scroll away.
-          // `data-[state=closed]:overflow-hidden` keeps the exit animation
-          // from flashing a scrollbar. A caller's own `max-h-*` is the same
-          // unprefixed utility, so it displaces this cap.
-          "z-50 flex w-72 max-h-(--radix-popover-content-available-height) max-w-safe-dvw min-h-0 origin-(--radix-popover-content-transform-origin) flex-col overflow-x-hidden overflow-y-auto bg-popover text-ui-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-hidden duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:overflow-hidden data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
-          POPOVER_CONTENT_LAYOUTS[layout],
-          appearance === "tooltip" &&
-            "rounded-md bg-foreground text-background shadow-sm ring-0",
-          appearance === "callout" &&
-            "pointer-coarse:touch-chrome rounded-full bg-popover/95 text-popover-foreground shadow-lg ring-1 ring-foreground/10 supports-backdrop-filter:backdrop-blur-md dark:ring-foreground/15",
-          className,
-        )}
-        onOpenAutoFocus={declineListSearchAutoFocus}
-        onCloseAutoFocus={handleCloseAutoFocus}
-        onFocusOutside={(event) => {
-          onFocusOutside?.(event);
-          // A control that turns itself off while focused drops the focus to
-          // the body, and the modal dialog this popover sits in then takes it
-          // onto its own node. The person has not left: Tab cannot land on
-          // that node, and a press on it dismisses as a press outside.
-          if (event.target === portalContainer) event.preventDefault();
-        }}
-        {...props}
-      >
-        <DialogOverlayBoundaryContext.Provider
-          value={nestedOverlayBoundary(portalContainer)}
+      <PaneFocusedContent>
+        <PopoverPrimitive.Content
+          ref={contentRef}
+          data-slot="popover-content"
+          data-appearance={appearance}
+          data-layout={layout}
+          align={align}
+          sideOffset={sideOffset}
+          collisionPadding={collisionPadding ?? safeAreaInsets}
+          className={cn(
+            // The cap is Radix's available height at every width, including phone
+            // landscape. `overflow-y-auto` is the fallback scroll. A caller that
+            // pins a footer puts `min-h-0 overflow-y-auto` on the list so this
+            // box stays within the cap and the footer does not scroll away.
+            // `data-[state=closed]:overflow-hidden` keeps the exit animation
+            // from flashing a scrollbar. A caller's own `max-h-*` is the same
+            // unprefixed utility, so it displaces this cap.
+            "z-50 flex w-72 max-h-(--radix-popover-content-available-height) max-w-safe-dvw min-h-0 origin-(--radix-popover-content-transform-origin) flex-col overflow-x-hidden overflow-y-auto bg-popover text-ui-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-hidden duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:overflow-hidden data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+            POPOVER_CONTENT_LAYOUTS[layout],
+            appearance === "tooltip" &&
+              "rounded-md bg-foreground text-background shadow-sm ring-0",
+            appearance === "callout" &&
+              "pointer-coarse:touch-chrome rounded-full bg-popover/95 text-popover-foreground shadow-lg ring-1 ring-foreground/10 supports-backdrop-filter:backdrop-blur-md dark:ring-foreground/15",
+            className,
+          )}
+          onOpenAutoFocus={declineListSearchAutoFocus}
+          onCloseAutoFocus={handleCloseAutoFocus}
+          onFocusOutside={(event) => {
+            onFocusOutside?.(event);
+            // A control that turns itself off while focused drops the focus to
+            // the body, and the modal dialog this popover sits in then takes it
+            // onto its own node. The person has not left: Tab cannot land on
+            // that node, and a press on it dismisses as a press outside.
+            if (event.target === portalContainer) event.preventDefault();
+          }}
+          {...props}
         >
-          {children}
-        </DialogOverlayBoundaryContext.Provider>
-      </PopoverPrimitive.Content>
+          <DialogOverlayBoundaryContext.Provider
+            value={nestedOverlayBoundary(portalContainer)}
+          >
+            {children}
+          </DialogOverlayBoundaryContext.Provider>
+        </PopoverPrimitive.Content>
+      </PaneFocusedContent>
     </PopoverPrimitive.Portal>
   );
 }

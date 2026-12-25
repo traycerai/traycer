@@ -11,6 +11,7 @@ import {
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
   answered,
+  appliesToButton,
   botRow,
   environmentRow,
   findListRow,
@@ -105,16 +106,6 @@ function shellWithSkill(skill: ListedSkill): SkillStoreShell {
     );
   }
   return shell;
-}
-
-function appliesToButton(
-  container: HTMLElement,
-  reachText: string,
-): HTMLElement {
-  const escaped = reachText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return within(container).getByRole("button", {
-    name: new RegExp(`^Applies to\\s*${escaped}$`),
-  });
 }
 
 async function openSkillAndPanel(

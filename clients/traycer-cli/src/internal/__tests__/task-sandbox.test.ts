@@ -52,6 +52,7 @@ import {
 } from "../task-sandbox";
 import {
   hostRow,
+  recordingOutput,
   SANDBOX_SELECTION,
   summary,
   TASK_CLOUD_EMAIL,
@@ -181,13 +182,7 @@ function ctx(): CommandContext {
       environment: "production",
       logger: noopLogger,
     },
-    output: {
-      progress: vi.fn(),
-      human: vi.fn(),
-      humanRequired: vi.fn(),
-      emitResult: vi.fn(),
-      emitError: vi.fn(),
-    },
+    output: recordingOutput(),
     progress: vi.fn(),
   };
 }
@@ -300,7 +295,7 @@ describe("planTaskSandbox", () => {
       undefined,
     );
 
-    await planTaskSandbox(cloud, "acme", SANDBOX_SELECTION);
+    await planTaskSandbox(cloud, "acme", SANDBOX_SELECTION, recordingOutput());
 
     expect(catalogueMock).toHaveBeenCalledWith(
       "https://server.traycer.ai",
@@ -329,7 +324,7 @@ describe("planTaskSandbox", () => {
     );
 
     const error = await rejection(() =>
-      planTaskSandbox(cloud, "acme", SANDBOX_SELECTION),
+      planTaskSandbox(cloud, "acme", SANDBOX_SELECTION, recordingOutput()),
     );
 
     expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
@@ -342,6 +337,7 @@ describe("planTaskSandbox", () => {
       taskCloud(TASK_CLOUD_EMAIL),
       null,
       SANDBOX_SELECTION,
+      recordingOutput(),
     );
     expect(plan.teamId).toBeNull();
     expect(plan.environmentId).toBeNull();
@@ -359,6 +355,7 @@ describe("planTaskSandbox", () => {
       taskCloud(TASK_CLOUD_EMAIL),
       "acme",
       SANDBOX_SELECTION,
+      recordingOutput(),
     );
     expect(plan.teamId).toBe("team-acme");
     expect(plan.environmentId).toBe("env-acme");
@@ -372,7 +369,12 @@ describe("planTaskSandbox", () => {
 
   it("refuses a team slug the person does not belong to", async () => {
     const error = await rejection(() =>
-      planTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), "other", SANDBOX_SELECTION),
+      planTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        "other",
+        SANDBOX_SELECTION,
+        recordingOutput(),
+      ),
     );
     expect(error.code).toBe(CLI_ERROR_CODES.NOT_FOUND);
     expect(error.message).toContain("--sandbox --team");
@@ -386,10 +388,15 @@ describe("planTaskSandbox", () => {
       detail: "timeout",
     });
     const error = await rejection(() =>
-      planTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), null, {
-        harnessId: "traycer",
-        model: "some-model",
-      }),
+      planTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        null,
+        {
+          harnessId: "traycer",
+          model: "some-model",
+        },
+        recordingOutput(),
+      ),
     );
     expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
     expect(error.message).toContain("couldn't check which models");
@@ -1800,21 +1807,48 @@ describe("readyTaskSandbox", () => {
     [
       "stopped",
       "start:firecracker-node-slot-unavailable",
+      false,
       "No room to start this sandbox right now. Its files are safe.",
     ],
     [
       "stopped",
+      "start:firecracker-node-slot-unavailable",
+      true,
+      "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.",
+    ],
+    [
+      "stopped",
+      "start:firecracker-node-unanswered",
+      false,
+      "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.",
+    ],
+    [
+      "stopped",
       "start:provider-timeout",
+      false,
       "couldn't wake the sandbox (start:provider-timeout).",
     ],
     [
       "suspended",
       "resume:firecracker-node-slot-unavailable",
+      false,
       "No room to start this sandbox right now. Its files are safe.",
     ],
+    [
+      "suspended",
+      "resume:firecracker-node-slot-unavailable",
+      true,
+      "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.",
+    ],
+    [
+      "suspended",
+      "resume:firecracker-node-unanswered",
+      false,
+      "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.",
+    ],
   ] as const)(
-    "reports a typed wake refusal to task-sandbox for a %s sandbox with %s",
-    async (state, failureCode, expected) => {
+    "reports a typed wake refusal to task-sandbox for a %s sandbox with %s (saving: %s)",
+    async (state, failureCode, filesStillSaving, expected) => {
       const accepted = summary({ state, hostId: "host-sbx-1" });
       verbMock.mockResolvedValue({
         kind: "refused",
@@ -1822,6 +1856,7 @@ describe("readyTaskSandbox", () => {
         code: "provider_failed",
         reason: null,
         failureCode,
+        ...(filesStillSaving ? { filesStillSaving: true as const } : {}),
         shortfallMc: null,
         newRateMcPerHour: null,
         currentAwakeBurnMcPerHour: null,

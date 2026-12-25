@@ -142,6 +142,7 @@ vi.mock("@/hooks/home/use-history-query", async (importOriginal) => ({
       currentUserId: "user-test",
       localContextMatchKey: "[]",
       refetch: () => Promise.resolve(),
+      refetchOnScreen: () => Promise.resolve(),
       fetchNextPage: testState.fetchNextPage,
       fetchAllItems: () => Promise.resolve(items),
       hasNextPage: testState.hasNextPage,
@@ -419,6 +420,7 @@ describe("History's page list", () => {
             pendingInterview: false,
             unreadDone: false,
             unreadCount: 1,
+            unreadWorthReading: false,
           },
         };
       });
@@ -438,6 +440,7 @@ describe("History's page list", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       useEpicCanvasStore

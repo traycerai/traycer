@@ -609,6 +609,7 @@ function TaskMoveOverviewDialog(props: {
   if (screen === "details" && !checking) {
     return (
       <TaskMoveSetupDetailsView
+        taskId={target.taskId}
         breadcrumbLabel={
           toPerson ? "Move to Personal" : `Move to ${target.teamName}`
         }

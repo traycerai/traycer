@@ -1371,6 +1371,7 @@ describe("<EpicRootDragOverlayContent />", () => {
             unreadDone: true,
             pendingFork: false,
             unreadCount: 1,
+            unreadWorthReading: true,
           },
         },
         chats: {},

@@ -42,6 +42,13 @@ const FAILURE_MESSAGES = {
   CHAT: "One of this task's conversations couldn't be moved. Try again.",
   PUBLISH: "The updated task couldn't be saved. Try again.",
 };
+// Trying again can't open these tasks, so no Retry is offered.
+const FINAL_FAILURE_MESSAGES = {
+  CONTENT_IN_NEW_TASK:
+    "This task can't be opened. Its content is in a new task with the same name.",
+  CONTENT_ON_OTHER_COMPUTER:
+    "This task can't be opened here. Open it on the computer where it was created.",
+};
 const BODY_ERROR =
   "Something interrupted the migration. Your data is safe - you can retry now.";
 const BODY_NOT_ALLOWED =
@@ -134,12 +141,14 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
       if (sessionHostId !== null) redialHostForRetry(sessionHostId);
       retryMigration();
     };
+    const failureCode = migration.failureCode ?? "";
+    const finalMessage = ownValue(FINAL_FAILURE_MESSAGES, failureCode);
     body = (
       <ErrorBody
         message={
-          ownValue(FAILURE_MESSAGES, migration.failureCode ?? "") ?? BODY_ERROR
+          finalMessage ?? ownValue(FAILURE_MESSAGES, failureCode) ?? BODY_ERROR
         }
-        onRetry={handleRetry}
+        onRetry={finalMessage === undefined ? handleRetry : null}
         onClose={handleClose}
       />
     );
@@ -248,7 +257,7 @@ function RunningBody(props: RunningBodyProps): ReactNode {
 
 interface ErrorBodyProps {
   readonly message: string;
-  readonly onRetry: () => void;
+  readonly onRetry: (() => void) | null;
   readonly onClose: () => void;
 }
 
@@ -276,13 +285,15 @@ function ErrorBody(props: ErrorBodyProps): ReactNode {
           presentation="text"
           className={undefined}
         />
-        <Button
-          type="button"
-          onClick={props.onRetry}
-          data-testid="epic-migration-retry-button"
-        >
-          Retry
-        </Button>
+        {props.onRetry !== null && (
+          <Button
+            type="button"
+            onClick={props.onRetry}
+            data-testid="epic-migration-retry-button"
+          >
+            Retry
+          </Button>
+        )}
       </div>
     </>
   );

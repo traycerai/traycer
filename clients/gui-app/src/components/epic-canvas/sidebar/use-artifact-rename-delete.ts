@@ -19,6 +19,7 @@ import {
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { artifactSubtreeIds } from "@/stores/epics/open-epic/artifact-record";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
@@ -178,7 +179,13 @@ export function useArtifactRenameDelete(args: {
       !projectionHasArtifactRecords(epicHandle.store.getState())
     )
       return;
-    markArtifactSelfDeleted(nodeId);
+    const selfDeletedIds = artifactSubtreeIds(
+      confirmedArtifacts ?? epicHandle.store.getState().artifacts,
+      nodeId,
+    );
+    selfDeletedIds.forEach((id) => {
+      markArtifactSelfDeleted(id);
+    });
     const handleDeleteSuccess = () => {
       changeConfirmDeleteOpen(false);
       const found = findOpenArtifactInTab(tabId, nodeId);
@@ -197,7 +204,9 @@ export function useArtifactRenameDelete(args: {
       }
     };
     const handleDeleteError = () => {
-      unmarkArtifactSelfDeleted(nodeId);
+      selfDeletedIds.forEach((id) => {
+        unmarkArtifactSelfDeleted(id);
+      });
     };
     deleteArtifact.mutate(
       {

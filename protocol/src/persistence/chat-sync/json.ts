@@ -28,8 +28,8 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  * produce as an own property. A dropped key is a hole in the
  * complete-subtree guarantee, so the schemas below are predicate checks over
  * `z.any()`: they validate the value and hand back the very same reference.
- * Rebuilding happens only in the canonicalizers, which use a null-prototype
- * target and `Object.defineProperty` so `__proto__` lands as an own key
+ * Rebuilding happens only in the canonicalizers, which build onto a
+ * null-prototype target, where assigning `__proto__` creates an own key
  * instead of invoking the prototype setter.
  *
  * The trade-off is that these positions render as `{}` in the record's
@@ -185,11 +185,15 @@ export function canonicalizeJsonValue(value: JsonValue): JsonValue {
 }
 
 /**
- * Rebuilds `value` with sorted keys onto a NULL-PROTOTYPE object using
- * `Object.defineProperty`. Both details are load-bearing: assigning
- * `target["__proto__"] = …` on an ordinary object invokes the inherited
- * setter and creates no own key, so a legal JSON `__proto__` would vanish
- * from the re-emitted subtree.
+ * Rebuilds `value` with sorted keys onto a NULL-PROTOTYPE object. That detail
+ * is load-bearing: assigning `target["__proto__"] = …` on an ordinary object
+ * invokes the inherited setter and creates no own key, so a legal JSON
+ * `__proto__` would vanish from the re-emitted subtree. An object without a
+ * prototype inherits no setter, so a plain assignment gives every key,
+ * `__proto__` included, the own data property `Object.defineProperty` gave
+ * it - enumerable, writable and configurable - without building a descriptor
+ * for each key of each object. This runs for every object of every message a
+ * publisher encodes.
  */
 export function canonicalizeJsonObject(value: JsonObject): JsonObject {
   const canonical: JsonObject = Object.create(null);
@@ -198,12 +202,7 @@ export function canonicalizeJsonObject(value: JsonObject): JsonObject {
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
     if (descriptor === undefined) continue;
 
-    Object.defineProperty(canonical, key, {
-      value: canonicalizeJsonValue(descriptor.value),
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    canonical[key] = canonicalizeJsonValue(descriptor.value);
   }
 
   return canonical;

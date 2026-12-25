@@ -89,6 +89,11 @@ export function supersedeReturnedSandbox(surfaceKey: string): void {
   supersedeBySurface.get(surfaceKey)?.();
 }
 
+/** The pick on `surfaceKey` was dropped, so it no longer supersedes one. */
+export function forgetPlacementPick(surfaceKey: string): void {
+  pickedAtBySurface.delete(surfaceKey);
+}
+
 /** Whether the person picked a placement on `surfaceKey` after `since`. */
 export function placementPickedSince(
   surfaceKey: string,

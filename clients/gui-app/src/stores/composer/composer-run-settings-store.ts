@@ -96,6 +96,25 @@ export function selectEpicRunSettingsEntry(
     : null;
 }
 
+/** The settings last used on `hostId` itself, in the task first. Never the
+ *  legacy fallback. */
+export function selectHostRunSettings(
+  state: Pick<
+    ComposerRunSettingsStore,
+    "epicRunSettingsByEpicHost" | "globalLastRunSettingsByHostId"
+  >,
+  epicId: string | null,
+  hostId: string | null,
+): ChatRunSettings | null {
+  if (hostId === null) return null;
+  const key = epicId === null ? null : epicHostKey(epicId, hostId);
+  if (key !== null && Object.hasOwn(state.epicRunSettingsByEpicHost, key))
+    return state.epicRunSettingsByEpicHost[key].settings;
+  return globalLastRunSettingsAreHostOwned(state, hostId)
+    ? state.globalLastRunSettingsByHostId[hostId]
+    : null;
+}
+
 export function selectLandingDraftRunSelection(
   state: Pick<ComposerRunSettingsStore, "landingRunSettingsByDraftId">,
   draftId: string | null,

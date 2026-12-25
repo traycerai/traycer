@@ -25,6 +25,7 @@ const PROOF: Proof = {
 
 type Materialized = RuntimeWorkerCallResponse<"body/materialize">;
 type Options = Parameters<typeof createNamedBodyObligations>[0];
+type MaterializeCall = Parameters<Options["materialize"]>[0];
 type InstallInput = Parameters<Options["install"]>[0];
 
 interface Deferred<T> {
@@ -69,9 +70,15 @@ function ownsRestoredEdit(input: InstallInput | undefined): boolean {
 }
 
 /** A room; its worker's answers to `materialize` are held. */
-function room() {
-  const materializations: Deferred<Materialized>[] = [];
+function roomWithProof(
+  initialProof: Pick<Proof, "attachment" | "docGuid"> | null,
+) {
+  let currentProof = initialProof;
+  const materializations: (Deferred<Materialized> & {
+    readonly accept: MaterializeCall["accept"];
+  })[] = [];
   const installs: InstallInput[] = [];
+  const endedHolds: string[] = [];
   let sequence = 0;
   const obligations = createNamedBodyObligations({
     docs: {
@@ -79,6 +86,7 @@ function room() {
       encode: vi.fn(() => new Uint8Array()),
       drop: vi.fn(),
       has: vi.fn(() => true),
+      awareness: vi.fn(() => null),
       applyRemote: vi.fn(),
       applyRemoteAwareness: vi.fn(),
       settleCutBasis: vi.fn(),
@@ -93,17 +101,17 @@ function room() {
     readCarryWork: () => ({ incomingCarry: false, outgoingCarry: false }),
     isSendingStopped: () => false,
     positionsCoverEarlierAcks: true,
-    readProof: () => ({
-      attachment: PROOF.attachment,
-      docGuid: PROOF.docGuid,
-    }),
+    readProof: () => currentProof,
     isRoomUnavailable: () => false,
-    materialize: () => {
-      const next = deferred<Materialized>();
+    materialize: ({ accept }) => {
+      const next = { ...deferred<Materialized>(), accept };
       materializations.push(next);
       return next.promise;
     },
-    endGrant: () => Promise.resolve("ended"),
+    endGrant: (_key, _binding, hold) => {
+      endedHolds.push(hold);
+      return Promise.resolve("ended");
+    },
     send: () => new Promise(() => undefined),
     install: (input) => {
       installs.push(input);
@@ -121,7 +129,18 @@ function room() {
       throw error instanceof Error ? error : new Error("failure");
     },
   });
-  return { obligations, materializations, installs };
+  const setProof = (next: Pick<Proof, "attachment" | "docGuid"> | null) => {
+    currentProof = next;
+    obligations.updateProofs();
+  };
+  return { obligations, materializations, installs, endedHolds, setProof };
+}
+
+function room() {
+  return roomWithProof({
+    attachment: PROOF.attachment,
+    docGuid: PROOF.docGuid,
+  });
 }
 
 /** A room whose body is installed and shown. */
@@ -239,5 +258,112 @@ describe("edits acknowledged without a position", () => {
       acknowledgement: { docGuid, attachment, publishedSeq: 7 },
     });
     expect(positions()).toEqual([7, 7]);
+  });
+});
+
+describe("accepting a materialized document", () => {
+  const NEXT_PROOF: Proof = {
+    attachment: "attachment-2",
+    docGuid: "guid-2",
+    hold: "hold-2",
+  };
+
+  it("refuses an answer from a withdrawn proof without releasing the room's hold", async () => {
+    const rooms = room();
+    void rooms.obligations.acquire(KEY, "linger", () => undefined);
+    await vi.waitFor(() => expect(rooms.materializations).toHaveLength(1));
+
+    rooms.setProof(null);
+    const stale = seed(PROOF);
+    expect(rooms.materializations[0]?.accept(stale)).toBeNull();
+    rooms.materializations[0]?.resolve(stale);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(rooms.installs).toEqual([]);
+    expect(rooms.endedHolds).toEqual([]);
+  });
+
+  it("refuses an answer from a superseded attempt and does not install it", async () => {
+    const rooms = room();
+    void rooms.obligations.acquire(KEY, "linger", () => undefined);
+    await vi.waitFor(() => expect(rooms.materializations).toHaveLength(1));
+
+    rooms.setProof({
+      attachment: NEXT_PROOF.attachment,
+      docGuid: NEXT_PROOF.docGuid,
+    });
+    const stale = seed(PROOF);
+    expect(rooms.materializations[0]?.accept(stale)).toBeNull();
+    rooms.materializations[0]?.resolve(stale);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(rooms.installs).toEqual([]);
+  });
+
+  it("refuses a mismatched answer and does not install it", async () => {
+    const rooms = room();
+    void rooms.obligations.acquire(KEY, "linger", () => undefined);
+    await vi.waitFor(() => expect(rooms.materializations).toHaveLength(1));
+
+    const wrong = seed(NEXT_PROOF);
+    expect(rooms.materializations[0]?.accept(wrong)).toBeNull();
+    rooms.materializations[0]?.resolve(wrong);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(rooms.installs).toEqual([]);
+  });
+
+  it("refuses an answer when no one follows the proof, and stays refused if a holder arrives before settlement", async () => {
+    const rooms = room();
+    let release: () => void = () => undefined;
+    void rooms.obligations.acquire(KEY, "linger", (stop) => {
+      release = stop;
+    });
+    await vi.waitFor(() => expect(rooms.materializations).toHaveLength(1));
+
+    release();
+    const answer = seed(PROOF);
+    expect(rooms.materializations[0]?.accept(answer)).toBeNull();
+    void rooms.obligations.acquire(KEY, "linger", () => undefined);
+    rooms.materializations[0]?.resolve(answer);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(rooms.installs).toEqual([]);
+  });
+
+  it("reports whether an accepted answer is still on its way to install or has reached install", async () => {
+    const rooms = roomWithProof(null);
+    void rooms.obligations.acquire(KEY, "linger", () => undefined);
+    await vi.waitFor(() => expect(rooms.materializations).toHaveLength(1));
+
+    const first = seed(PROOF);
+    const firstOpening = rooms.materializations[0]?.accept(first);
+    expect(firstOpening?.stillOpening()).toBe(true);
+    expect(firstOpening?.installed()).toBe(false);
+
+    // Another proof replaces what this unproofed attempt would have installed.
+    rooms.setProof({
+      attachment: NEXT_PROOF.attachment,
+      docGuid: NEXT_PROOF.docGuid,
+    });
+    expect(firstOpening?.stillOpening()).toBe(false);
+
+    rooms.materializations[0]?.resolve(first);
+    await vi.waitFor(() => expect(rooms.materializations).toHaveLength(2));
+    expect(rooms.installs).toEqual([]);
+    expect(firstOpening?.installed()).toBe(false);
+
+    const second = seed(NEXT_PROOF);
+    const secondOpening = rooms.materializations[1]?.accept(second);
+    expect(secondOpening?.stillOpening()).toBe(true);
+    expect(secondOpening?.installed()).toBe(false);
+    rooms.materializations[1]?.resolve(second);
+    await vi.waitFor(() => expect(rooms.installs).toHaveLength(1));
+    expect(secondOpening?.stillOpening()).toBe(false);
+    expect(secondOpening?.installed()).toBe(true);
   });
 });

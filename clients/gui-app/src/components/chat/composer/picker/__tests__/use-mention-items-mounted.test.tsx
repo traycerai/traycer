@@ -92,7 +92,10 @@ const stableMocks = vi.hoisted(() => {
       checking: false,
       errored: false,
     },
-    cloudTasksResult: { tasks: [] },
+    cloudTasksResult: {
+      tasks: [],
+      refetchOnScreen: () => Promise.resolve(undefined),
+    },
     worktreeResult: { rows: [] },
     terminalResult: {
       data: undefined,

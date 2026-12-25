@@ -1,6 +1,8 @@
 import { useMemo } from "react";
 
+import { useImageWaitsForComputer } from "@/hooks/agent/use-image-waits-for-computer";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import type {
   ArtifactAttachmentReadClient,
   ArtifactAttachmentScopeValue,
@@ -34,11 +36,14 @@ export function useArtifactAttachmentScopeValue(
 ): ArtifactAttachmentScopeValue | null {
   const entry = useHostDirectoryEntry(hostId);
   const hostVersion = entry?.version ?? null;
+  const imageWaitsFor = useImageWaitsForComputer(
+    hostId ?? UNKNOWN_HOST_PLACEHOLDER,
+  );
   return useMemo(
     () =>
       hostId === null
         ? null
-        : { epicId, artifactId, hostId, hostVersion, client },
-    [epicId, artifactId, hostId, hostVersion, client],
+        : { epicId, artifactId, hostId, hostVersion, imageWaitsFor, client },
+    [epicId, artifactId, hostId, hostVersion, imageWaitsFor, client],
   );
 }

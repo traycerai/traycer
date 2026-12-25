@@ -625,74 +625,16 @@ function inlineElements({ child }: Block): string[] {
     : [];
 }
 
-/** Whether the writer only typed on at the end of the block. */
-function typesOn(base: Block, authored: Block): boolean {
-  const before = Array.from(contentText(base));
-  return (
-    !deletesIn(base, authored) &&
-    textChanges(before, Array.from(contentText(authored))).every(
-      ({ baseFrom }) => baseFrom === before.length,
-    )
-  );
-}
-
-/** The texts and every letter in them, by the edit that brought each in. */
-function textIds(texts: readonly Y.XmlText[]): string[] {
-  const letters = texts
-    .flatMap((text) => Y.getTypeChildren(text))
-    .filter(
-      ({ deleted, content }) => !deleted && content instanceof Y.ContentString,
-    )
-    .flatMap(({ id, length }) =>
-      Array.from(
-        { length },
-        (_, index) => `${String(id.client)}:${String(id.clock + index)}`,
-      ),
-    );
-  return [...texts.map(bodyChildIdentity), ...letters];
-}
-
 /**
- * Whether the writer only typed in the text, wherever in it. A letter they
- * deleted and typed again counts as deleted, although the text reads the same.
- */
-function onlyAddsTo(base: Block, authored: Block): boolean {
-  const before = textblock(base);
-  const after = textblock(authored);
-  if (before === null || after === null || deletesIn(base, authored))
-    return false;
-  const left = new Set(textIds(after.runs.flat()));
-  return textIds(before.runs.flat()).every((id) => left.has(id));
-}
-
-/**
- * Whether the text in the block, its letters and whatever stands between them
- * is all still there after the last edit. Where something is not, that deletion
- * is left out here, and the server the writer typed it on has made it. With the
- * typed word in the same line on both, the two lines would be joined into one
- * with the word in it twice.
- */
-function keepsAllOf({ child }: Block, deleted: Y.Snapshot["ds"]): boolean {
-  if (!(child instanceof Y.XmlElement)) return false;
-  return [child, ...inlineRuns(children(child)).runs.flat()]
-    .flatMap((type) => Y.getTypeChildren(type))
-    .filter(
-      (item) => !item.deleted && !(item.content instanceof Y.ContentFormat),
-    )
-    .every(({ id, length }) =>
-      (deleted.clients.get(id.client) ?? []).every(
-        ({ clock, len }) =>
-          clock + len <= id.clock || id.clock + length <= clock,
-      ),
-    );
-}
-
-/**
- * The seed's block as it is, where the server does not say what arrived. What
- * the writer typed goes into it if the block is as they knew it and nothing was
- * taken out of it up to their last edit, and else into a block of their own
- * below it, and so does what they formatted. What they deleted stays.
- * Null where that is no question: the block is theirs, or keeps its text.
+ * The seed's block as it is, where the server does not say what arrived.
+ * If the seed's block still matches the writer's base (`seed.key === base.key`),
+ * the edit applies in place — deletions included. Where the seed's block
+ * differs from the base, a deletion-only edit leaves the seed's block alone
+ * (protecting a colleague's change and skipping a deletion that already
+ * arrived), and typed or formatted changes stand in a block of the writer's
+ * own below it.
+ * Null where that is no question: the block is unchanged, theirs, or keeps
+ * its text.
  */
 function keepUnanswered(
   base: Block | undefined,
@@ -704,23 +646,21 @@ function keepUnanswered(
     placing.unanswered === undefined ||
     base === undefined ||
     seed === undefined ||
+    seed.key === base.key ||
     authored?.key === base.key ||
     placing.previous?.get(base.id)?.own === true
   )
     return null;
   if (authored === undefined) return [seed];
   const merged = mergeContainer(base, authored, seed, placing);
-  return merged
-    ? [merged]
-    : keepUnmerged(base, authored, seed, placing.unanswered.all);
+  return merged ? [merged] : keepUnmerged(base, authored, seed);
 }
 
-/** As `keepUnanswered`, for a block that is one text or no text at all. */
+/** As `keepUnanswered`, for a changed block that is one text or no text at all. */
 function keepUnmerged(
   base: Block,
   authored: Block,
   seed: Block,
-  deleted: Y.Snapshot["ds"],
 ): Block[] | null {
   if (authored.id === base.id && !typesIn(base, authored)) {
     if (!deletesIn(base, authored)) return null;
@@ -731,11 +671,7 @@ function keepUnmerged(
     if (seed.key === authored.key || onlyDeletesIn(base, authored))
       return [seed];
   }
-  return seed.key === base.key &&
-    (typesOn(base, authored) ||
-      (onlyAddsTo(base, authored) && keepsAllOf(base, deleted)))
-    ? null
-    : [seed, authored];
+  return [seed, authored];
 }
 
 function mergeSlot(

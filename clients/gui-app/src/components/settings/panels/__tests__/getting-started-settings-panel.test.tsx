@@ -22,15 +22,6 @@ import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 
-const secretRoute = vi.hoisted(() => ({
-  calls: [] as Array<{
-    method: string;
-    params: unknown;
-    enabled: boolean;
-  }>,
-  hostReads: [] as string[],
-}));
-
 const mocks = vi.hoisted(() => ({
   providers: [] as ProviderCliState[],
   secrets: [] as EnvironmentSecretV12[],
@@ -60,18 +51,10 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
 }));
 
 vi.mock("@/hooks/host/use-host-query", () => ({
-  useHostQuery: (args: { readonly method: string }) => {
-    if (args.method === "environment.secrets.list") {
-      secretRoute.hostReads.push(args.method);
-    }
-    return {
-      data:
-        args.method === "environment.status"
-          ? mocks.status
-          : { secrets: mocks.secrets },
-      error: null,
-    };
-  },
+  useHostQuery: (args: { readonly method: string }) => ({
+    data: args.method === "environment.status" ? mocks.status : undefined,
+    error: null,
+  }),
 }));
 
 vi.mock("@/hooks/environment/use-host-own-environment", () => ({
@@ -88,39 +71,12 @@ vi.mock("@/hooks/environment/use-host-own-environment", () => ({
   },
 }));
 
-vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/hooks/environment/use-environment-cloud")
-    >();
-  return {
-    ...actual,
-    useEnvironmentCloudQuery: (args: {
-      method: string;
-      params: unknown;
-      enabled: boolean;
-    }) => {
-      const read = {
-        method: args.method,
-        params: args.params,
-        enabled: args.enabled,
-      };
-      const alreadyRecorded = secretRoute.calls.some(
-        (current) =>
-          current.method === read.method &&
-          JSON.stringify(current.params) === JSON.stringify(read.params) &&
-          current.enabled === read.enabled,
-      );
-      if (!alreadyRecorded) secretRoute.calls.push(read);
-      return {
-        data: args.enabled
-          ? { secrets: [...mocks.secrets], removed: [] }
-          : undefined,
-        isError: false,
-      };
-    },
-  };
-});
+vi.mock("@/hooks/environment/use-live-secrets-query", () => ({
+  useLiveSecretsQuery: (args: { readonly enabled: boolean }) => ({
+    data: args.enabled ? mocks.secrets : undefined,
+    isError: false,
+  }),
+}));
 
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => true,
@@ -334,8 +290,6 @@ describe("GettingStartedSettingsPanel", () => {
     mocks.thisComputersMove = "unknown";
     mocks.useRealMove = false;
     mocks.openLink.mockClear();
-    secretRoute.calls = [];
-    secretRoute.hostReads = [];
     navigateMock.mockReset();
     activateTabIntentMock.mockClear();
     startNewTaskMock.mockReset();

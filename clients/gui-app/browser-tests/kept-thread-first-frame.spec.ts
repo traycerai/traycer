@@ -625,10 +625,7 @@ function evenOpacity(
 /** Two lines in the last row whose opacity changes evenly, the second in a shadow root. */
 async function putEvenFades(page: Page, ms: number): Promise<void> {
   await page.evaluate((duration) => {
-    const row = Array.from(
-      document.querySelectorAll('[data-thread="long"] [data-row-key]'),
-    ).at(-1);
-    if (row === undefined) throw new Error("the thread has no row");
+    const row = window.__switchProbe.lastRow("long");
     const comparison = row.appendChild(document.createElement("div"));
     window.__evenFades = [row, comparison.attachShadow({ mode: "open" })].map(
       (place) => {
@@ -654,10 +651,7 @@ const MIXED_FADES = [
 async function putMixedFades(page: Page, ms: number): Promise<void> {
   await page.evaluate(
     ({ fades, duration }) => {
-      const row = Array.from(
-        document.querySelectorAll('[data-thread="long"] [data-row-key]'),
-      ).at(-1);
-      if (row === undefined) throw new Error("the thread has no row");
+      const row = window.__switchProbe.lastRow("long");
       const comparison = row.appendChild(document.createElement("div"));
       const drawn = comparison.attachShadow({ mode: "open" });
       const keyframes = row.appendChild(document.createElement("style"));
@@ -798,17 +792,7 @@ async function chooseLook(
 async function putFades(page: Page): Promise<void> {
   await page.evaluate(
     ({ ms, height }) => {
-      const row = Array.from(
-        document.querySelectorAll<HTMLElement>(
-          '[data-thread="long"] [data-row-key]',
-        ),
-      )
-        .sort(
-          (a, b) =>
-            a.getBoundingClientRect().top - b.getBoundingClientRect().top,
-        )
-        .at(-1);
-      if (row === undefined) throw new Error("the thread has no row");
+      const row = window.__switchProbe.lastRow("long");
       const place = document.createElement("div");
       place.dataset.testid = "fades";
       place.innerHTML = `

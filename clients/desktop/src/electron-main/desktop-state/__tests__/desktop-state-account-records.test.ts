@@ -3474,8 +3474,7 @@ describe("pending landing return run settings", () => {
     followsDefault: false,
   };
   const expected = pendingLandingRunExpectation({
-    ...selection.settings,
-    ultracode: true,
+    settings: { ...selection.settings, ultracode: true },
   });
   if (expected === null) throw new Error("pending run settings are invalid");
   const matches = expected.matches;

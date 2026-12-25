@@ -172,6 +172,13 @@ const epicHarness = createEpicSessionTestHarness(EPIC_ID);
 export function holdChatRecordList(): () => void {
   return epicHarness.holdRecordList();
 }
+
+/** Serves the task without a record of the chat, as for another person's or a team's. Call it before the tile is drawn. */
+export function listNoChatRecord(): void {
+  epicHarness.teardown();
+  epicHarness.install({ ...SEED, chats: [] }, "editor");
+}
+
 export const chatHarness = createChatHarness();
 
 const SEED: EpicHarnessSeed = {
@@ -213,7 +220,7 @@ function createChatHarness(): {
           setTimeout(() => {
             nextCallbacks.onConnectionStatus("open", null, null, null);
             emitChatSnapshot(nextCallbacks, access, queueItems);
-          }, 0);
+          }, hostState.firstSnapshotAfterMs);
           const client: ChatStreamClientHandle = {
             sendAction: (frame) => {
               sent.push(frame);
@@ -283,6 +290,8 @@ export const hostState: {
   queuePaused: boolean;
   /** Whether the connected host negotiates `chat.subscribe@1.63` access verdicts. */
   accessPublicationSupported: boolean;
+  /** How long the chat's host takes to send its first snapshot. */
+  firstSnapshotAfterMs: number;
 } = {
   turnRunning: true,
   shells: [],
@@ -293,6 +302,7 @@ export const hostState: {
   begunQueuedMessageIds: [],
   queuePaused: false,
   accessPublicationSupported: true,
+  firstSnapshotAfterMs: 0,
 };
 
 export function emitChatSnapshot(
@@ -564,6 +574,7 @@ export function resetQueueEditTileTest(): void {
   hostState.begunQueuedMessageIds = [];
   hostState.queuePaused = false;
   hostState.accessPublicationSupported = true;
+  hostState.firstSnapshotAfterMs = 0;
   classicChat.forced = false;
   useWorktreeIntentStagingStore.getState().resetForTests();
   hostState.turnRunning = true;

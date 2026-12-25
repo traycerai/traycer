@@ -8,7 +8,7 @@ import {
   sliceBlockIndicesHomedToCards,
   type FocusedRowClass,
 } from "@traycer/protocol/persistence/chat-transcript/bots-view";
-import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
+import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import {
   sliceSegmentsOf,
   type FocusedSegment,
@@ -408,7 +408,7 @@ function liftedToolCard(block: ToolCallBlock): boolean {
       block.deferredTriggerProposal !== undefined ||
       block.connectorProposal !== undefined ||
       focusedSandboxCard(block) !== null ||
-      dashboardPreviewRequestId(block) !== null)
+      dashboardPreviewCall(block) !== null)
   );
 }
 
@@ -417,7 +417,7 @@ function liftedToolCard(block: ToolCallBlock): boolean {
  * depth: a call to the person (as `projectToolSegment` decides it) and a
  * call stamped with an artifact, a skill change, a proposal, a webhook card, a
  * created sandbox or a post or quiet line of a conversation outside Traycer, or
- * one that answered a dashboard request with a preview.
+ * one that made a dashboard preview.
  */
 function liftedIds(children: readonly FocusedSegment[]): readonly string[] {
   return children.flatMap((child) => {

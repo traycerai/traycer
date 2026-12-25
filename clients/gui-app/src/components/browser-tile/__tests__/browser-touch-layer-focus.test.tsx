@@ -37,6 +37,7 @@ const GESTURES: ScreencastTouchGestures = {
     editable: true,
   },
   drag: null,
+  heldText: false,
 };
 
 afterEach(() => {
@@ -106,6 +107,7 @@ describe("BrowserTouchLayer under the phone's tap-to-dismiss", () => {
 
     touchStartOn(elsewhere, point);
     touchEndOn(elsewhere, point);
+    fireEvent.click(elsewhere);
 
     expect(document.activeElement).not.toBe(typing);
   });
@@ -119,6 +121,8 @@ describe("BrowserTouchLayer under the phone's tap-to-dismiss", () => {
     touchStartOn(copy, point);
     fireEvent.pointerUp(copy, { pointerId: 1, pointerType: "touch" });
     touchEndOn(copy, point);
+    // Had the tap counted as one elsewhere, its click would take the keyboard.
+    fireEvent.click(copy);
 
     expect(document.activeElement).toBe(typing);
   });

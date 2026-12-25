@@ -143,7 +143,11 @@ function PathBot(props: {
           openPathBot(press, bot);
         }}
       >
-        <BotMascot chatId={bot.id} appearance={bot.appearance ?? null} />
+        <BotMascot
+          chatId={bot.id}
+          appearance={bot.appearance ?? null}
+          taskId={null}
+        />
         {faceOnly ? null : (
           <span ref={ref} className="truncate">
             {name}

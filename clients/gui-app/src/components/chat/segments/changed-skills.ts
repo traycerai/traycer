@@ -9,7 +9,7 @@ import { workersBehind } from "./worker-skills";
  * What a run did to a skill: what the changes that took effect left it as, or,
  * when none did, how it settled what waited on it.
  */
-type SkillDone = "created" | "updated" | "removed" | "declining" | "reviewed";
+type SkillDone = "created" | "updated" | "removed" | "declining" | "decided";
 
 /** One skill a run of changes touched, once however often it changed. */
 export interface ChangedSkill {
@@ -21,6 +21,8 @@ export interface ChangedSkill {
   readonly updates: number;
   /** Where its latest change stands, or the one that waits when there is one. */
   readonly outcome: SkillChangeOutcome;
+  /** Who declined that change, `null` where that is not certain. */
+  readonly declinedBy: string | null;
   /** What that change opens on the Skills page, `null` for nothing. */
   readonly opens: SkillOpened | null;
   /** That change waits, and the person may decide it. */
@@ -30,17 +32,32 @@ export interface ChangedSkill {
 /**
  * What a line counts of a run, for what was done, who did it and when alike:
  * a decision on a change the run holds is no change of its own, since that one
- * says what became of it.
+ * says what became of it. Neither is one still being read, so a line never says
+ * a thing that its answer takes back.
  */
 export function madeChanges(
   run: readonly SkillChangeStanding[],
 ): readonly SkillChangeStanding[] {
   return run.filter(
-    ({ onlyDecides, change: { skillId } }, index) =>
-      !onlyDecides ||
-      !run
-        .slice(0, index)
-        .some(({ change, waited }) => waited && change.skillId === skillId),
+    (standing, index) =>
+      standing.outcome !== "deciding" &&
+      (!standing.onlyDecides ||
+        !run.slice(0, index).some((earlier) => tellsOf(earlier, standing))),
+  );
+}
+
+/** Whether what `earlier` says became of it can be what `decision` decided. */
+function tellsOf(
+  earlier: SkillChangeStanding,
+  decision: SkillChangeStanding,
+): boolean {
+  // An accept took another change than one that was declined.
+  const tookAnother =
+    decision.outcome === "applied" && earlier.outcome === "declined";
+  return (
+    earlier.decidable &&
+    !tookAnother &&
+    earlier.change.skillId === decision.change.skillId
   );
 }
 
@@ -63,7 +80,7 @@ function changedSkill(
   skillId: string,
   ofSkill: readonly SkillChangeStanding[],
 ): ChangedSkill {
-  const { name, outcome, opens, reviewable } =
+  const { name, outcome, declinedBy, opens, reviewable } =
     ofSkill.findLast((standing) => standing.outcome === "waiting") ??
     ofSkill[ofSkill.length - 1];
   return {
@@ -76,6 +93,7 @@ function changedSkill(
         standing.change.operation === "update",
     ).length,
     outcome,
+    declinedBy,
     opens,
     reviewable,
   };
@@ -86,7 +104,7 @@ function doneTo(ofSkill: readonly SkillChangeStanding[]): SkillDone | null {
   if (inEffect.length === 0) {
     const settling = ofSkill.findLast(({ onlyDecides }) => onlyDecides);
     if (settling === undefined) return null;
-    return settling.outcome === "declining" ? "declining" : "reviewed";
+    return settling.outcome === "declining" ? "declining" : "decided";
   }
   if (inEffect[inEffect.length - 1].change.operation === "delete")
     return "removed";
@@ -108,7 +126,7 @@ const DONE = [
   "updated",
   "removed",
   "declining",
-  "reviewed",
+  "decided",
 ] as const satisfies readonly SkillDone[];
 
 /** A sentence's verb before one skill's name, and before how many skills. */
@@ -117,7 +135,10 @@ const DONE_VERBS = {
   updated: { one: "Updated", several: "Updated" },
   removed: { one: "Removed", several: "Removed" },
   declining: { one: "Declined a change to", several: "Declined changes to" },
-  reviewed: { one: "Reviewed a change to", several: "Reviewed changes to" },
+  decided: {
+    one: "Decided on a change to",
+    several: "Decided on changes to",
+  },
 } as const satisfies Record<
   SkillDone,
   { readonly one: string; readonly several: string }
@@ -162,7 +183,10 @@ export function skillsLineWords(
   };
 }
 
-/** Where a change that waited can stand, short of having taken effect. */
+/**
+ * Where a change that waited can stand, short of having taken effect. One that
+ * was replaced is not told beside what did take effect.
+ */
 const PROPOSED: readonly SkillChangeOutcome[] = [
   "waiting",
   "declined",
@@ -170,13 +194,14 @@ const PROPOSED: readonly SkillChangeOutcome[] = [
 ];
 
 function oneSkillSentence(skill: ChangedSkill): SkillsSentence {
-  const declined = skill.outcome === "declined" ? " · declined" : "";
+  const by = skill.declinedBy === null ? "" : ` by ${skill.declinedBy}`;
+  const declined = skill.outcome === "declined" ? ` · declined${by}` : "";
   if (skill.done === null)
     return {
       verb: "Proposed a change to",
       skills: skill.name,
       // Not "Declined a change to": the bot declined nothing.
-      rest: declined,
+      rest: skill.outcome === "replaced" ? " · replaced" : declined,
     };
   const times =
     skill.done === "updated" && skill.updates > 1
@@ -199,17 +224,23 @@ function severalSkillsSentence(
     skills.filter((skill) => countedAs(skill) === as).length;
   const done = DONE.filter((as) => count(as) > 0);
   const first = done.at(0);
-  const said = (as: SkillChangeOutcome, words: string): readonly string[] =>
-    count(as) === 0 ? [] : [`${String(count(as))} ${words}`];
+  // The menu lists the replaced ones too.
+  const told = skills.length - count("replaced");
+  // Counted twice, a single one makes a reader look for another.
+  const onlyOne = first === undefined && told === 1;
+  const said = (as: SkillChangeOutcome, words: string): readonly string[] => {
+    if (count(as) === 0) return [];
+    return [onlyOne ? words : `${String(count(as))} ${words}`];
+  };
   const decisions = [
     ...said("waiting", "waiting for approval"),
     ...said("declined", "declined"),
   ];
   if (first === undefined)
     return {
-      verb: "Proposed changes to",
-      skills: skillCount(skills.length),
-      rest: listed(decisions),
+      verb: onlyOne ? "Proposed a change to" : "Proposed changes to",
+      skills: skillCount(told === 0 ? skills.length : told),
+      rest: told === 0 ? " · replaced" : listed(decisions),
     };
   return {
     verb: DONE_VERBS[first].several,
@@ -239,7 +270,13 @@ function listed(parts: readonly string[]): string {
 export function changedSkillsInOrder(
   skills: readonly ChangedSkill[],
 ): readonly ChangedSkill[] {
-  const order: readonly string[] = ["waiting", ...DONE, "proposed", "declined"];
+  const order: readonly string[] = [
+    "waiting",
+    ...DONE,
+    "proposed",
+    "declined",
+    "replaced",
+  ];
   return skills.toSorted(
     (a, b) => order.indexOf(countedAs(a)) - order.indexOf(countedAs(b)),
   );
@@ -259,6 +296,7 @@ export function changedSkillTag(
     skill.outcome === "declined" ? "Declined" : null,
     skill.outcome === "waiting" && !underWaiting ? "Waiting" : null,
     skill.outcome === "proposed" && skill.done === null ? "Proposed" : null,
+    skill.outcome === "replaced" && skill.done === null ? "Replaced" : null,
   ].filter((word) => word !== null);
   return words
     .map((word, index) => (index === 0 ? word : word.toLowerCase()))
@@ -275,7 +313,7 @@ function doneTag(done: SkillDone, updates: number): string {
       return "Removed";
     case "declining":
       return "Declined";
-    case "reviewed":
-      return "Reviewed";
+    case "decided":
+      return "Decided";
   }
 }

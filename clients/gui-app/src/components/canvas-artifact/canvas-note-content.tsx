@@ -460,7 +460,11 @@ export function CanvasNoteContent({
 }) {
   if (note.type === "image")
     return (
-      <CanvasImage source={imageSource} label={note.text || "Canvas image"} />
+      <CanvasImage
+        hasPicture={Boolean(note.src)}
+        source={imageSource}
+        label={note.text || "Canvas image"}
+      />
     );
   if (
     note.type === undefined ||

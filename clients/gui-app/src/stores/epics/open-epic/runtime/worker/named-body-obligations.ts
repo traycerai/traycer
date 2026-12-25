@@ -99,6 +99,10 @@ interface Attempt {
   readonly cursor: number;
   readonly frames: Frame[];
   completionIds: readonly CompletionId[];
+  /** The answer was refused when it came: it is not installed. */
+  refused: boolean;
+  /** An install was started for this attempt (succeeded or failed). */
+  installed: boolean;
 }
 
 interface RendererPlacement {
@@ -291,7 +295,10 @@ export type GrantEndAnswer = "ended" | "pinned" | "refused";
 
 interface Options {
   readonly docs: MainThreadBodyDocs &
-    Pick<MainThreadBodyDocStore, "applyRemote" | "settleCutBasis">;
+    Pick<
+      MainThreadBodyDocStore,
+      "applyRemote" | "awareness" | "settleCutBasis"
+    >;
   readonly budget: HotBodyBudget;
   readonly scheduler: RuntimeScheduler;
   readonly lingerMs: number;
@@ -323,6 +330,17 @@ interface Options {
      * those of the worker's `sources` included. None when it holds no edit.
      */
     readonly heldSessions: (sources: readonly OwedSource[]) => string[];
+    /**
+     * Checks whether `seed`, the worker's answer to this attempt, is
+     * installable. Refusing it is final for this attempt: a refused answer is
+     * never installed. Accepting it returns the opening's live state: whether
+     * this answer is still on its way to install, or has already reached
+     * install.
+     */
+    readonly accept: (seed: Materialize) => {
+      readonly stillOpening: () => boolean;
+      readonly installed: () => boolean;
+    } | null;
   }) => Promise<Materialize>;
   readonly endGrant: (
     key: string,
@@ -504,6 +522,10 @@ export function createNamedBodyObligations(options: Options) {
 
   function roomIsCurrent(room: Room, expected: WriteBinding): boolean {
     return active && expected === binding && rooms.get(room.key) === room;
+  }
+
+  function isAwaited(room: Room, attempt: Attempt): boolean {
+    return roomIsCurrent(room, attempt.binding) && room.attempt === attempt;
   }
 
   function cancelLinger(room: Room): void {
@@ -919,7 +941,12 @@ export function createNamedBodyObligations(options: Options) {
       at.unstaged.has(edit),
     )) {
       endPlacement(room, placement, false);
-      if (!room.displayed && !room.placements.length && room.holders.size) {
+      if (
+        !room.displayed &&
+        !room.placements.length &&
+        room.holders.size &&
+        room.desired !== null
+      ) {
         // Retry the readable first seed after the unplaced edits are withdrawn.
         room.cursor++;
         drive(room);
@@ -1131,13 +1158,36 @@ export function createNamedBodyObligations(options: Options) {
     return null;
   }
 
+  /**
+   * A first install can fail after its document became resident (a subscriber
+   * of the residency change threw). Nothing displays that document, so a word
+   * typed into it would be kept nowhere: the answer drops it, and the next
+   * install starts from none. It leaves a document that was resident before
+   * the install: that one can hold words only the window has. Ask before the
+   * install; a document the install put in place has an awareness of its own.
+   */
+  function undoOfFirstInstall(room: Room): () => void {
+    if (room.displayed !== null) return () => {};
+    const residentBefore = options.docs.awareness(room.key);
+    return () => {
+      if (options.docs.awareness(room.key) === residentBefore) return;
+      try {
+        options.docs.drop(room.key);
+      } catch (error: unknown) {
+        options.reportFailure(room.key, error);
+      }
+    };
+  }
+
   function installGrant(
     room: Room,
     attempt: Attempt,
     seed: Materialize & { readonly update: Uint8Array },
     target: BodyTarget,
   ): void {
+    attempt.installed = true;
     const previous = room.displayed;
+    const undoFirstInstall = undoOfFirstInstall(room);
     const frames = attempt.frames.filter((frame) =>
       sameProof(frame.source, target),
     );
@@ -1209,6 +1259,7 @@ export function createNamedBodyObligations(options: Options) {
       room.displayed = previous;
       room.unreadable = undeclaredInstallContent(room.key, seed, frames);
       options.reportFailure(room.key, error);
+      undoFirstInstall();
       settleAcquires(room, "awaiting-seed");
       publishRoomProgress(room.key);
       if (room.unreadable !== null && hasOwedWork(room, seed))
@@ -1258,8 +1309,17 @@ export function createNamedBodyObligations(options: Options) {
       room.cursor !== attempt.cursor
     )
       return null;
-    room.desired = target;
     return target;
+  }
+
+  function willInstall(
+    room: Room,
+    attempt: Attempt,
+    seed: Materialize,
+  ): BodyTarget | null {
+    if (attempt.refused || !isAwaited(room, attempt) || seed.update === null)
+      return null;
+    return installableTarget(room, attempt, seed);
   }
 
   function settleMaterializedGrant(
@@ -1268,7 +1328,10 @@ export function createNamedBodyObligations(options: Options) {
     seed: Materialize | null,
   ): void {
     const target =
-      seed === null ? null : installableTarget(room, attempt, seed);
+      seed === null || attempt.refused || seed.update === null
+        ? null
+        : installableTarget(room, attempt, seed);
+    if (target !== null && room.desired === null) room.desired = target;
     if (seed !== null && seed.update !== null && target !== null) {
       installGrant(room, attempt, { ...seed, update: seed.update }, target);
     } else if (room.hold !== null) {
@@ -1316,7 +1379,7 @@ export function createNamedBodyObligations(options: Options) {
     attempt: Attempt,
     seed: Materialize | null,
   ): void {
-    if (!roomIsCurrent(room, attempt.binding) || room.attempt !== attempt) {
+    if (!isAwaited(room, attempt)) {
       releaseOrphan(seed?.hold, room, attempt);
       return;
     }
@@ -1327,7 +1390,11 @@ export function createNamedBodyObligations(options: Options) {
       observeMaterializedReceipts(room, attempt, seed);
     }
     settleMaterializedGrant(room, attempt, seed);
-    if (room.cursor > attempt.cursor) drive(room);
+    if (
+      room.cursor > attempt.cursor &&
+      (room.desired !== null || room.hold === null)
+    )
+      drive(room);
     if (room.holders.size === 0) afterLastHolder(room, "immediate");
     publishRoomProgress(room.key);
   }
@@ -1361,12 +1428,13 @@ export function createNamedBodyObligations(options: Options) {
       cursor: room.cursor,
       frames: [],
       completionIds: [],
+      refused: false,
+      installed: false,
     };
     room.attempt = attempt;
     room.attempted = attempt.cursor;
     const request = () => {
-      if (!roomIsCurrent(room, attempt.binding) || room.attempt !== attempt)
-        return null;
+      if (!isAwaited(room, attempt)) return null;
       attempt.completionIds = [...room.submissions.keys()];
       return options.materialize({
         key: room.key,
@@ -1375,6 +1443,16 @@ export function createNamedBodyObligations(options: Options) {
         sourceGuid: installed?.docGuid ?? null,
         completionIds: attempt.completionIds,
         heldSessions: (sources) => heldSessions(room, sources),
+        accept: (seed) => {
+          if (willInstall(room, attempt, seed) === null) {
+            attempt.refused = true;
+            return null;
+          }
+          return {
+            stillOpening: () => willInstall(room, attempt, seed) !== null,
+            installed: () => attempt.installed,
+          };
+        },
       });
     };
     const reportFailure = (error: unknown) => {
@@ -1409,7 +1487,11 @@ export function createNamedBodyObligations(options: Options) {
     // A room that does not follow its proof lets an attempt in flight answer:
     // that grant supersedes the room's hold at the worker, and the room's
     // last-holder decision then ends the grant the worker actually holds.
+    // Dropping `room.attempt` when `proof` becomes null would release the
+    // in-flight grant as an orphan, closing the body stream while holders still
+    // wait on it. Letting it settle adopts its hold without installing it.
     if (
+      proof !== null &&
       pendingProof !== null &&
       !sameProof(pendingProof, proof) &&
       followsProof(room)

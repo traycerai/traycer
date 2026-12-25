@@ -99,17 +99,15 @@ const CHAT_ID = "chat-1";
 const EMPTY_PROMOTED: ReadonlySet<string> = new Set<string>();
 /** What the mounted view draws. */
 let viewCorpus: ChatFindCorpus = "transcript";
-const EXCLUSION_TAIL =
-  "older reasoning, subagent and tool output are not searched.";
 
 // An older index hit is a CANDIDATE, never counted, until stepping onto it
 // reads the row and the client scan confirms or drops it. Same constants as
 // chat-find-index-confirm.test.tsx (read there for the exact copy).
-const CAVEAT_MAY_MATCH_ONE = `1 older message may match; ${EXCLUSION_TAIL}`;
+const CAVEAT_MAY_MATCH_ONE = `1 older message may match.`;
 const CAVEAT_MAY_MATCH_MANY = (count: number): string =>
-  `${count} older messages may match; ${EXCLUSION_TAIL}`;
+  `${count} older messages may match.`;
 const CAVEAT_MAY_MATCH_AT_LEAST = (count: number): string =>
-  `At least ${count} older messages may match; ${EXCLUSION_TAIL}`;
+  `At least ${count} older messages may match.`;
 const CAVEAT_CHECKING = "Checking an older message…";
 
 // ---------------------------------------------------------------------------
@@ -529,6 +527,7 @@ function renderFind(input: {
       epicId: EPIC_ID,
       chatId: CHAT_ID,
       corpus: viewCorpus,
+      drawsNames: false,
       demandSource: find.indexDemand,
       hasUnhydratedRows: unhydratedRowCount(transcript.window) > 0,
       onAnswer: find.setIndexAnswer,
@@ -747,9 +746,10 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     });
     // The client scan answers at once; the index answers after.
     expect(adapter.getSnapshot()).toMatchObject({
+      status: "ready",
       total: 1,
       current: 1,
-      coverageMessage: "Partial results: 1 older message is not loaded.",
+      coverageMessage: "1 older message is not loaded.",
     });
     await waitFor(() => {
       // The older hit is a CANDIDATE - never in `total` - until stepping onto
@@ -759,6 +759,7 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     // Transcript order: the older index hit precedes the loaded match, and
     // the active match stays on the loaded one it was revealing.
     expect(adapter.getSnapshot()).toMatchObject({
+      status: "ready",
       current: 1,
       total: 1,
     });
@@ -899,7 +900,7 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     expect(adapter.getSnapshot()).toMatchObject({ total: 1 });
   });
 
-  it("keeps the caveat on a bot conversation, since an older host reads less than is drawn", async () => {
+  it("reads a plain count, or no matches once the host has looked, in a bot conversation", async () => {
     viewCorpus = "conversation";
     const host = hostFixture(
       fakeFind([{ messageId: "u-new", createdAt: 100, text: NEW_TEXT }]),
@@ -919,9 +920,9 @@ describe("chat find over a windowed transcript: older rows from the index", () =
 
     await waitFor(() => {
       expect(adapter.getSnapshot()).toMatchObject({
-        status: "partial",
+        status: "ready",
         total: 1,
-        coverageMessage: "Partial results: 1 older message is not loaded.",
+        coverageMessage: "1 older message is not loaded.",
       });
     });
 
@@ -931,9 +932,9 @@ describe("chat find over a windowed transcript: older rows from the index", () =
 
     await waitFor(() => {
       expect(adapter.getSnapshot()).toMatchObject({
-        status: "partial",
+        status: "ready",
         total: 0,
-        coverageMessage: "Partial results: 1 older message is not loaded.",
+        coverageMessage: "1 older message is not loaded.",
       });
     });
   });
@@ -961,59 +962,35 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     await waitFor(() => {
       expect(answers).toHaveLength(1);
     });
-    expect(adapter.getSnapshot().status).toBe("searching");
+    expect(adapter.getSnapshot()).toMatchObject({
+      status: "searching",
+      total: 0,
+    });
 
+    // An empty page with more behind it is followed without a press.
     act(() => {
-      answers[0]({ hits: [], nextCursor: null });
+      answers[0]({ hits: [], nextCursor: "page-2" });
     });
     await waitFor(() => {
-      expect(adapter.getSnapshot().status).toBe("partial");
-    });
-  });
-
-  it("calls the count partial while a message with several matches is counted once", async () => {
-    viewCorpus = "conversation";
-    const twice = "needle and needle";
-    const state = (oldHydrated: boolean) =>
-      transcriptOf(
-        [
-          userSpec("u-old", 10, twice, oldHydrated),
-          userSpec("u-mid", 50, "hay", oldHydrated),
-          userSpec("u-new", 100, "nothing here", true),
-        ],
-        null,
-      );
-    const host = hostFixture(
-      fakeFind([{ messageId: "u-old", createdAt: 10, text: twice }]),
-    );
-    const find = renderFind({
-      initial: state(true),
-      client: host.client,
-      queryClient: host.queryClient,
-      scroller,
-      requestIndexJump,
-      requestIndexRead,
-    });
-    const adapter = find.getAdapter();
-    act(() => {
-      void adapter.search({ requestId: 1, query: "needle", matchCase: false });
+      expect(answers).toHaveLength(2);
     });
     expect(adapter.getSnapshot()).toMatchObject({
-      total: 2,
-      coverageMessage: null,
+      status: "searching",
+      total: 0,
     });
 
-    find.setTranscript(state(false));
-    await waitFor(() => {
-      expect(findCalls(host.messenger)).toHaveLength(1);
+    act(() => {
+      answers[1]({ hits: [], nextCursor: null });
     });
-
     await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).not.toBeNull();
+      expect(adapter.getSnapshot()).toMatchObject({
+        status: "ready",
+        total: 0,
+      });
     });
   });
 
-  it("keeps today's caveat and count when the host refuses", async () => {
+  it("keeps the loaded count when the host refuses, and reads partial when nothing loaded matches", async () => {
     const host = hostFixture(() => {
       throw new HostRpcError({
         code: "E_HOST_UNSUPPORTED",
@@ -1039,15 +1016,30 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     await waitFor(() => {
       expect(findCalls(host.messenger)).toHaveLength(1);
     });
-    // Let the refusal settle through the query layer before reading.
-    await act(async () => {
-      await Promise.resolve();
-    });
     expect(adapter.getSnapshot()).toMatchObject({
+      status: "ready",
       total: 1,
       current: 1,
-      coverageMessage: "Partial results: 1 older message is not loaded.",
       errorMessage: null,
+    });
+
+    act(() => {
+      void adapter.search({
+        requestId: 2,
+        query: "haystack",
+        matchCase: false,
+      });
+    });
+    await waitFor(() => {
+      expect(findCalls(host.messenger)).toHaveLength(2);
+    });
+    await waitFor(() => {
+      expect(adapter.getSnapshot()).toMatchObject({
+        status: "partial",
+        total: 0,
+        coverageMessage: "1 older message is not loaded.",
+        errorMessage: null,
+      });
     });
   });
 
@@ -1093,55 +1085,6 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     // The older hit is still an uncounted candidate: the two LOADED matches
     // (the live streaming row and "u-new") are the whole count.
     expect(adapter.getSnapshot().total).toBe(2);
-  });
-
-  it("does not claim a match in older tool output, and the caveat names the exclusion", async () => {
-    // Two older rows contain the needle: a user prompt, and an assistant turn
-    // whose ONLY occurrence is in a tool's output. The host reads the prompt
-    // and the assistant's prose, never tool output.
-    const host = hostFixture(
-      fakeFind([
-        { messageId: "u-old", createdAt: 10, text: OLD_TEXT },
-        {
-          messageId: "a-tool",
-          createdAt: 30,
-          text: "Ran the search.\nrg haystack",
-        },
-      ]),
-    );
-    const find = renderFind({
-      initial: transcriptOf(
-        [
-          userSpec("u-old", 10, OLD_TEXT, false),
-          {
-            rowId: "assistant:t-tool",
-            createdAt: 30,
-            role: "assistant",
-            records: [assistantRecord("a-tool", "t-tool", 30)],
-            model: null,
-          },
-          userSpec("u-new", 100, NEW_TEXT, true),
-        ],
-        null,
-      ),
-      client: host.client,
-      queryClient: host.queryClient,
-      scroller,
-      requestIndexJump,
-      requestIndexRead,
-    });
-    const adapter = find.getAdapter();
-
-    act(() => {
-      void adapter.search({ requestId: 1, query: "needle", matchCase: false });
-    });
-    await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_MAY_MATCH_ONE);
-    });
-    // The tool-output-only row never became a candidate at all (the host
-    // does not read that text); the OTHER older row ("u-old") is a candidate,
-    // uncounted.
-    expect(adapter.getSnapshot().total).toBe(1);
   });
 
   /** `count` older user rows, unhydrated, under one hydrated recent row. */
@@ -1492,7 +1435,7 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     expect(adapter.getSnapshot()).toMatchObject({
       current: 1,
       total: 100,
-      coverageMessage: "Partial results: 1 older message is not loaded.",
+      coverageMessage: "1 older message is not loaded.",
     });
 
     // Back from the oldest loaded match: the next page, and onto what it
@@ -2020,8 +1963,9 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     // Every page-1 hit is a hydrated row that paints no needle: dropped on
     // arrival, so there is no candidate and nothing counted.
     expect(adapter.getSnapshot()).toMatchObject({
+      status: "partial",
       total: 0,
-      coverageMessage: "Partial results: 1 older message is not loaded.",
+      coverageMessage: "1 older message is not loaded.",
     });
 
     act(() => {
@@ -2225,7 +2169,7 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     // so the hit places `loaded` - but part:1 is simply not named yet.
     expect(adapter.getSnapshot()).toMatchObject({
       total: 0,
-      coverageMessage: "Partial results: 1 older message is not loaded.",
+      coverageMessage: "1 older message is not loaded.",
     });
 
     // The rest of the skeleton lands in the SAME epoch, naming part:1 as an
@@ -2296,8 +2240,9 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     // Every slice of T is named and hydrated, and none paints the needle: a
     // true negative, dropped on the answer.
     expect(adapter.getSnapshot()).toMatchObject({
+      status: "ready",
       total: 0,
-      coverageMessage: `Partial results: ${EXCLUSION_TAIL}`,
+      coverageMessage: "1 older message is not loaded.",
     });
 
     // Evicted: the drop is remembered, so the hit is not a candidate again.
@@ -2363,11 +2308,13 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     });
     await settle();
     // No KNOWN slice of T is unhydrated, so the hit places `loaded` - and
-    // part:0 is simply not named yet.
-    expect(adapter.getSnapshot().total).toBe(0);
-    expect(adapter.getSnapshot().coverageMessage ?? "").not.toContain(
-      "may match",
-    );
+    // part:0 is simply not named yet. The index can stop arriving, so the bar
+    // does not wait for it.
+    expect(adapter.getSnapshot()).toMatchObject({
+      status: "partial",
+      total: 0,
+      coverageMessage: "2 older messages are not loaded.",
+    });
 
     // The skeleton completes from ordinal 0 in the SAME epoch, naming part:0
     // as an unhydrated slice of the held turn.
@@ -2478,6 +2425,7 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     expect(readCount()).toBe(2);
     // Still counted as "may match", never as a match.
     expect(adapter.getSnapshot()).toMatchObject({
+      status: "partial",
       total: 0,
       coverageMessage: CAVEAT_MAY_MATCH_ONE,
     });

@@ -586,7 +586,12 @@ const notRaisedProblemSchema = z.discriminatedUnion("kind", [
  * as a pull request, or `not_raised`, when nothing was saved.
  */
 export const skillWrittenSchema = z.discriminatedUnion("outcome", [
-  z.object({ outcome: z.literal("live"), skillId: z.string() }),
+  z.object({
+    outcome: z.literal("live"),
+    skillId: z.string(),
+    /** The shared version the change made; null when it left none. */
+    version: z.string().nullable().default(null),
+  }),
   z.object({ outcome: z.literal("live_here"), skillId: z.string() }),
   z.object({ outcome: z.literal("waiting"), skillId: z.string() }),
   z.object({

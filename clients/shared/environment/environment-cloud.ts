@@ -210,6 +210,7 @@ async function sendEnvironmentRequest(
     method,
     path,
     body,
+    null,
   );
   return sent.answer;
 }
@@ -225,8 +226,9 @@ export function sendEnvironmentRequestWithBearer(
   method: EnvironmentHttpMethod,
   path: string,
   body: unknown,
+  signal: AbortSignal | null,
 ): Promise<{ readonly answer: EnvironmentAnswer; readonly bearer: string }> {
-  return sendWithHeaders(cloud, purpose, method, path, body, {}, null);
+  return sendWithHeaders(cloud, purpose, method, path, body, {}, signal);
 }
 
 function noAnswerMessage(
@@ -239,6 +241,7 @@ function noAnswerMessage(
     : SECRETS_NO_ANSWER_MESSAGE.change;
 }
 
+/** Ends with `signal`'s own reason once it aborts: its caller gave up, nothing failed. */
 async function sendWithHeaders(
   cloud: EnvironmentCloud,
   purpose: EnvironmentPurpose,
@@ -248,12 +251,7 @@ async function sendWithHeaders(
   extraHeaders: Readonly<Record<string, string>>,
   signal: AbortSignal | null,
 ): Promise<{ readonly answer: EnvironmentAnswer; readonly bearer: string }> {
-  if (signal !== null && signal.aborted) {
-    throw new EnvironmentTransportError(
-      NEEDS_CONNECTION_MESSAGE[purpose],
-      signal.reason,
-    );
-  }
+  signal?.throwIfAborted();
   const bearer = cloud.onOriginSignIn() ? cloud.bearer.getBearerToken() : null;
   if (bearer === null || bearer.length === 0) {
     throw new EnvironmentCloudError(
@@ -290,6 +288,7 @@ async function sendWithHeaders(
       bearer,
     };
   } catch (error) {
+    signal?.throwIfAborted();
     throw new EnvironmentTransportError(
       noAnswerMessage(purpose, method),
       error,

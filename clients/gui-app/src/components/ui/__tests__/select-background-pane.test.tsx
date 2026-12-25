@@ -80,6 +80,33 @@ describe("<Select /> inside a background split pane", () => {
     expect(screen.queryByRole("option", { name: "Other-Host" })).toBeNull();
   });
 
+  it("presents one that was opened there once the pane gets the focus", () => {
+    const select = (
+      <Select defaultOpen value="host-a" onValueChange={() => undefined}>
+        <SelectTrigger aria-label="Host">
+          <SelectValue placeholder="Local" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="host-a">Hardiks-MacBook-Pro</SelectItem>
+          <SelectItem value="host-b">Other-Host</SelectItem>
+        </SelectContent>
+      </Select>
+    );
+    const { rerender } = render(
+      <SurfacePresentationBoundary visible focused={false}>
+        {select}
+      </SurfacePresentationBoundary>,
+    );
+    expect(screen.queryByRole("listbox")).toBeNull();
+
+    rerender(
+      <SurfacePresentationBoundary visible focused>
+        {select}
+      </SurfacePresentationBoundary>,
+    );
+    expect(screen.getByRole("listbox")).toBeTruthy();
+  });
+
   it("does not spring back open when the pane regains focus", () => {
     // The reason `wasPaneFocused` exists: settling the remembered open state
     // to closed on blur makes backgrounding a real close, so a later refocus

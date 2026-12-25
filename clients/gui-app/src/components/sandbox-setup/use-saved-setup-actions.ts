@@ -50,7 +50,7 @@ export function useSavedSetupActions(input: {
   const to = previousSetupBuild(input.builds, os, approved);
   const about = (write: SavedSetupWrite) =>
     (write === "goBack" ? to : input.build)?.buildId;
-  const send = (write: SavedSetupWrite, run: () => Promise<void>) => {
+  const send = (write: SavedSetupWrite, run: () => Promise<unknown>) => {
     const release = take(write);
     if (release === null) return;
     setFailure(null);

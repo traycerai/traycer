@@ -1,6 +1,7 @@
 import type { TimerHandle } from "../timers";
 import {
   FINE_INBOUND_CREDIT_GRANT_BATCH,
+  PACED_INBOUND_CREDIT_GRANT_BATCH,
   QosClass,
   type EncodeMuxFrameInput,
 } from "@traycer/protocol/host-transport/mux";
@@ -8,6 +9,7 @@ import {
   ChunkPacer,
   type OutboundChunkSource,
 } from "@traycer/protocol/host-transport/chunking";
+import { BulkSendWindow } from "@traycer/protocol/host-transport/bulk-send-window";
 
 /**
  * Priority scheduler with per-session bulk credits (Architecture §3, audit C2).
@@ -96,6 +98,8 @@ export class PriorityScheduler {
    * stream a turn before returning to it. */
   private lastBulkStreamId: number | null = null;
   private bulkCredits: number;
+  /** Holds bulk below the credits on a link that is slower than them; see {@link paceBulk}. */
+  private bulkWindow: BulkSendWindow | null = null;
   private nextSerial = 0;
   private pumping = false;
   private stopped = false;
@@ -146,6 +150,7 @@ export class PriorityScheduler {
       return;
     }
     this.bulkCredits += credits;
+    this.bulkWindow?.noteGranted(credits);
     void this.pump();
   }
 
@@ -164,6 +169,14 @@ export class PriorityScheduler {
   adoptNegotiatedCreditWindow(credits: number): void {
     this.bulkCredits = credits;
     void this.pump();
+  }
+
+  /**
+   * Sizes the ungranted bulk from the measured link, once the handshake
+   * negotiated it (`negotiatesPacedCredits`).
+   */
+  paceBulk(): void {
+    this.bulkWindow = new BulkSendWindow(this.now);
   }
 
   availableCredits(): number {
@@ -190,6 +203,7 @@ export class PriorityScheduler {
    */
   pause(): void {
     this.paused = true;
+    this.bulkWindow?.noteInterrupted();
     this.resend = null;
   }
 
@@ -364,13 +378,20 @@ export class PriorityScheduler {
     if (interactive !== null) {
       return interactive;
     }
-    if (this.bulk.length > 0 && this.bulkCredits > 0) {
+    if (
+      this.bulk.length > 0 &&
+      this.bulkCredits > 0 &&
+      this.bulkWindow?.hasRoom() !== false
+    ) {
       const bulk =
         this.options.localCarrier === true
           ? this.pullLocalBulk()
           : this.pullFromQueue(this.bulk, this.interactive);
       if (bulk !== null) {
         this.bulkCredits -= 1;
+        this.bulkWindow?.noteSent(
+          bulk.frame.binary?.byteLength ?? bulk.pacedBytes,
+        );
         return bulk;
       }
     }
@@ -565,22 +586,31 @@ export class PriorityScheduler {
  * to them — a per-completed-message count deadlocks any transfer longer than
  * the initial credit window.
  *
- * The batch is `FINE_INBOUND_CREDIT_GRANT_BATCH` UNCONDITIONALLY, with no
- * negotiation, because granting more often is the one direction of the credit
- * change that cannot hurt: extra grants can only un-stall a sender, never
- * stall one. It is the SEND window that must not shrink without the peer's
- * consent. The old "coarse on purpose, credit returns must not become
- * chatter" rationale does not survive the arithmetic: at 32 frames a 34 MB
- * transfer costs ~17 extra sub-100-byte control frames, against a per-session
- * budget of 500 frames per second.
+ * The batch is `FINE_INBOUND_CREDIT_GRANT_BATCH` with no negotiation, because
+ * granting more often is the one direction of the credit change that cannot
+ * hurt: extra grants can only un-stall a sender, never stall one. It is the
+ * SEND window that must not shrink without the peer's consent. The old "coarse
+ * on purpose, credit returns must not become chatter" rationale does not
+ * survive the arithmetic: at 32 frames a 34 MB transfer costs ~17 extra
+ * sub-100-byte control frames, against a per-session budget of 500 frames per
+ * second.
+ *
+ * A peer that sizes its bulk from these grants (`BulkSendWindow`) is granted
+ * every `PACED_INBOUND_CREDIT_GRANT_BATCH` instead; see {@link grantPaced}.
  */
 export class InboundCreditTracker {
   private consumed = 0;
+  private batch = FINE_INBOUND_CREDIT_GRANT_BATCH;
+
+  /** The handshake negotiated pacing (`negotiatesPacedCredits`). */
+  grantPaced(): void {
+    this.batch = PACED_INBOUND_CREDIT_GRANT_BATCH;
+  }
 
   /** Records one consumed inbound bulk frame; returns credits to grant, or 0. */
   onBulkFrameConsumed(): number {
     this.consumed += 1;
-    if (this.consumed >= FINE_INBOUND_CREDIT_GRANT_BATCH) {
+    if (this.consumed >= this.batch) {
       const grant = this.consumed;
       this.consumed = 0;
       return grant;

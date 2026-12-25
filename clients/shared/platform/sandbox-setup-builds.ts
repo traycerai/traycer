@@ -44,7 +44,7 @@ const buildFields = sandboxSetupApprovalSchema.extend({
   buildId: idSchema,
   versionId: idSchema,
   buildNumber: sequenceSchema.nullable(),
-  // Not shown anywhere, so a value a later server adds is read, not refused.
+  // A value a later server adds is read, not refused, and shows no reason.
   reason: z.string(),
   startedAt: z.int().nonnegative().nullable(),
   endedAt: z.int().nonnegative().nullable(),

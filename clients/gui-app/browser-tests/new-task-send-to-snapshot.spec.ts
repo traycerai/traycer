@@ -433,6 +433,8 @@ async function pressEveryControl(page: Page): Promise<number> {
 test("a new task's box takes text only before the host answers, nothing it does reaches a host, and its screen holds still from Enter until its queued message goes out", async ({
   page,
 }) => {
+  // Keep this painted-frame claim independent of the task entrance motion.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const draft = await openDraftWithText(page, PROMPT, "ack=held&pending=1");
   await recordFromEnter(page);
   const reservation = await pressSend(page, draft);

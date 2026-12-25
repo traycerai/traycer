@@ -153,7 +153,9 @@ describe("composer draft store: composerDraftRememberSynced clears supersedes on
     if (newId === null) throw new Error("expected a forked draftId");
     expect(forked?.supersedes).not.toBeNull();
 
-    composerDraftRememberSynced(newId, 1, forked?.generation ?? 0, "host-b");
+    composerDraftRememberSynced(newId, 1, forked?.generation ?? 0, {
+      ownerHostId: "host-b",
+    });
 
     const after =
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
@@ -171,7 +173,9 @@ describe("composer draft store: composerDraftRememberSynced clears supersedes on
     if (newId === null) throw new Error("expected a forked draftId");
     expect(supersedesBefore).not.toBeNull();
 
-    composerDraftRememberSynced(newId, 0, forked?.generation ?? 0, "host-b");
+    composerDraftRememberSynced(newId, 0, forked?.generation ?? 0, {
+      ownerHostId: "host-b",
+    });
 
     const after =
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];

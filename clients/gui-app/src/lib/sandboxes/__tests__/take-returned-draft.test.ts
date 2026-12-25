@@ -264,3 +264,28 @@ function expectReceiptOnNewBot(w: Window): void {
     placement: null,
   });
 }
+
+describe("a returned message sent with no account chosen", () => {
+  afterEach(async () => {
+    vi.useRealTimers();
+    await cleanUp();
+  });
+
+  it.each([
+    { sent: { accountFollowsDefault: true as const }, followsDefault: true },
+    { sent: {}, followsDefault: false },
+  ])(
+    "moves to the New bot box following the default: $followsDefault",
+    async ({ sent, followsDefault }) => {
+      const { m, w } = await returned(nodeDesktopStateFs, composerDoc(FIRST));
+      fakeTimers();
+
+      await expect(
+        during(m, w.takeReturnedDraft({ ...MESSAGE, ...sent })),
+      ).resolves.toBe("moved");
+
+      expect(w.newBot()?.settings).toEqual(PICKED_SETTINGS);
+      expect(w.newBot()?.accountFollowsDefault === true).toBe(followsDefault);
+    },
+  );
+});

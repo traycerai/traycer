@@ -155,7 +155,10 @@ export function sandboxFailureReason(
   switch (failure.code) {
     case SANDBOX_REFUSAL_CODE_PROVIDER_FAILED:
       return (
-        sandboxWakeRefusalMessage(failure.failureCode) ??
+        sandboxWakeRefusalMessage(
+          failure.failureCode,
+          failure.filesStillSaving === true,
+        ) ??
         sandboxCapacityFailureMessage(failure.failureCode) ??
         sandboxSuspendUnansweredMessage(failure.failureCode)
       );

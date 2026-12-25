@@ -1,4 +1,3 @@
-import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type {
   BodyOwnerCoverage,
   LanePinEvidence,
@@ -100,7 +99,7 @@ export interface EpicRuntimeCorePortSource {
   ): Promise<ArtifactBodyTakeoverSeed | null>;
   readBodySessionRecords?(
     input: RuntimeWorkerCallRequest<"body/session-records">,
-  ): Promise<readonly ArtifactSeedCoverage[]>;
+  ): Promise<RuntimeWorkerCallResponse<"body/session-records">>;
   acceptBodyCarry?(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
     isCurrentTarget: () => boolean,
@@ -857,7 +856,8 @@ export function buildEpicRuntimeCorePorts(
       readTakeoverSeed: (input) =>
         source.readBodyTakeoverSeed?.(input) ?? Promise.resolve(null),
       readSessionRecords: (input) =>
-        source.readBodySessionRecords?.(input) ?? Promise.resolve([]),
+        source.readBodySessionRecords?.(input) ??
+        Promise.resolve({ records: [] }),
       acceptCarry: (input) => {
         const { artifactId, binding: expected, target, docGuid } = input;
         if (!matchesBodyBinding(expected) || target.docGuid !== docGuid) {

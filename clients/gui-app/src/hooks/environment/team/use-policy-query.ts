@@ -9,12 +9,15 @@ import {
   refreshReadsAfterItemWrite,
 } from "@/hooks/environment/revision-rereads";
 import { useEnvironmentCloudMutation } from "@/hooks/environment/use-environment-cloud";
+import type { ItemsPage } from "@/hooks/environment/use-environment-items-query";
 import { noteItemSaved } from "@/lib/environment/revision-reads";
 import { environmentMutationKeys } from "@/lib/query-keys";
 
+const PAGE: ItemsPage = { name: "approval-policy", kinds: ["auto_policy"] };
+
 export function useConfigurationPolicyQuery() {
   return useConfigurationItemsQuery(
-    "approval-policy",
+    PAGE,
     (items: readonly ConfigurationItem[]) => {
       const row = items.find(
         (item) => item.kind === "auto_policy" && item.key === "policy",

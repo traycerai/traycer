@@ -114,6 +114,8 @@ export interface CommentComposerHandle {
    *  Submit so the user can keep typing in the next reply slot without
    *  click-fishing, and after a press that leaves the box open). */
   focus(): void;
+  /** Focus the editor with the caret behind the text, to go on writing it. */
+  focusEnd(): void;
 }
 
 interface SuggestionRenderState {
@@ -493,6 +495,9 @@ export function CommentComposer(props: CommentComposerProps) {
         // was given it in between.
         if (editor === null || (focusOnMount && !editor.isInitialized)) return;
         editor.commands.focus();
+      },
+      focusEnd() {
+        editor?.commands.focus("end");
       },
     }),
     [editor, focusOnMount],

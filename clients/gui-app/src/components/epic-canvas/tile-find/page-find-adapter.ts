@@ -8,7 +8,13 @@ import type {
   TileFindStateSnapshot,
 } from "@/stores/tile-find";
 
-/** Searches the page a tile shows in its sandboxed frame. */
+/**
+ * What the adapter searches: a page in its sandboxed frame, or a document
+ * whose viewer answers the same commands.
+ */
+export type SearchablePage = Pick<SandboxBridgeHost, "find" | "onFindReport">;
+
+/** Searches the page or document a tile shows. */
 export interface PageFindAdapter extends TileFindAdapter {
   /**
    * Takes the page now on show, and returns the way to let it go. An open
@@ -18,7 +24,7 @@ export interface PageFindAdapter extends TileFindAdapter {
    * brought into view, for a frame that is scrolled from outside.
    */
   readonly showPage: (
-    bridge: SandboxBridgeHost,
+    bridge: SearchablePage,
     pageId: string,
     onHitShown: ((shownAt: number) => void) | null,
   ) => () => void;
@@ -52,7 +58,7 @@ export function createPageFindAdapter(args: {
   const listeners = new Set<() => void>();
   let snapshot = idleSnapshot(0);
   let openSearch: TileFindInput | null = null;
-  let page: SandboxBridgeHost | null = null;
+  let page: SearchablePage | null = null;
   let shownPageId: string | null = null;
 
   const publish = (next: TileFindStateSnapshot): void => {

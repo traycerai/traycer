@@ -355,9 +355,8 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: Boxes,
     group: "personal",
   },
-  // MCP servers was a tab inside each provider. It is a page of its own
-  // because each entry is one of the person's settings: managed entries follow
-  // them to every host, and a local one is added on a click.
+  // Connectors belong to the environment. Not on a Local row: a computer's own
+  // MCP servers are in Providers, a tab of each provider.
   {
     id: "mcp-servers",
     label: "Connectors",

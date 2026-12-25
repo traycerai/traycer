@@ -25,6 +25,9 @@ import { NO_OUTSIDE_REFERENCE } from "@/lib/sandbox/artifact-serving";
 import { createAppQueryClient } from "@/lib/query-client";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
+import { openActiveTileFind } from "@/lib/commands/tile-find";
+import { useTileFindStore } from "@/stores/tile-find";
 
 const state = vi.hoisted(() => ({
   entries: [] as DeletedArtifactEntry[],
@@ -342,7 +345,15 @@ function renderTile(epicId: string): {
     <QueryClientProvider client={queryClient}>
       <PaneVisibilityContext value={state.paneVisible}>
         <TabBodySelectedContext value={state.tabSelected}>
-          <DeletedArtifactsTile node={node} />
+          <TileFindScope
+            node={node}
+            viewTabId="view-1"
+            tileId="pane-1"
+            epicId={epicId}
+            isActive
+          >
+            <DeletedArtifactsTile node={node} />
+          </TileFindScope>
         </TabBodySelectedContext>
       </PaneVisibilityContext>
     </QueryClientProvider>
@@ -428,6 +439,7 @@ describe("<DeletedArtifactsTile />", () => {
   afterEach(() => {
     cleanup();
     queryClient.clear();
+    useTileFindStore.getState().resetForTests();
     resetNegotiatedManifests();
   });
 
@@ -727,6 +739,42 @@ describe("<DeletedArtifactsTile />", () => {
       guard: null,
       toolbarControls: null,
     });
+  });
+
+  it("closes the find bar on a deleted file when a markdown entry is picked, and keeps its words", () => {
+    negotiateKindAwareHost();
+    state.entries = [
+      objectEntry("artifact-file", "Upload", "file"),
+      objectEntry("artifact-plan", "Plan", "spec"),
+    ];
+    state.reads = new Map([["artifact-file", FILE_READ]]);
+    renderTile(EPIC_ID);
+    const pick = (title: string): void => {
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: `Preview deleted artifact ${title}`,
+        }),
+      );
+    };
+    const findBox = (): HTMLInputElement | null =>
+      screen.queryByRole<HTMLInputElement>("textbox", { name: "Find in tile" });
+
+    pick("Upload");
+    act(() => {
+      openActiveTileFind();
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Find in tile" }), {
+      target: { value: "total" },
+    });
+
+    pick("Plan");
+    expect(findBox()).toBeNull();
+
+    pick("Upload");
+    act(() => {
+      openActiveTileFind();
+    });
+    expect(findBox()?.value).toBe("total");
   });
 
   it.each([

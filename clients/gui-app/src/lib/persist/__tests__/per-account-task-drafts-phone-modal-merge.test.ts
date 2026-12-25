@@ -118,7 +118,7 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       if (!before?.draftId) throw new Error("No current draft");
       const release = locks.holdGrants();
       stale.getState().setAccountFollowsDefault(EPIC_ID, true);
-      if (mode === "clear") stale.getState().clearWorkspace(EPIC_ID);
+      if (mode === "clear") stale.getState().setWorkspace(EPIC_ID, null);
       else {
         stale.getState().addResolvedFolders(EPIC_ID, seed, [folder("local")]);
         stale.getState().setPrimaryFolder(EPIC_ID, seed, "/local");

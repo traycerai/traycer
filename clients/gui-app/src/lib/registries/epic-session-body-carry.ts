@@ -6,8 +6,11 @@ import {
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 /**
- * A tile shows the artifact's body, rendered as `kind`. A new mount asks a
- * terminally refused successor to serve the body again.
+ * A tile shows the artifact's body, rendered as `kind`. A new mount asks for a
+ * body that was refused for good to be served again. That covers a successor
+ * that refused it, and a document that ended while it still owed typed words:
+ * its body is kept, so the tile that opens it again takes no new lease and
+ * nothing else would ask.
  */
 export function observeArtifactBodyEditorMount(
   artifactId: string,
@@ -15,9 +18,7 @@ export function observeArtifactBodyEditorMount(
   active: OpenEpicStoreHandle,
   heldSource: OpenEpicStoreHandle | undefined,
 ): (() => void) | undefined {
-  if (heldSource === undefined)
-    return active.observeMountedBody?.(artifactId, kind);
-  const stop = heldSource.observeMountedBody?.(artifactId, kind);
+  const stop = (heldSource ?? active).observeMountedBody?.(artifactId, kind);
   const state = active.store.getState();
   if (state.artifactRooms.stateByArtifactId[artifactId] === "unavailable") {
     state.retryArtifactBody(artifactId);

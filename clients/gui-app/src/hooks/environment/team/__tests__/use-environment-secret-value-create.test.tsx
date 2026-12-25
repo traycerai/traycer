@@ -21,6 +21,7 @@ import {
   useEnvironmentSecretsWriter,
   useEnvironmentSecretValueCreateMutation,
 } from "@/hooks/environment/team/use-environment-secret-access";
+import { useSecretHoldingsQuery } from "@/hooks/environment/team/use-secret-holdings-query";
 import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
 
 /** The Settings source around every hook names this one. */
@@ -89,6 +90,40 @@ function renderList(harness: TeamPageHarness, environmentId: string) {
       </harness.Wrapper>
     ),
   });
+}
+
+/** What a chat's secret request card reads of the named environment. */
+function renderHoldings(harness: TeamPageHarness) {
+  return renderHook(() => useSecretHoldingsQuery(NAMED_ENV_ID, true), {
+    wrapper: harness.Wrapper,
+  });
+}
+
+/** The named environment, which has the key once `landed`; creates get no answer. */
+function mountUnanswered(): { harness: TeamPageHarness; landed: boolean } {
+  const cloud = { harness: mountBothEnvironments(), landed: false };
+  cloud.harness.cloudResponses.set(
+    `GET ${secretsPath(NAMED_ENV_ID)}`,
+    ({ url }) =>
+      authnAnswer(200, {
+        secrets: cloud.landed
+          ? [
+              toListRow(
+                makeSecret({ name: INPUT.name }),
+                new URL(url).searchParams.has("include"),
+              ),
+            ]
+          : [],
+        removed: [],
+      }),
+  );
+  cloud.harness.cloudResponses.set(
+    `POST ${secretsPath(NAMED_ENV_ID)}/values`,
+    () => {
+      throw new Error("The transport did not answer.");
+    },
+  );
+  return cloud;
 }
 
 /**
@@ -222,6 +257,58 @@ describe("useEnvironmentSecretValueCreateMutation", () => {
       expect(result.current.mutateAsync(INPUT)).rejects.toThrow(
         "Couldn't confirm this change. Try again.",
       ),
+    );
+  });
+
+  it.each([
+    { first: "card", then: "page" },
+    { first: "page", then: "card" },
+  ])(
+    "does not settle a lost answer by a key only the $then had read by the press",
+    async ({ first }) => {
+      const cloud = mountUnanswered();
+      const readCard = async (keys: number): Promise<void> => {
+        const { result } = renderHoldings(cloud.harness);
+        await waitFor(() => expect(result.current.data).toHaveLength(keys));
+      };
+      const readPage = async (keys: number): Promise<void> => {
+        const { result } = renderList(cloud.harness, NAMED_ENV_ID);
+        await waitFor(() =>
+          expect(result.current.data?.secrets).toHaveLength(keys),
+        );
+      };
+      const reads =
+        first === "card" ? [readCard, readPage] : [readPage, readCard];
+      await reads[0](0);
+      cloud.landed = true;
+      await reads[1](1);
+      const { result } = renderCreate(cloud.harness);
+
+      await act(() =>
+        expect(result.current.mutateAsync(INPUT)).rejects.toThrow(
+          "Couldn't confirm this change. Try again.",
+        ),
+      );
+    },
+  );
+
+  it("keeps a card's unanswered create in doubt once the Secrets page is open", async () => {
+    const cloud = mountUnanswered();
+    const holdings = renderHoldings(cloud.harness);
+    await waitFor(() => expect(holdings.result.current.data).toEqual([]));
+    const card = renderCreate(cloud.harness);
+    await act(() =>
+      expect(card.result.current.mutateAsync(INPUT)).rejects.toThrow(),
+    );
+    const list = renderList(cloud.harness, NAMED_ENV_ID);
+    await waitFor(() => expect(list.result.current.data?.secrets).toEqual([]));
+    const page = renderCreate(cloud.harness);
+    cloud.landed = true;
+
+    await act(() =>
+      expect(
+        page.result.current.mutateAsync({ ...INPUT, valueId: Symbol("other") }),
+      ).rejects.toThrow("Couldn't confirm this change. Try again."),
     );
   });
 });

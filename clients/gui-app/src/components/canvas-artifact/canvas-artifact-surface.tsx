@@ -287,7 +287,8 @@ function ProjectedCanvasSurface({
         epicId,
         request: (method, params, signal) =>
           client === null
-            ? Promise.resolve({ kind: "unavailable", reason: "missing" })
+            ? // No computer to ask yet, which says nothing about the file.
+              Promise.resolve({ kind: "unavailable", reason: "not-downloaded" })
             : client.requestWithSignal(method, params, signal),
       }),
     [epicId, client],

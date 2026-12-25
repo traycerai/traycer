@@ -59,7 +59,7 @@ test("the button docks the sidebar and only the button hides it", async ({
 
   // The wide sidebar lists History's tasks, not the window's open tabs.
   await expect(taskRows(page).first()).toBeVisible();
-  await expect(strip(page).getByRole("tab")).toHaveCount(0);
+  await expect(strip(page).locator("[data-task-list-row]")).toHaveCount(0);
   await taskRows(page).nth(2).tap();
   await swipeHorizontally(page, 200, 20, 400);
   await swipeHorizontally(page, 8, 200, 400);

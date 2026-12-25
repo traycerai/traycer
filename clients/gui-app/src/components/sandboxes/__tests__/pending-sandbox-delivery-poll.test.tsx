@@ -4,15 +4,22 @@ import {
   answerSandboxRows,
   CODEX_READY,
   createChatCalls,
+  deliveryLines,
+  listAnswers,
   mocks,
   mount,
+  mountDroppableStrip,
   PERSONAL_ENVIRONMENT_ID,
   SANDBOX_HOST,
   SANDBOX_ID,
+  sandboxListState,
+  seed,
+  SEEDED,
   SEND_ID,
 } from "./pending-sandbox-send-fixture";
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
@@ -25,6 +32,7 @@ import {
   pendingSend,
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { sandboxQueryKeys } from "@/lib/query-keys";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 
 const START = Date.parse("2026-12-24T23:00:00Z");
@@ -173,4 +181,98 @@ describe("the list reads a claimed message waits on", () => {
       expect(readsAt).toEqual([2_000, 4_000, 6_000]);
     },
   );
+});
+
+describe("a list read already out when the message is claimed", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: START });
+    sandboxListState.realRows = true;
+    answerHost(SANDBOX_HOST, CODEX_READY);
+  });
+
+  it("times the read that let the message go, on its delivery line", async () => {
+    const { lines } = deliveryLines();
+    mocks.listSandboxes.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      return listAnswers([rowIn("awake")]);
+    });
+    seed(SEEDED);
+    await mountDriver();
+    await pass(5_000);
+
+    expect(lines()).toEqual([
+      expect.objectContaining({ outcome: "delivered" }),
+    ]);
+    const { listReadMs } = z
+      .object({ listReadMs: z.number() })
+      .parse(lines()[0]);
+    // The 700 ms the list took, and the few ms until the app has read it.
+    expect(listReadMs).toBeGreaterThanOrEqual(700);
+    expect(listReadMs).toBeLessThan(710);
+  });
+
+  it.each([
+    { name: "is replaced by a new one", answerMs: 200 },
+    {
+      name: "is replaced once: a slow new one is left to answer",
+      answerMs: 700,
+    },
+  ])("$name", async ({ answerMs }) => {
+    // The list answers once, the next read never does, and the ones after it
+    // take `answerMs`.
+    mocks.listSandboxes
+      .mockResolvedValueOnce(listAnswers([rowIn("awake")]))
+      .mockImplementationOnce(() => Promise.withResolvers<never>().promise)
+      .mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, answerMs));
+        return listAnswers([rowIn("awake")]);
+      });
+    // A message still waiting for its sandbox watches the list.
+    seed({ ...SEEDED, phase: "creating" });
+    await mountDriver();
+    // Its next poll sends the read that is still out at the claim.
+    await pass(3_000);
+    expect(mocks.listSandboxes).toHaveBeenCalledTimes(2);
+
+    // Claimed 1 ms ago, so the read sent now is after it.
+    act(() => claimedAgo(-2_999));
+    await pass(answerMs - 1);
+    expect(createChatCalls()).toEqual([]);
+    // The new read is the only one: the ticks since joined it.
+    expect(mocks.listSandboxes).toHaveBeenCalledTimes(3);
+
+    await pass(10);
+    expect(createChatCalls()).toHaveLength(1);
+  });
+
+  it("is left to answer when the same claim starts its quick reads again", async () => {
+    // Every read after the claim finds the sandbox waking: the 2 s pace.
+    mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("resuming")]));
+    claimedAgo(1);
+    const { client } = mountDroppableStrip();
+    await pass(1_900);
+    const readsBefore = mocks.listSandboxes.mock.calls.length;
+
+    mocks.listSandboxes.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      return listAnswers([rowIn("awake")]);
+    });
+    await pass(200);
+    expect(mocks.listSandboxes).toHaveBeenCalledTimes(readsBefore + 1);
+
+    // Rows from no read of the list say nothing of the sandbox now, so the
+    // claim reads quickly again, with the slow read still out.
+    act(() => {
+      client.setQueriesData(
+        { queryKey: sandboxQueryKeys.listAll() },
+        { sandboxes: [rowIn("resuming")] },
+      );
+    });
+    await pass(400);
+    expect(createChatCalls()).toEqual([]);
+    expect(mocks.listSandboxes).toHaveBeenCalledTimes(readsBefore + 1);
+
+    await pass(210);
+    expect(createChatCalls()).toHaveLength(1);
+  });
 });

@@ -93,6 +93,7 @@ export function dashboardWith(
     tabs: [...tabs],
     notices: [],
     previews: [],
+    previewCalls: null,
     requests: [],
   };
 }

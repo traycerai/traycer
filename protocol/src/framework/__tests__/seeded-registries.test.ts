@@ -525,7 +525,7 @@ describe("seeded protocol registries", () => {
   });
 
   describe("Epic 4.0 to 5.0 (cancelled tickets)", () => {
-    function ticket(status: number) {
+    function olderTicket(status: number) {
       return {
         kind: "ticket" as const,
         id: "artifact-1",
@@ -558,25 +558,25 @@ describe("seeded protocol registries", () => {
     }
 
     function epicWithLiveTicket(status: number) {
-      return epic({ "artifact-1": ticket(status) }, {});
+      return epic({ "artifact-1": olderTicket(status) }, {});
     }
 
     function epicWithTombstone(status: number) {
       const tombstone = buildDeletedEpicArtifact(
-        epicArtifactSchema.parse(ticket(2)),
+        epicArtifactSchema.parse(olderTicket(2)),
         "2026-10-18T00:00:00.000Z",
       );
       return epic({}, { "artifact-1": { ...tombstone, status } });
     }
 
     /** A complete artifact whose markdown head's scalars name `claimed`. */
-    function headed(
+    function olderHeaded(
       kind: "ticket" | "story",
       status: number,
       claimed: { readonly assignee?: string },
     ) {
       return {
-        ...ticket(2),
+        ...olderTicket(2),
         kind,
         head: {
           files: {
@@ -597,7 +597,7 @@ describe("seeded protocol registries", () => {
     /** A complete ticket whose markdown head's scalars say `status`. */
     function epicWithHeadScalars(status: number) {
       return epic(
-        { "artifact-1": headed("ticket", status, { assignee: "" }) },
+        { "artifact-1": olderHeaded("ticket", status, { assignee: "" }) },
         {},
       );
     }
@@ -622,14 +622,38 @@ describe("seeded protocol registries", () => {
       );
     }
 
-    it("upgrades a stored 4.0 epic by parsing it as is", () => {
-      const stored = epicWithLiveTicket(2);
-      expect(
-        loadRecord(persistenceRecordRegistry, "epic", stored, {
-          major: 4,
-          minor: 0,
-        }),
-      ).toMatchObject(stored);
+    it("reads a stored 4.0 epic without the names its rows and head scalars hold", () => {
+      const named = (id: string, kind: "ticket" | "story") => ({
+        ...olderHeaded(kind, 2, { assignee: "user-1" }),
+        id,
+        assignee: "user-1",
+      });
+
+      const loaded = loadRecord(
+        persistenceRecordRegistry,
+        "epic",
+        epic(
+          {
+            "artifact-1": named("artifact-1", "ticket"),
+            "artifact-2": named("artifact-2", "story"),
+          },
+          {},
+        ),
+        { major: 4, minor: 0 },
+      );
+
+      for (const [id, kind] of [
+        ["artifact-1", "ticket"],
+        ["artifact-2", "story"],
+      ] as const) {
+        const { assignee: _assignee, ...row } = named(id, kind);
+        const { head } = olderHeaded(kind, 2, {});
+        expect(loaded).toHaveProperty(["artifacts", id], {
+          ...row,
+          layout: "folder",
+          head,
+        });
+      }
     });
 
     it.each(everyPlace)(
@@ -644,9 +668,9 @@ describe("seeded protocol registries", () => {
     );
 
     it.each([4, 3, 2] as const)(
-      "gives a ticket and a story without an assignee an empty one in %i.0, and keeps one that is there",
+      "gives a ticket and a story an empty assignee in %i.0",
       (target) => {
-        const { assignee: _assignee, ...unassigned } = ticket(2);
+        const { assignee: _assignee, ...unassigned } = olderTicket(2);
 
         const result = downgradeFromV500(
           target,
@@ -657,11 +681,6 @@ describe("seeded protocol registries", () => {
                 ...unassigned,
                 id: "artifact-2",
                 kind: "story",
-              },
-              "artifact-3": {
-                ...ticket(2),
-                id: "artifact-3",
-                assignee: "user-1",
               },
             },
             {},
@@ -674,7 +693,6 @@ describe("seeded protocol registries", () => {
             artifacts: {
               "artifact-1": { assignee: "" },
               "artifact-2": { assignee: "" },
-              "artifact-3": { assignee: "user-1" },
             },
           },
         });
@@ -682,11 +700,10 @@ describe("seeded protocol registries", () => {
     );
 
     it.each(["ticket", "story"] as const)(
-      "gives a %s without an assignee an empty one in 4.0, in the row and in its head's scalars, also in the head of a row that is a spec by now, and keeps one that is there",
+      "gives a %s an empty assignee in 4.0, in the row and in its head's scalars, also in the head of a row that is a spec by now",
       (kind) => {
-        const { assignee: _none, ...unassigned } = headed(kind, 2, {});
-        const { status: _status, assignee: _assignee, ...row } = ticket(2);
-        const named = headed(kind, 2, { assignee: "user-1" });
+        const { assignee: _none, ...unassigned } = olderHeaded(kind, 2, {});
+        const { status: _status, assignee: _assignee, ...row } = olderTicket(2);
 
         const result = downgradeFromV500(
           4,
@@ -700,17 +717,15 @@ describe("seeded protocol registries", () => {
                 kind: "spec",
                 head: unassigned.head,
               },
-              "artifact-3": { ...named, id: "artifact-3" },
             },
             {},
           ),
         );
 
-        const withEmpty = headed(kind, 2, { assignee: "" }).head;
+        const withEmpty = olderHeaded(kind, 2, { assignee: "" }).head;
         const artifacts = {
           "artifact-1": { assignee: "", head: withEmpty },
           "artifact-2": { head: withEmpty },
-          "artifact-3": { assignee: "", head: named.head },
         };
         expect(result).toMatchObject({ ok: true, value: { artifacts } });
         if (!result.ok) throw new Error(result.error.code);
@@ -721,7 +736,12 @@ describe("seeded protocol registries", () => {
             major: 4,
             minor: 0,
           }),
-        ).toMatchObject({ artifacts });
+        ).toMatchObject({
+          artifacts: {
+            "artifact-1": { head: unassigned.head },
+            "artifact-2": { head: unassigned.head },
+          },
+        });
       },
     );
 
@@ -750,7 +770,9 @@ describe("seeded protocol registries", () => {
       (target) => {
         const downgraded = downgradeFromV500(target, epicWithHeadScalars(3));
         if (!downgraded.ok) throw new Error("expected the downgrade");
-        expect(downgraded.value.artifacts["artifact-1"]).toEqual(ticket(2));
+        expect(downgraded.value.artifacts["artifact-1"]).toEqual(
+          olderTicket(2),
+        );
       },
     );
 

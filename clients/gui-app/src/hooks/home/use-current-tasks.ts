@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useState } from "react";
+import type { ListPinnedTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import {
   buildHistoryItemsFromTasks,
@@ -14,7 +15,13 @@ import {
 import { useLocalHomedOpenTaskRows } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useOpenTabEpicIds } from "@/hooks/home/use-open-tab-epic-ids";
+import {
+  SHOWN_LIST_MAX_AGE_MS,
+  useOnScreenListRefresh,
+} from "@/hooks/home/use-on-screen-list-refresh";
 import { useRecentLocalHomes } from "@/hooks/home/use-optimistic-activity-history-items";
+import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
+import { useOnScreen } from "@/hooks/ui/use-on-screen";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
 import {
   historyPageFromAddress,
@@ -127,12 +134,34 @@ export function useCurrentTasks(): CurrentTasks {
   };
 }
 
+/**
+ * Reads the pinned order again when Home is shown: it is a list of its own,
+ * which the page's re-reads do not refresh. Not once per interval, because it
+ * moves only when somebody pins a task.
+ */
+function useReadPinsOnShow(
+  onScreen: boolean,
+  pinned: SingleHostQueryResult<ListPinnedTasksResponse>,
+): void {
+  const read = useEffectEvent(() => {
+    if (pinned.data === undefined || pinned.isFetching) return;
+    if (Date.now() - pinned.dataUpdatedAt < SHOWN_LIST_MAX_AGE_MS) return;
+    void pinned.refetch();
+  });
+  useEffect(() => {
+    if (onScreen) read();
+  }, [onScreen]);
+}
+
 function useCurrentTaskPins(nowMs: number): CurrentTaskPins {
   const cloudTasks = useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, {
     enabled: true,
   });
+  const onScreen = useOnScreen();
+  useOnScreenListRefresh({ onScreen, ticks: true, list: cloudTasks });
   const viewerUserId = useCloudChatViewerId();
   const pinnedQuery = useEpicListPinned();
+  useReadPinsOnShow(onScreen, pinnedQuery);
   const pinnedPeerId = useEpicListPinnedPeerId();
   const firstPage = cloudTasks.query.data;
   const { hostId } = cloudTasks;
@@ -187,7 +216,10 @@ function useCurrentTaskPins(nowMs: number): CurrentTaskPins {
     pinnedUnsupported,
     pinnedPending: pinnedQuery.isPending,
     pinnedPlaceholder: pinnedQuery.isPlaceholderData,
-    pinnedSuccess: pinnedQuery.isSuccess,
+    // The answer is the whole pinned list, so a later read that fails takes
+    // nothing from it.
+    pinnedAnswered:
+      pinnedQuery.data !== undefined && !pinnedQuery.isPlaceholderData,
     pinnedError: pinnedQuery.isError,
   });
 
@@ -218,7 +250,7 @@ function resolveCurrentTaskPinsStatus(input: {
   readonly pinnedUnsupported: boolean;
   readonly pinnedPending: boolean;
   readonly pinnedPlaceholder: boolean;
-  readonly pinnedSuccess: boolean;
+  readonly pinnedAnswered: boolean;
   readonly pinnedError: boolean;
 }): { readonly pinsComplete: boolean; readonly isPending: boolean } {
   const firstPagePending =
@@ -236,8 +268,7 @@ function resolveCurrentTaskPinsStatus(input: {
     !input.pinnedError &&
     (input.pinnedPending || input.pinnedPlaceholder);
   return {
-    pinsComplete:
-      input.pinnedSuccess && !input.pinnedPlaceholder && !input.pinnedError,
+    pinsComplete: input.pinnedAnswered,
     isPending: firstPagePending || pinnedWaiting,
   };
 }

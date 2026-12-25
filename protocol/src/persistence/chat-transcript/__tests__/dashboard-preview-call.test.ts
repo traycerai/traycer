@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
+import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 
-type Call = Parameters<typeof dashboardPreviewRequestId>[0];
+type Call = Parameters<typeof dashboardPreviewCall>[0];
 
 function fields(values: Readonly<Record<string, string>>): Call["inputDetail"] {
   return {
@@ -21,24 +21,65 @@ const finished: Call = {
   status: "completed",
 };
 
+const ASKED_IN_CHAT = {
+  action: "change",
+  preview: "true",
+  operationId: "operation-1",
+  requestId: "null",
+};
+
 describe("which tool calls draw a preview card", () => {
   it.each(["traycer_dashboard", "mcp__traycer_a2a__traycer_dashboard"])(
     "draws one for a finished change that names its request, as %s",
     (toolName) => {
-      expect(dashboardPreviewRequestId({ ...finished, toolName })).toBe(
-        "request-1",
-      );
+      expect(dashboardPreviewCall({ ...finished, toolName })).toEqual({
+        by: "request",
+        requestId: "request-1",
+      });
     },
   );
 
+  it.each<{ readonly what: string; readonly edits: Record<string, string> }>([
+    { what: "of a chart", edits: { widgets: '[{"source":"work"}]' } },
+    {
+      what: "that brings one tab back and removes another",
+      edits: { tabs: '[{"op":"bringBack"},{"op":"remove"}]' },
+    },
+    {
+      what: "that brings a tab back and changes a chart",
+      edits: { tabs: '[{"op":"bringBack"}]', widgets: '[{"source":"work"}]' },
+    },
+    {
+      what: "whose tab edits cannot be read",
+      edits: { tabs: '[{"op":"bringBack"},' },
+    },
+  ])("draws one for a preview $what, asked for in the chat", ({ edits }) => {
+    expect(
+      dashboardPreviewCall({
+        ...finished,
+        inputDetail: fields({ ...ASKED_IN_CHAT, ...edits }),
+      }),
+    ).toEqual({ by: "operation", operationId: "operation-1" });
+  });
+
   it.each<{ readonly what: string; readonly call: Call }>([
     {
-      what: "a change made only to be looked at",
+      what: "a change nobody asked for",
       call: {
         ...finished,
-        inputDetail: fields({ action: "change", preview: "true" }),
+        inputDetail: fields({ ...ASKED_IN_CHAT, preview: "false" }),
       },
     },
+    ...[
+      '[{"op":"bringBack","tabId":"usage"}]',
+      '[ { "tabId": "usage", "op": "bringBack" } ]',
+    ].map((tabs) => ({
+      what: `a preview that only brings tabs back (${tabs}), which is saved at once`,
+      call: {
+        ...finished,
+        inputDetail: fields({ ...ASKED_IN_CHAT, tabs, widgets: "null" }),
+      },
+    })),
     {
       what: "a change whose request was given as `null`",
       call: {
@@ -67,6 +108,6 @@ describe("which tool calls draw a preview card", () => {
       call: { ...finished, status: "streaming" },
     },
   ])("draws none for $what", ({ call }) => {
-    expect(dashboardPreviewRequestId(call)).toBeNull();
+    expect(dashboardPreviewCall(call)).toBeNull();
   });
 });

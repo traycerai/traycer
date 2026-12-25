@@ -118,7 +118,7 @@ function standaloneMascot(
   appearance: ChatAppearance | null,
 ): string {
   const { container, unmount } = render(
-    <BotMascot chatId={chatId} appearance={appearance} />,
+    <BotMascot chatId={chatId} appearance={appearance} taskId={null} />,
   );
   const html = drawn(within(container).getByTestId(`bot-mascot-${chatId}`));
   unmount();

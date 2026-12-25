@@ -212,7 +212,6 @@ describe("useEpicImageFetcher", () => {
         HASH,
         "image/png",
         useEpicImageFetcher(),
-        null,
       );
       return <img alt="Synthetic attachment" src={image.url ?? undefined} />;
     };
@@ -366,7 +365,6 @@ describe("useEpicImageFetcher", () => {
         HASH,
         "image/png",
         useEpicImageFetcher(),
-        null,
       );
       return (
         <img alt="Upgraded computer attachment" src={image.url ?? undefined} />

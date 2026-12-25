@@ -1273,6 +1273,7 @@ describe("remote-network IPC wiring", () => {
       canAcceptCreate: () => true,
       tabs: port,
       connectionId: () => "connection-1",
+      sendsFingerPairs: () => false,
       forgetLedgerAcked: () => 0,
       primaryJarGate: () => ({
         userId: null,

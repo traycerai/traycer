@@ -434,6 +434,51 @@ async function saveEdit(text: string): Promise<void> {
   fireEvent.click(saveButton);
 }
 
+/**
+ * jsdom runs no animations, so a closed menu unmounts at once. This gives menus
+ * the closing animation they have in the app: a closed one stays mounted until
+ * `endClosingAnimation`, and hands its focus on only then. The caller restores
+ * the returned spy.
+ */
+function giveMenusAClosingAnimation() {
+  const computedStyle = window.getComputedStyle.bind(window);
+  return vi
+    .spyOn(window, "getComputedStyle")
+    .mockImplementation((element, pseudo) => {
+      const style = computedStyle(element, pseudo);
+      if (element.getAttribute("role") === "menu") {
+        Object.defineProperty(style, "animationName", {
+          configurable: true,
+          get: () =>
+            element.getAttribute("data-state") === "closed" ? "exit" : "enter",
+        });
+      }
+      return style;
+    });
+}
+
+function endClosingAnimation(menu: HTMLElement): void {
+  const end = new Event("animationend");
+  Object.defineProperty(end, "animationName", { value: "exit" });
+  fireEvent(menu, end);
+}
+
+/** Chooses Edit in the `index`th comment menu, and returns once the menu is gone. */
+async function chooseEdit(index: number): Promise<void> {
+  const user = userEvent.setup();
+  await user.click(commentActionsButton(index));
+  await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+}
+
+/** The box has the focus, with nothing selected and the caret behind its text. */
+async function expectCaretAtEnd(editorIndex: number): Promise<void> {
+  const editor = composerEditorAt(editorIndex);
+  await waitFor(() => expect(document.activeElement).toBe(editor.view.dom));
+  const { selection, doc } = editor.state;
+  expect([selection.empty, selection.to]).toEqual([true, doc.content.size - 1]);
+}
+
 async function waitForCommentMutationError(
   variables: Readonly<Record<string, unknown>>,
 ): Promise<void> {
@@ -592,6 +637,31 @@ describe("<CommentThreadCard /> edit submit", () => {
     expect(JSON.stringify(editAt(0).request.content)).toContain("with more");
     expect(createCount).toBe(0);
     expect(replies).toHaveLength(0);
+  });
+
+  it("leaves the cursor behind the comment's text once Edit's menu has closed", async () => {
+    await renderExpandedCard(thread, false);
+    const closingAnimation = giveMenusAClosingAnimation();
+    const user = userEvent.setup();
+    await user.click(commentActionsButton(0));
+    const edit = await screen.findByRole("menuitem", { name: "Edit" });
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(edit);
+      // The box arrives while the menu is still closing.
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      act(() => {
+        endClosingAnimation(screen.getByRole("menu"));
+      });
+      await act(() => vi.advanceTimersByTimeAsync(200));
+    } finally {
+      vi.useRealTimers();
+      closingAnimation.mockRestore();
+    }
+
+    expect(screen.queryByRole("menu")).toBeNull();
+    await expectCaretAtEnd(0);
   });
 
   it("says a refused edit was not saved, and Discard restores the listed text", async () => {
@@ -942,6 +1012,29 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
     expect(composerEditorAt(1).isEmpty).toBe(true);
     expect(screen.getAllByText("shared reply text")).toHaveLength(2);
     await waitFor(() => expect(replies).toHaveLength(1));
+  });
+
+  it("focuses the edit box of the card whose menu chose Edit, and the menu button again on Escape", async () => {
+    render(pairElement());
+    await screen.findAllByRole("button", { name: /^Reply/ });
+
+    await chooseEdit(1);
+
+    // Each card draws its edit box above its reply box: 2 is the second's edit.
+    await expectCaretAtEnd(2);
+
+    // Opened and dismissed again, the menu keeps the focus for its button.
+    const user = userEvent.setup();
+    await user.click(commentActionsButton(1));
+    const menu = await screen.findByRole("menu");
+    await waitFor(() =>
+      expect(menu.contains(document.activeElement)).toBe(true),
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(commentActionsButton(1)),
+    );
   });
 
   it("mirrors an in-progress edit's text into the other instance", async () => {

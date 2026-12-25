@@ -8350,9 +8350,6 @@ export const epicSchemaSurfaceBaseline = {
                   "type": "string",
                   "const": "object"
                 },
-                "assignee": {
-                  "type": "string"
-                },
                 "status": {
                   "anyOf": [
                     {
@@ -8570,9 +8567,6 @@ export const epicSchemaSurfaceBaseline = {
                 "markdownBody": {
                   "type": "string",
                   "const": "object"
-                },
-                "assignee": {
-                  "type": "string"
                 },
                 "status": {
                   "anyOf": [
@@ -9209,16 +9203,6 @@ export const epicSchemaSurfaceBaseline = {
                     }
                   ]
                 },
-                "assignee": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "status": {
                   "anyOf": [
                     {
@@ -9319,16 +9303,6 @@ export const epicSchemaSurfaceBaseline = {
                   "anyOf": [
                     {
                       "type": "boolean"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "assignee": {
-                  "anyOf": [
-                    {
-                      "type": "string"
                     },
                     {
                       "type": "null"
@@ -9441,16 +9415,6 @@ export const epicSchemaSurfaceBaseline = {
                     }
                   ]
                 },
-                "assignee": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "status": {
                   "anyOf": [
                     {
@@ -9557,16 +9521,6 @@ export const epicSchemaSurfaceBaseline = {
                     }
                   ]
                 },
-                "assignee": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "status": {
                   "anyOf": [
                     {
@@ -9667,16 +9621,6 @@ export const epicSchemaSurfaceBaseline = {
                   "anyOf": [
                     {
                       "type": "boolean"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "assignee": {
-                  "anyOf": [
-                    {
-                      "type": "string"
                     },
                     {
                       "type": "null"
@@ -9854,16 +9798,6 @@ export const epicSchemaSurfaceBaseline = {
                     }
                   ]
                 },
-                "assignee": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "status": {
                   "anyOf": [
                     {
@@ -10029,16 +9963,6 @@ export const epicSchemaSurfaceBaseline = {
                   "anyOf": [
                     {
                       "type": "boolean"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "assignee": {
-                  "anyOf": [
-                    {
-                      "type": "string"
                     },
                     {
                       "type": "null"
@@ -19383,9 +19307,6 @@ export const epicSchemaSurfaceBaseline = {
                                     "title": {
                                       "type": "string"
                                     },
-                                    "assignee": {
-                                      "type": "string"
-                                    },
                                     "status": {
                                       "anyOf": [
                                         {
@@ -19585,9 +19506,6 @@ export const epicSchemaSurfaceBaseline = {
                                     "title": {
                                       "type": "string"
                                     },
-                                    "assignee": {
-                                      "type": "string"
-                                    },
                                     "status": {
                                       "anyOf": [
                                         {
@@ -19648,9 +19566,6 @@ export const epicSchemaSurfaceBaseline = {
                 "markdownBody": {
                   "type": "string",
                   "const": "object"
-                },
-                "assignee": {
-                  "type": "string"
                 },
                 "status": {
                   "anyOf": [
@@ -19811,9 +19726,6 @@ export const epicSchemaSurfaceBaseline = {
                                     "title": {
                                       "type": "string"
                                     },
-                                    "assignee": {
-                                      "type": "string"
-                                    },
                                     "status": {
                                       "anyOf": [
                                         {
@@ -19874,9 +19786,6 @@ export const epicSchemaSurfaceBaseline = {
                 "markdownBody": {
                   "type": "string",
                   "const": "object"
-                },
-                "assignee": {
-                  "type": "string"
                 },
                 "status": {
                   "anyOf": [
@@ -20035,9 +19944,6 @@ export const epicSchemaSurfaceBaseline = {
                                       ]
                                     },
                                     "title": {
-                                      "type": "string"
-                                    },
-                                    "assignee": {
                                       "type": "string"
                                     },
                                     "status": {
@@ -20532,16 +20438,6 @@ export const epicSchemaSurfaceBaseline = {
                     }
                   ]
                 },
-                "assignee": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "status": {
                   "anyOf": [
                     {
@@ -20643,16 +20539,6 @@ export const epicSchemaSurfaceBaseline = {
                   "anyOf": [
                     {
                       "type": "boolean"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "assignee": {
-                  "anyOf": [
-                    {
-                      "type": "string"
                     },
                     {
                       "type": "null"
@@ -20766,16 +20652,6 @@ export const epicSchemaSurfaceBaseline = {
                     }
                   ]
                 },
-                "assignee": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "status": {
                   "anyOf": [
                     {
@@ -20883,16 +20759,6 @@ export const epicSchemaSurfaceBaseline = {
                     }
                   ]
                 },
-                "assignee": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "status": {
                   "anyOf": [
                     {
@@ -20994,16 +20860,6 @@ export const epicSchemaSurfaceBaseline = {
                   "anyOf": [
                     {
                       "type": "boolean"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "assignee": {
-                  "anyOf": [
-                    {
-                      "type": "string"
                     },
                     {
                       "type": "null"
@@ -21185,16 +21041,6 @@ export const epicSchemaSurfaceBaseline = {
                     }
                   ]
                 },
-                "assignee": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "status": {
                   "anyOf": [
                     {
@@ -21364,16 +21210,6 @@ export const epicSchemaSurfaceBaseline = {
                   "anyOf": [
                     {
                       "type": "boolean"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "assignee": {
-                  "anyOf": [
-                    {
-                      "type": "string"
                     },
                     {
                       "type": "null"

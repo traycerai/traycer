@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import {
+  useSandboxOperation,
+  type SandboxRowOperation,
+} from "@/hooks/sandboxes/use-sandbox-operation";
 import { useHostBinding } from "@/lib/host";
 import type {
+  AskedSandboxStart,
   ChatSandboxState,
   HeldChatMessage,
 } from "@/lib/sandboxes/chat-sandbox-state";
@@ -57,9 +61,53 @@ export function useHeldChatMessage(
 export type ChatSandboxStartCause = "send" | "use";
 
 export interface ChatSandboxStart {
-  /** Whether this window asked the sandbox to start and has no answer yet. */
-  readonly asked: boolean;
+  readonly asked: AskedSandboxStart;
   readonly start: (cause: ChatSandboxStartCause) => void;
+}
+
+/** How long the list may take to say that a sandbox asked to start is on its way. */
+const RECENT_START_MS = 15_000;
+
+/** One ask, timed from when this value of it first showed; `null` is none. */
+function useTimedAsk(ask: object | string | number | null): AskedSandboxStart {
+  const [timed, setTimed] = useState({ ask, lapsed: false });
+  if (timed.ask !== ask) setTimed({ ask, lapsed: false });
+  useEffect(() => {
+    if (ask === null) return;
+    const timer = setTimeout(
+      () => setTimed({ ask, lapsed: true }),
+      RECENT_START_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [ask]);
+  if (ask === null) return false;
+  return timed.ask === ask && timed.lapsed ? "overdue" : "recent";
+}
+
+/** When the Start or Resume that still waits for its answer was pressed. */
+function pressedStartAt(operation: SandboxRowOperation | null): number | null {
+  return operation?.kind === "pending" &&
+    (operation.verb === "start" || operation.verb === "resume")
+    ? operation.submittedAt
+    : null;
+}
+
+/**
+ * The chat's start by whichever way asked last. Each way has its own time, so
+ * a refused press shows at once beside a start by typing left unanswered.
+ */
+function useAskedStart(
+  used: object | null,
+  operation: SandboxRowOperation | null,
+  held: HeldChatMessage,
+): AskedSandboxStart {
+  const asks = [
+    useTimedAsk(used),
+    useTimedAsk(pressedStartAt(operation)),
+    useTimedAsk(held === "starting" ? held : null),
+  ];
+  if (asks.includes("recent")) return "recent";
+  return asks.includes("overdue") && "overdue";
 }
 
 export function useChatSandboxStart(
@@ -73,7 +121,9 @@ export function useChatSandboxStart(
   const operation = useSandboxOperation(sandbox?.id ?? "");
   const queryClient = useQueryClient();
   const binding = useHostBinding();
-  const [startingHostId, setStartingHostId] = useState<string | null>(null);
+  const [starting, setStarting] = useState<{ readonly hostId: string } | null>(
+    null,
+  );
   const start = useCallback(
     (cause: ChatSandboxStartCause) => {
       if (sandbox === null) return;
@@ -84,29 +134,26 @@ export function useChatSandboxStart(
       )
         return;
       noteAskedSleep(sleeping, sandbox);
-      setStartingHostId(sandbox.hostId);
+      const ask = { hostId: sandbox.hostId };
+      setStarting(ask);
       void startSandboxWake(
         queryClient,
         binding,
         sandbox.hostId,
         cause === "send" ? "send" : null,
       ).finally(() =>
-        setStartingHostId((current) =>
-          current === sandbox.hostId ? null : current,
-        ),
+        setStarting((current) => (current === ask ? null : current)),
       );
     },
     [binding, chatId, epicId, queryClient, sandbox],
   );
-  const pressed =
-    operation?.kind === "pending" &&
-    (operation.verb === "start" || operation.verb === "resume");
-  const asked =
-    hostId !== null &&
-    (held === "starting" || pressed || startingHostId === hostId);
+  const used = starting?.hostId === hostId ? starting : null;
+  const askedStart = useAskedStart(used, operation, held);
+  const asked = hostId !== null && askedStart;
   // A message or a button asked. If that start fails, the box does not repeat it.
   useEffect(() => {
-    if (asked && sandbox !== null) noteAskedSleep({ epicId, chatId }, sandbox);
+    if (asked !== false && sandbox !== null)
+      noteAskedSleep({ epicId, chatId }, sandbox);
   }, [asked, chatId, epicId, sandbox]);
   return { asked, start };
 }

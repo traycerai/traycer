@@ -17,14 +17,21 @@ const settingsFields = {
   ultracode: true,
 } satisfies Record<keyof ChatRunSettings, true>;
 
-/** A pending send's settings, normalized only as the landing draft does. */
-export function pendingLandingRunExpectation(pendingSettings: unknown): {
+/**
+ * A pending send's settings, normalized only as the landing draft does, and
+ * whether its account still follows the default.
+ */
+export function pendingLandingRunExpectation(
+  send: Readonly<Record<string, unknown>>,
+): {
   readonly selection: {
     readonly settings: ChatRunSettings;
-    readonly followsDefault: false;
+    readonly followsDefault: boolean;
   };
   readonly matches: (selection: unknown) => boolean;
 } | null {
+  const pendingSettings = send.settings;
+  const followsDefault = send.accountFollowsDefault === true;
   if (
     !isFieldRecord(pendingSettings) ||
     Object.keys(pendingSettings).some(
@@ -38,7 +45,7 @@ export function pendingLandingRunExpectation(pendingSettings: unknown): {
   const matches = (selection: unknown): boolean => {
     if (
       !isFieldRecord(selection) ||
-      selection.followsDefault !== false ||
+      selection.followsDefault !== followsDefault ||
       !Object.hasOwn(selection, "settings") ||
       Object.keys(selection).some(
         (key) => key !== "settings" && key !== "followsDefault",
@@ -52,5 +59,5 @@ export function pendingLandingRunExpectation(pendingSettings: unknown): {
     const actual = chatRunSettingsSchema.safeParse(selection.settings);
     return actual.success && jsonValuesEqual(actual.data, expected);
   };
-  return { selection: { settings: expected, followsDefault: false }, matches };
+  return { selection: { settings: expected, followsDefault }, matches };
 }

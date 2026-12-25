@@ -267,13 +267,13 @@ export function runWords(run: ChangeRun): string {
   }
 }
 
-/** The two sides View shows; without `after`, only what was here. */
+/** The two sides a row opens on; without `after`, only what was here. */
 export type ChangeView =
   | { readonly before: string | null; readonly after: string }
   | { readonly before: string; readonly after: null };
 
 /**
- * What View shows of a run: the skill just before its first change beside the
+ * What a run's row opens on: the skill just before its first change beside the
  * version its last one made. Null where the server did not say which that is.
  */
 export function viewOf(run: ChangeRun): ChangeView | null {
@@ -283,7 +283,7 @@ export function viewOf(run: ChangeRun): ChangeView | null {
 }
 
 /**
- * What View shows of a decision: what the admin decided on beside what they
+ * What a decision's row opens on: what the admin decided on beside what they
  * decided against. Null for a declined removal, which left the skill as it was.
  */
 export function viewOfDecision({

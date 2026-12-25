@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
 import { unsignedJwt } from "../../../../shared/test-fixtures/unsigned-jwt";
-import { acmeTeamSubscription } from "./task-cloud-test-support";
+import {
+  acmeTeamSubscription,
+  recordingOutput,
+} from "./task-cloud-test-support";
 import { readTaskCloud } from "../task-placement";
 import { planTaskSandbox } from "../task-sandbox";
 
@@ -112,7 +115,12 @@ describe("planTaskSandbox team environment recovery", () => {
     );
 
     await expect(
-      planTaskSandbox(cloud, "acme", { harnessId: "codex", model: "test" }),
+      planTaskSandbox(
+        cloud,
+        "acme",
+        { harnessId: "codex", model: "test" },
+        recordingOutput(),
+      ),
     ).rejects.toThrow("couldn't read sandbox sizes and prices");
 
     expect(sent).toEqual([`Bearer ${tokenA}`, `Bearer ${tokenB}`]);
@@ -143,7 +151,12 @@ describe("planTaskSandbox team environment recovery", () => {
     );
 
     await expect(
-      planTaskSandbox(taskCloud, "acme", { harnessId: "codex", model: "test" }),
+      planTaskSandbox(
+        taskCloud,
+        "acme",
+        { harnessId: "codex", model: "test" },
+        recordingOutput(),
+      ),
     ).rejects.toThrow("couldn't read your team's sandbox settings");
 
     expect(sent).toEqual([`Bearer ${tokenA}`]);
@@ -172,7 +185,12 @@ describe("planTaskSandbox team environment recovery", () => {
     );
 
     await expect(
-      planTaskSandbox(taskCloud, "acme", { harnessId: "codex", model: "test" }),
+      planTaskSandbox(
+        taskCloud,
+        "acme",
+        { harnessId: "codex", model: "test" },
+        recordingOutput(),
+      ),
     ).rejects.toMatchObject({ code: "E_AUTH_REJECTED" });
   });
 });

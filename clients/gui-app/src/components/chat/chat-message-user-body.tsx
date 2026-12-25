@@ -193,7 +193,9 @@ import {
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
   type HeldSend,
+  type UnsentSend,
   useHeldSend,
+  useUnsentSend,
   useWaitingSend,
   type WaitingSendOffer,
 } from "./waiting-send-context";
@@ -1464,7 +1466,8 @@ function UserMessageDisplayView({
   // on the bubble's edge, fainter until the host has it, and "Waiting" in
   // place of its time from then until the bot takes it.
   const held = useHeldSend(message.id);
-  const status = bubbleStatus(message, actions, held);
+  const unsent = useUnsentSend(message.id);
+  const status = bubbleStatus(message, actions, held, unsent);
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (el === null) return;
@@ -1617,6 +1620,7 @@ function UserMessageDisplayView({
         <UserMessageCourierLine place="edge" {...courierLine} />
       </div>
       <HeldSendActions held={held} />
+      <UnsentSendActions unsent={unsent} />
       <CourierPersonMessageReaction messageId={message.id} />
       <UserMessageCourierLine place="below" {...courierLine} />
       <UserMessageTombstonedProfileSlot sessionAnchor={message.sessionAnchor} />
@@ -1628,8 +1632,9 @@ function bubbleStatus(
   message: ChatMessageModel,
   actions: ChatMessageUserActions | null,
   held: HeldSend | undefined,
+  unsent: UnsentSend | undefined,
 ): UserRowStatus | null {
-  return held ? null : userRowStatus(message, actions);
+  return held || unsent ? null : userRowStatus(message, actions);
 }
 
 function HeldSendActions({
@@ -1652,6 +1657,59 @@ function HeldSendActions({
           Cancel
         </Button>
       ) : null}
+    </div>
+  );
+}
+
+function UnsentSendActions({
+  unsent,
+}: {
+  readonly unsent: UnsentSend | undefined;
+}): ReactNode {
+  if (!unsent) return null;
+  return (
+    <div className="flex max-w-full flex-wrap items-center justify-end gap-1 text-xs">
+      <span
+        aria-hidden={unsent.reason === null}
+        className="min-w-0 text-destructive [overflow-wrap:anywhere]"
+      >
+        {unsent.reason === null ? "Not sent" : `Not sent: ${unsent.reason}`}
+      </span>
+      <Button
+        type="button"
+        variant="muted"
+        size="xs"
+        aria-label="Retry unsent message"
+        disabled={unsent.retry === null || unsent.retrying}
+        onClick={unsent.retry ?? undefined}
+      >
+        {unsent.retrying ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId="unsent-retry-spinner"
+            variant={undefined}
+          />
+        ) : null}
+        Retry
+      </Button>
+      <Button
+        type="button"
+        variant="muted"
+        size="xs"
+        aria-label="Edit unsent message"
+        onClick={unsent.edit}
+      >
+        Edit
+      </Button>
+      <Button
+        type="button"
+        variant="muted"
+        size="xs"
+        aria-label="Delete unsent message"
+        onClick={unsent.remove}
+      >
+        Delete
+      </Button>
     </div>
   );
 }

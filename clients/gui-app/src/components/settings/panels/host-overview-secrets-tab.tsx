@@ -25,7 +25,7 @@ import { useInventoryAnswer } from "@/components/settings/panels/use-overview-in
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   environmentCloudQuery,
-  useEnvironmentCloudOperation,
+  useEnvironmentCloudRead,
   useEnvironmentCloudOwnRead,
 } from "@/hooks/environment/use-environment-cloud";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
@@ -137,7 +137,7 @@ function InventoryNames({
   readonly host: HostVariables;
 }): ReactNode {
   const client = useQueryClient();
-  const begin = useEnvironmentCloudOperation();
+  const read = useEnvironmentCloudRead();
   const reach = useEnvironmentSecretsReachComputers(environmentId);
   // Until the server gives secrets to computers, nothing here speaks of it.
   const report = reach ? tellingReport(host.computerSecrets) : null;
@@ -156,8 +156,10 @@ function InventoryNames({
       ),
       ...scope,
       enabled: current,
-      queryFn: () =>
-        current() ? begin()(method, { environmentId }) : Promise.resolve(null),
+      queryFn: (query) =>
+        current()
+          ? read(method, { environmentId }, query)
+          : Promise.resolve(null),
     }),
   );
   const names =

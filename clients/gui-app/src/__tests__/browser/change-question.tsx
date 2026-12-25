@@ -406,6 +406,7 @@ export function ChangeQuestionFixture(): ReactNode {
           computerOutOfReach: false,
           hostVersion: null,
           client: null,
+          imageWaitsFor: null,
         }}
       >
         <ProposalEditContext value>

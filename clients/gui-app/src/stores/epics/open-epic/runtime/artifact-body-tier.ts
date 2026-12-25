@@ -9,6 +9,7 @@ import {
 } from "./worker/renderer-body-cut";
 import {
   bodyBatchContainsProof,
+  bodyProofsOverlap,
   readBodyBatchProof,
   snapshotContainsBodyProof,
   type BodyBatchProof,
@@ -264,10 +265,104 @@ type RendererCutProof =
   | { readonly kind: "ordinary"; readonly offered: BodyBatchProof }
   | { readonly kind: "replay"; readonly coverage: ReplayCoverage };
 
+/**
+ * The edits of `pending` from `from` on that go out as one write: as many as
+ * join under the limit, and always the first. Joining can add a few bytes, so
+ * the joined bytes are measured, not summed.
+ */
+export function joinedWrite(
+  pending: readonly Uint8Array[],
+  from: number,
+): { readonly count: number; readonly bytes: Uint8Array } {
+  let count = 1;
+  let sum = pending[from].byteLength;
+  while (
+    from + count < pending.length &&
+    sum + pending[from + count].byteLength <= ROOM_JOINED_WRITE_LIMIT_BYTES
+  ) {
+    sum += pending[from + count].byteLength;
+    count += 1;
+  }
+  while (count > 1) {
+    const bytes = Y.mergeUpdates(pending.slice(from, from + count));
+    if (bytes.byteLength <= ROOM_JOINED_WRITE_LIMIT_BYTES)
+      return { count, bytes };
+    count -= 1;
+  }
+  return { count: 1, bytes: pending[from] };
+}
+
+/** `update` as the edits it was joined from when `parts` are those, else itself. */
+function carriedEdits(
+  update: Uint8Array,
+  parts: readonly Uint8Array[] | undefined,
+): readonly Uint8Array[] {
+  if (parts === undefined || parts.length < 2) return [update];
+  const joined = Y.mergeUpdates([...parts]);
+  return joined.byteLength === update.byteLength &&
+    joined.every((byte, index) => byte === update[index])
+    ? parts
+    : [update];
+}
+
+/** Whether any of `edits` is one of those the placed `update` is made of. */
+function holdPartOf(edits: readonly Uint8Array[], update: Uint8Array): boolean {
+  if (edits.length === 0) return false;
+  const placed = readBodyBatchProof(update);
+  return edits.some((edit) =>
+    bodyProofsOverlap(readBodyBatchProof(edit), placed),
+  );
+}
+
 /** Edits placed again, and what is stated of them with the batch they go in. */
 interface BodyPlacing {
   readonly placed: ArtifactPlacing;
   readonly update: Uint8Array;
+  /**
+   * What is stated while part of `update` still waits: each `placed` once
+   * its `update`, the leading edits of the carry, has all gone.
+   */
+  readonly steps?: readonly PlacingStep[];
+}
+
+interface PlacingStep {
+  readonly placed: ArtifactPlacing;
+  readonly update: Uint8Array;
+}
+
+/** The statements for the leading edits of a carry, with the edits each is for. */
+function placingSteps(
+  edits: readonly Uint8Array[],
+  stated: AcceptCarryRequest["placedThrough"],
+): readonly PlacingStep[] {
+  return (stated ?? [])
+    .filter(({ part }) => part >= 0 && part < edits.length - 1)
+    .map(({ part, placed }) => ({
+      placed,
+      update: Y.mergeUpdates(edits.slice(0, part + 1)),
+    }));
+}
+
+/** The last step of `stated` whose edits have all gone when `rest` still waits. */
+function stepGoneBefore(
+  stated: BodyPlacing,
+  rest: readonly Uint8Array[],
+): PlacingStep | null {
+  return (
+    stated.steps?.findLast(({ update }) => !holdPartOf(rest, update)) ?? null
+  );
+}
+
+/**
+ * What is still to state after a write that went with `step` in place of
+ * `stated`: `stated`, joined with what the send noted beside it.
+ */
+function placingAfterStep(
+  stated: BodyPlacing,
+  step: PlacingStep | null,
+  left: BodyPlacing | null,
+): BodyPlacing | null {
+  return left === null || left === step ? stated : joinPlacings(stated, left);
 }
 
 /**
@@ -285,7 +380,11 @@ function joinPlacings(
     ...earlier.placed.sessions.filter(({ docGuid }) => !restated.has(docGuid)),
     ...later.placed.sessions,
   ];
+  // The later one's steps still hold where it restates all of the earlier.
+  const steps =
+    sessions.length === later.placed.sessions.length ? later.steps : undefined;
   return {
+    ...(steps === undefined ? {} : { steps }),
     placed: {
       placedId: later.placed.placedId,
       onPublishedSeq: Math.min(
@@ -437,6 +536,12 @@ const ROOM_PENDING_COLLAPSE_BYTES = 2 * 1024 * 1024;
 /** Re-encode a hot room for the byte budget after this much unmeasured growth. */
 const HOT_DOC_RESETTLE_BYTES = 256 * 1024;
 const ROOM_PENDING_COLLAPSE_ENTRIES = 32;
+/**
+ * The most bytes a write made by joining waiting edits may have as it is
+ * sent. The server takes a write of this size into a document of any size it
+ * serves for editing. An edit that is larger by itself goes alone.
+ */
+export const ROOM_JOINED_WRITE_LIMIT_BYTES = 1024 * 1024;
 /** Frames retained per cold room; see `ColdArtifactRoomEntry.awarenessFrames`.
  * One renewal cycle across a realistic number of collaborators. */
 const COLD_ROOM_AWARENESS_FRAMES = 32;
@@ -988,6 +1093,8 @@ export function createArtifactBodyTier(
   const touchCounter: MonotonicSequence = createMonotonicSequence();
   let tierDisposed = false;
   let isSendingPaused: ((artifactRoomId: string) => boolean) | null = null;
+  /** The body a carry is going into edit by edit: they queue, and go out after the last. */
+  let carryGoingInto: ArtifactBodyReplicaEntry | null = null;
   /** Last encoded size settled as hot, for `"leased"` protection reporting. */
   const lastHotBytes = new Map<string, number>();
 
@@ -1503,7 +1610,13 @@ export function createArtifactBodyTier(
     artifactId: string,
     target: ArtifactBodyReplicaEntry,
     update: Uint8Array,
-    { admission, seedSnapshot, placed }: AcceptCarryRequest,
+    {
+      admission,
+      seedSnapshot,
+      placed,
+      parts,
+      placedThrough,
+    }: AcceptCarryRequest,
   ): Promise<boolean> {
     if (
       target.coveredDoc !== null &&
@@ -1525,8 +1638,29 @@ export function createArtifactBodyTier(
         return;
       }
       recordCarryPlacement(target, update);
-      notePlacing(target, placed, update);
-      Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
+      // A document the server has not named takes the update whole, as before.
+      const edits = docGuidByRoom.has(artifactId)
+        ? carriedEdits(update, parts)
+        : [update];
+      if (edits.length === 1) {
+        notePlacing(target, placed, update, []);
+        Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
+        return;
+      }
+      // Each edit is queued by itself, so that the queue can send them apart.
+      carryGoingInto = target;
+      try {
+        for (const edit of edits)
+          Y.applyUpdate(target.doc, edit, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
+        // Noted once every edit is in: a write of some of them must not say
+        // that all were placed.
+        notePlacing(target, placed, update, placingSteps(edits, placedThrough));
+      } finally {
+        carryGoingInto = null;
+        // Also when an edit failed to go in: those queued before it do not
+        // wait for another send.
+        flushPending(artifactId);
+      }
     };
     if (admission === "apply") {
       if (
@@ -1700,7 +1834,7 @@ export function createArtifactBodyTier(
       if (update === null) {
         releaseEmptyCarryTarget(artifactId, prepared);
       } else {
-        retainAdmittedCarry(artifactId, prepared, update, input.placed);
+        retainAdmittedCarry(artifactId, prepared, update, input);
       }
       return false;
     }
@@ -1746,13 +1880,19 @@ export function createArtifactBodyTier(
     artifactId: string,
     entry: ArtifactBodyReplicaEntry,
     update: Uint8Array,
-    placed: ArtifactPlacing | undefined,
+    carried: Pick<AcceptCarryRequest, "placed" | "parts" | "placedThrough">,
   ): void {
     if (Y.snapshotContainsUpdate(Y.snapshot(entry.doc), update)) return;
     recordCarryPlacement(entry, update);
-    notePlacing(entry, placed, update);
+    const edits = carriedEdits(update, carried.parts);
+    notePlacing(
+      entry,
+      carried.placed,
+      update,
+      placingSteps(edits, carried.placedThrough),
+    );
     Y.applyUpdate(entry.doc, update, BIN_STREAM_ORIGIN);
-    pushPendingRoomUpdate(entry, update);
+    for (const edit of edits) pushPendingRoomUpdate(entry, edit);
     entry.dirtyWatermarkStateVectorBase64 = encodeDocStateVectorBase64(
       entry.doc,
     );
@@ -1787,9 +1927,31 @@ export function createArtifactBodyTier(
     entry: ArtifactBodyReplicaEntry,
     placed: ArtifactPlacing | undefined,
     update: Uint8Array,
+    steps: readonly PlacingStep[],
   ): void {
     if (placed !== undefined)
-      entry.placing = joinPlacings(entry.placing, { placed, update });
+      entry.placing = joinPlacings(entry.placing, {
+        placed,
+        update,
+        ...(steps.length === 0 ? {} : { steps }),
+      });
+  }
+
+  /**
+   * Whether a new local edit waits its turn: among the edits of a carry that
+   * is going in, or behind what waits or is in flight.
+   */
+  function queuesBehind(
+    artifactRoomId: string,
+    entry: ArtifactBodyReplicaEntry,
+  ): boolean {
+    if (entry === carryGoingInto) return true;
+    return (
+      docGuidByRoom.has(artifactRoomId) &&
+      (entry.pendingReconcileUpdate !== null ||
+        entry.pendingUpdates.length > 0 ||
+        entry.inFlightUpdate !== null)
+    );
   }
 
   function sendRoomUpdate(
@@ -1922,11 +2084,13 @@ export function createArtifactBodyTier(
 
   /**
    * Queue a local room edit the stream cannot carry yet, collapsing the queue
-   * once it outgrows either threshold. `Y.mergeUpdates` is lossless and its
-   * result is bounded by the room body's own size, so an editor left open
-   * through a long disconnect costs O(body) rather than O(keystrokes). Nothing
-   * is discarded - these bytes are the only outbound path for edits made during
-   * the window.
+   * once it outgrows either threshold. Neighbours are joined only into writes
+   * under the limit, so the queue never makes a write the server has no room
+   * for out of edits it had room for one by one. `Y.mergeUpdates` is lossless
+   * and its result is bounded by the room body's own size, so an editor left
+   * open through a long disconnect costs O(body) rather than O(keystrokes).
+   * Nothing is discarded - these bytes are the only outbound path for edits
+   * made during the window.
    */
   function pushPendingRoomUpdate(
     entry: ArtifactBodyReplicaEntry,
@@ -1942,10 +2106,16 @@ export function createArtifactBodyTier(
     ) {
       return;
     }
-    const merged = Y.mergeUpdates(entry.pendingUpdates);
+    const waiting = entry.pendingUpdates.slice();
     entry.pendingUpdates.length = 0;
-    entry.pendingUpdates.push(merged);
-    entry.pendingBytes = merged.byteLength;
+    entry.pendingBytes = 0;
+    let from = 0;
+    while (from < waiting.length) {
+      const { count, bytes } = joinedWrite(waiting, from);
+      entry.pendingUpdates.push(bytes);
+      entry.pendingBytes += bytes.byteLength;
+      from += count;
+    }
     entry.pendingBytesSinceCollapse = 0;
   }
 
@@ -2284,11 +2454,7 @@ export function createArtifactBodyTier(
       // was wrong even where the copy path happens to preserve it.
       const updateBytes = update.byteLength;
       const hasQueuedUpdates =
-        replica !== undefined &&
-        docGuidByRoom.has(artifactRoomId) &&
-        (replica.pendingReconcileUpdate !== null ||
-          replica.pendingUpdates.length > 0 ||
-          replica.inFlightUpdate !== null);
+        replica !== undefined && queuesBehind(artifactRoomId, replica);
       if (
         replica !== undefined &&
         !hasQueuedUpdates &&
@@ -3490,16 +3656,33 @@ export function createArtifactBodyTier(
     artifactRoomId: string,
     entry: ArtifactBodyReplicaEntry,
   ): void {
-    if (entry.inFlightUpdate !== null) return;
+    // The edits of a carry that is going in go out once the last is queued.
+    if (entry.inFlightUpdate !== null || entry === carryGoingInto) return;
     const reconcile = entry.pendingReconcileUpdate;
     const pending = takePendingRoomUpdates(entry);
     if (reconcile !== null) pending.unshift(reconcile);
     if (pending.length === 0) return;
     entry.pendingReconcileUpdate = null;
-    const batch = pending.length === 1 ? pending[0] : Y.mergeUpdates(pending);
+    // One write of at most the limit goes out; what does not join it waits
+    // behind it in its order, for the answer to this one.
+    const { count, bytes: batch } = joinedWrite(pending, 0);
+    const rest = pending.slice(count);
+    for (const update of rest) pushPendingRoomUpdate(entry, update);
+    // What is stated of placed edits goes with the write that holds the last
+    // of them. Said earlier, it would stand on the server for edits that a
+    // refused later write never brought. A write before that one states what
+    // the edits gone so far place, where the carry said it: saved without, a
+    // document rebuilt from that write would not show them as placed.
+    const stated = entry.placing;
+    const waits = stated !== null && holdPartOf(rest, stated.update);
+    const step = waits ? stepGoneBefore(stated, rest) : null;
+    if (waits) entry.placing = step;
     // Retain ownership across an offered send: the transport can transfer
     // its copy even when the body attachment has stopped being writable.
-    if (sendRoomUpdate(entry, artifactRoomId, batch.slice()).kind !== "sent") {
+    const outcome = sendRoomUpdate(entry, artifactRoomId, batch.slice());
+    if (waits) entry.placing = placingAfterStep(stated, step, entry.placing);
+    if (outcome.kind !== "sent") {
+      clearPendingRoomUpdates(entry);
       entry.pendingReconcileUpdate = reconcile;
       for (const update of pending.slice(reconcile === null ? 0 : 1)) {
         pushPendingRoomUpdate(entry, update);
@@ -3780,7 +3963,7 @@ export function createArtifactBodyTier(
       const previousBatch = target.inFlightUpdate;
       const coverage = replayCoverage(completion, update);
       const unsentPlacing = target.placing;
-      notePlacing(target, completion.placed, update);
+      notePlacing(target, completion.placed, update, []);
       const result =
         coverage.kind === "update"
           ? applyNamedLocalUpdate(target, coverage.update)

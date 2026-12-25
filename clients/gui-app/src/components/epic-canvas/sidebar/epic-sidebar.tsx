@@ -189,6 +189,7 @@ import {
   projectionDisplaysArtifactRecords,
   projectionHasArtifactRecords,
 } from "@/lib/registries/artifact-index-seam";
+import { artifactSubtreeIds } from "@/stores/epics/open-epic/artifact-record";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { isEditableRole, mutationDisabledHint } from "@/lib/epic-permissions";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
@@ -1848,8 +1849,17 @@ function SidebarBulkDeleteController(props: {
       closeDeleteDialog();
       return;
     }
-    targets.forEach((target) => {
-      markArtifactSelfDeleted(target.id);
+    const deleteArtifactsSnapshot =
+      confirmedArtifacts ?? epicHandle.store.getState().artifacts;
+    const markedIdsByTarget = targets.map((target) =>
+      target.kind === "artifact"
+        ? artifactSubtreeIds(deleteArtifactsSnapshot, target.id)
+        : [target.id],
+    );
+    markedIdsByTarget.forEach((ids) => {
+      ids.forEach((id) => {
+        markArtifactSelfDeleted(id);
+      });
     });
     setDeletePending(true);
     const agentHostId = (target: (typeof targets)[number]): string | null =>
@@ -1944,11 +1954,18 @@ function SidebarBulkDeleteController(props: {
         const successfulIds = targets.flatMap((target, index) =>
           results[index].status === "fulfilled" ? [target.id] : [],
         );
+        const successfulArtifactSubtreeIds = new Set(
+          targets.flatMap((target, index) =>
+            target.kind === "artifact" && results[index].status === "fulfilled"
+              ? markedIdsByTarget[index]
+              : [],
+          ),
+        );
         pruneRecoveryTiles(
           (tile, epicId) =>
             epicId === props.epicId &&
             tile.type !== "chat" &&
-            successfulIds.includes(tile.id),
+            successfulArtifactSubtreeIds.has(tile.id),
         );
         const hasUnresolvedSelection = results.some(
           (result) => result.status === "rejected",
@@ -1985,9 +2002,11 @@ function SidebarBulkDeleteController(props: {
             "user",
           );
         }
-        targets.forEach((target, index) => {
+        targets.forEach((_target, index) => {
           if (results[index].status === "rejected") {
-            unmarkArtifactSelfDeleted(target.id);
+            markedIdsByTarget[index].forEach((id) => {
+              unmarkArtifactSelfDeleted(id);
+            });
           }
         });
         clearSelectedIds(successfulIds);

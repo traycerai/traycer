@@ -61,6 +61,7 @@ import {
   userSignedIn,
   deliveryLines,
   expectDeliveredLine,
+  readListAnsweringAfter,
 } from "./pending-sandbox-send-fixture";
 import {
   deviceFile,
@@ -2206,6 +2207,7 @@ describe("the delivery timing line of a held message", () => {
 
   it("logs one delivered line with each step in order and no account, host or message text", async () => {
     const { lines } = deliveryLines();
+    readListAnsweringAfter(50);
     seedTimed("send-timing-delivered");
     mount();
 
@@ -6945,6 +6947,55 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
           useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
             ?.content,
         ).toEqual(OCCUPIED_NEW_CHAT_CONTENT);
+    },
+  );
+
+  it.each([
+    { sent: { accountFollowsDefault: true as const }, followsDefault: true },
+    { sent: {}, followsDefault: false },
+  ])(
+    "gives a stopped capture's draft the default-account rule: $followsDefault",
+    async ({ sent, followsDefault }) => {
+      onTestFinished(installImmediateExclusiveLocks());
+      const capture = await capturedMessage("png");
+      seed({
+        ...SEEDED,
+        send: {
+          ...sent,
+          request: {
+            kind: "chat",
+            parentId: null,
+            placement: null,
+            browserAnnotations: [capture],
+          },
+        },
+      });
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "epic.createChat": { major: 1, minor: 5 },
+      });
+      answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+      // Newer text in the box, so the message goes to Drafts.
+      useNewConversationModalStore
+        .getState()
+        .setContent("epic-1", OCCUPIED_NEW_CHAT_CONTENT);
+      mount();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+
+      await untilLanded(
+        () =>
+          !Object.hasOwn(usePendingSandboxSendStore.getState().sends, SEND_ID),
+      );
+      const recovered = useLandingDraftStore
+        .getState()
+        .drafts.find(
+          (draft) => draft.id === pendingSandboxRecoveryDraftId(SEND_ID),
+        );
+      if (recovered === undefined) throw new Error("Missing recovered draft");
+      expect(
+        imageNodes(recovered.content).map((node) => node.attrs?.hash),
+      ).toEqual([capture.imageHash]);
+      expect(recovered.accountFollowsDefault).toBe(followsDefault);
     },
   );
 

@@ -22,6 +22,7 @@
  */
 import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
 import type { FakeBridgeDelivery } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
+import type { BridgeMessageEventLike } from "@traycer-clients/shared/replica-runtime/worker/bridge-transports";
 import { createFakeWorkerTarget } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-worker-target";
 import type { RuntimeWorkerLike } from "../runtime/worker/spawn-epic-runtime-worker";
 import {
@@ -65,6 +66,8 @@ export interface InProcessEpicRuntimeWorker {
   deliverNext(): Promise<boolean>;
   /** Holds a matching main-to-worker bridge frame and every main frame after it, in order. */
   holdMainFramesFrom(matches: (message: unknown) => boolean): () => void;
+  /** Holds matching worker-to-main bridge messages until the returned callback releases them. */
+  holdWorkerMessages(matches: (message: unknown) => boolean): () => void;
   /**
    * Change delivery for every frame from here on.
    *
@@ -108,22 +111,66 @@ function createInProcessWorker(
   // `epic-runtime-composition.ts` documents.
   const host = startEpicRuntimeWorkerHost(pair.worker);
   const composed = installEpicRuntimeCore(host, buildFactories);
+  const heldWorkerMessages: Array<{
+    readonly matches: (message: unknown) => boolean;
+    readonly deliveries: Array<() => void>;
+  }> = [];
   return {
-    createWorker: () => ({
-      ...createFakeWorkerTarget(pair),
-      terminate: () => {
-        pair.sever();
-      },
-      // Unreachable here, and stated rather than left to a default: the host
-      // this pair reaches runs in THIS thread, so there is no module fetch to
-      // fail and no DOM event to report one. The real `Worker` is the only
-      // implementor that can ever call this listener.
-      onWorkerFault: () => {},
-    }),
+    createWorker: () => {
+      const target = createFakeWorkerTarget(pair);
+      const wrapped = new Map<
+        (event: BridgeMessageEventLike) => void,
+        (event: BridgeMessageEventLike) => void
+      >();
+      return {
+        postMessage: (message, transfer) =>
+          target.postMessage(message, transfer),
+        addEventListener: (type, listener) => {
+          const forward = (event: BridgeMessageEventLike): void => {
+            const hold = heldWorkerMessages.find((entry) =>
+              entry.matches(event.data),
+            );
+            if (hold !== undefined) {
+              hold.deliveries.push(() => listener(event));
+              return;
+            }
+            listener(event);
+          };
+          wrapped.set(listener, forward);
+          target.addEventListener(type, forward);
+        },
+        removeEventListener: (type, listener) => {
+          const forward = wrapped.get(listener);
+          if (forward === undefined) return;
+          wrapped.delete(listener);
+          target.removeEventListener(type, forward);
+        },
+        terminate: () => {
+          pair.sever();
+        },
+        // Unreachable here, and stated rather than left to a default: the host
+        // this pair reaches runs in THIS thread, so there is no module fetch to
+        // fail and no DOM event to report one. The real `Worker` is the only
+        // implementor that can ever call this listener.
+        onWorkerFault: () => {},
+      };
+    },
     composedRuntime: () => composed(),
     flush: () => pair.flush(),
     deliverNext: () => pair.deliverNext(),
     holdMainFramesFrom: (matches) => pair.holdMainFramesFrom(matches),
+    holdWorkerMessages: (matches) => {
+      const entry = {
+        matches,
+        deliveries: [] as Array<() => void>,
+      };
+      heldWorkerMessages.push(entry);
+      return () => {
+        const index = heldWorkerMessages.indexOf(entry);
+        if (index >= 0) heldWorkerMessages.splice(index, 1);
+        for (const deliver of entry.deliveries.splice(0)) deliver();
+      };
+    },
     setDelivery: (next) => {
       pair.setDelivery(next);
     },

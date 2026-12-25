@@ -1,28 +1,90 @@
 import type { ReactElement } from "react";
-import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import type {
+  ChatAppearance,
+  ChatAppearanceSprite,
+} from "@traycer/protocol/host/epic/chat-appearance";
 import {
   BotMascotFrame,
   type BotMascotSize,
 } from "@/components/task-bots/bot-mascot-frame";
 import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
+import { useTaskSpriteSheet } from "@/components/task-bots/use-task-sprite-sheet-source";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { chatMascot, MASCOT_AT_REST } from "@/lib/task-bots/mascot-mark";
+import {
+  chatMascot,
+  chatMascotColor,
+  MASCOT_AT_REST,
+} from "@/lib/task-bots/mascot-mark";
+import { spriteCellCrop } from "@/lib/task-bots/sprite-sheet";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
 /**
  * A bot's mascot, at tab size unless `size` says otherwise. `appearance`
- * null draws the figure the chat id itself determines.
+ * null draws the figure the chat id itself determines. A bot whose look names
+ * a sheet icon draws that icon once the sheet's image is held, and the mascot
+ * until then or when the sheet has no such cell. `taskId` is the bot's task
+ * where the caller knows it; `null` takes the surrounding open task's.
  */
 export function BotMascot(props: {
   readonly chatId: string;
   readonly appearance: ChatAppearance | null;
+  readonly taskId: string | null;
   readonly size?: BotMascotSize;
 }): ReactElement {
-  const mascot = chatMascot(props.chatId, props.appearance);
+  const icon = props.appearance?.sprite ?? null;
+  if (icon !== null) {
+    return (
+      <SpriteBotMascot
+        chatId={props.chatId}
+        appearance={props.appearance}
+        icon={icon}
+        taskId={props.taskId}
+        size={props.size ?? "xs"}
+      />
+    );
+  }
   return (
     <BotMascotFrame
-      mascot={mascot}
+      mascot={chatMascot(props.chatId, props.appearance)}
       pose={MASCOT_AT_REST}
       size={props.size ?? "xs"}
+      sprite={null}
+      testId={`bot-mascot-${props.chatId}`}
+    />
+  );
+}
+
+/** The reads a sheet icon needs, kept off every bot that names none. */
+function SpriteBotMascot(props: {
+  readonly chatId: string;
+  readonly appearance: ChatAppearance | null;
+  readonly icon: ChatAppearanceSprite;
+  readonly taskId: string | null;
+  readonly size: BotMascotSize;
+}): ReactElement {
+  const sessionTaskId = useMaybeOpenEpicHandle()?.epicId ?? null;
+  const sheet = useTaskSpriteSheet(
+    props.taskId ?? sessionTaskId,
+    props.icon.sheet,
+  );
+  const crop =
+    sheet === null
+      ? null
+      : spriteCellCrop(sheet.columns, sheet.rows, props.icon.cell);
+  return (
+    <BotMascotFrame
+      mascot={chatMascot(props.chatId, props.appearance)}
+      pose={MASCOT_AT_REST}
+      size={props.size}
+      sprite={
+        sheet === null || crop === null
+          ? null
+          : {
+              url: sheet.url,
+              crop,
+              color: chatMascotColor(props.chatId, props.appearance),
+            }
+      }
       testId={`bot-mascot-${props.chatId}`}
     />
   );
@@ -43,5 +105,7 @@ export function TaskChatTabMascot(props: {
   );
   const mascotChatId = parentId ?? props.chatId;
   const appearance = (parentId === null ? chat : parent)?.appearance ?? null;
-  return <BotMascot chatId={mascotChatId} appearance={appearance} />;
+  return (
+    <BotMascot chatId={mascotChatId} appearance={appearance} taskId={null} />
+  );
 }

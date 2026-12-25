@@ -738,6 +738,31 @@ async function expectOnlyPin(
   await expect(pin(page, hidden)).toHaveCount(0);
 }
 
+test("discarding a comment takes its element's outline with the box, and Comments stays on", async ({
+  page,
+}) => {
+  const questions: string[] = [];
+  page.on("dialog", (dialog) => {
+    questions.push(dialog.message());
+    return dialog.accept();
+  });
+  await open(page);
+  await setComments(page, true);
+  await clickInPage(page, "#counter");
+  const box = page.getByRole("dialog", { name: "New comment" });
+  await box.locator('[contenteditable="true"]').fill("a few typed words");
+  await expect(selectionOutline(page)).toHaveCount(1);
+
+  await page.keyboard.press("Escape");
+
+  await expect(box).toHaveCount(0);
+  expect(questions).toEqual([
+    "Discard this comment draft? Unsaved text will be lost.",
+  ]);
+  await expect(selectionOutline(page)).toHaveCount(0);
+  await expect(commentsButton(page)).toHaveAttribute("aria-pressed", "true");
+});
+
 test("a comment on the entry page is adopted without reloading it", async ({
   page,
 }) => {

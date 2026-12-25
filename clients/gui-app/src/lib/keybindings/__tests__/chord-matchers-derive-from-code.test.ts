@@ -175,7 +175,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/epic-canvas/canvas/pane-opener.tsx": 3,
   "gui-app/src/components/epic-canvas/canvas/tab-strip.tsx": 2,
   "gui-app/src/components/epic-canvas/comm-graph/office/comm-graph-office-canvas.tsx": 1,
-  "gui-app/src/components/epic-canvas/document-preview/document-search-bar.tsx": 2,
   // ArrowRight moves from a task menu's row to its pin: a named key.
   "gui-app/src/components/epic-canvas/panels/task-action-control.tsx": 1,
   "gui-app/src/components/epic-canvas/pip/agent-browser-pip.tsx": 6,

@@ -18,14 +18,9 @@ import {
   type ForceOpen,
 } from "@/components/chat/__tests__/chat-find-drawn-units";
 import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
-import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
-import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { buildChatFindRows } from "@/components/chat/chat-find";
 import { ChatFindHighlighter } from "@/components/chat/chat-find-highlighter";
-import { CourierLine } from "@/components/courier/courier-line";
-import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import {
-  byBot,
   historyVersion,
   listedSkill,
   mountSkillsPageBesideChat,
@@ -33,10 +28,9 @@ import {
   SkillStoreShell,
   unmountSkillsPage,
   waitingChange,
-  type HistoryVersion,
 } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
-import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
+import type { ToolSegment } from "@/stores/composer/chat-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   resetSettingsOpenIntentForTests,
@@ -55,6 +49,18 @@ import {
   TEAM_ENVIRONMENT,
   whenHistoryDrawn,
 } from "./skill-change-test-support";
+import {
+  cardOf,
+  drawnTurn,
+  endWait,
+  line,
+  lineOf,
+  proposal,
+  settledAs,
+  settleInStore,
+  settling,
+  type Settling,
+} from "./skills-line-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } =
@@ -72,53 +78,6 @@ afterEach(() => {
   useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
 });
 
-/** The card the host wrote for a change the tool `toolName` made. */
-function cardOf(
-  toolName: string,
-  skillChange: ToolCallSkillChange,
-): ToolSegment {
-  return {
-    ...sendTool(`${skillChange.version}-${skillChange.operation}`, ""),
-    toolName,
-    agentMessageSend: null,
-    skillChange,
-  };
-}
-
-/** The bot's turn that made the changes of `cards`, as its conversation draws it. */
-function drawnTurn(cards: readonly ToolSegment[]): ReadonlyArray<ChatMessage> {
-  return projectCourierTranscript({
-    messages: [{ ...makeMessage(1, "assistant"), segments: [...cards] }],
-    judgingApprovalIds: new Set(),
-    exchangePeers: new Map(),
-  });
-}
-
-/** The line a drawn turn holds, in a region named `label`. */
-function lineOf(label: string, turn: ReadonlyArray<ChatMessage>): ReactNode {
-  return (
-    <section aria-label={label}>
-      <CourierLine item={turn[0].segments[0]} />
-    </section>
-  );
-}
-
-/** The line of the changes a bot saved one after another, in a region named `label`. */
-function line(
-  label: string,
-  changes: readonly ToolCallSkillChange[],
-): ReactNode {
-  return lineOf(
-    label,
-    drawnTurn(changes.map((made) => cardOf("traycer_save_skill", made))),
-  );
-}
-
-/** A change to `skillId` that waited for an admin when it was made. */
-function proposal(skillId: string): ToolCallSkillChange {
-  return change({ skillId, version: `${skillId}-proposed`, waiting: true });
-}
-
 /** The skill `skillId` with the change of `proposal` still waiting on it. */
 function skillWaiting(skillId: string, reviewer: boolean) {
   return listedSkill({
@@ -126,59 +85,6 @@ function skillWaiting(skillId: string, reviewer: boolean) {
     reviewer,
     waiting: [waitingChange({ version: `${skillId}-proposed`, name: skillId })],
   });
-}
-
-/** Records that the change of `proposal` was decided, or left undecided. */
-function endWait(
-  shell: SkillStoreShell,
-  skillId: string,
-  decided: "accepted" | "declined" | null,
-): void {
-  shell.histories.set(skillId, [
-    historyVersion({
-      version: `${skillId}-proposed`,
-      shared: false,
-      decided,
-    }),
-  ]);
-}
-
-/** What a bot's own settling of a proposal did: `merged` made a change of its own. */
-type Settling = "accepted" | "declined" | "merged";
-
-/** What History says of a settling that did `as` to the change `request`. */
-function settledAs(as: Settling, request: string): HistoryVersion["settled"] {
-  if (as === "merged") return null;
-  if (as === "declined") return { took: "nothing" };
-  return {
-    took: "request",
-    request,
-    by: byBot("Scribe"),
-    reason: "Fine as it is.",
-  };
-}
-
-/** The card of the bot settling what waited on `skillId`. */
-function settling(skillId: string): ToolSegment {
-  return cardOf(
-    "traycer_reconcile_skill",
-    change({ skillId, version: `${skillId}-settled` }),
-  );
-}
-
-/** Records what the settling of `settling` did to the change of `proposal`. */
-function settleInStore(
-  shell: SkillStoreShell,
-  skillId: string,
-  as: Settling,
-): void {
-  endWait(shell, skillId, as === "merged" ? null : as);
-  shell.histories.get(skillId)?.push(
-    historyVersion({
-      version: `${skillId}-settled`,
-      settled: settledAs(as, `${skillId}-proposed`),
-    }),
-  );
 }
 
 /** A second change to `notes` that the bot proposed and accepted, and what History says of it. */
@@ -351,7 +257,7 @@ describe("what a skills line says", () => {
     );
   });
 
-  it("claims nothing of what the bot settled until History answers", async () => {
+  it("says nothing of what the bot settled until History answers", async () => {
     const shell = new SkillStoreShell();
     settleInStore(shell, "notes", "declined");
     const release = shell.hold("history");
@@ -364,23 +270,33 @@ describe("what a skills line says", () => {
         version: "notes-settled",
       }),
     );
+    const beside = cardOf("traycer_save_skill", change({ skillId: "drafts" }));
     mountInChat(
       shell,
       <>
         {lineOf("alone", drawnTurn([declined]))}
         {lineOf("with its proposal", drawnTurn([proposed, declined]))}
+        {lineOf("beside another change", drawnTurn([declined, beside]))}
       </>,
     );
+    const expectNothingOfIt = (): void => {
+      expect(region("alone").childElementCount).toBe(0);
+      expect(saidBy(region("with its proposal"))).toBe(
+        "Proposed a change to notes",
+      );
+      expect(saidBy(region("beside another change"))).toBe("Updated drafts");
+    };
+    // The viewer's environments are still being read here.
+    expectNothingOfIt();
     await waitFor(() => expect(shell.callsTo("history")).not.toHaveLength(0));
-
-    expect(saidBy(region("alone"))).toBe("Reviewed a change to notes");
-    expect(saidBy(region("with its proposal"))).toBe(
-      "Proposed a change to notes",
-    );
+    expectNothingOfIt();
 
     release();
     await waitFor(() =>
       expect(saidBy(region("alone"))).toBe("Declined a change to notes"),
+    );
+    expect(saidBy(region("beside another change"))).toBe(
+      "Updated 1 skill, declined changes to 1",
     );
   });
 

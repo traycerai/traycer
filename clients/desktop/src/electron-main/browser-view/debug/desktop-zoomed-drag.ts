@@ -73,6 +73,8 @@ export interface DesktopZoomedDragPort {
     sessionId: string | undefined,
     seconds: number,
   ) => Promise<void>;
+  /** Whether the finger's way is certain to scroll something in an embedded page. */
+  readonly scrollsEmbed: () => boolean;
   /** The page has no fingers any more, and a second one starts a pinch. */
   readonly handToPinch: () => void;
   readonly reportGlide: (active: boolean) => void;
@@ -117,10 +119,14 @@ type DragPhase = "watching" | "judging" | "page" | "ahead" | "taken" | "spent";
 interface ZoomedDrag {
   readonly startMs: number;
   readonly start: Point;
+  /** Elsewhere the finger only stops a glide. */
+  readonly isOnZoomedPage: boolean;
   /** Known once the page has answered for the landing. */
   readonly under: Promise<NodeUnderFinger | null>;
   /** From the finger to the tab's own page. Null when part of it is hidden. */
   readonly ways: Promise<readonly SureWay[] | null>;
+  /** An embedded page that let the landing go on, and has yet to tell `ways`. */
+  isSilent: boolean;
   readonly viewport: DesktopTouchViewportMetrics | null;
   /** It landed on a glide, so lifting it where it landed clicks nothing. */
   readonly stopsGlide: boolean;
@@ -208,10 +214,9 @@ const IS_REFUSED = String.raw`globalThis.traycerZoomedDrag.moveHeard.then(() => 
 const JUDGE_DRAG = String.raw`function (fingerX, fingerY, watched, sureHosts) {
   const kept = { verdict: "page", isOnSlider: false, locked: null };
   if (watched && globalThis.traycerZoomedDrag?.refused !== false) return kept;
-  // What such an element shows is not in this page.
-  if (watched && ["iframe", "frame", "embed", "object", "fencedframe"].includes(this.localName)) return kept;
-  if (watched) globalThis.traycerZoomedDrag.awaitMove();
   ${SCROLL_ROOM}
+  if (watched && isFrame(this)) return kept;
+  if (watched) globalThis.traycerZoomedDrag.awaitMove();
   // Chromium asks a touch-action for the longer way only, and scrolls the
   // shorter one along unless that is refused. A box with room that way gets the
   // drag when the two are nearly as long, even if it then may not scroll.
@@ -292,6 +297,14 @@ export class DesktopZoomedDrag {
   dispose(): void {
     this.reset();
     this.unlistenRenewed();
+  }
+
+  /** Whether the finger that is down was asked about here, and not left alone. */
+  hasFinger(): boolean {
+    const { drag } = this;
+    if (drag === null || !drag.isOnZoomedPage || drag.phase === "watching")
+      return false;
+    return drag.phase !== "page" || drag.ahead !== null;
   }
 
   /** What follows would move the page that comes next. */
@@ -452,15 +465,20 @@ export class DesktopZoomedDrag {
       ? this.watchNodeUnder(input, plan)
       : Promise.resolve(null);
     // The landing goes on without the answer. The drag can still use it.
-    await within(ANSWER_LIMIT_MS, under);
+    const inTime = await within(
+      ANSWER_LIMIT_MS,
+      under.then(() => true),
+    );
     if (!this.port.isTouchApplied()) return;
-    this.drag = {
+    const drag: ZoomedDrag = {
       startMs,
       start: finger,
+      isOnZoomedPage: zoomed,
       under,
       ways: under.then((node) =>
         node === null ? null : this.lookOutward(node, plan),
       ),
+      isSilent: inTime === null && plan.sessionId !== undefined,
       viewport: plan.viewport,
       stopsGlide,
       isOnSlider: false,
@@ -477,6 +495,10 @@ export class DesktopZoomedDrag {
       aim: null,
       shownScale: 1,
     };
+    this.drag = drag;
+    void drag.ways.then(() => {
+      drag.isSilent = false;
+    });
   }
 
   /**
@@ -502,6 +524,7 @@ export class DesktopZoomedDrag {
     )
       return input;
     if (
+      this.port.scrollsEmbed() ||
       drag.aim === null ||
       !(drag.shownScale > 0) ||
       drag.aim.wheelScale >= FULL_SIZE
@@ -512,10 +535,10 @@ export class DesktopZoomedDrag {
     drag.phase = "judging";
     drag.judgedAt = point;
     const way = { x: finger.x - drag.start.x, y: finger.y - drag.start.y };
-    const isHandedOn = await within(
-      ANSWER_LIMIT_MS,
-      this.isHandedOn(drag, drag.line.way),
-    );
+    // A second wait for a page that busy would only make the drag begin later.
+    const isHandedOn = drag.isSilent
+      ? null
+      : await within(ANSWER_LIMIT_MS, this.isHandedOn(drag, drag.line.way));
     if (!this.isJudging(drag)) return input;
     if (isHandedOn !== true) {
       this.leaveWithPage(drag);
@@ -906,7 +929,9 @@ function fingerOnTile(
   return { x: point.x * scale, y: point.y * scale };
 }
 
-function isZoomed(viewport: DesktopTouchViewportMetrics | null): boolean {
+export function isZoomed(
+  viewport: DesktopTouchViewportMetrics | null,
+): boolean {
   return (
     viewport !== null &&
     (viewport.clientWidth < viewport.layoutWidth - 1 ||

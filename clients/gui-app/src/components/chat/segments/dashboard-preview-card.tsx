@@ -1,6 +1,8 @@
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { FactoryDashboardPreview } from "@traycer/protocol/host/factory-dashboard";
+import type { DashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
+import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import {
   REQUEST_END_TARGET,
@@ -29,6 +31,7 @@ import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import {
   previewCounts,
+  previewOfCall,
   previewTabTitles,
 } from "@/lib/factory-dashboard/dashboard-preview";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -42,11 +45,11 @@ import {
 type RenderRequest = RenderProposalRequest | undefined;
 
 /**
- * The preview an agent made of a dashboard request, in the chat it was asked
+ * The preview an agent made of a dashboard change, in the chat it was asked
  * in: the same preview as on the dashboard, answered in either place.
  */
 export function DashboardPreviewCard(props: {
-  readonly requestId: string;
+  readonly call: DashboardPreviewCall;
   readonly renderRequest: RenderRequest;
   /** Where there is no task, no such dashboard or no word of it yet. */
   readonly fallback: ReactNode;
@@ -72,21 +75,23 @@ export function DashboardPreviewCard(props: {
 
 /** The card in a bot's conversation, one of the requests that need the person. */
 export function DashboardPreviewRequest(props: {
-  readonly requestId: string;
+  readonly call: DashboardPreviewCall;
   readonly renderRequest: RenderProposalRequest;
 }): ReactNode {
   return (
     <DashboardPreviewCard
       {...props}
       fallback={
-        <PreviewCardFrame
-          renderRequest={props.renderRequest}
-          readOnly
-          ending={null}
-          title="The agent answered a dashboard request"
-          detail={null}
-          actions={null}
-        />
+        props.call.by === "request" ? (
+          <PreviewCardFrame
+            renderRequest={props.renderRequest}
+            readOnly
+            ending={null}
+            title="The agent answered a dashboard request"
+            detail={null}
+            actions={null}
+          />
+        ) : null
       }
     />
   );
@@ -99,18 +104,19 @@ interface DashboardPlace {
 }
 
 function LivePreviewCard(props: {
-  readonly requestId: string;
+  readonly call: DashboardPreviewCall;
   readonly renderRequest: RenderRequest;
   readonly fallback: ReactNode;
   readonly place: DashboardPlace;
   readonly client: HostClient<HostRpcRegistry> | null;
 }): ReactNode {
-  const { client, place, renderRequest, requestId } = props;
+  const { call, client, place, renderRequest } = props;
   const { epicId } = place;
   const query = useFactoryDashboardQuery({ client, epicId, enabled: true });
   const { data, refetch } = query;
+  const agentId = useMaybeChatTranscript()?.chatId ?? null;
   const preview =
-    data?.previews.find((entry) => entry.requestId === requestId) ?? null;
+    data === undefined ? undefined : previewOfCall(data, call, agentId);
   const writes = useDashboardChangeWrites({ client, epicId });
   const canAnswer = isEditableRole(useEpicPermissionRole());
   const [answered, setAnswered] = useState<RequestAnswer | null>(null);
@@ -121,7 +127,7 @@ function LivePreviewCard(props: {
     if (preview === null) void refetch();
   });
   useEffect(() => readNow(), []);
-  if (data === undefined) return props.fallback;
+  if (data === undefined || preview === undefined) return props.fallback;
   if (preview === null) {
     // Only a new answer says it ended: the held one may be older than the
     // request, and a read that failed leaves that one in place.
@@ -138,6 +144,7 @@ function LivePreviewCard(props: {
       />
     );
   }
+  const { requestId } = preview;
   const answer = (action: "keep" | "discard"): void =>
     void writes.answer(action, requestId).then((saved) => {
       if (saved) setAnswered(action);

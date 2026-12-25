@@ -189,8 +189,12 @@ class FrameTreeHarness {
     Object.defineProperty(this.webContents, "mainFrame", {
       value: {
         processId: 1,
-        frames: [{ processId: 2, frames: [] }],
-        framesInSubtree: [{ processId: 1 }, { processId: 2 }],
+        isDestroyed: () => false,
+        frames: [{ processId: 2, frames: [], isDestroyed: () => false }],
+        framesInSubtree: [
+          { processId: 1, isDestroyed: () => false },
+          { processId: 2, isDestroyed: () => false },
+        ],
         send: (channel: string, question: GuestEmbedQuestion): void => {
           if (channel !== GUEST_EMBED_QUESTION_CHANNEL)
             throw new Error(`unexpected message ${channel}`);

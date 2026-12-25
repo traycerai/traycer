@@ -382,6 +382,8 @@ const HOST_GATES_WITHOUT_SNAPSHOT = new Set([
 test("a new task keeps its sidebar, tab strip and empty folder selection from Send through the accepted send", async ({
   page,
 }) => {
+  // Keep this painted-frame claim independent of the task entrance motion.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(
     `${fixture("new-draft-shortcut")}?ack=held&stack=terminals&folders=none`,

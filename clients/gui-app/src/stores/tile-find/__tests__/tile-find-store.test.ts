@@ -19,6 +19,14 @@ import {
   type TileReplaceInput,
 } from "@/stores/tile-find";
 import { promoteTileFindUiToDurable } from "@/stores/tile-find/tile-find-store";
+import {
+  createPageFindAdapter,
+  type SearchablePage,
+} from "@/components/epic-canvas/tile-find/page-find-adapter";
+import {
+  createWorkspaceFileFindAdapter,
+  type WorkspaceFileFindEnvironment,
+} from "@/components/epic-canvas/workspace-file/workspace-file-find-adapter";
 import type { TileKindId } from "@/stores/epics/canvas/tile-kinds";
 
 // scheduleUiReclaim also checks canvas liveness. Default false
@@ -311,7 +319,7 @@ describe("useTileFindStore", () => {
     ).toBe(1);
   });
 
-  it("does not replay the search onto a fresh adapter after the bar is closed", () => {
+  it("does not replay the search onto a fresh adapter after the bar is closed, nor once it is open again", () => {
     const firstAdapter = createTestAdapter({
       tileInstanceId: "tile-a",
       tileKind: "spec",
@@ -354,6 +362,82 @@ describe("useTileFindStore", () => {
     expect(
       useTileFindStore.getState().uiByTileInstanceId["tile-a"]?.isOpen,
     ).toBe(false);
+
+    // Opened again the words are there, and a change of pane focus, which
+    // registers the tile anew, must not search them either.
+    useTileFindStore.getState().openForTile("tile-a");
+    register(freshAdapter, false);
+    register(freshAdapter, true);
+    expect(freshAdapter.searchInputs).toEqual([]);
+  });
+
+  it("reads a closed bar from the replacement adapter, also what that one finds out later", () => {
+    const loadedFile: WorkspaceFileFindEnvironment = {
+      viewMode: "source",
+      content: "harbour",
+      isLoading: false,
+      displayError: null,
+      truncated: false,
+      previewRoot: null,
+      revealSourceMatch: () => undefined,
+    };
+    const ui = () => useTileFindStore.getState().uiByTileInstanceId["tile-a"];
+    const first = createWorkspaceFileFindAdapter({ tileInstanceId: "tile-a" });
+    first.updateEnvironment(loadedFile);
+    register(first, true);
+    useTileFindStore.getState().openForTile("tile-a");
+    useTileFindStore.getState().setQuery("tile-a", "harbour");
+    useTileFindStore.getState().search("tile-a");
+    expect(ui()?.lastSnapshot.total).toBe(1);
+    useTileFindStore.getState().close("tile-a");
+
+    const second = createWorkspaceFileFindAdapter({ tileInstanceId: "tile-a" });
+    register(second, true);
+    expect(ui()?.lastSnapshot.status).toBe("unavailable");
+
+    // It becomes searchable under the request id it started with, which is
+    // behind the one the closed bar kept.
+    second.updateEnvironment(loadedFile);
+    expect(ui()?.lastSnapshot.capabilities.has("find")).toBe(true);
+    expect(ui()?.lastSnapshot.total).toBe(0);
+    expect(ui()?.query).toBe("harbour");
+  });
+
+  it("sends a loaded document no search when a reopened bar's pane changes focus", () => {
+    // The adapter a tile has until its viewer is up, and the viewer's own.
+    const waiting = createUnavailableTileFindAdapter({
+      tileInstanceId: "tile-a",
+      tileKind: "workspace-file",
+      message: null,
+    });
+    const viewer = createPageFindAdapter({
+      tileInstanceId: "tile-a",
+      tileKind: "workspace-file",
+    });
+    const find = vi.fn<SearchablePage["find"]>();
+    viewer.showPage(
+      { find, onFindReport: () => () => undefined },
+      "document",
+      null,
+    );
+
+    // Words typed while the file loads, the bar closed, then opened on it.
+    register(waiting, true);
+    useTileFindStore.getState().openForTile("tile-a");
+    useTileFindStore.getState().setQuery("tile-a", "harbour");
+    useTileFindStore.getState().search("tile-a");
+    useTileFindStore.getState().close("tile-a");
+    register(viewer, true);
+    useTileFindStore.getState().openForTile("tile-a");
+
+    // Each change of pane focus takes the tile back to the first adapter for a
+    // moment. A search here would move the document to its first hit.
+    for (const isEligible of [false, true]) {
+      register(waiting, isEligible);
+      register(viewer, isEligible);
+    }
+
+    expect(find).not.toHaveBeenCalled();
   });
 
   it("ignores stale async command failures from earlier requests", async () => {

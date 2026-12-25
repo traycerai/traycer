@@ -31,22 +31,27 @@ export function useIndexedArtifactLinkView({
 }): IndexedArtifactLinkView {
   const visible = use(PaneVisibilityContext);
   const view = useMemo(
-    () => ({ source, epicId, tabId, artifactId, visible }),
-    [source, epicId, tabId, artifactId, visible],
+    () => ({ source, epicId, tabId, artifactId }),
+    [source, epicId, tabId, artifactId],
   );
-  const current = useRef<typeof view | null>(null);
+  const current = useRef<{
+    readonly view: typeof view;
+    readonly visible: boolean;
+  } | null>(null);
   useLayoutEffect(() => {
-    current.current = view;
+    current.current = { view, visible };
     return () => {
       current.current = null;
       if (view.source !== null) retirePending();
     };
-  }, [view, retirePending]);
+  }, [view, visible, retirePending]);
+  // Asks for the visibility as it is called and keeps its identity as that
+  // changes, or every link of a chat would be drawn again at each switch.
   const isCurrentView = useCallback(
     (): boolean =>
       view.source === null
-        ? current.current?.source === null
-        : current.current === view && view.visible,
+        ? current.current?.view.source === null
+        : current.current?.view === view && current.current.visible,
     [view],
   );
 

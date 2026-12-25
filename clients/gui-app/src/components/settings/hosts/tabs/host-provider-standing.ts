@@ -66,6 +66,7 @@ export function hostProviderHasExistingAuth(
  * Plans, secrets, and key records for the host Providers list. Each read is
  * a cloud query with its own cache identity, so it does not dial a host or
  * fight a page that polls the same method. Unread and failed reads stay null.
+ * The secrets say a key is set only where the environment has no key records.
  */
 export function useHostProviderExistingAuth(args: {
   readonly environmentId: string | null;
@@ -88,22 +89,22 @@ export function useHostProviderExistingAuth(args: {
     enabled,
     poll: false,
   });
-  const secretsQuery = useEnvironmentCloudQuery({
-    method: "environment.secrets.list",
-    params: { environmentId },
-    cacheKeyIdentity: STANDING_CACHE_IDENTITY,
-    mapResponse: (response) => response.secrets,
-    enabled,
-    poll: false,
-  });
   const keyScope = useCloudProviderKeyScope();
   const keyQuery = useCloudProviderApiKeyQuery({
     ...keyScope,
     environmentId,
   });
+  const keyRecords = keyQuery.isSuccess ? keyQuery.data : null;
+  const secretsQuery = useEnvironmentCloudQuery({
+    method: "environment.secrets.list",
+    params: { environmentId },
+    cacheKeyIdentity: STANDING_CACHE_IDENTITY,
+    mapResponse: (response) => response.secrets,
+    enabled: enabled && keyRecords?.profileSyncEnabled === false,
+    poll: false,
+  });
   const plans = plansQuery.isSuccess ? plansQuery.data : null;
   const secrets = secretsQuery.isSuccess ? secretsQuery.data : null;
-  const keyRecords = keyQuery.isSuccess ? keyQuery.data : null;
   const { items, itemsReady, liveReadable, liveProviders } = args;
   const hasExistingAuth = useCallback(
     (providerId: ProviderId) =>
@@ -131,20 +132,10 @@ export function useHostProviderExistingAuth(args: {
     hasExistingAuth,
     fetchingFor: (providerId) => {
       if (plansQuery.isFetching) return true;
-      if (providerId === null) {
-        return keyQuery.isFetching || secretsQuery.isFetching;
+      if (providerId !== null && !isProviderKeyProviderId(providerId)) {
+        return false;
       }
-      if (isProviderKeyProviderId(providerId)) {
-        return (
-          keyQuery.isFetching ||
-          (keyRecords?.profileSyncEnabled === false && secretsQuery.isFetching)
-        );
-      }
-      // The legacy standing requires both lists before it reports a plan.
-      return (
-        secretsQuery.isFetching &&
-        linkedPlanFor(plans, harnessIdOfProvider(providerId))
-      );
+      return keyQuery.isFetching || secretsQuery.isFetching;
     },
   };
 }

@@ -91,7 +91,6 @@ import type {
   SandboxSetupSettings,
   SandboxSetupTarget,
 } from "@/components/sandbox-setup/sandbox-setup-account";
-import type { SandboxSetupData } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { SandboxAutomationOpened } from "@/hooks/sandboxes/use-sandbox-automation-open-mutation";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import {
@@ -374,22 +373,55 @@ vi.mock(
       await importOriginal<
         typeof import("@/hooks/sandbox-setup/use-sandbox-setup-reads")
       >();
+    /** What the Setup tab takes from a read, answered from `setupDataByOs`. */
+    interface SetupReadStandIn<Data> {
+      readonly data: Data | undefined;
+      readonly dataUpdatedAt: number;
+      readonly errorUpdateCount: number;
+      readonly isError: boolean;
+      readonly isFetched: boolean;
+    }
+    function answered<Data>(data: Data | undefined): SetupReadStandIn<Data> {
+      return {
+        data,
+        dataUpdatedAt: 0,
+        errorUpdateCount: 0,
+        isError: false,
+        isFetched: data !== undefined,
+      };
+    }
+    const setupDataFor = (environmentId: string, os: string) =>
+      mocks.setupDataByOs.get(`${environmentId}/${os}`) ??
+      mocks.setupDataByOs.get(os);
     return {
       ...original,
-      useSandboxSetupData: (
-        target: SandboxSetupTarget | null,
-      ): SandboxSetupData => {
-        const real = original.useSandboxSetupData(
+      useSandboxSetupSettings: (target: SandboxSetupTarget | null) => {
+        const real = original.useSandboxSetupSettings(
           mocks.realSetupReads ? target : null,
         );
         if (mocks.realSetupReads) return real;
-        if (target === null) return { kind: "unread" };
-        const data =
-          mocks.setupDataByOs.get(`${target.environmentId}/${target.os}`) ??
-          mocks.setupDataByOs.get(target.os);
-        return data === undefined
-          ? { kind: "idle" }
-          : { kind: "active", target, ...data };
+        return answered(
+          target === null
+            ? undefined
+            : (setupDataFor(target.environmentId, target.os)?.settings ?? null),
+        );
+      },
+      useSandboxSetupBuilds: (
+        environmentId: string | null,
+        enabled: boolean,
+      ) => {
+        const real = original.useSandboxSetupBuilds(
+          environmentId,
+          mocks.realSetupReads && enabled,
+        );
+        if (mocks.realSetupReads) return real;
+        return answered(
+          environmentId === null || !enabled
+            ? undefined
+            : ["linux", "windows"].flatMap(
+                (os) => setupDataFor(environmentId, os)?.builds ?? [],
+              ),
+        );
       },
       useSandboxSetupDecline: () => ({
         isError: false,

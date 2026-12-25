@@ -551,6 +551,7 @@ function DioramaWindow(props: {
                     <BotMascot
                       chatId={DIORAMA_BOT_ID}
                       appearance={null}
+                      taskId={null}
                       size="xs"
                     />
                     <span className="min-w-0 truncate">Build the page</span>
@@ -1268,7 +1269,12 @@ const DioramaPane = memo(function DioramaPane(props: {
         <DioramaPaneTab
           icon={
             chat ? (
-              <BotMascot chatId={DIORAMA_BOT_ID} appearance={null} size="xs" />
+              <BotMascot
+                chatId={DIORAMA_BOT_ID}
+                appearance={null}
+                taskId={null}
+                size="xs"
+              />
             ) : (
               <FileText className="size-3.5 shrink-0 text-success-foreground" />
             )

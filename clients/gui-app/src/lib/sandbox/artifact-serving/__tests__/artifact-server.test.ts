@@ -31,10 +31,12 @@ import type {
   ArtifactManifestEntry,
 } from "../artifact-manifest";
 import {
-  ArtifactServer,
+  type ArtifactOutsideReference,
   type ArtifactReadSpan,
   type ArtifactReadSpanResult,
+  ArtifactServer,
   type ArtifactServeResult,
+  fenceArtifactReadSpan,
 } from "../artifact-server";
 
 /** The most one reply carries. */
@@ -2223,6 +2225,110 @@ describe("ArtifactServer.serve — tree-path nesting", () => {
     });
     expect(readSpan).not.toHaveBeenCalled();
     expect(resolveOutsideReference).not.toHaveBeenCalled();
+  });
+});
+
+describe("ArtifactServer.serve — files the page did not get", () => {
+  const picture = entry({ mediaType: "image/png" });
+
+  async function reportedWhen(
+    gone: ArtifactOutsideReference,
+    path: string,
+    readSpan: ArtifactReadSpan,
+  ) {
+    const onFileUnavailable = vi.fn();
+    const server = new ArtifactServer({
+      treePath: "canvas",
+      manifest: manifestWith("assets/plan.png", picture),
+      readSpan,
+      document: DOCUMENT_OPTIONS,
+      resolveOutsideReference: (outside) =>
+        outside === "canvas/assets/gone.png" ? gone : picture,
+      onFileUnavailable,
+    });
+    await server
+      .serve({ path, offset: 0, length: 10, signal: signal() })
+      .catch(() => undefined);
+    return onFileUnavailable.mock.calls;
+  }
+  const reported = (path: string, readSpan: ArtifactReadSpan) =>
+    reportedWhen(null, path, readSpan);
+  const missing = () => Promise.resolve({ unavailable: "missing" });
+
+  it("reports a file of the artifact that could not be read", async () => {
+    const calls = [["assets/plan.png", picture]];
+    expect(await reported("canvas/assets/plan.png", missing)).toEqual(calls);
+    expect(
+      await reported("canvas/assets/plan.png", () =>
+        Promise.reject(new Error("the computer could not be reached")),
+      ),
+    ).toEqual(calls);
+  });
+
+  it("reports a file the artifact does not have", async () => {
+    expect(await reported("canvas/assets/gone.png", missing)).toEqual([
+      ["assets/gone.png", null],
+    ]);
+  });
+
+  it("reports a file that no artifact has, once the computer has said so", async () => {
+    const gone = { kind: "missing" as const, isCurrent: () => true };
+    expect(await reportedWhen(gone, "canvas/assets/gone.png", missing)).toEqual(
+      [["assets/gone.png", null]],
+    );
+  });
+
+  it("reports nothing for a file nobody could look up, or another artifact's", async () => {
+    const path = "canvas/assets/gone.png";
+    expect(await reportedWhen("unavailable", path, missing)).toEqual([]);
+    expect(
+      await reportedWhen(
+        { kind: "missing", isCurrent: () => false },
+        path,
+        missing,
+      ),
+    ).toEqual([]);
+    expect(
+      await reportedWhen(
+        {
+          entry: picture,
+          readSpan: missing,
+          authorityKey: "another",
+          isCurrent: () => true,
+        },
+        path,
+        missing,
+      ),
+    ).toEqual([]);
+  });
+
+  it("reports a file of the artifact whose bytes may not be served just now", async () => {
+    const fenced = fenceArtifactReadSpan(
+      spanOf(new Uint8Array(10), "image/png"),
+      () => false,
+    );
+    expect(await reported("canvas/assets/plan.png", fenced)).toEqual([
+      ["assets/plan.png", picture],
+    ]);
+  });
+
+  it("reports nothing for a file that was read", async () => {
+    expect(
+      await reported(
+        "canvas/assets/plan.png",
+        spanOf(new Uint8Array(10), "image/png"),
+      ),
+    ).toEqual([]);
+  });
+
+  it.each([
+    "other/assets/plan.png",
+    "canvas-2/assets/plan.png",
+    "canvas/../other/plan.png",
+    "canvas/%2e%2e/other/plan.png",
+    "https://example.com/canvas/assets/plan.png",
+  ])("reports nothing for %s, outside the artifact", async (path) => {
+    expect(await reported(path, missing)).toEqual([]);
   });
 });
 

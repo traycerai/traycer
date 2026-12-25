@@ -12,7 +12,7 @@ import {
   CanvasCommentedSpotContext,
   type CanvasCommentedSpot,
 } from "./canvas-commented-spot-context";
-import { boardFrame, noteFrame } from "./canvas-model";
+import { boardFrame, canvasItemPage, noteFrame } from "./canvas-model";
 import type { CanvasFlowNode } from "./canvas-node-context";
 
 /** The spot in canvas coordinates, or `null` where this page does not show it. */
@@ -20,7 +20,7 @@ function commentedBox(
   { anchor, selection }: CanvasCommentedSpot,
   { boards, notes }: Pick<CanvasLayoutSnapshot, "boards" | "notes">,
   page: string,
-  firstPage: string,
+  pages: CanvasLayoutSnapshot["pages"],
 ): CanvasBox | null {
   if (anchor.kind === "canvas-point") {
     const { noteId } = anchor;
@@ -30,14 +30,14 @@ function commentedBox(
         : null;
     // The whole item, where it is now, since all of it is outlined.
     const note = notes[noteId];
-    if ((note.page ?? firstPage) !== page) return null;
+    if (canvasItemPage(pages, note) !== page) return null;
     const { x, y, w, h } = noteFrame(note);
     return { x, y, width: w, height: h };
   }
   if (selection === null || !Object.hasOwn(boards, selection.boardPath))
     return null;
   const placed = boards[selection.boardPath];
-  if ((placed.page ?? firstPage) !== page) return null;
+  if (canvasItemPage(pages, placed) !== page) return null;
   const board = boardFrame(placed);
   const { box } = selection.element;
   return { ...box, x: board.x + box.x, y: board.y + box.y };
@@ -76,7 +76,7 @@ export function useKeepCommentedSpotInView({
   boards,
   notes,
   page,
-  firstPage,
+  pages,
   size,
   fullscreen,
   shownViewport,
@@ -89,7 +89,7 @@ export function useKeepCommentedSpotInView({
   readonly notes: CanvasLayoutSnapshot["notes"];
   readonly page: string;
   /** Where a board that names no page is. */
-  readonly firstPage: string;
+  readonly pages: CanvasLayoutSnapshot["pages"];
   readonly size: { readonly width: number; readonly height: number };
   readonly fullscreen: boolean;
   readonly shownViewport: Viewport;
@@ -101,9 +101,7 @@ export function useKeepCommentedSpotInView({
 }): void {
   const spot = use(CanvasCommentedSpotContext);
   const box =
-    spot === null
-      ? null
-      : commentedBox(spot, { boards, notes }, page, firstPage);
+    spot === null ? null : commentedBox(spot, { boards, notes }, page, pages);
   const moved = useRef<{ readonly from: Viewport; readonly to: Viewport }>(
     null,
   );

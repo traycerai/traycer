@@ -66,6 +66,7 @@ const testState = vi.hoisted(() => {
     tasks,
     response,
     isFetching: false,
+    isRefreshing: false,
     isPlaceholderData: false,
     hasNextPage: false,
     worktreesByEpicId: new Map<string, readonly WorktreeHostEntryV12[]>(),
@@ -181,6 +182,7 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
             ? testState.response
             : { tasks, hasMore: false, facets: testState.response.facets },
         isPending: testState.queryIsPending,
+        isLoading: testState.queryIsPending && testState.isFetching,
         isFetching: testState.isFetching,
         isPlaceholderData: testState.isPlaceholderData,
         error: null,
@@ -188,6 +190,8 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
       },
       refetch: testState.refetch,
       refetchKeepingPages: testState.refetchKeepingPages,
+      refetchOnScreen: () => Promise.resolve(),
+      isRefreshing: testState.isRefreshing,
       fetchNextPage: testState.fetchNextPage,
       fetchAllPages: testState.fetchAllPages,
       hasNextPage: testState.hasNextPage,
@@ -306,6 +310,7 @@ describe("useHistoryQuery", () => {
     ];
     testState.response = { tasks: testState.tasks, hasMore: false };
     testState.isFetching = false;
+    testState.isRefreshing = false;
     testState.isPlaceholderData = false;
     testState.hasNextPage = false;
     testState.worktreesByEpicId = new Map();
@@ -1155,6 +1160,15 @@ describe("useHistoryQuery", () => {
     });
   });
 
+  it("reports fetching while the person's own refresh is in flight", () => {
+    testState.isFetching = true;
+    testState.isRefreshing = true;
+
+    render(<HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />);
+
+    expect(screen.getByTestId("fetching").textContent).toBe("true");
+  });
+
   describe("count pending", () => {
     const countPending = (): string =>
       screen.getByTestId("count-pending").textContent;
@@ -1198,7 +1212,7 @@ describe("useHistoryQuery", () => {
 
       render(<HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />);
 
-      expect(screen.getByTestId("fetching").textContent).toBe("true");
+      expect(screen.getByTestId("fetching").textContent).toBe("false");
       expect(countPending()).toBe("false");
     });
 
@@ -1235,6 +1249,68 @@ describe("useHistoryQuery", () => {
       render(<HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />);
 
       expect(countPending()).toBe("false");
+    });
+  });
+
+  describe("searching", () => {
+    const searching = (): string => screen.getByTestId("searching").textContent;
+    const typed = patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
+      query: "beta",
+    });
+
+    it("is true while a typed query debounces", () => {
+      const { rerender } = render(
+        <HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />,
+      );
+
+      rerender(<HistoryQueryHarness search={typed} />);
+
+      expect(searching()).toBe("true");
+    });
+
+    it.each([
+      {
+        state: "fetches with placeholder data",
+        isFetching: true,
+        isPlaceholderData: true,
+        taskContextsFetching: false,
+      },
+      {
+        state: "hydrates local matches",
+        isFetching: false,
+        isPlaceholderData: false,
+        taskContextsFetching: true,
+      },
+    ])("is true while a typed query $state", (held) => {
+      testState.isFetching = held.isFetching;
+      testState.isPlaceholderData = held.isPlaceholderData;
+      testState.taskContextsFetching = held.taskContextsFetching;
+
+      render(<HistoryQueryHarness search={typed} />);
+
+      expect(searching()).toBe("true");
+    });
+
+    it.each([
+      { read: "the list with no query", search: DEFAULT_HISTORY_SEARCH },
+      { read: "an already answered query", search: typed },
+    ])("is false while $read is re-read", ({ search }) => {
+      testState.isFetching = true;
+
+      render(<HistoryQueryHarness search={search} />);
+
+      expect(screen.getByTestId("fetching").textContent).toBe("false");
+      expect(searching()).toBe("false");
+    });
+
+    it("is false as soon as a typed query is cleared", () => {
+      const { rerender } = render(<HistoryQueryHarness search={typed} />);
+
+      rerender(<HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />);
+
+      // The debounced value still holds the old query.
+      expect(screen.getByTestId("fetching").textContent).toBe("true");
+      expect(searching()).toBe("false");
     });
   });
 
@@ -1649,7 +1725,7 @@ describe("useHistoryQuery", () => {
   it("derives the same cloud request as the drawer and the History surface for the default search", () => {
     render(
       <>
-        {/* Mirrors DrawerTaskList's call (mobile-nav-drawer.tsx): nowMs is
+        {/* Mirrors SidebarTaskHistory's call (sidebar-task-history.tsx): nowMs is
             always null there. */}
         <HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />
         {/* Mirrors the History surface's call (epics-list-panel.tsx): a real
@@ -2031,6 +2107,7 @@ function HistoryQueryHarness(props: {
       </button>
       <div data-testid="pending">{String(result.isPending)}</div>
       <div data-testid="fetching">{String(result.isFetching)}</div>
+      <div data-testid="searching">{String(result.isSearching)}</div>
       <div data-testid="host-requires-cloud-to-list">
         {String(result.data?.hostRequiresCloudToList ?? false)}
       </div>

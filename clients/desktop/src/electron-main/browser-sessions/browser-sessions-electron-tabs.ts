@@ -173,6 +173,8 @@ export interface ElectronTabsOptions {
    * exactly as an observed frame is.
    */
   readonly connectionId: () => string | null;
+  /** Read as each command arrives: another host can answer the next stream. */
+  readonly sendsFingerPairs: () => boolean;
   /**
    * The forget-ledger revision the live connection has acked, 0 off it. Read
    * as a create arrives and carried on its seed: see `BrowserViewSeed`.
@@ -1026,6 +1028,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         ...binding,
         target: request.target,
         command,
+        sendsFingerPairs: options.sendsFingerPairs(),
         refusal,
       });
     } catch (cause: unknown) {

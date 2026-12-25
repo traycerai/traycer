@@ -243,6 +243,15 @@ export const hostNotificationChatStoppedPayloadSchema = lazySchema(() =>
             .optional(),
           blockId: idSchema.optional(),
           count: z.number().int().positive(),
+          /**
+           * What the sender said this reply is worth to the person. Absent
+           * reads as `must_read`. A word this build does not know is absent,
+           * so it costs the row its mark and not its preview.
+           */
+          reading: z
+            .enum(["must_read", "skippable"])
+            .optional()
+            .catch(undefined),
         })
         .optional(),
       messageId: idSchema.optional(),
