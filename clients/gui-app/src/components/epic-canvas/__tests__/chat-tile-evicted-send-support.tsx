@@ -195,6 +195,11 @@ const SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
+/** The settings every opened stream's chat has. Reset for every test. */
+export const hostChatSettings: { current: ChatRunSettings } = {
+  current: SETTINGS,
+};
+
 export function draftOf(text: string): JsonContent {
   return {
     type: "doc",
@@ -292,6 +297,7 @@ function installChatStreams(): void {
       },
       sameTurnSteeringProtocolSupported: () => true,
       accessPublicationProtocolSupported: () => true,
+      autoPermissionModeProtocolSupported: () => true,
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
@@ -361,7 +367,7 @@ export function openStreamInTurn(
           archivedAt: null,
           pinnedUserProviderHandle: null,
           isTitleEditedByUser: false,
-          settings: SETTINGS,
+          settings: hostChatSettings.current,
           activeSessionChain: null,
           claudePendingWakes: [],
           messages: [
@@ -852,6 +858,7 @@ export function resetEvictedSendFixture(): void {
   layoutPhaseProbe.current = null;
   streams.length = 0;
   snapshotMessages.length = 0;
+  hostChatSettings.current = SETTINGS;
   hydrates.length = 0;
   installChatStreams();
   epicHarness.install(SEED, "editor");

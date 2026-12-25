@@ -7,6 +7,7 @@ import {
   environmentRow,
   makeSecret,
   mountSecretsPage,
+  pollList,
   rowOf,
   settled,
   teamSource,
@@ -293,6 +294,46 @@ describe("the environment form once computers get secrets", () => {
       expect(texts("secret-row-sandboxes-only")).toEqual(line);
       await user.click(opener);
     }
+  });
+
+  it("closes an opened row once the reason it was opened for is gone", async () => {
+    const user = userEvent.setup();
+    // A key with no address and no connector says nothing else when opened.
+    const page = mountSecretsPage({
+      source: personalPoolSource(),
+      secrets: [
+        makeSecret({
+          secretId: SECRET_2_ID,
+          name: "SHELL_PATH",
+          accessMode: "fixed",
+        }),
+      ],
+      capabilities: { environmentSecretsReachComputers: true },
+      setup: answerComputers,
+    });
+    await waitFor(() => {
+      expect(rowOf("SHELL_PATH").getAttribute("data-secret-mode")).toBe(
+        "fixed",
+      );
+    });
+    await settled(page.harness);
+    const opener = (): HTMLElement =>
+      within(rowOf("SHELL_PATH")).getByTestId("secret-row-name");
+    await user.click(opener());
+    expect(texts("secret-row-sandboxes-only")).toHaveLength(1);
+    expect(opener().getAttribute("aria-expanded")).toBe("true");
+
+    page.state.computers.set("SHELL_PATH", {
+      computerRelease: "released",
+      receivedByComputers: [],
+    });
+    await pollList(page.harness);
+
+    await waitFor(() => {
+      expect(texts("secret-row-sandboxes-only")).toEqual([]);
+    });
+    expect(opener().getAttribute("aria-expanded")).not.toBe("true");
+    expect(texts("secret-row-expanded")).toEqual([]);
   });
 
   it("says on Remove what it doesn't reach, and which computers have the value", async () => {

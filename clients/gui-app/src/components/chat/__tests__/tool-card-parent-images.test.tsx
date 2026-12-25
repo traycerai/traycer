@@ -1,3 +1,5 @@
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
+import { drawnMarkdownText } from "@/markdown/drawn-markdown-text";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
@@ -283,13 +285,12 @@ describe.each([
     it("indexes the captions as a find unit whose anchor is mounted with the card collapsed", () => {
       const row = renderedRow(input(BLOCKS));
       const card = onlyCard(row);
-      const units = buildChatFindRows([row], TILE_INSTANCE_ID, new Set(), {
-        hideReasoning: false,
-        queuePauseReasonProtocolSupported: null,
-        splitLongTurns: true,
-        drawnReplyQuote: null,
-        isBotConversationRow: () => false,
-      })[0].units;
+      const units = buildChatFindRows(
+        [row],
+        TILE_INSTANCE_ID,
+        new Set(),
+        PLAIN_FIND_RENDERING,
+      )[0].units;
       const captionUnit = units.find(
         (unit) =>
           unit.text.includes("first plot") && unit.text.includes("Image 2"),
@@ -385,13 +386,12 @@ describe.each([
       "w-tool",
     ]);
 
-    const units = buildChatFindRows([row], TILE_INSTANCE_ID, new Set(), {
-      hideReasoning: false,
-      queuePauseReasonProtocolSupported: null,
-      splitLongTurns: true,
-      drawnReplyQuote: null,
-      isBotConversationRow: () => false,
-    })[0].units;
+    const units = buildChatFindRows(
+      [row],
+      TILE_INSTANCE_ID,
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    )[0].units;
     const captionUnits = units.filter(
       (unit) =>
         unit.text.includes("first plot") && unit.text.includes("Image 2"),
@@ -494,9 +494,10 @@ function viewCaptions(): ReadonlyArray<string> {
 }
 
 function galleryUnits(card: SubagentSegment, caption: string) {
-  return buildSubagentChatFindRows(card, TILE_INSTANCE_ID)[0].units.filter(
-    (unit) => unit.text.includes(caption),
-  );
+  return buildSubagentChatFindRows(card, {
+    tileInstanceId: TILE_INSTANCE_ID,
+    markdownText: drawnMarkdownText,
+  })[0].units.filter((unit) => unit.text.includes(caption));
 }
 
 describe.each([

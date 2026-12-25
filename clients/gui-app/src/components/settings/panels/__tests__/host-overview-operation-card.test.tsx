@@ -100,6 +100,8 @@ import {
   HOST_UPDATE_COMPLETE_ACKNOWLEDGE_MS,
   useHostUpdateBannerStore,
 } from "@/stores/settings/host-update-banner-store";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import {
@@ -2216,6 +2218,46 @@ describe("HostOverviewOperationCard — onForceRestart (attempt park)", () => {
     renderPanel();
 
     await screen.findByTestId("host-overview-operation-force-restart");
+  });
+
+  it("an attempt park on a team's computer offers a viewer no Force restart…", async () => {
+    let installationReads = 0;
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: true,
+      hostVersion: "1.5.0",
+      overrideHandlers: {
+        "host.status": () => attemptParkStatus(2),
+        "host.getInstallationInfo": () => {
+          installationReads += 1;
+          return { status: "unmanaged" as const };
+        },
+      },
+    });
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    render(
+      <ConfigurationSourceContext.Provider value={teamConfigSource("viewer")}>
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostProvider runnerHost={makeRunnerHost()}>
+            <HostSettingsPanel />
+          </RunnerHostProvider>
+        </QueryClientProvider>
+      </ConfigurationSourceContext.Provider>,
+    );
+
+    await screen.findByTestId("host-overview-operation-card");
+    await waitFor(() => {
+      expect(installationReads).toBeGreaterThan(0);
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(
+      screen.queryByTestId("host-overview-operation-force-restart"),
+    ).toBeNull();
   });
 
   it("an attempt park with an OBSERVED staged wait offers no Force restart… - Restart cannot activate a stage", async () => {

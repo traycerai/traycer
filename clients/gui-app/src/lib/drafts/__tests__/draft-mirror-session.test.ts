@@ -4021,6 +4021,87 @@ describe("DraftMirrorSession", () => {
     },
   );
 
+  it.each([
+    { label: "delete frame", listedTombstone: false },
+    { label: "listed tombstone", listedTombstone: true },
+  ])(
+    "deletes after a throwing editor flush for a $label without an unhandled rejection",
+    async ({ listedTombstone }) => {
+      const id = "delete-with-full-storage";
+      let deleted = false;
+      const sink = createSink({
+        dirty: new Set(),
+        writes: [],
+        heldDraftIds: () => (deleted ? new Set() : new Set([id])),
+      });
+      Object.defineProperty(sink, "flushEdit", {
+        value: () => {
+          throw new DOMException(
+            "storage quota exceeded",
+            "QuotaExceededError",
+          );
+        },
+      });
+      Object.defineProperty(sink, "applyDelete", {
+        value: (draftId: string) => {
+          sink.deletes.push(draftId);
+          deleted = true;
+        },
+      });
+      let listCalls = 0;
+      const stream = createStreamHarness();
+      const session = new DraftMirrorSession({
+        hostId: HOST_ID,
+        rpc: createRpc({
+          list: () => {
+            listCalls += 1;
+            return Promise.resolve(
+              listResponse(
+                [],
+                41,
+                listedTombstone ? [{ draftId: id, revision: 2 }] : [],
+              ),
+            );
+          },
+          upsert: (write) =>
+            Promise.resolve({
+              draft: landingDocument({ draftId: write.draftId, revision: 1 }),
+            }),
+          delete: () => Promise.resolve({ deleted: true }),
+        }),
+        streamClient: stream.client,
+        sink,
+        timing: { debounceMs: 0, maxWaitMs: 0 },
+        now: () => 0,
+      });
+      const unhandled = captureUnhandledRejections();
+      try {
+        session.start();
+        await session.refresh();
+        if (!listedTombstone) {
+          stream.emit({
+            kind: "delete",
+            hasBinaryPayload: false,
+            storeSeq: 42,
+            draftId: id,
+            revision: 2,
+          });
+        }
+        await drainRejections();
+
+        expect(sink.deletes).toEqual([id]);
+        expect(unhandled.seen).toEqual([]);
+        if (listedTombstone) {
+          expect(listCalls).toBe(2);
+          expect(stream.subscribeCalls.count).toBe(1);
+        }
+      } finally {
+        unhandled.stop();
+        session.close();
+      }
+    },
+  );
+
   it("does not flush edits for an upsert or a row absent from the list", async () => {
     const events: string[] = [];
     const sink = createSink({ dirty: new Set(), writes: [] });
