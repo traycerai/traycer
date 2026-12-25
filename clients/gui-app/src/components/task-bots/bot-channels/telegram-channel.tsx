@@ -37,6 +37,7 @@ export function useTelegramChannel(args: {
     bot: args.bot,
     offered: true,
     canEdit: args.canEdit,
+    listedLook: undefined,
   });
   const press = useTelegramCodePress(telegram);
   const { standing, unread } = telegram;

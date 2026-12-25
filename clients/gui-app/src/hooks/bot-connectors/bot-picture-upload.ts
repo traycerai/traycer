@@ -187,24 +187,27 @@ function savedLookOf(
 
 /**
  * A Connect's picture, of the look the bot's record shows, like
- * {@link sendBotPicture}. Sends none while the bot's task is not open, where
- * its look is not known.
+ * {@link sendBotPicture}. Sends none where its look is not known: the bot's
+ * task is not open and no list carried it.
  */
 export async function sendRecordedPicture(
-  args: Omit<BotPictureSend, "saved">,
+  args: Omit<BotPictureSend, "saved"> & {
+    readonly listedLook: ChatAppearance | null | undefined;
+  },
 ): Promise<void> {
-  const appearance = recordedLook(args.bot);
+  const recorded = recordedLook(args.bot);
+  const appearance = recorded === undefined ? args.listedLook : recorded;
   if (appearance === undefined) return;
   await sendBotPicture({ ...args, saved: savedLookOf(args.bot, appearance) });
 }
 
 /**
  * Sends the picture of the look its record shows for a bot that is on Slack
- * and has none stored. A stored picture is left as it is, whatever look it was
- * drawn from. Nobody pressed for it, so a failure is not reported and nothing
- * is sent again. Answers false when the picture was no longer wanted, so the
- * bot may be asked about again. A bot that is only on Telegram gets its
- * picture with its next Save.
+ * but not on Telegram and has none stored. A stored picture is left as it is,
+ * whatever look it was drawn from. Nobody pressed for it, so a failure is not
+ * reported and nothing is sent again. Answers false when the picture was no
+ * longer wanted, so the bot may be asked about again. A bot on Telegram gets
+ * its picture with its next Save.
  */
 export async function sendMissingPicture(
   args: Omit<BotPictureSend, "saved">,
@@ -229,7 +232,12 @@ export async function sendMissingPicture(
         channel.state === "connected" &&
         channel.enabled,
     );
-    if (!onSlack) return true;
+    // A bot in Telegram gets its picture only with a save of its own.
+    const inTelegram = channels.some(
+      (channel) =>
+        channel.provider === "telegram" && channel.state === "connected",
+    );
+    if (!onSlack || inTelegram) return true;
     const source = await botPictureSourceOf(appearance);
     return await nameSavedLook(
       {

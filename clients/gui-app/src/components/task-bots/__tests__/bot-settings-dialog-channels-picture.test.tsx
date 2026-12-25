@@ -447,6 +447,15 @@ describe("the picture a Save of a changed look sends", () => {
     },
   );
 
+  /** What the server has of a bot whose code nobody has used yet. */
+  const TELEGRAM_WAITS = telegramRead({
+    kind: "waiting",
+    setupId: TELEGRAM_SETUP_ID,
+    endsAt: Date.parse("2027-01-01T00:00:00.000Z"),
+    startedByMe: true,
+    startedByName: "Sam",
+  });
+
   it.each<[string, Partial<Server["state"]>]>([
     ["in Telegram", { channels: [DISABLED_SLACK, ENABLED_TELEGRAM] }],
     [
@@ -455,16 +464,7 @@ describe("the picture a Save of a changed look sends", () => {
     ],
     [
       "waiting for Telegram",
-      {
-        channels: [DISABLED_SLACK],
-        telegram: telegramRead({
-          kind: "waiting",
-          setupId: TELEGRAM_SETUP_ID,
-          endsAt: Date.parse("2027-01-01T00:00:00.000Z"),
-          startedByMe: true,
-          startedByName: "Sam",
-        }),
-      },
+      { channels: [DISABLED_SLACK], telegram: TELEGRAM_WAITS },
     ],
   ])(
     "stages and names the new look for a bot %s while Slack is off",
@@ -503,6 +503,28 @@ describe("the picture a Save of a changed look sends", () => {
     expect(pictureWrites(server)).toEqual(["picture.stage", "picture.update"]);
     expect(host.appearanceWrites).toBe(0);
     expect(opsOf(server, "telegram.get")).toEqual([]);
+  });
+
+  it("sends the picture of a bot that waits for Telegram on its Save, with Channels never shown", async () => {
+    const server = newServer({
+      channels: [DISABLED_SLACK],
+      slackApp: OWN_APP,
+      bindings: [],
+      telegram: TELEGRAM_WAITS,
+    });
+    const user = userEvent.setup();
+    openWindow(server, OWNER_ID);
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => {
+      expect(dialogState.queryClient.isFetching()).toBe(0);
+    });
+
+    await renameBot(user, dialog);
+    expect(opsOf(server, "telegram.get")).toEqual([]);
+    await user.click(saveButton());
+
+    await landed();
+    expect(pictureWrites(server)).toEqual(["picture.stage", "picture.update"]);
   });
 
   it("sends no picture while whether Slack is on is not known", async () => {

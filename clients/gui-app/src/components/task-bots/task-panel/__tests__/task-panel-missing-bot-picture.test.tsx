@@ -205,10 +205,11 @@ describe("the picture of a bot already on Slack that has none stored", () => {
     expect(opsSent(server)).toEqual(["picture.get", "channels.list"]);
   });
 
-  it("is not sent for a bot that is only in Telegram", async () => {
-    const server = createServer({
-      channels: [NOT_CONNECTED_SLACK, ENABLED_TELEGRAM],
-    });
+  it.each([
+    ["only in Telegram", NOT_CONNECTED_SLACK],
+    ["in Telegram too", ENABLED_SLACK],
+  ])("is not sent for a bot that is %s", async (_name, slack) => {
+    const server = createServer({ channels: [slack, ENABLED_TELEGRAM] });
     mountPanel(server);
 
     await settle();

@@ -16,6 +16,7 @@ import type {
   SlackChannelRefusal,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { TelegramChannelResponse } from "@traycer/protocol/environment/connector-telegram";
+import { botTelegramQueryOptions } from "@/hooks/bot-connectors/use-bot-telegram";
 import {
   useBotSlackApp,
   type BotSlackApp,
@@ -509,7 +510,20 @@ export function useBotChannelsForm(args: {
       })),
     sendPicture: async (saved) => {
       const shown = (): boolean => showsPicture(queryClient, viewer, bot);
-      if (canEdit && shown()) await sendPicture(saved, shown);
+      if (!canEdit) return;
+      // A setup that waits shows only in the bot's Telegram read.
+      if (!shown())
+        await queryClient
+          .ensureQueryData(
+            botTelegramQueryOptions({
+              viewer,
+              bot,
+              offered: true,
+              writing: false,
+            }),
+          )
+          .catch(() => undefined);
+      if (shown()) await sendPicture(saved, shown);
     },
   };
 }

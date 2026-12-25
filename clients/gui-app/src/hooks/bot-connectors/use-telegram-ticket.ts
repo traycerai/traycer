@@ -58,7 +58,12 @@ export function useTelegramAttachMutation(
   >(
     (bot) => ({
       attach: () =>
-        sendRecordedPicture({ viewer, bot, wanted: () => true })
+        sendRecordedPicture({
+          viewer,
+          bot,
+          wanted: () => true,
+          listedLook: undefined,
+        })
           .then(() =>
             sendBotConnectorRead(viewer, {
               op: "telegram.attach",

@@ -173,6 +173,7 @@ function TelegramSetupRow(props: {
     bot: setup.bot,
     offered: true,
     canEdit: true,
+    listedLook: setup.listedLook,
   });
   const press = useTelegramCodePress(telegram);
   const { isFetchedAfterMount, unreadSinceMount: unread } = telegram;

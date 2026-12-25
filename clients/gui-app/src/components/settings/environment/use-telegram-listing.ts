@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { TelegramBotsResponse } from "@traycer/protocol/environment/connector-telegram";
@@ -10,6 +11,7 @@ import type { PickableBot } from "./add-to-bot-picker";
 export interface TelegramSetupBot {
   readonly bot: ConnectorBotKey;
   readonly botName: string;
+  readonly listedLook: ChatAppearance | null;
 }
 
 export interface TelegramListing {
@@ -47,12 +49,13 @@ export function useTelegramListing(
     connected: read.data?.connected ?? 0,
     setup,
     read,
-    pick: ({ taskId, botOwnerKey, botChatId, title }) => {
+    pick: ({ taskId, botOwnerKey, botChatId, title, appearance }) => {
       if (environmentId === null) return;
       setPicked({
         environmentId,
         bot: { taskId, botOwnerKey, botChatId },
         botName: title,
+        listedLook: appearance ?? null,
       });
     },
     // The row stays until the list counts the bot, or it would be a tile for

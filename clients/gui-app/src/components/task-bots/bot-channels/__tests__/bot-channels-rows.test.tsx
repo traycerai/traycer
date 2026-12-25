@@ -332,6 +332,7 @@ describe("an owner who may not change the connectors", () => {
       descriptors: [UNCONNECTED_GITHUB],
       chatMentions: [chatMention("discord")],
       canEditMentions: false,
+      telegram: { canEdit: false, state: { kind: "none" }, notices: [] },
     });
     const user = userEvent.setup();
     mount(server, EDITABLE);
@@ -342,7 +343,9 @@ describe("an owner who may not change the connectors", () => {
     expect(screen.queryByRole("button", { name: "Discord" })).toBeNull();
     expect((await addTile(user, "Slack")).disabled).toBe(false);
     expect((await addTile(user, "GitHub")).disabled).toBe(false);
-    expect((await addTile(user, "Telegram")).disabled).toBe(true);
+    expect(
+      screen.queryByRole("button", { name: "Add to Telegram" }),
+    ).toBeNull();
   });
 });
 

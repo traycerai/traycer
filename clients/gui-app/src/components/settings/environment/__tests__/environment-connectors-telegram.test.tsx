@@ -9,17 +9,20 @@ import type {
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
 import type { TelegramState } from "@traycer/protocol/environment/connector-telegram";
+import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import {
   BotConnectorSettingsClientContext,
   type BotConnectorSettingsClient,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import {
+  STAMP,
   TELEGRAM_SETUP_ID,
   telegramCodeUrl,
   telegramConnected,
   telegramRead,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { savedChatAppearance } from "@/lib/task-bots/mascot-mark";
 import { negotiateMethods } from "./mcp-skills-test-support";
 import { ALL_METHODS, handlers } from "./environment-mcp-servers-test-support";
 import {
@@ -215,6 +218,27 @@ function telegramServer(): TelegramServer {
           kind: "ok",
           answer: { op: request.op, state: { kind: "none" } },
         };
+      case "picture.get":
+        return {
+          kind: "ok",
+          answer: {
+            op: request.op,
+            picture: {
+              pictureId: null,
+              pictureUrl: null,
+              source: null,
+              updatedAt: STAMP,
+            },
+          },
+        };
+      case "picture.stage":
+        return {
+          kind: "ok",
+          answer: {
+            op: request.op,
+            pending: { pictureId: "picture-1", expectedUpdatedAt: STAMP },
+          },
+        };
       case "telegram.dismiss":
         if (server.dismissFails) return { kind: "unavailable" };
         server.states.delete(request.write.botChatId);
@@ -405,6 +429,38 @@ describe("Telegram in the list of connectors", () => {
     ).toBeTruthy();
     expect(tileDrawn()).toBe(false);
     expect(server.sent("telegram.claim")).toHaveLength(1);
+  });
+
+  it("sends the listed look's picture of a picked bot, whose task isn't open, before it asks for the code", async () => {
+    const appearance = {
+      ...savedChatAppearance(BUILD.botChatId, null),
+      color: "#123456",
+    };
+    const server = telegramServer();
+    server.editableBots = [{ ...BUILD, appearance }];
+    await openPage(server, "editor");
+
+    await pickFrom(telegramTile(), /Build bot/u);
+
+    expect(await screen.findByText(SCAN)).toBeTruthy();
+    expect(
+      server.requests
+        .map((request) => request.op)
+        .filter((op) => op.startsWith("picture.") || op === "telegram.claim"),
+    ).toEqual([
+      "picture.get",
+      "picture.stage",
+      "picture.update",
+      "telegram.claim",
+    ]);
+    expect(server.sent("picture.stage")).toMatchObject([
+      {
+        upload: {
+          ...keyOf(BUILD),
+          source: await botPictureSourceOf(appearance),
+        },
+      },
+    ]);
   });
 
   it("counts its bots, offers only the others, and says when all or none can be added", async () => {

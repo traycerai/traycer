@@ -114,7 +114,7 @@ function mountHook(server: Server, initial: Props) {
   return renderHook(
     (props: Props) => {
       useBotChannelsQuery(props.bot);
-      return useBotTelegram(props);
+      return useBotTelegram({ ...props, listedLook: undefined });
     },
     { wrapper, initialProps: initial },
   );
@@ -240,7 +240,7 @@ describe("reading a bot's Telegram", () => {
 describe("a reread that fails over a remembered answer", () => {
   it("counts as unread only until a read since mounting answers", async () => {
     queryClient.setDefaultOptions({ queries: { retryDelay: 0 } });
-    const server = createServer({});
+    const server = createTelegramServer({});
     const first = await mountRead(server, EDITOR);
     await idle();
     first.unmount();
@@ -428,6 +428,71 @@ describe("codes", () => {
       "telegram.cancel",
       "telegram.claim",
     ]);
+  });
+
+  it("puts the code back over a new press when the late cancel of the claim before it fails", async () => {
+    const claimGate = Promise.withResolvers<void>();
+    const nextGate = Promise.withResolvers<void>();
+    const failed = vi.spyOn(toast, "error");
+    const server = createTelegramServer({
+      telegramClaimGate: claimGate.promise,
+      telegramWriteFailure: { kind: "unavailable" },
+    });
+    const { result } = await mountRead(server, EDITOR);
+    act(() => {
+      void result.current.openCode();
+    });
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.claim")).toHaveLength(1),
+    );
+    act(() => result.current.cancel());
+    act(() => {
+      void result.current.openCode();
+    });
+    expect(result.current.claiming).toBe(true);
+    server.state.telegramClaimGate = nextGate.promise;
+
+    await release(claimGate);
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.claim")).toHaveLength(2),
+    );
+    expect(failed).toHaveBeenCalledWith("Couldn’t cancel. Try again.");
+    expect(result.current.code?.url).toBe(telegramCodeUrl(1));
+    expect(result.current.claiming).toBe(false);
+
+    await release(nextGate);
+    await idle();
+  });
+
+  it("stops asking for a code when the cancel of the waiting setup fails, and shows none once the setup has ended", async () => {
+    const gate = Promise.withResolvers<void>();
+    const failed = vi.spyOn(toast, "error");
+    const server = createTelegramServer({
+      telegram: WAITING,
+      telegramClaimGate: gate.promise,
+      telegramWriteFailure: { kind: "unavailable" },
+    });
+    const { result } = await mountRead(server, EDITOR);
+    act(() => {
+      void result.current.openCode();
+    });
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.claim")).toHaveLength(1),
+    );
+
+    act(() => result.current.cancel());
+    await waitFor(() =>
+      expect(failed).toHaveBeenCalledWith("Couldn’t cancel. Try again."),
+    );
+    server.state.telegramWriteFailure = null;
+    await release(gate);
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.cancel")).toHaveLength(2),
+    );
+    await idle();
+
+    expect(result.current.claiming).toBe(false);
+    expect(result.current.standing).toEqual({ kind: "none" });
   });
 
   it("cancels the setup of the code it holds", async () => {

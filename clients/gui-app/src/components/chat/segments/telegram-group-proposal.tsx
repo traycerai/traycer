@@ -57,6 +57,7 @@ export function TelegramGroupProposal(props: {
     bot,
     offered: mayEdit && place.state === "asked",
     canEdit: mayEdit,
+    listedLook: undefined,
   });
   const canEdit = telegram.standing === null ? mayEdit : telegram.canEdit;
   const url = groupLinkOf(telegram.standing);

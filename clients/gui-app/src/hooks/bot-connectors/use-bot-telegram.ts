@@ -10,6 +10,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
   TelegramChannelResponse,
@@ -64,7 +65,7 @@ function otherBotReads(
   };
 }
 
-function botTelegramQueryOptions(args: {
+export function botTelegramQueryOptions(args: {
   readonly viewer: BotConnectorViewer;
   readonly bot: ConnectorBotKey;
   readonly offered: boolean;
@@ -555,8 +556,10 @@ export function useBotTelegram(args: {
   readonly bot: ConnectorBotKey;
   readonly offered: boolean;
   readonly canEdit: boolean;
+  /** The look a list of bots carried, for a bot whose task isn't open. */
+  readonly listedLook: ChatAppearance | null | undefined;
 }): BotTelegram {
-  const { bot, offered } = args;
+  const { bot, offered, listedLook } = args;
   const viewer = useBotConnectorViewer();
   const queryKey = botConnectorQueryKeys.telegram(viewer, bot);
   // Another bot or viewer starts clean.
@@ -642,7 +645,7 @@ export function useBotTelegram(args: {
     const wanted = (): boolean => !press.cancelled && mayWrite();
     // The Telegram bot is made with the picture the server holds by then.
     if (press.meanwhile !== null)
-      await sendRecordedPicture({ viewer, bot, wanted });
+      await sendRecordedPicture({ viewer, bot, wanted, listedLook });
     if (!wanted()) return null;
     const claimed = claims.mutateAsync({
       kind: "person",
@@ -670,6 +673,7 @@ export function useBotTelegram(args: {
       // press that asks for a new code then.
       if (meanwhile === null || before.meanwhile !== null) return null;
       before.meanwhile = meanwhile;
+      setClaimsOut((count) => count + 1);
       hold(meanwhile);
       return before.code;
     }
@@ -681,15 +685,23 @@ export function useBotTelegram(args: {
       done: before?.done ?? null,
     };
     claiming.current = press;
-    setClaimsOut((count) => count + 1);
-    if (meanwhile !== null) hold(meanwhile);
+    // A renewal holds no press off: New code may take it over.
+    if (meanwhile !== null) {
+      setClaimsOut((count) => count + 1);
+      hold(meanwhile);
+    }
     press.code = takeCode(press, overLimit)
       .catch((error: unknown) => {
         if (error instanceof LateCancelError) {
           toast.error(COULD_NOT_CANCEL);
           // Its code goes back up, so that Cancel can be pressed again.
           const code = heldCodeOf(error.made);
-          setHeld((now) => now ?? { stamp, step: { kind: "code", code } });
+          setHeld((now) =>
+            now === null ||
+            (now.stamp === stamp && now.step.kind === "claiming")
+              ? { stamp, step: { kind: "code", code } }
+              : now,
+          );
           return null;
         }
         // A code that couldn't be renewed is good until it ends.
@@ -698,7 +710,7 @@ export function useBotTelegram(args: {
         return null;
       })
       .finally(() => {
-        setClaimsOut((count) => count - 1);
+        if (press.meanwhile !== null) setClaimsOut((count) => count - 1);
         if (claiming.current === press) claiming.current = null;
         if (!mayWrite()) settle(null);
       });
@@ -749,7 +761,10 @@ export function useBotTelegram(args: {
           before?.data,
           { updatedAt: before?.dataUpdatedAt },
         );
-        setHeld((now) => now ?? (held?.stamp === stamp ? held : null));
+        // Its claim is cancelled, so nothing would end a step that waits.
+        const kept =
+          held?.stamp === stamp && held.step.kind !== "claiming" ? held : null;
+        setHeld((now) => now ?? kept);
         notifyWriteFailure(request, error, failed);
         // The write may have landed all the same, unless Remove runs next.
         if (queuedRemove.current === null)

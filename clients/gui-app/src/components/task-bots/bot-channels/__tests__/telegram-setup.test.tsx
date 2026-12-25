@@ -335,6 +335,7 @@ describe("a code that ends while the panel is open", () => {
     server.state.telegramClaimGate = gate.promise;
     await advance(10 * MINUTE + 5 * SECOND);
     expect(screen.queryByRole("dialog", { name: "Telegram" })).toBeNull();
+    expect(button("New code").disabled).toBe(false);
 
     await user.click(button("New code"));
 
