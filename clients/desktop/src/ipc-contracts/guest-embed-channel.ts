@@ -1,7 +1,7 @@
 /**
- * Main asks a browser guest's preload whether a point is on an embedded page of
- * another process. Electron's own channel, because Chromium lets the debugger
- * ask the page nothing while the tab's next page loads.
+ * Main asks a browser guest's preload which embedded page of another process is
+ * at a point. Electron's own channel, because Chromium lets the debugger ask
+ * the page nothing while the tab's next page loads.
  */
 export const GUEST_EMBED_QUESTION_CHANNEL = "traycer:guest:embed:question";
 export const GUEST_EMBED_ANSWER_CHANNEL = "traycer:guest:embed:answer";
@@ -13,9 +13,35 @@ export interface GuestEmbedQuestion {
   readonly y: number;
   /** A page embedded in the tab, of its process, holds one of another. */
   readonly hasNestedEmbed: boolean;
+  /** Set to ask where an embedded page found before is, wherever the point is. */
+  readonly again: GuestEmbedAgain | null;
+}
+
+export interface GuestEmbedAgain {
+  /** The question that found it. */
+  readonly id: string;
+  /** The finger may have scrolled the page, which it then has yet to draw. */
+  readonly mayHaveScrolled: boolean;
+}
+
+/** An embedded page in the tab's own page, which shows it upright. */
+export interface GuestEmbedPlace {
+  /** Its place among the `count` pages embedded directly in the tab's own. */
+  readonly index: number;
+  readonly count: number;
+  /** Its corner, in CSS pixels of the visual viewport. */
+  readonly left: number;
+  readonly top: number;
+  /** How large the tab's own page draws it. */
+  readonly scaleX: number;
+  readonly scaleY: number;
+  /** How far the tab's own page is pinched in. */
+  readonly pageScale: number;
 }
 
 export interface GuestEmbedAnswer {
   readonly id: string;
   readonly isEmbed: boolean;
+  /** Null when it cannot be told, or once it moved on a page zoomed in. */
+  readonly place: GuestEmbedPlace | null;
 }

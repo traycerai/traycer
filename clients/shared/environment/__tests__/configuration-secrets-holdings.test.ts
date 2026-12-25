@@ -48,6 +48,15 @@ describe("the holdings read of a requested secret", () => {
     expect(holdings).toEqual([{ ...CURRENT, ...ACCESS }]);
   });
 
+  it("reads an older server's row without its variables as giving none", async () => {
+    const { variables: _left, ...older } = CURRENT;
+    answerWith({ secrets: [older] });
+
+    await expect(
+      listSecretHoldings(createEnvironmentCloud("test-bearer"), "team-a"),
+    ).resolves.toEqual([{ ...CURRENT, variables: [] }]);
+  });
+
   it("reads an older server's rows, which have no access fields", async () => {
     answerWith({ secrets: [CURRENT], removed: [] });
 

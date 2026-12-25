@@ -1025,6 +1025,46 @@ describe("DesktopTouchZoom", () => {
     release();
   });
 
+  it("keeps the point between two fingers in place where the window draws the page smaller than a quarter", async () => {
+    const html = makeElement({ localName: "html" });
+    const body = makeElement({ localName: "body", parentElement: html });
+    const harness = new TouchZoomVmHarness({
+      guestWidth: 390,
+      guestHeight: 844,
+      contentWidth: 390,
+      contentHeight: 844,
+      viewportMeta: "width=device-width, initial-scale=1",
+      elementAt: () => body,
+    });
+    const release = await harness.ready();
+    const first = { id: 1, x: 100, y: 400 };
+
+    await dispatchTouch(harness.session, "touchStart", [first], 1, 0.2);
+    await dispatchTouch(
+      harness.session,
+      "touchStart",
+      [first, { id: 2, x: 200, y: 400 }],
+      1.01,
+      0.2,
+    );
+    await dispatchTouch(
+      harness.session,
+      "touchMove",
+      [
+        { id: 1, x: 50, y: 400 },
+        { id: 2, x: 250, y: 400 },
+      ],
+      1.02,
+      0.2,
+    );
+
+    // At twice the size the view goes to (75, 200): 150 and 400 px, a quarter of each.
+    expect(harness.wheelCommandsSent().map(({ params }) => params)).toEqual([
+      expect.objectContaining({ deltaX: 38, deltaY: 100 }),
+    ]);
+    release();
+  });
+
   it.each([
     {
       change: "one of the first two lifts after a third lands",

@@ -40,10 +40,7 @@ import {
 import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import {
-  useEpicHostTransportStatus,
-  useEpicSnapshotLoaded,
-} from "@/lib/epic-selectors";
+import { useEpicHostTransportStatus, useEpicShown } from "@/lib/epic-selectors";
 import { usePublishSurfaceSync } from "@/hooks/sync/use-publish-surface-sync";
 import { SURFACE_SYNC_RANK } from "@/stores/sync/surface-sync-store";
 import { useStreamSyncingSpell } from "@/hooks/sync/use-stream-syncing-spell";
@@ -140,14 +137,14 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
   // panels are all served by the GUI↔host stream, so that is the one whose
   // absence makes what they are showing stale.
   const epicTransportStatus = useEpicHostTransportStatus();
-  const epicSnapshotLoaded = useEpicSnapshotLoaded();
+  const epicShown = useEpicShown();
   const paneVisible = usePaneVisible();
   // Before the empty-pane early return, like the insets above: hooks are
   // unconditional, and this one owns a clock that must not be re-timed by a
   // render path changing under it.
   const epicSpell = useStreamSyncingSpell({
     status: epicTransportStatus,
-    hasContent: epicSnapshotLoaded,
+    hasContent: epicShown,
     identity: epicId,
   });
   // The session's own wake, not the app-wide one - this view always sits under
@@ -176,7 +173,7 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
   // switcher mounts alongside it: on an empty pane the list's create row is how
   // the user gets a tab back, so it has to stay reachable.
   if (selection === null) {
-    const emptyPanePainted = paneVisible && epicSnapshotLoaded;
+    const emptyPanePainted = paneVisible && epicShown;
     return (
       <>
         <MobileDrawerTaskPaintReporter ready={emptyPanePainted} />
@@ -197,7 +194,7 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
   // other kind the selected tile's chrome is the first content.
   const tileChromePainted =
     paneVisible &&
-    epicSnapshotLoaded &&
+    epicShown &&
     selection.ref.type !== "chat" &&
     selection.ref.type !== "published-chat" &&
     !isEpicArtifactKind(selection.ref.type);
