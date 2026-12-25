@@ -493,7 +493,7 @@ import {
   useRemoteSessionPollReadiness,
   type HostReachability,
 } from "@/hooks/agent/use-host-reachability";
-import { useColleaguesChatRow } from "@/hooks/chats/use-colleagues-chat-row";
+import { useOthersChatRow } from "@/hooks/chats/use-others-chat-row";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { useHostLease } from "@/hooks/host/use-host-lease";
@@ -1948,11 +1948,11 @@ function LiveChatTile(props: ChatTileProps) {
     composing: useComposedWordHolds(composition.composing),
     arrival,
   });
-  const colleagues = useColleaguesChatRow({
+  const othersChat = useOthersChatRow({
     epicId,
     chatId: node.id,
     hostId: tabHostId,
-    ownerUserId: routingOwnerUserId,
+    ownerUserId: routingOwnerUserId ?? snapshotOwnerUserId ?? undefined,
     recorded: chatRecord !== null,
     snapshotLoaded,
   });
@@ -2230,9 +2230,9 @@ function LiveChatTile(props: ChatTileProps) {
                       <ChatTileCompositionContext value={composition}>
                         <ChatTileSessionView
                           titleOwner={titleOwner}
-                          cloudChat={colleagues.row}
-                          cloudChatAwaited={colleagues.awaited}
-                          drawnBeforeCloudChat={colleagues.drawnBefore}
+                          cloudChat={othersChat.row}
+                          cloudChatAwaited={othersChat.awaited}
+                          drawnBeforeCloudChat={othersChat.drawnBefore}
                           handle={handle}
                           node={node}
                           viewTabId={viewTabId}

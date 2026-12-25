@@ -59,7 +59,7 @@ export interface PublishedCloudChatHistoryInfo {
 
 /**
  * What the cloud states of the chat `ChatTileSessionView` draws, for a
- * published copy and for another person's live chat: neither has a record in
+ * published copy and for a colleague's or a team's live chat with no record in
  * the task.
  */
 export const PublishedCloudChatHistoryContext =
