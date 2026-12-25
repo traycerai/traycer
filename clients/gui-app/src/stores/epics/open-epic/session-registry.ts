@@ -901,6 +901,11 @@ export class OpenEpicSessionRegistry {
   private readonly sessions: SessionRegistry<EpicRegistrySession>;
   /** Outstanding writes that hold a session, including uncommitted image bytes. */
   readonly owedWrites = new Map<string, number>();
+  /**
+   * The epics whose window follows a move away from its computer. The pool's
+   * rights can lag right after a move, so its refusal deletes no kept words.
+   */
+  readonly followedEpics = new Set<string>();
   private readonly canvases = new Map<string, Set<CanvasEditsOwner>>();
   private capExemptionEpisodes = new Map<string, EpicCapExemptionReason>();
   private readonly capExemptionSeenReasons = new Map<
@@ -3037,7 +3042,8 @@ export class OpenEpicSessionRegistry {
         // can never be placed.
         if (accessLost || epicDeleted !== null) {
           heldBodiesUnplaceable = true;
-          this.heldBodyJournal?.purgeEpic(handle.userId, epicId);
+          if (epicDeleted !== null || !this.followedEpics.has(epicId))
+            this.heldBodyJournal?.purgeEpic(handle.userId, epicId);
           if (this.heldBodyRestores.get(epicId)?.userId === handle.userId)
             this.closeHeldBodies(epicId);
         }

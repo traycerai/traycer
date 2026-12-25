@@ -8,10 +8,8 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import { v4 as uuidv4 } from "uuid";
-import { isFoundTaskContext } from "@traycer/protocol/host/epic/unary-schemas";
 import type { EpicDeletedAttribution } from "@traycer-clients/shared/epic/epic-status";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { isTeamComputer } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   cloudEpicTasksQueryKeyMatchesScope,
@@ -29,8 +27,8 @@ import {
   clearDeletedEpicRunSettings,
   epicIdsLostInWindow,
 } from "@/lib/epics/deleted-epic-scope";
-import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
-import { activeHostIdOrNull, getHostBindingSnapshot } from "@/lib/host/runtime";
+import { activeHostIdOrNull } from "@/lib/host/runtime";
+import { viewerCanOpenTask } from "@/lib/epics/viewer-can-open-task";
 import { isUnavailableEpicCode } from "@/lib/epics/unavailable-epic";
 import {
   CREATED_EPIC_UNAVAILABLE_RETRY_DELAYS_MS,
@@ -50,10 +48,7 @@ import {
   epicTabName,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
-import {
-  authorizesCloudCapability,
-  useAuthStore,
-} from "@/stores/auth/auth-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { liveHandleHasUnsyncedEdits } from "@/stores/epics/open-epic/session-registry";
@@ -573,45 +568,6 @@ function isServedByTeamComputer(handle: OpenEpicStoreHandle): boolean {
   const hostId = getEpicSessionHandleHostId(handle);
   const entry = hostId === null ? null : readHostDirectoryEntry(hostId);
   return entry !== null && isTeamComputer(entry);
-}
-
-/**
- * Whether the signed-in person can open the task themselves, asked of Traycer
- * cloud now. A team computer serves only what its team can open, so its refusal
- * does not say. `false` when the cloud does not confirm it, unanswered included.
- * Each notice reads under its own key: an answer from before it proves nothing.
- */
-async function viewerCanOpenTask(
-  queryClient: QueryClient | undefined,
-  epicId: string,
-  noticeId: string,
-): Promise<boolean> {
-  if (!authorizesCloudCapability(useAuthStore.getState().status)) return false;
-  const cloud = resolveNamedHostClient(getHostBindingSnapshot(), POOL_HOST_ID);
-  if (cloud === null || queryClient === undefined) return false;
-  const params = { taskIds: [epicId] };
-  const request = ({ signal }: { readonly signal: AbortSignal }) =>
-    cloud.requestWithSignal("epic.getTaskContexts", params, signal);
-  try {
-    const { tasks } = await queryClient.fetchQuery({
-      queryKey: [
-        ...hostQueryKeys.scope(POOL_HOST_ID),
-        "operation",
-        "access-notice",
-        noticeId,
-        "epic.getTaskContexts",
-        params,
-      ],
-      queryFn: request,
-      networkMode: "always",
-      retry: false,
-      staleTime: 0,
-      gcTime: 0,
-    });
-    return isFoundTaskContext(tasks[epicId]);
-  } catch {
-    return false;
-  }
 }
 
 const EMAIL_SHAPED = /^\S+@\S+$/;

@@ -78,6 +78,28 @@ describe("the person's discard and the release of a task", () => {
     20_000,
   );
 
+  it("a refusal while the window follows a moved task keeps the words, and the next open shows them again", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+    const recordsBefore = (await journalKeys()).length;
+    first.followMovedTask("host-a");
+    first.peekHandle()?.store.setState({ accessLost: true });
+    // As the access coordinator ends it.
+    first.registry.releaseOpenEpicSession(first.epicId);
+    first.closeTab();
+    await first.rig.drive();
+    expect((await journalKeys()).length).toBe(recordsBefore);
+    endProcess();
+
+    const second = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await waitFor(() =>
+      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await second.rig.poolAnswers(undefined, undefined);
+    expect(second.rig.snapshot().pool).toEqual(line(WORDS));
+  }, 20_000);
+
   it("closing the last task tab silently keeps its device copy, and the next open shows the words again", async () => {
     const name = nextName();
     const first = await startWorld({ name, userId: FIRST_ACCOUNT });
