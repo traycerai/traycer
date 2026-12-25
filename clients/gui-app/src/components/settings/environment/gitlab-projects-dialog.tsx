@@ -15,10 +15,9 @@ import {
   gitlabTakeOffQuestion,
   inGitlabGroup,
 } from "@traycer/protocol/environment/gitlab-project-words";
-import {
-  unnamedGitlabProject,
-  type GitlabProjectChoicesResponse,
-  type GitlabProjectsInUse,
+import type {
+  GitlabProjectChoicesResponse,
+  GitlabProjectsInUse,
 } from "@traycer/protocol/environment/gitlab-projects";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -215,8 +214,7 @@ function TakeOffDialog(props: {
   const words = gitlabTakeOffQuestion({
     names: inUse.projectIds.map(
       (id) =>
-        props.list?.projects.find((project) => project.id === id)?.name ??
-        unnamedGitlabProject(id),
+        props.list?.projects.find((project) => project.id === id)?.name ?? null,
     ),
     bots: inUse.bots,
     stopsNew: inUse.stopsNew === true,

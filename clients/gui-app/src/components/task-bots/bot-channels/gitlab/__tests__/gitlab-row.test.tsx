@@ -1,5 +1,5 @@
-import { screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   recordNegotiatedStreamMethodVersions,
   resetNegotiatedStreamVersions,
@@ -15,6 +15,7 @@ import {
   GITLAB_NAME,
   gitlabBot,
   mount,
+  opsOf,
   sectionLoaded,
   UNCONNECTED_GITHUB,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
@@ -145,6 +146,12 @@ describe("GitLab's row", () => {
       triggers: [],
       line: "GitLab ended the access",
     },
+    ...(["failed", "adding", "waiting-for-projects"] as const).map((state) => ({
+      state: `is ${state} on an access that ended`,
+      gitlab: { connection: ENDED, bot: gitlabBot({ state, names: [] }) },
+      triggers: [],
+      line: "GitLab ended the access",
+    })),
   ])(
     "says how a bot that $state stands",
     async ({ gitlab, triggers, line }) => {
@@ -205,6 +212,36 @@ describe("GitLab's row", () => {
       await waitFor(() => expect(rowLine()).toBe(line));
     },
   );
+
+  it("follows a bot the server adds by itself once GitLab is connected again elsewhere", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = createServer({
+      channels: [],
+      descriptors: [GITLAB_EVENTS],
+      gitlab: {
+        connection: ENDED,
+        bot: gitlabBot({ state: "failed", names: [] }),
+      },
+    });
+    mount(server, EDITABLE);
+    await screen.findByText("GitLab ended the access");
+
+    server.state.gitlab = onGitlab(gitlabBot({ state: "adding", names: [] }));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await screen.findByText("Adding to GitLab");
+    server.state.gitlab = onGitlab(gitlabBot({}));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+
+    await waitFor(() => expect(rowLine()).toBe("@reviewer-acme"));
+    const reads = opsOf(server, "gitlab.get").length;
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(opsOf(server, "gitlab.get")).toHaveLength(reads);
+  });
 
   it("sits in the list under the chat services, between GitHub and Linear", async () => {
     const mentioned = (

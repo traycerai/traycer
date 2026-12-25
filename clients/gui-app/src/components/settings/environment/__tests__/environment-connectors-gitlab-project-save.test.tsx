@@ -16,7 +16,11 @@ import {
   CONNECTOR_SERVICES_PATH,
   withHeldConnectorNotifications,
 } from "./environment-connectors-support";
-import { connectorNamed, standingOf } from "./connector-list-test-support";
+import {
+  connectorNamed,
+  offeredBy,
+  standingOf,
+} from "./connector-list-test-support";
 import {
   answerWith,
   holdNext,
@@ -272,6 +276,27 @@ describe("a GitLab project list that cannot be read or saved", () => {
       within(dialog()).queryByRole("button", { name: "Retry" }),
     ).toBeNull();
     await waitFor(() => expect(servicesReads(harness)).toBe(reads + 1));
+  });
+
+  it("offers Reconnect at once when Change finds that GitLab ended the access", async () => {
+    const harness = mountGitlab(CONNECTED, projectsAnswer({}));
+    openPage(harness, "editor");
+    const open = await changeButton();
+    await settled(harness);
+    harness.cloudResponses.set(CHOICES_READ, () => SIGN_IN_REQUIRED);
+    harness.cloudResponses.set(SERVICES_READ, () =>
+      json(200, { connectors: [gitlabService({ ...CONNECTED, ended: true })] }),
+    );
+
+    fireEvent.click(open);
+
+    await waitFor(() =>
+      expect(standingOf(connectorNamed("GitLab"))).toBe(
+        "GitLab ended the access · sam-acme",
+      ),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(offeredBy(connectorNamed("GitLab"))).toContain("Reconnect");
   });
 
   it("asks for a new Connect when the save needs one, and reads the connectors again", async () => {
