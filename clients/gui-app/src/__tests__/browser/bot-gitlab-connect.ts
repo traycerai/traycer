@@ -1,6 +1,9 @@
 import { ConnectorListWorld, ENVIRONMENT_ID } from "./connector-list-world";
 import { ConnectorPageRunner } from "./connector-page-runner";
-import { withConnectorReturns } from "./connector-return-runner";
+import {
+  NO_KEPT_ATTEMPTS,
+  withConnectorReturns,
+} from "./connector-return-runner";
 
 /**
  * The desktop runner a real Connect of GitLab runs on: nothing is connected
@@ -35,5 +38,6 @@ export function gitlabConnectRunner(hostId: string): ConnectorPageRunner {
       onRequest: (request) => world.respond(request),
       answerBots: () => Promise.resolve({ kind: "unavailable" }),
     }),
+    NO_KEPT_ATTEMPTS,
   ).runner;
 }

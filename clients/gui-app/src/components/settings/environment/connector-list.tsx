@@ -16,6 +16,10 @@ import {
   InputGroupAddon,
   InputGroupInput,
 } from "@/components/ui/input-group";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { cn } from "@/lib/utils";
+import { nearestScrollingAncestor } from "@/components/settings/use-settings-anchor-reveal";
+import type { ListPart } from "./connector-list-parts";
 import { useConnectorFocus } from "./use-connector-focus";
 
 export type ConnectorCategory = (typeof CONNECTOR_CATEGORIES)[number] | null;
@@ -77,7 +81,7 @@ function ConnectorAnnouncements(props: {
     const heard = new Map<string, string>();
     let spoken: readonly string[] = [];
     const listen = () => {
-      const present = new Set<string>();
+      const seen = new Set<string>();
       const shown = new Set<string>();
       const news: string[] = [];
       for (const line of root.querySelectorAll<HTMLElement>(
@@ -86,19 +90,14 @@ function ConnectorAnnouncements(props: {
         const connector =
           line.closest<HTMLElement>("[data-connector]")?.dataset.connector ??
           "";
+        seen.add(connector);
         const text = `${line.dataset.connectorStatus ?? ""}: ${line.textContent}`;
-        present.add(connector);
         shown.add(text);
         if (heard.get(connector) === text) continue;
         heard.set(connector, text);
         news.push(text);
       }
-      for (const item of root.querySelectorAll<HTMLElement>(
-        "[data-connector]",
-      )) {
-        const connector = item.dataset.connector ?? "";
-        if (!present.has(connector)) heard.delete(connector);
-      }
+      for (const key of heard.keys()) if (!seen.has(key)) heard.delete(key);
       return { shown, news };
     };
     listen();
@@ -123,6 +122,16 @@ function ConnectorAnnouncements(props: {
 }
 
 export function ConnectorList(props: {
+  /** False while a write or a list read is still on its way. */
+  readonly settled: boolean;
+  /**
+   * What the page's forms last saved: its row, once there, takes focus. Null
+   * where nothing can be saved.
+   */
+  readonly saved: {
+    readonly count: number;
+    readonly connector: string | null;
+  } | null;
   readonly children: ReactNode;
 }): ReactNode {
   const section = useRef<HTMLElement>(null);
@@ -133,6 +142,9 @@ export function ConnectorList(props: {
         ref={section}
         tabIndex={-1}
         aria-label={COPY.title}
+        data-settled={props.settled || undefined}
+        data-saved={props.saved?.count}
+        data-saved-connector={props.saved?.connector ?? undefined}
         className="@container flex min-w-0 flex-col gap-6 outline-none"
       >
         {props.children}
@@ -142,12 +154,112 @@ export function ConnectorList(props: {
   );
 }
 
+/** A list's words and its count, on the switch. */
+function PartTab(props: {
+  readonly part: ListPart;
+  readonly title: string;
+  readonly count: number;
+}): ReactNode {
+  return (
+    <TabsTrigger value={props.part} className="min-w-0">
+      {props.title}{" "}
+      <span className="rounded-full bg-foreground/8 px-1.5 text-ui-xs tabular-nums @max-[300px]:bg-transparent @max-[300px]:px-0">
+        {props.count}
+      </span>
+    </TabsTrigger>
+  );
+}
+
+/** Starts a newly opened part at its top, without scrolling above the switch. */
+function rewindPaneTo(target: Element | null): void {
+  const pane = target === null ? null : nearestScrollingAncestor(target);
+  if (target === null || pane === null) return;
+  const above =
+    pane.getBoundingClientRect().top - target.getBoundingClientRect().top;
+  if (above > 0) pane.scrollTop -= above;
+}
+
+/**
+ * The list's two parts, one at a time behind a switch that stays in sight.
+ * Both stay mounted, so what is open in a row is still open on the way back.
+ */
+export function ConnectorParts(props: {
+  /** Null where there is no choice: every part that holds something shows. */
+  readonly open: ListPart | null;
+  readonly onOpen: (part: ListPart) => void;
+  readonly yoursCount: number;
+  readonly yours: ReactNode;
+  readonly toAddCount: number;
+  readonly toAdd: ReactNode;
+}): ReactNode {
+  const { open, onOpen } = props;
+  const root = useRef<HTMLDivElement>(null);
+  // An empty box would still take a gap in the page's column.
+  if (props.yours === null && props.toAdd === null) return null;
+  return (
+    <Tabs
+      ref={root}
+      value={open ?? ""}
+      onValueChange={(value) => {
+        // A press on the switch: the part it opens starts at its top.
+        rewindPaneTo(root.current);
+        onOpen(value === "add" ? "add" : "yours");
+      }}
+      className={cn("min-w-0", open === null ? "gap-6" : "-mt-2 gap-0")}
+    >
+      {open === null ? null : (
+        // Wider than the list by the focus ring of what passes under it.
+        <div className="sticky top-0 z-10 -mx-1 bg-background px-1 pt-2 pb-3">
+          <TabsList className="w-full">
+            <PartTab part="yours" title={COPY.yours} count={props.yoursCount} />
+            <PartTab part="add" title={COPY.add} count={props.toAddCount} />
+          </TabsList>
+        </div>
+      )}
+      <PartPanel part="yours" open={open}>
+        {props.yours}
+      </PartPanel>
+      <PartPanel part="add" open={open}>
+        {props.toAdd}
+      </PartPanel>
+    </Tabs>
+  );
+}
+
+/** With no switch there is no tab a panel could belong to. */
+const NOT_A_PANEL = { role: undefined, "aria-labelledby": undefined };
+
+function PartPanel(props: {
+  readonly part: ListPart;
+  readonly open: ListPart | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { part, open, children } = props;
+  return (
+    <TabsContent
+      {...(open === null ? NOT_A_PANEL : null)}
+      forceMount
+      value={part}
+      hidden={open === null ? children === null : part !== open}
+      tabIndex={undefined}
+      // What takes focus stops below the switch, not under it.
+      className={cn("min-w-0", open !== null && "**:scroll-mt-14")}
+    >
+      {children}
+    </TabsContent>
+  );
+}
+
 function ListHeading(props: {
   readonly title: string;
   readonly count: number;
 }): ReactNode {
   return (
-    <h2 className="text-ui-sm font-semibold">
+    // Focus goes here where the connector it was on is gone with the switch.
+    <h2
+      tabIndex={-1}
+      className="rounded-sm text-ui-sm font-semibold outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+    >
       {props.title}{" "}
       <span className="font-normal text-muted-foreground">{props.count}</span>
     </h2>
@@ -155,12 +267,15 @@ function ListHeading(props: {
 }
 
 export function YourConnectors(props: {
-  readonly count: number;
+  /** Null where the switch says it. */
+  readonly count: number | null;
   readonly children: ReactNode;
 }): ReactNode {
   return (
     <div className="flex min-w-0 flex-col gap-2.5">
-      <ListHeading title={COPY.yours} count={props.count} />
+      {props.count === null ? null : (
+        <ListHeading title={COPY.yours} count={props.count} />
+      )}
       <ul className="overflow-hidden rounded-lg border border-border/60 divide-y divide-border/60">
         {props.children}
       </ul>
@@ -169,22 +284,27 @@ export function YourConnectors(props: {
 }
 
 export function ConnectorsToAdd(props: {
-  readonly count: number;
+  /** Null where the switch says it. */
+  readonly count: number | null;
   readonly category: ConnectorCategory;
   /** Null while a search looks through every category. */
   readonly onCategory: ((category: ConnectorCategory) => void) | null;
   readonly children: ReactNode;
 }): ReactNode {
-  const { category, onCategory } = props;
+  const { count, category, onCategory } = props;
   return (
     <div className="flex min-w-0 flex-col gap-2.5">
       <div className="flex min-h-7 flex-wrap items-center gap-x-3.5 gap-y-2">
-        <ListHeading title={COPY.add} count={props.count} />
+        {count === null ? null : <ListHeading title={COPY.add} count={count} />}
         {onCategory === null ? null : (
           <div
             role="group"
             aria-label={COPY.category}
-            className="ml-auto flex flex-wrap gap-1 @max-[560px]:ml-0 @max-[560px]:basis-full"
+            className={cn(
+              "flex flex-wrap gap-1",
+              count !== null &&
+                "ml-auto @max-[560px]:ml-0 @max-[560px]:basis-full",
+            )}
           >
             {[null, ...CONNECTOR_CATEGORIES].map((choice) => (
               <Button

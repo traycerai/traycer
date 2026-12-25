@@ -15,18 +15,36 @@ export interface ConnectorReturnRunner<T extends IRunnerHost> {
   readonly deliver: (delivery: ConnectorReturnDelivery) => void;
 }
 
+/** The attempts the app has saved, as they outlast its page. */
+export interface KeptAttempts {
+  /** Those an earlier opening of the page left. */
+  readonly begun: readonly ConnectorAttemptRecord[];
+  readonly keep: (records: readonly ConnectorAttemptRecord[]) => void;
+}
+
+/** Nothing outlasts the page. */
+export const NO_KEPT_ATTEMPTS: KeptAttempts = {
+  begun: [],
+  keep: () => undefined,
+};
+
 /** `base` with a browser and a way back, as the desktop app has them. */
 export function withConnectorReturns<T extends IRunnerHost>(
   base: T,
+  { begun, keep }: KeptAttempts,
 ): ConnectorReturnRunner<T> {
-  const saved = new Map<string, ConnectorAttemptRecord>();
+  const saved = new Map<string, ConnectorAttemptRecord>(
+    begun.map((record) => [record.attemptId, record]),
+  );
   const store: ConnectorReturnStore = {
     save: (_scope, record) => {
       saved.set(record.attemptId, record);
+      keep([...saved.values()]);
       return Promise.resolve();
     },
     remove: (_scope, attemptId) => {
       saved.delete(attemptId);
+      keep([...saved.values()]);
       return Promise.resolve();
     },
     restore: () => Promise.resolve([...saved.values()]),
