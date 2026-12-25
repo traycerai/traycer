@@ -82,6 +82,11 @@ vi.mock(
   () => import("./connector-settings-visit-mock"),
 );
 
+const connectorsRole = vi.hoisted(() => ({ mayChange: false }));
+vi.mock("@/hooks/environment/use-may-change-connectors", () => ({
+  useMayChangeConnectors: () => connectorsRole.mayChange,
+}));
+
 /** Presses Edit on `service`'s stored row, once that row can be edited. */
 async function editTriggerService(
   user: UserEvent,
@@ -303,6 +308,43 @@ describe("the bot settings dialog's Triggers section", () => {
       await screen.findByRole("group", { name: "New Jira trigger" }),
     ).toBeTruthy();
     expect(opsOf(server, "bindings.create")).toEqual([]);
+  });
+
+  it("opens a service's Connect page from Reconnect, and comes back to its trigger", async () => {
+    connectorsRole.mayChange = true;
+    onTestFinished(() => {
+      connectorsRole.mayChange = false;
+    });
+    connectorVisit.calls.length = 0;
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      descriptors: [{ ...LINEAR_DESCRIPTOR, installs: [] }],
+      bindings: [LINEAR_ROW],
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    await user.click(
+      await screen.findByRole("button", { name: "Reconnect Linear" }),
+    );
+
+    await screen.findByTestId("connector-settings-visit");
+    const opened = connectorVisit.calls.at(-1);
+    if (opened === undefined)
+      throw new Error("Reconnect did not open the Connect page");
+    expect(opened.intent.catalogueId).toBe("linear");
+
+    server.state.descriptors = [LINEAR_DESCRIPTOR];
+    await act(async () => {
+      await dialogState.queryClient.invalidateQueries({
+        queryKey: ["bot-connector-settings", "descriptors"],
+      });
+    });
+    act(() => opened.onReturn(true));
+
+    await screen.findByRole("button", { name: /^Edit Linear, / });
+    expect(screen.queryByText("Linear access ended")).toBeNull();
+    expect(screen.queryByRole("group", { name: /^New / })).toBeNull();
+    expect(opsOf(server, "bindings.update")).toEqual([]);
   });
 
   it("lists the accounts when Connect brings several of one service", async () => {
