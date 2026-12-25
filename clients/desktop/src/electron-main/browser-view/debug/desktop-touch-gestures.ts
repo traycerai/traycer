@@ -401,6 +401,27 @@ function desktopTouchGestureSource(): string {
     };
     // Where text without a letter begins. With dir="auto" it runs from left to right.
     const fromRight = style.direction === "rtl" && style.unicodeBidi !== "plaintext";
+    // The room above a row's letters. Chrome rounds it down to a pixel of its
+    // screen, whose size the page isn't told, so it is read off a row whose
+    // place the box gives: a field's only one, a text area's first with text.
+    const roomAbove = (letter) => {
+      const room = (line - letter.height / scale) / 2;
+      const above = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.paddingTop) || 0);
+      let known = letter, down = above;
+      if (control.localName === "input") {
+        // A field's row is in the middle of the room inside its padding.
+        const below = (parseFloat(style.borderBottomWidth) || 0) + (parseFloat(style.paddingBottom) || 0);
+        down += (control.offsetHeight - above - below - line) / 2;
+      } else {
+        const from = /^\n*/.exec(value)[0].length;
+        down += from * line - control.scrollTop;
+        // With a normal line height the rows are not \`line\` high. Two signs at
+        // most are asked for: this runs in every frame.
+        known = parseFloat(style.lineHeight) > 0 ? letterAt(from) || letterAt(from + 1) : null;
+      }
+      const read = known ? (known.top - bounds.top) / scale - down : NaN;
+      return Math.abs(read - room) <= 1 ? read : Math.floor(room);
+    };
     // Whether a sign runs from right to left, or null when that isn't sure. Most
     // signs run as the letters beside them show: first one that the sign
     // touches, then one further along its row.
@@ -455,9 +476,7 @@ function desktopTouchGestureSource(): string {
         if (isLeftward === null) return null;
         left = isLeftward === (atStart && !onBreak) ? letter.right : letter.left;
       }
-      // Chrome rounds the room above the letters of a row down.
-      const above = Math.floor((line - letter.height / scale) / 2);
-      return { left, top: letter.top + (rowsBelow * line - above) * scale, width: 0, height: line * scale };
+      return { left, top: letter.top + (rowsBelow * line - roomAbove(letter)) * scale, width: 0, height: line * scale };
     } catch {
       return null;
     }
