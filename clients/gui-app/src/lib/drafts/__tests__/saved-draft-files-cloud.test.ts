@@ -17,7 +17,12 @@ import {
   uploadMessageFile,
   type FileAttachmentUploadClient,
 } from "@/lib/composer/file-attachment-upload";
+import { set } from "idb-keyval";
 import {
+  ensureMeasuredImageSizes,
+  imageHashKeys,
+  imageStore,
+  measuredLandingImageSize,
   sha256Hex,
   startDraftFileWrite,
 } from "@/lib/composer/landing-image-store";
@@ -42,6 +47,16 @@ async function keepFile(size: number): Promise<string> {
   const write = startDraftFileWrite();
   await write.put(hash, bytes);
   write.end();
+  return hash;
+}
+
+/** Keeps a file of `size` bytes on this device without measuring it in the size store. */
+async function keepUnmeasuredFile(size: number): Promise<string> {
+  const bytes = new Uint8Array(size);
+  bytes.set(new TextEncoder().encode(crypto.randomUUID()));
+  const hash = await sha256Hex(bytes);
+  await set(hash, bytes, imageStore());
+  await imageHashKeys();
   return hash;
 }
 
@@ -137,6 +152,22 @@ describe("after a draft was saved in Traycer cloud", () => {
     await supplySavedDraftFiles(draftNaming(hash), target);
 
     expect(requests).toEqual([]);
+  });
+
+  it("checks an unmeasured file's actual size before uploading to Traycer cloud", async () => {
+    recordNegotiatedHostManifest(POOL_HOST_ID, { ...PUT_BLOB, ...READ_FILE });
+    await ensureMeasuredImageSizes();
+    const smallHash = await keepUnmeasuredFile(64);
+    const largeHash = await keepUnmeasuredFile(POOL_FILE_MAX_BYTES + 1);
+    expect(measuredLandingImageSize(smallHash)).toBeNull();
+    expect(measuredLandingImageSize(largeHash)).toBeNull();
+
+    const { requests, target } = cloud(() => ({ ok: true }));
+    await supplySavedDraftFiles(draftNaming(smallHash), target);
+    await supplySavedDraftFiles(draftNaming(largeHash), target);
+
+    expect(requests).toEqual([{ method: "drafts.putBlob", sha256: smallHash }]);
+    expect(measuredLandingImageSize(largeHash)).toBe(POOL_FILE_MAX_BYTES + 1);
   });
 
   it.each([

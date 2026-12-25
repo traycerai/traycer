@@ -185,6 +185,18 @@ async function sendFile(
   target: FileAttachmentUploadTarget,
   signal: AbortSignal,
 ): Promise<void> {
+  if (
+    target.hostId === POOL_HOST_ID &&
+    measuredLandingImageSize(file.hash) === null
+  ) {
+    const bytes = await getImageBytes(file.hash);
+    if (
+      signal.aborted ||
+      bytes === undefined ||
+      bytes.byteLength > POOL_FILE_MAX_BYTES
+    )
+      return;
+  }
   await uploadMessageFile({
     file,
     target,
