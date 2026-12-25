@@ -1491,6 +1491,43 @@ test.describe("a tall bubble's strip, desktop 1280x380", () => {
   });
 });
 
+test.describe("a mouse in a narrow window, 620x900", () => {
+  test.use({ viewport: { width: 620, height: 900 } });
+
+  test("the pointer beside a bot's bubble brightens its outline as the pointer on it does", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const { group, bubble } = await settledBubble(page, BOT_ONE.text);
+    // The outline's colour once it has stopped changing.
+    const outline = async (): Promise<string> => {
+      await nextFrames(page, 2);
+      return bubble.evaluate(async (el) => {
+        await Promise.all(el.getAnimations().map((fade) => fade.finished));
+        return getComputedStyle(el).borderColor;
+      });
+    };
+    const box = await boxOf(bubble);
+    const row = await boxOf(group);
+    const beside = row.right - 10;
+    const y = (box.top + box.bottom) / 2;
+    expect(beside).toBeGreaterThan(box.right + 40);
+
+    await pointAway(page);
+    const atRest = await outline();
+    await page.mouse.move((box.left + box.right) / 2, y);
+    const pointedAt = await outline();
+    expect(pointedAt).not.toBe(atRest);
+
+    await pointAway(page);
+    expect(await outline()).toBe(atRest);
+    await page.mouse.move(beside, y);
+    expect(await outline()).toBe(pointedAt);
+    await pointAway(page);
+    expect(await outline()).toBe(atRest);
+  });
+});
+
 test.describe("message widths without a conversation scope", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
 

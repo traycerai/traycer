@@ -185,7 +185,8 @@ const ROW_BOX = "[data-courier-row-box]";
  * Set while the pointer is on a bubble's row, on the three elements that look
  * different then and on no other: the capsule, the bubble's box (its outline,
  * courier-cards.tsx) and the list's item around the row, which stands over
- * the rows around it (`index.css`). A `:hover` rule that reaches them from
+ * the rows around it (`index.css`). Where no capsule is drawn, on the
+ * bubble's box alone. A `:hover` rule that reaches them from
  * the row's box makes the browser style everything in the row again, which
  * for a long answer is most of a task switch.
  */
@@ -197,6 +198,88 @@ const POINTED = "data-courier-pointed";
  * pointer until it closes.
  */
 const MENU_OPEN = "data-courier-menu-open";
+
+/** Whether the pointer is on one of these elements. */
+function isPointedAt(from: ReadonlyArray<HTMLElement | null>): boolean {
+  return from.some((element) => element?.matches(":hover") === true);
+}
+
+/**
+ * Calls `enter` as the pointer comes onto these elements and `leave` as it
+ * goes off them, not as it goes from one of them to another. Returns what
+ * ends that.
+ */
+function followPointer(
+  from: ReadonlyArray<HTMLElement | null>,
+  enter: () => void,
+  leave: () => void,
+): () => void {
+  const staysPointed = ({ relatedTarget }: MouseEvent): boolean =>
+    relatedTarget instanceof Node &&
+    from.some((element) => element?.contains(relatedTarget) === true);
+  const entered = (event: MouseEvent): void => {
+    if (!staysPointed(event)) enter();
+  };
+  const left = (event: MouseEvent): void => {
+    if (!staysPointed(event)) leave();
+  };
+  const cameBack = (): void => {
+    if (isPointedAt(from)) enter();
+  };
+  // Mouse events, as pointer events say the pointer left a row as soon as
+  // something of it is dragged. A drag that ends off the row says nothing,
+  // nor does the pointer coming straight back from there.
+  const dropped = (): void => {
+    if (isPointedAt(from)) return;
+    leave();
+    for (const element of from) {
+      element?.addEventListener("mousemove", cameBack, { once: true });
+    }
+  };
+  for (const element of from) {
+    element?.addEventListener("mouseenter", entered);
+    element?.addEventListener("mouseleave", left);
+    element?.addEventListener("dragend", dropped);
+  }
+  return () => {
+    for (const element of from) {
+      element?.removeEventListener("mouseenter", entered);
+      element?.removeEventListener("mouseleave", left);
+      element?.removeEventListener("dragend", dropped);
+      element?.removeEventListener("mousemove", cameBack);
+    }
+  };
+}
+
+/**
+ * Marks the bubble's box while the pointer is on its row, for a bubble that
+ * draws no capsule: a mouse in a narrow window brightens its outline too.
+ */
+function useMarkPointedBubble(bubble: HTMLElement | null): void {
+  useLayoutEffect(() => {
+    const row = bubble?.closest<HTMLElement>(ROW_BOX) ?? null;
+    const box =
+      bubble?.closest(BUBBLE_GROUP)?.querySelector(BUBBLE_BOX) ?? null;
+    if (row === null || box === null) return;
+    const mark = (pointed: boolean): void => {
+      box.toggleAttribute(POINTED, pointed);
+    };
+    mark(isPointedAt([row]));
+    const stop = followPointer(
+      [row],
+      () => {
+        mark(true);
+      },
+      () => {
+        mark(false);
+      },
+    );
+    return () => {
+      stop();
+      mark(false);
+    };
+  }, [bubble]);
+}
 
 /** A menu opened from a bubble's actions, open now. */
 const OPEN_MENU = "[data-courier-line] [data-state=open]";
@@ -225,6 +308,7 @@ export function CourierBubbleLine(props: {
   readonly column: HTMLElement | null;
 }): ReactNode {
   const touch = useCourierTouchLine();
+  useMarkPointedBubble(touch && props.actions !== null ? props.bubble : null);
   if (props.actions === null) return null;
   if (touch) {
     return (
@@ -271,8 +355,6 @@ function CourierBubbleCapsule(props: {
     const rowBox = column.closest<HTMLElement>(ROW_BOX);
     // Drawn outside a list, a bubble has no row: it and its capsule stand in.
     const pointedFrom = rowBox === null ? [box, line] : [rowBox];
-    const isPointed = (): boolean =>
-      pointedFrom.some((from) => from?.matches(":hover") === true);
     const row = column.closest<HTMLElement>("[data-row-key]");
     const pointedParts = [line, box, rowBox?.parentElement ?? null];
     const setPointed = (pointed: boolean): void => {
@@ -280,7 +362,7 @@ function CourierBubbleCapsule(props: {
     };
     // Before anything is measured, so that a capsule drawn anew under a
     // resting pointer is there at once instead of fading in.
-    setPointed(isPointed());
+    setPointed(isPointedAt(pointedFrom));
     // Its place for the hover under way: off the top edge's first corner
     // while that would stand over a control.
     let place: CapsulePlace = "edge";
@@ -422,39 +504,14 @@ function CourierBubbleCapsule(props: {
     // a capsule placed under a pointer already resting on its row, which no
     // pointer entered: it follows the scroll from then on as well.
     function recheck(): void {
-      if (isPointed()) enter();
+      if (isPointedAt(pointedFrom)) enter();
     }
     let released = 0;
     const release = (): void => {
       cancelAnimationFrame(released);
       released = requestAnimationFrame(recheck);
     };
-    // Whether the pointer only goes from a rowless bubble to its capsule, or
-    // back.
-    const staysPointed = ({ relatedTarget }: MouseEvent): boolean =>
-      relatedTarget instanceof Node &&
-      pointedFrom.some((from) => from?.contains(relatedTarget) === true);
-    const entered = (event: MouseEvent): void => {
-      if (!staysPointed(event)) enter();
-    };
-    const left = (event: MouseEvent): void => {
-      if (!staysPointed(event)) leave();
-    };
-    // Mouse events, as pointer events say the pointer left a row as soon as
-    // something of it is dragged. A drag that ends off the row says nothing,
-    // nor does the pointer coming straight back from there.
-    const dropped = (): void => {
-      if (isPointed()) return;
-      leave();
-      for (const from of pointedFrom) {
-        from?.addEventListener("mousemove", recheck, { once: true });
-      }
-    };
-    for (const from of pointedFrom) {
-      from?.addEventListener("mouseenter", entered);
-      from?.addEventListener("mouseleave", left);
-      from?.addEventListener("dragend", dropped);
-    }
+    const stopFollowing = followPointer(pointedFrom, enter, leave);
     line.addEventListener("focusin", focused);
     box?.addEventListener("focusin", focused);
     line.addEventListener("focusout", release);
@@ -481,12 +538,7 @@ function CourierBubbleCapsule(props: {
       menus.disconnect();
       // A line removed with its menu open hands the pane back once it is gone.
       queueMicrotask(markMenuOpen);
-      for (const from of pointedFrom) {
-        from?.removeEventListener("mouseenter", entered);
-        from?.removeEventListener("mouseleave", left);
-        from?.removeEventListener("dragend", dropped);
-        from?.removeEventListener("mousemove", recheck);
-      }
+      stopFollowing();
       line.removeEventListener("focusin", focused);
       line.removeEventListener("focusout", release);
       box?.removeEventListener("focusout", release);
