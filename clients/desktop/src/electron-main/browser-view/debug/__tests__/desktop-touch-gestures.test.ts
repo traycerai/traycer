@@ -79,14 +79,37 @@ function boxAroundRows(
   };
 }
 
+/** The place of the caret at `offset` of text drawn in `rows` from `corner`. */
+function caretInRows(
+  rows: readonly string[],
+  corner: FakeRect,
+  offset: number,
+): FakeRect {
+  let row = 0;
+  let rowStart = 0;
+  while (row < rows.length - 1 && rowStart + rows[row].length <= offset) {
+    rowStart += rows[row].length;
+    row += 1;
+  }
+  return {
+    left: corner.left + 8 * (offset - rowStart),
+    top: corner.top + ROW_HEIGHT * row,
+    width: 8,
+    height: ROW_HEIGHT,
+  };
+}
+
 class FakeNode {
-  nodeType: 1 | 3 = 1;
+  nodeType: 1 | 3 | 11 = 1;
   localName = "div";
   isConnected = true;
   parentElement: FakeNode | null = null;
   get parentNode(): FakeNode | null {
     return this.parentElement;
   }
+  /** Of a shadow root, the element it is in. */
+  host: FakeNode | null = null;
+  assignedSlot: FakeNode | null = null;
   shadowRoot: null = null;
   isContentEditable = false;
   nodeValue: string | null = null;
@@ -108,6 +131,11 @@ class FakeNode {
     letterSpacing: "normal",
     boxSizing: "content-box",
     height: "auto",
+    overflowY: "visible",
+    overscrollBehaviorY: "auto",
+    position: "static",
+    top: "auto",
+    bottom: "auto",
   };
   rect: FakeRect = { left: 0, top: 0, width: 390, height: 844 };
   href = "";
@@ -133,6 +161,9 @@ class FakeNode {
   rightToLeft = false;
   scrollLeft = 0;
   scrollTop = 0;
+  /** How far down it can scroll, and the boxes that move as it does. */
+  scrollEnd = 0;
+  scrolled: readonly FakeNode[] = [];
   firstChild: FakeNode | null = null;
   private readonly listeners = new Map<
     string,
@@ -147,8 +178,8 @@ class FakeNode {
     return name in this.attributes;
   }
 
-  getBoundingClientRect(): FakeRect {
-    return this.rect;
+  getBoundingClientRect(): FakeRect & { readonly bottom: number } {
+    return { ...this.rect, bottom: this.rect.top + this.rect.height };
   }
 
   getClientRects(): readonly FakeRect[] {
@@ -157,11 +188,29 @@ class FakeNode {
 
   scrollIntoView(): void {}
 
+  scrollBy({ top }: { readonly top: number }): void {
+    const before = this.scrollTop;
+    this.scrollTop = Math.max(0, Math.min(this.scrollEnd, before + top));
+    for (const node of this.scrolled)
+      node.rect = {
+        ...node.rect,
+        top: node.rect.top + before - this.scrollTop,
+      };
+  }
+
   contains(other: FakeNode | null): boolean {
     for (let cur: FakeNode | null = other; cur !== null; cur = cur.parentNode) {
       if (cur === this) return true;
     }
     return false;
+  }
+
+  /** As `contains`, but by the tree the page is drawn from. */
+  draws(other: FakeNode): boolean {
+    let cur: FakeNode | null = other;
+    while (cur !== null && cur !== this)
+      cur = cur.assignedSlot ?? cur.parentNode ?? cur.host;
+    return cur === this;
   }
 
   getRootNode(): unknown {
@@ -246,6 +295,10 @@ class TouchGesturesVmHarness {
     readonly element: FakeNode;
     readonly rows: readonly string[];
   } | null = null;
+  /** Boxes over the page's own ones, the topmost last. */
+  layers: readonly FakeNode[] = [];
+  private frames: ((now: number) => void)[] = [];
+  private frameTime = 0;
   /** How often the page was asked for the caret under a point. */
   caretAsks = 0;
   /** Something lies over the page from this x rightwards. */
@@ -273,6 +326,7 @@ class TouchGesturesVmHarness {
 
   constructor() {
     this.html.localName = "html";
+    this.html.clientHeight = 844;
     this.body.localName = "body";
     this.body.parentElement = this.html;
 
@@ -313,7 +367,9 @@ class TouchGesturesVmHarness {
     this.image.rect = { left: 20, top: 220, width: 120, height: 80 };
 
     this.activeElement = this.body;
-    this.hitResolver = (_x, y) => {
+    this.hitResolver = (x, y) => {
+      const over = this.layerAt(x, y);
+      if (over !== undefined) return over;
       if (y >= 220 && y <= 300) return this.image;
       if (y >= 160 && y <= 184) return this.link;
       if (y >= 100 && y <= 132) return this.input;
@@ -369,6 +425,26 @@ class TouchGesturesVmHarness {
       }
       return answer;
     };
+  }
+
+  private layerAt(x: number, y: number): FakeNode | undefined {
+    return this.layers.findLast(
+      ({ rect }) =>
+        x >= rect.left &&
+        x < rect.left + rect.width &&
+        y >= rect.top &&
+        y < rect.top + rect.height,
+    );
+  }
+
+  /** The page draws `count` frames, 16 ms apart. */
+  advanceFrames(count: number): void {
+    for (let i = 0; i < count; i += 1) {
+      this.frameTime += 16;
+      const asked = this.frames;
+      this.frames = [];
+      for (const callback of asked) callback(this.frameTime);
+    }
   }
 
   /** The page runs the first matching evaluation at once; its answer waits for `release`. */
@@ -555,12 +631,14 @@ class TouchGesturesVmHarness {
       const endNode = self.selFocusNode ?? startNode;
       const startOffset = Math.min(self.selAnchorOffset, self.selFocusOffset);
       const endOffset = Math.max(self.selAnchorOffset, self.selFocusOffset);
-      const makeRect = (offset: number): FakeRect => ({
-        left: 20 + offset * 8,
-        top: 44,
-        width: 8,
-        height: 18,
-      });
+      const makeRect = (offset: number): FakeRect =>
+        self.drawnText?.offsetNode === startNode
+          ? caretInRows(
+              self.drawnText.rows,
+              self.drawnText.element.rect,
+              offset,
+            )
+          : { left: 20 + offset * 8, top: 44, width: 8, height: 18 };
       return {
         startContainer: startNode,
         startOffset,
@@ -738,7 +816,8 @@ class TouchGesturesVmHarness {
       setTimeout: (fn: (...args: unknown[]) => void, ms: number | undefined) =>
         setTimeout(fn, ms ?? 0),
       clearTimeout: (id: NodeJS.Timeout) => clearTimeout(id),
-      requestAnimationFrame: () => 1,
+      requestAnimationFrame: (callback: (now: number) => void) =>
+        this.frames.push(callback),
       innerWidth: 390,
       innerHeight: 844,
       DataTransfer: FakeDataTransfer,
@@ -759,6 +838,9 @@ class TouchGesturesVmHarness {
         offsetTop: 0,
         width: 390,
         height: 844,
+        get pageTop() {
+          return self.html.scrollTop;
+        },
         addEventListener: () => undefined,
         removeEventListener: () => undefined,
       },
@@ -785,6 +867,11 @@ class TouchGesturesVmHarness {
         letterSpacing: el.style.letterSpacing,
         boxSizing: el.style.boxSizing,
         height: el.style.height,
+        overflowY: el.style.overflowY,
+        overscrollBehaviorY: el.style.overscrollBehaviorY,
+        position: el.style.position,
+        top: el.style.top,
+        bottom: el.style.bottom,
       }),
       addEventListener: (
         type: string,
@@ -796,6 +883,7 @@ class TouchGesturesVmHarness {
       },
       document: {
         documentElement: this.html,
+        scrollingElement: this.html,
         body: this.body,
         designMode: "off",
         fonts: {
@@ -828,6 +916,10 @@ class TouchGesturesVmHarness {
           }
           if (self.drawnText !== null) {
             const { offsetNode, element, rows } = self.drawnText;
+            const over = self.layerAt(x, y);
+            if (over !== undefined && !over.draws(offsetNode)) {
+              return { offsetNode: over, offset: 0 };
+            }
             const { rect, scrollLeft, scrollTop } = element;
             // The text starts inside the border and the padding.
             const textLeft =
@@ -3494,6 +3586,875 @@ describe("DesktopTouchGestures", () => {
       open: () => open,
     };
   }
+
+  describe("a mark dragged to the edge of what scrolls", () => {
+    const ROW = "hello there\n";
+    const ROWS = Array.from({ length: 100 }, () => ROW);
+    const TEXT_HEIGHT = ROWS.length * ROW_HEIGHT;
+    /** Offsets of the ends of a row's "hello". */
+    const helloStart = (row: number): number => row * ROW.length;
+    const helloEnd = (row: number): number => row * ROW.length + 5;
+    /** Where the handles of a "hello" stand. */
+    const HANDLE_X = { start: 20, end: 60 };
+    /** 10 px from an edge, a page of 844 px scrolls 675 px a second. */
+    const NEAR_TOP = 10;
+    const NEAR_BOTTOM = 834;
+
+    /** A page of 100 rows, scrolled down by `scrolled`. */
+    function longPage(scrolled: number): TouchGesturesVmHarness {
+      const harness = new TouchGesturesVmHarness();
+      const { html, paragraph, paragraphText } = harness;
+      paragraphText.nodeValue = ROWS.join("");
+      paragraph.rect = {
+        left: 20,
+        top: 40 - scrolled,
+        width: 260,
+        height: TEXT_HEIGHT,
+      };
+      harness.drawnText = {
+        offsetNode: paragraphText,
+        element: paragraph,
+        rows: ROWS,
+      };
+      harness.layers = [paragraph];
+      html.scrollTop = scrolled;
+      html.scrollEnd = 5_000;
+      html.scrolled = [paragraph];
+      return harness;
+    }
+
+    /** Puts the page's text in a box of its own from `top`, 400 px high and scrolled. */
+    function putInList(
+      harness: TouchGesturesVmHarness,
+      top: number,
+      scrolled: number,
+    ): FakeNode {
+      const { html, body, paragraph } = harness;
+      const list = new FakeNode();
+      list.style.overflowY = "auto";
+      list.parentElement = body;
+      list.rect = { left: 0, top, width: 390, height: 400 };
+      list.scrolled = [paragraph];
+      paragraph.parentElement = list;
+      list.scrollTop = scrolled;
+      paragraph.rect = { ...paragraph.rect, top: top - scrolled };
+      html.scrolled = [list, paragraph];
+      return list;
+    }
+
+    /** The middle of a row, where a handle's caret has its own. */
+    function rowY(harness: TouchGesturesVmHarness, row: number): number {
+      const text = harness.drawnText?.element ?? harness.paragraph;
+      return text.rect.top - text.scrollTop + (row + 0.5) * ROW_HEIGHT;
+    }
+
+    /** A finger rests on the row's "hello" until its menu is open. */
+    async function holdRow(
+      harness: TouchGesturesVmHarness,
+      row: number,
+    ): Promise<{
+      readonly id: number;
+      readonly x: number;
+      readonly y: number;
+    }> {
+      const point = { id: 1, x: 40, y: rowY(harness, row) };
+      await pageGetsAt(harness, "touchStart", [point], 100);
+      await vi.advanceTimersByTimeAsync(501);
+      return point;
+    }
+
+    /** One step of a handle the viewer drags. */
+    async function moveHandle(
+      harness: TouchGesturesVmHarness,
+      which: "start" | "end",
+      phase: "start" | "move" | "end",
+      y: number,
+    ): Promise<void> {
+      await expect(
+        harness.session.dispatch(ROOT_TARGET, {
+          kind: "cdpTouchSelectionHandle",
+          frameDocument: null,
+          which,
+          phase,
+          x: HANDLE_X[which],
+          y,
+          armEpoch: 1,
+          viewportEpoch: 1,
+        }),
+      ).resolves.toEqual({ kind: "cdpTouchSelectionHandle", ok: true });
+    }
+
+    /** Marks the row's "hello" and drags one of its handles from there to `toY`. */
+    async function dragHandle(
+      harness: TouchGesturesVmHarness,
+      which: "start" | "end",
+      row: number,
+      toY: number,
+    ): Promise<() => void> {
+      vi.useFakeTimers();
+      const release = await harness.ready();
+      await holdRow(harness, row);
+      await dispatchTouch(harness.session, "touchEnd", []);
+      await moveHandle(harness, which, "start", rowY(harness, row));
+      await moveHandle(harness, which, "move", toY);
+      return release;
+    }
+
+    /** Where the dragged end of the page's mark is. */
+    const markedTo = (harness: TouchGesturesVmHarness): number =>
+      harness.selectionEnds().focusOffset;
+
+    const dropsSent = (harness: TouchGesturesVmHarness): number =>
+      harness.webContents.debugger.commands.filter(
+        ({ method, params }) =>
+          method === "Runtime.evaluate" &&
+          String(params["expression"]).includes("?.dropHandle("),
+      ).length;
+
+    it("scrolls the page down with each frame while the finger rests near the bottom, and marks with it until it lifts", async () => {
+      const harness = longPage(0);
+      const release = await dragHandle(harness, "end", 2, NEAR_BOTTOM);
+      expect(markedTo(harness)).toBe(helloEnd(39));
+
+      // The first frame only starts the clock.
+      harness.advanceFrames(2);
+      expect(harness.html.scrollTop).toBe(10);
+      expect(markedTo(harness)).toBe(helloEnd(40));
+      harness.advanceFrames(2);
+      expect(harness.html.scrollTop).toBe(32);
+      expect(markedTo(harness)).toBe(helloEnd(41));
+      expect(harness.selectionEnds().anchorOffset).toBe(helloStart(2));
+
+      await moveHandle(harness, "end", "end", NEAR_BOTTOM);
+      harness.advanceFrames(5);
+      expect(harness.html.scrollTop).toBe(32);
+      expect(markedTo(harness)).toBe(helloEnd(41));
+      release();
+    });
+
+    it("scrolls the page up with each frame while the finger rests near the top, and marks with it until it lifts", async () => {
+      const harness = longPage(400);
+      const release = await dragHandle(harness, "start", 40, NEAR_TOP);
+      expect(markedTo(harness)).toBe(helloStart(18));
+
+      harness.advanceFrames(4);
+      expect(harness.html.scrollTop).toBe(368);
+      expect(markedTo(harness)).toBe(helloStart(16));
+      expect(harness.selectionEnds().anchorOffset).toBe(helloEnd(40));
+
+      await moveHandle(harness, "start", "end", NEAR_TOP);
+      harness.advanceFrames(5);
+      expect(harness.html.scrollTop).toBe(368);
+      expect(markedTo(harness)).toBe(helloStart(16));
+      release();
+    });
+
+    it.each([
+      { name: "nothing for 7 px toward the edge", by: 7, scrolled: 0 },
+      { name: "the page from 8 px on", by: 8, scrolled: 12 },
+      { name: "nothing for a way off from the edge", by: -20, scrolled: 0 },
+    ])(
+      "scrolls $name for a finger that landed near it",
+      async ({ by, scrolled }) => {
+        const harness = longPage(0);
+        // Row 39 stands 14 px from the bottom.
+        const release = await dragHandle(harness, "end", 39, 830 + by);
+        harness.advanceFrames(2);
+        expect(harness.html.scrollTop).toBe(scrolled);
+        release();
+      },
+    );
+
+    it("scrolls a list around the text first, and the page on once that is at its end", async () => {
+      const harness = longPage(0);
+      const list = putInList(harness, 444, 0);
+      list.scrollEnd = 20;
+      const release = await dragHandle(harness, "end", 2, NEAR_BOTTOM);
+
+      harness.advanceFrames(3);
+      expect(list.scrollTop).toBe(20);
+      expect(harness.html.scrollTop).toBe(0);
+      expect(markedTo(harness)).toBe(helloEnd(20));
+
+      harness.advanceFrames(2);
+      expect(list.scrollTop).toBe(20);
+      expect(harness.html.scrollTop).toBeGreaterThan(0);
+      release();
+    });
+
+    it("scrolls a list at full speed for a finger past its end, and marks to its last row", async () => {
+      const harness = longPage(0);
+      const list = putInList(harness, 100, 0);
+      list.scrollEnd = 1_000;
+      const release = await dragHandle(harness, "end", 2, 700);
+
+      harness.advanceFrames(2);
+
+      // 900 px a second; the list ends at y 500.
+      expect(list.scrollTop).toBe(14);
+      expect(markedTo(harness)).toBe(helloEnd(20));
+      release();
+    });
+
+    it("keeps the mark at a list's last row for a finger past its end that moves a little or lifts, while the list scrolls", async () => {
+      const harness = longPage(0);
+      const list = putInList(harness, 100, 0);
+      list.scrollEnd = 1_000;
+      const release = await dragHandle(harness, "end", 2, 700);
+      harness.advanceFrames(2);
+      expect(markedTo(harness)).toBe(helloEnd(20));
+
+      await moveHandle(harness, "end", "move", 702);
+      expect(markedTo(harness)).toBe(helloEnd(20));
+      await moveHandle(harness, "end", "end", 703);
+      expect(markedTo(harness)).toBe(helloEnd(20));
+      release();
+    });
+
+    it("marks where a finger past a list's end is once the list has scrolled to it", async () => {
+      const harness = longPage(0);
+      const list = putInList(harness, 100, 0);
+      list.scrollEnd = 14;
+      const release = await dragHandle(harness, "end", 2, 700);
+      harness.advanceFrames(3);
+      expect(list.scrollTop).toBe(14);
+
+      await moveHandle(harness, "end", "end", 720);
+      expect(markedTo(harness)).toBe(helloEnd(31));
+      release();
+    });
+
+    it("scrolls a list in a fixed panel to its end, and never the page behind", async () => {
+      const harness = longPage(0);
+      const list = putInList(harness, 444, 0);
+      list.scrollEnd = 20;
+      const panel = new FakeNode();
+      panel.style.position = "fixed";
+      panel.parentElement = harness.body;
+      list.parentElement = panel;
+      const release = await dragHandle(harness, "end", 2, NEAR_BOTTOM);
+
+      harness.advanceFrames(10);
+
+      expect(list.scrollTop).toBe(20);
+      expect(markedTo(harness)).toBe(helloEnd(20));
+      expect(harness.html.scrollTop).toBe(0);
+      release();
+    });
+
+    it("scrolls nothing for text in a fixed panel that does not scroll", async () => {
+      const harness = longPage(0);
+      const panel = new FakeNode();
+      panel.style.position = "fixed";
+      panel.parentElement = harness.body;
+      harness.paragraph.parentElement = panel;
+      const release = await dragHandle(harness, "end", 2, NEAR_BOTTOM);
+
+      harness.advanceFrames(10);
+
+      expect(harness.html.scrollTop).toBe(0);
+      expect(markedTo(harness)).toBe(helloEnd(39));
+      release();
+    });
+
+    it.each(["contain", "none"])(
+      "leaves the page where it is at the end of a list whose overscroll-behavior is %s",
+      async (overscroll) => {
+        const harness = longPage(0);
+        const list = putInList(harness, 444, 0);
+        list.style.overscrollBehaviorY = overscroll;
+        list.scrollEnd = 20;
+        const release = await dragHandle(harness, "end", 2, NEAR_BOTTOM);
+
+        harness.advanceFrames(10);
+
+        expect(list.scrollTop).toBe(20);
+        expect(harness.html.scrollTop).toBe(0);
+        release();
+      },
+    );
+
+    it("scrolls the page on past text whose own box keeps no scroll, for all its overscroll-behavior", async () => {
+      const harness = longPage(0);
+      harness.paragraph.style.overscrollBehaviorY = "contain";
+      const release = await dragHandle(harness, "end", 2, NEAR_BOTTOM);
+      harness.advanceFrames(2);
+      expect(harness.html.scrollTop).toBe(10);
+      release();
+    });
+
+    it("scrolls the page while a sticky panel moves with it, and puts it back once when the panel stands still", async () => {
+      const harness = longPage(0);
+      const { html, paragraph } = harness;
+      const panel = new FakeNode();
+      panel.style = { ...panel.style, position: "sticky", top: "0px" };
+      panel.parentElement = harness.body;
+      paragraph.parentElement = panel;
+      html.scrolled = [panel, paragraph];
+      const release = await dragHandle(harness, "end", 2, NEAR_BOTTOM);
+      harness.advanceFrames(3);
+      expect(html.scrollTop).toBe(21);
+      expect(markedTo(harness)).toBe(helloEnd(40));
+
+      html.scrolled = [];
+      const scrollBy = vi.spyOn(html, "scrollBy");
+      harness.advanceFrames(5);
+      await moveHandle(harness, "end", "move", NEAR_BOTTOM + 1);
+      harness.advanceFrames(5);
+      expect(scrollBy.mock.calls.map(([{ top }]) => top)).toEqual([11, -11]);
+      expect(html.scrollTop).toBe(21);
+      release();
+    });
+
+    it("puts the page back to where it was when a sticky panel stands still at the page's very end", async () => {
+      const harness = longPage(400);
+      const panel = new FakeNode();
+      panel.style = { ...panel.style, position: "sticky", top: "0px" };
+      panel.parentElement = harness.body;
+      harness.paragraph.parentElement = panel;
+      harness.html.scrolled = [];
+      harness.html.scrollEnd = 404;
+      const release = await dragHandle(harness, "end", 22, NEAR_BOTTOM);
+      harness.advanceFrames(5);
+      expect(harness.html.scrollTop).toBe(400);
+      release();
+    });
+
+    it.each([
+      { name: "in a sticky panel", isOwn: false },
+      { name: "that is sticky itself", isOwn: true },
+    ])(
+      "scrolls a list $name to its end first, and leaves the page where it was",
+      async ({ isOwn }) => {
+        const harness = longPage(0);
+        const list = putInList(harness, 444, 0);
+        list.scrollEnd = 20;
+        const panel = new FakeNode();
+        panel.parentElement = harness.body;
+        list.parentElement = panel;
+        (isOwn ? list : panel).style.position = "sticky";
+        harness.html.scrolled = [];
+        const scrollBy = vi.spyOn(harness.html, "scrollBy");
+        const release = await dragHandle(harness, "end", 2, NEAR_BOTTOM);
+
+        harness.advanceFrames(3);
+        expect(list.scrollTop).toBe(20);
+        expect(scrollBy).not.toHaveBeenCalled();
+        harness.advanceFrames(10);
+        expect(scrollBy).toHaveBeenCalledTimes(2);
+        expect(harness.html.scrollTop).toBe(0);
+        expect(markedTo(harness)).toBe(helloEnd(20));
+        release();
+      },
+    );
+
+    it.each([
+      { root: "hidden", body: "visible", scrolled: 0 },
+      { root: "visible", body: "hidden", scrolled: 0 },
+      { root: "auto", body: "hidden", scrolled: 10 },
+    ])(
+      "scrolls a page by $scrolled px whose root's overflow is $root and whose body's is $body",
+      async ({ root, body, scrolled }) => {
+        const harness = longPage(0);
+        harness.html.style.overflowY = root;
+        harness.body.style.overflowY = body;
+        const release = await dragHandle(harness, "end", 2, NEAR_BOTTOM);
+        harness.advanceFrames(2);
+        expect(harness.html.scrollTop).toBe(scrolled);
+        release();
+      },
+    );
+
+    it("scrolls a textarea and marks its own text", async () => {
+      const harness = longPage(0);
+      const { input } = harness;
+      drawTextarea(harness, { rows: ROWS, width: 200, height: 400 });
+      input.rect = { ...input.rect, top: 444 };
+      input.scrollEnd = TEXT_HEIGHT - 400;
+      harness.layers = [input];
+      const release = await dragHandle(harness, "end", 2, NEAR_BOTTOM);
+      expect(input.selectionEnd).toBe(helloEnd(19));
+
+      harness.advanceFrames(2);
+
+      expect(input.scrollTop).toBe(10);
+      expect(input.selectionEnd).toBe(helloEnd(20));
+      expect(input.selectionStart).toBe(helloStart(2));
+      expect(harness.html.scrollTop).toBe(0);
+      release();
+    });
+
+    it.each(["fixed", "sticky"])(
+      "ends the mark at the inner edge of a %s bar, on a plain step and as the page scrolls",
+      async (position) => {
+        const bar = new FakeNode();
+        bar.style = { ...bar.style, position, top: "0px", bottom: "0px" };
+
+        const below = longPage(0);
+        bar.parentElement = below.body;
+        bar.rect = { left: 0, top: 784, width: 390, height: 60 };
+        below.layers = [below.paragraph, bar];
+        const releaseBelow = await dragHandle(below, "end", 2, NEAR_BOTTOM);
+        // At y 783: above the bar.
+        expect(markedTo(below)).toBe(helloEnd(37));
+        below.advanceFrames(4);
+        expect(markedTo(below)).toBe(helloEnd(38));
+        releaseBelow();
+
+        const above = longPage(400);
+        bar.parentElement = above.body;
+        bar.rect = { left: 0, top: 0, width: 390, height: 56 };
+        above.layers = [above.paragraph, bar];
+        const releaseAbove = await dragHandle(above, "start", 40, NEAR_TOP);
+        // At y 57: below the bar.
+        expect(markedTo(above)).toBe(helloStart(20));
+        above.advanceFrames(4);
+        expect(markedTo(above)).toBe(helloStart(19));
+        releaseAbove();
+      },
+    );
+
+    it.each([
+      {
+        name: "below a list's sticky header in the lower half of the screen",
+        list: { top: 444, scrolled: 400, border: "0px", padding: "0px" },
+        bar: { top: 444, height: 40 },
+        at: { top: "0px", bottom: "auto" },
+        drag: { which: "start", row: 30, toY: 460 },
+        // At y 485.
+        markedAt: helloStart(22),
+      },
+      {
+        name: "above a list's sticky footer in the upper half of the screen",
+        list: { top: 0, scrolled: 0, border: "0px", padding: "0px" },
+        bar: { top: 360, height: 40 },
+        at: { top: "auto", bottom: "0px" },
+        drag: { which: "end", row: 2, toY: 390 },
+        // At y 359.
+        markedAt: helloEnd(17),
+      },
+      {
+        name: "below a sticky header inside its list's border and padding",
+        list: { top: 444, scrolled: 400, border: "3px", padding: "12px" },
+        bar: { top: 459, height: 40 },
+        at: { top: "0px", bottom: "auto" },
+        drag: { which: "start", row: 30, toY: 470 },
+        // At y 500.
+        markedAt: helloStart(22),
+      },
+      {
+        name: "above a sticky footer inside its list's border and padding",
+        list: { top: 0, scrolled: 0, border: "3px", padding: "12px" },
+        bar: { top: 345, height: 40 },
+        at: { top: "auto", bottom: "0px" },
+        drag: { which: "end", row: 2, toY: 380 },
+        // At y 344.
+        markedAt: helloEnd(17),
+      },
+      {
+        name: "below a list's sticky header that stands under another bar",
+        list: { top: 444, scrolled: 400, border: "0px", padding: "0px" },
+        bar: { top: 492, height: 40 },
+        at: { top: "48px", bottom: "auto" },
+        drag: { which: "start", row: 30, toY: 500 },
+        // At y 533.
+        markedAt: helloStart(24),
+      },
+      {
+        name: "above a list's sticky footer that stands over another bar",
+        list: { top: 0, scrolled: 0, border: "0px", padding: "0px" },
+        bar: { top: 312, height: 40 },
+        at: { top: "auto", bottom: "48px" },
+        drag: { which: "end", row: 2, toY: 340 },
+        // At y 311.
+        markedAt: helloEnd(15),
+      },
+    ] as const)(
+      "ends the mark $name, and at the finger's height once that has left its edge",
+      async ({ list, bar, at, drag, markedAt }) => {
+        const harness = longPage(0);
+        const box = putInList(harness, list.top, list.scrolled);
+        box.style.borderTopWidth = list.border;
+        box.style.borderBottomWidth = list.border;
+        box.style.paddingTop = list.padding;
+        box.style.paddingBottom = list.padding;
+        const sticky = new FakeNode();
+        sticky.style = { ...sticky.style, position: "sticky", ...at };
+        sticky.parentElement = box;
+        sticky.rect = { left: 0, width: 390, ...bar };
+        harness.layers = [harness.paragraph, sticky];
+        const release = await dragHandle(
+          harness,
+          drag.which,
+          drag.row,
+          drag.toY,
+        );
+        expect(markedTo(harness)).toBe(markedAt);
+
+        const inward = drag.which === "start" ? 2 : -2;
+        sticky.rect = { ...sticky.rect, top: bar.top + inward };
+        await moveHandle(harness, drag.which, "move", drag.toY + inward);
+        expect(harness.selectionEnds().focusNode).toBe(sticky);
+        release();
+      },
+    );
+
+    it.each([
+      {
+        name: "heading below the page's top",
+        at: { top: "0px", bottom: "auto" },
+        stands: 0,
+        scrollsAlong: 300,
+        toY: 20,
+        // At y 41.
+        markedAt: helloEnd(20),
+      },
+      {
+        name: "heading below the place it takes under another bar",
+        at: { top: "48px", bottom: "auto" },
+        stands: 48.6,
+        scrollsAlong: 300,
+        toY: 60,
+        // At y 89.6.
+        markedAt: helloEnd(22),
+      },
+      {
+        name: "footer above the page's bottom",
+        at: { top: "auto", bottom: "0px" },
+        stands: 803.4,
+        scrollsAlong: 500,
+        toY: 820,
+        // At y 802.4.
+        markedAt: helloEnd(58),
+      },
+    ])(
+      "marks to a sticky $name as to any text, and beside it once it stands there",
+      async ({ at, stands, scrollsAlong, toY, markedAt }) => {
+        const harness = longPage(400);
+        const sticky = new FakeNode();
+        sticky.style = { ...sticky.style, position: "sticky", ...at };
+        sticky.parentElement = harness.body;
+        sticky.rect = { left: 0, top: scrollsAlong, width: 390, height: 40 };
+        harness.layers = [harness.paragraph, sticky];
+        const release = await dragHandle(harness, "end", 19, scrollsAlong + 20);
+        expect(harness.selectionEnds().focusNode).toBe(sticky);
+
+        sticky.rect = { ...sticky.rect, top: stands };
+        await moveHandle(harness, "end", "move", toY);
+        expect(harness.selectionEnds().focusNode).toBe(harness.paragraphText);
+        expect(markedTo(harness)).toBe(markedAt);
+        release();
+      },
+    );
+
+    it.each([
+      {
+        name: "itself",
+        hold: (bar: FakeNode, text: FakeNode): void => {
+          text.parentElement = bar;
+        },
+      },
+      {
+        name: "in its shadow root",
+        hold: (bar: FakeNode, text: FakeNode): void => {
+          const root = new FakeNode();
+          root.nodeType = 11;
+          root.host = bar;
+          text.parentElement = root;
+        },
+      },
+      {
+        name: "in a slot",
+        hold: (bar: FakeNode, text: FakeNode): void => {
+          const slot = new FakeNode();
+          slot.parentElement = bar;
+          text.assignedSlot = slot;
+        },
+      },
+    ])(
+      "takes no fixed box for a bar that holds the marked text $name",
+      async ({ hold }) => {
+        const harness = longPage(0);
+        const dialog = new FakeNode();
+        dialog.style.position = "fixed";
+        dialog.parentElement = harness.body;
+        hold(dialog, harness.paragraph);
+        harness.layers = [dialog];
+        const release = await dragHandle(harness, "end", 2, NEAR_BOTTOM);
+        expect(markedTo(harness)).toBe(helloEnd(39));
+        release();
+      },
+    );
+
+    it("has the page give up a dropped handle: it scrolls no further", async () => {
+      const harness = longPage(0);
+      const release = await dragHandle(harness, "end", 2, NEAR_BOTTOM);
+      harness.advanceFrames(2);
+      expect(dropsSent(harness)).toBe(0);
+
+      await harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpDropTouchSelectionHandle",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(dropsSent(harness)).toBe(1);
+      harness.advanceFrames(5);
+      expect(harness.html.scrollTop).toBe(10);
+      release();
+    });
+
+    it("has the page give up a held finger's mark that is dropped: it scrolls no further", async () => {
+      vi.useFakeTimers();
+      const harness = longPage(0);
+      const release = await harness.ready();
+      const point = await holdRow(harness, 2);
+      const moved = [{ ...point, y: NEAR_BOTTOM }];
+      await pageGetsAt(harness, "touchMove", moved, 100.7);
+      await vi.advanceTimersByTimeAsync(1);
+      harness.advanceFrames(2);
+      expect(harness.html.scrollTop).toBe(10);
+
+      await harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpDropTouchSelectionHandle",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(dropsSent(harness)).toBe(1);
+      harness.advanceFrames(5);
+      expect(harness.html.scrollTop).toBe(10);
+      release();
+    });
+
+    it("tells the page of no drop while nothing is dragged", async () => {
+      vi.useFakeTimers();
+      const harness = longPage(0);
+      const release = await harness.ready();
+      await holdRow(harness, 2);
+
+      await harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpDropTouchSelectionHandle",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(dropsSent(harness)).toBe(0);
+      release();
+    });
+
+    /** What ends a drag without the viewer's word. */
+    const ENDINGS = [
+      {
+        name: "a navigation starts",
+        end: (harness: TouchGesturesVmHarness): void => {
+          harness.session.notifyTouchNavigationStarted();
+        },
+      },
+      {
+        name: "the attachment is renewed",
+        end: (harness: TouchGesturesVmHarness): void => {
+          harness.session.renewAttachment();
+        },
+      },
+      {
+        name: "the session is disposed",
+        end: (harness: TouchGesturesVmHarness): void => {
+          harness.session.dispose();
+        },
+      },
+      {
+        name: "the page's selection goes",
+        end: (harness: TouchGesturesVmHarness): void => {
+          harness.clearRangeSelection();
+        },
+      },
+      {
+        name: "the viewer gives the tab back",
+        end: (harness: TouchGesturesVmHarness): void => {
+          void harness.session.resetTouchViewport();
+        },
+      },
+    ];
+
+    /** The contexts of the evaluations with `part` in them, in order. */
+    const contextsAsked = (
+      harness: TouchGesturesVmHarness,
+      part: string,
+    ): readonly unknown[] =>
+      harness.webContents.debugger.commands
+        .filter(({ params }) => String(params["expression"]).includes(part))
+        .map(({ params }) => params["contextId"]);
+
+    it.each(ENDINGS)(
+      "tells the page a handle drags in of its drop once, when $name",
+      async ({ end }) => {
+        const harness = longPage(0);
+        const release = await dragHandle(harness, "end", 2, NEAR_BOTTOM);
+        const [context] = contextsAsked(harness, '?.moveHandle("end", "start"');
+        expect(context).toBeTypeOf("number");
+
+        end(harness);
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(contextsAsked(harness, "?.dropHandle(")).toEqual([context]);
+        harness.advanceFrames(5);
+        expect(harness.html.scrollTop).toBe(0);
+        release();
+      },
+    );
+
+    it.each(ENDINGS)(
+      "tells the page a held finger marks in of its drop, when $name",
+      async ({ end }) => {
+        vi.useFakeTimers();
+        const harness = longPage(0);
+        const release = await harness.ready();
+        const point = await holdRow(harness, 2);
+        const moved = [{ ...point, y: NEAR_BOTTOM }];
+        await pageGetsAt(harness, "touchMove", moved, 100.7);
+        await vi.advanceTimersByTimeAsync(1);
+        const [context] = contextsAsked(harness, '?.moveHandle("end", "start"');
+
+        end(harness);
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(new Set(contextsAsked(harness, "?.dropHandle("))).toEqual(
+          new Set([context]),
+        );
+        release();
+      },
+    );
+
+    it.each(ENDINGS)(
+      "tells the page of no drop while nothing is dragged, when $name",
+      async ({ end }) => {
+        vi.useFakeTimers();
+        const harness = longPage(0);
+        const release = await harness.ready();
+        await holdRow(harness, 2);
+
+        end(harness);
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(dropsSent(harness)).toBe(0);
+        release();
+      },
+    );
+
+    it("makes no world in a new page to tell it of a drop", async () => {
+      vi.useFakeTimers();
+      const harness = longPage(0);
+      const release = await harness.ready();
+      const point = await holdRow(harness, 2);
+      const moved = [{ ...point, y: NEAR_BOTTOM }];
+      await pageGetsAt(harness, "touchMove", moved, 100.7);
+      await vi.advanceTimersByTimeAsync(1);
+      harness.session.notifyTouchNavigationStarted();
+      harness.pageChanging = true;
+      await vi.advanceTimersByTimeAsync(1);
+      harness.pageChanging = false;
+      const from = harness.webContents.debugger.commands.length;
+
+      await harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpDropTouchSelectionHandle",
+      });
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(harness.webContents.debugger.commands.slice(from)).toEqual([]);
+      release();
+    });
+
+    it("tells the page of a handle's drop once, when the attachment is renewed with a touch it has not answered", async () => {
+      const harness = longPage(0);
+      const release = await dragHandle(harness, "end", 2, NEAR_BOTTOM);
+      const [context] = contextsAsked(harness, '?.moveHandle("end", "start"');
+      const step = harness.holdAnswer(
+        ({ method }) => method === "Input.dispatchTouchEvent",
+      );
+      const touch = dispatchTouch(harness.session, "touchStart", [
+        { id: 2, x: 200, y: 300 },
+      ]).catch(() => undefined);
+      await step.reached;
+      expect(dropsSent(harness)).toBe(0);
+
+      harness.session.renewAttachment();
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(contextsAsked(harness, "?.dropHandle(")).toEqual([context]);
+      step.release();
+      await touch;
+      release();
+    });
+
+    it("scrolls no further once the page's selection is watched no more", async () => {
+      const harness = longPage(0);
+      const release = await dragHandle(harness, "end", 2, NEAR_BOTTOM);
+      harness.advanceFrames(2);
+
+      await harness.webContents.debugger.sendCommand(
+        "Runtime.evaluate",
+        { expression: "globalThis.traycerTouchGesture.watch(false)" },
+        undefined,
+      );
+
+      harness.advanceFrames(5);
+      expect(harness.html.scrollTop).toBe(10);
+      release();
+    });
+
+    it("scrolls on as well for a finger that marks from where it was held, until its lift", async () => {
+      vi.useFakeTimers();
+      const harness = longPage(0);
+      const release = await harness.ready();
+      const point = await holdRow(harness, 2);
+      const from = harness.gestureEvents.length;
+      const moved = [{ ...point, y: NEAR_BOTTOM }];
+
+      expect(await pageGetsAt(harness, "touchMove", moved, 100.7)).toEqual([
+        "touchCancel",
+      ]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(markedTo(harness)).toBe(helloEnd(39));
+      harness.advanceFrames(4);
+      expect(harness.html.scrollTop).toBe(32);
+      expect(markedTo(harness)).toBe(helloEnd(41));
+
+      expect(await pageGetsAt(harness, "touchEnd", [], 101)).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      harness.advanceFrames(5);
+      expect(harness.html.scrollTop).toBe(32);
+      expect(markedTo(harness)).toBe(helloEnd(41));
+      expect(menusSince(harness, from)).toEqual([null, "text"]);
+      release();
+    });
+  });
+
+  it("brings the menu back only with the new finger's lift when a slow page still ends the old one's mark", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await dispatchTouch(harness.session, "touchStart", [WORD_POINT]);
+    await vi.advanceTimersByTimeAsync(501);
+    await pageGets(harness, "touchMove", [{ ...WORD_POINT, x: 80 }]);
+    await vi.advanceTimersByTimeAsync(1);
+    const ending = harness.holdEvaluationAnswer('moveHandle("end", "end"');
+    await pageGets(harness, "touchEnd", []);
+    await ending.reached;
+
+    await dispatchTouch(harness.session, "touchStart", [
+      { ...WORD_POINT, id: 2 },
+    ]);
+    await vi.advanceTimersByTimeAsync(501);
+    expect(menusSince(harness, 0).at(-1)).toBe("text");
+    await pageGets(harness, "touchMove", [{ ...WORD_POINT, id: 2, x: 104 }]);
+    const from = harness.gestureEvents.length;
+    ending.release();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(menusSince(harness, from)).toEqual([]);
+
+    await pageGets(harness, "touchEnd", []);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(menusSince(harness, from)).toEqual(["text"]);
+    release();
+  });
 
   describe("selection handles in a textarea, by the rows it drew", () => {
     const WRAPPED: Textarea = {
