@@ -1,30 +1,87 @@
-import Feather from "@expo/vector-icons/Feather";
-import { useCallback, useEffect, useState } from "react";
 import {
-  BackHandler,
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  Text,
-  View,
-} from "react-native";
+  NavigationContainer,
+  NavigationIndependentTree,
+  StackActions,
+  createNavigationContainerRef,
+  useFocusEffect,
+  type RouteProp,
+} from "@react-navigation/native";
+import {
+  createNativeStackNavigator,
+  type NativeStackNavigationOptions,
+} from "@react-navigation/native-stack";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+import { BackHandler, SectionList, Text, View } from "react-native";
+import { settingsSearchResultKey } from "@/lib/settings-search/settings-search";
+import { SETTINGS_SECTIONS } from "@/lib/settings-sections";
 import type { ComputerClient } from "../../client";
-import { common, useAppearance } from "../appearance";
-import { AccountPanel } from "./account";
-import { Application, SamplePreferences } from "./application";
-import { Note, Picker, Row, rpc } from "./controls";
-import { Search } from "../parts";
-import { GettingStarted } from "./gettingStarted";
-import { EnvironmentPanel } from "./environment";
-import { HostPanel } from "./host";
+import { useAppearance } from "../appearance";
+import { runnerHost } from "../auth/session";
+import { barOver, SheetBody } from "../shell/stack";
+import { SkillsWaitingCount } from "../tools/skills/news";
+import { accountPanels } from "./account/panels";
+import { agentPanels } from "./agents/panels";
+import { ReferenceRuntime } from "./agents/runtime";
+import { appPanels } from "./app/panels";
 import {
-  areas,
-  initialArea,
-  sections,
-  visibleSections,
+  GettingStarted,
+  GuideProgress,
+  guideComplete,
+  useGuide,
+  type Guide,
+} from "./app/guide";
+import {
+  Card,
+  Group,
+  Note,
+  Page,
+  Pending,
+  Row,
+  ScopeContext,
+  useGrouped,
+  useListProps,
+} from "./controls";
+import { useEnvironments } from "./environments";
+import {
+  AnchorContext,
+  SettingsFrameProvider,
+  barOptions,
+  usePageSearch,
+  useSettings,
+  type Routes,
+  type SettingsFrame,
+  type SettingsPanels,
+  type SettingsSheet,
+  type SettingsSubpage,
+} from "./frame";
+import { machinePanels } from "./machine/panels";
+import { useHostChoice } from "./machine/worktrees/hosts";
+import {
+  findSettings,
+  sectionGroups,
+  sectionId,
+  sectionLabel,
+  symbols,
   type Section,
+  type SettingsSectionId,
 } from "./sections";
+
+const panels: SettingsPanels = {
+  ...appPanels,
+  ...accountPanels,
+  ...agentPanels,
+  ...machinePanels,
+};
+
+const Stack = createNativeStackNavigator<Routes>();
 
 interface Props {
   initialSection: Section | undefined;
@@ -35,30 +92,36 @@ interface Props {
   onStart: () => void;
   onClose: () => void;
 }
-interface Environment {
-  id: string;
-  label: string;
-  kind: "team" | "personal" | "local";
-}
-
-const demoEnvironments: Environment[] = [
-  { id: "personal", kind: "personal", label: "Personal" },
-  { id: "team", kind: "team", label: "Design team" },
-];
 
 export function SettingsPage(props: Props) {
+  const { remote } = props.computer;
   return (
     <Settings
-      key={
-        props.computer.remote
-          ? [props.computer.remote.userId, props.computer.remote.hostId].join(
-              "/",
-            )
-          : "sample"
-      }
+      key={remote ? `${remote.userId}/${remote.hostId}` : "sample"}
       {...props}
     />
   );
+}
+
+function isSheet(page: SettingsSubpage | SettingsSheet): page is SettingsSheet {
+  return "detents" in page;
+}
+
+/** Pages and sheets are elements, so a route names one by key. */
+class Pages {
+  private readonly held = new Map<string, SettingsSubpage | SettingsSheet>();
+  private count = 0;
+  add(page: SettingsSubpage | SettingsSheet): string {
+    const key = String(++this.count);
+    this.held.set(key, page);
+    return key;
+  }
+  get(key: string) {
+    return this.held.get(key) ?? null;
+  }
+  remove(key: string) {
+    this.held.delete(key);
+  }
 }
 
 function Settings({
@@ -67,364 +130,401 @@ function Settings({
   name,
   onSwitch,
   onSignOut,
-  onClose,
   onStart,
+  onClose,
 }: Props) {
-  const { colors } = useAppearance();
-  const remote = computer.remote;
-  const [section, setSection] = useState<Section | null>(
-    initialSection ?? null,
-  );
-  const [area, setArea] = useState(
-    initialSection ? initialArea(initialSection, "") : "",
-  );
-  const [query, setQuery] = useState("");
-  const [environments, setEnvironments] = useState<Environment[]>(
-    remote === null ? demoEnvironments : [],
-  );
-  const [bound, setBound] = useState<string | null>(
-    remote === null ? "personal" : null,
-  );
-  const [pick, setPick] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
-  const [failed, setFailed] = useState(false);
-  const [samples, setSamples] = useState<Record<string, string | boolean>>({});
-  const retryEnvironments = () => {
-    setFailed(false);
-    setAttempt((n) => n + 1);
-  };
-  useEffect(() => {
-    if (!remote) return;
-    let current = true;
-    void Promise.all([
-      rpc(remote, "environment.list", {}),
-      rpc(remote, "environment.host.read", {}),
-      rpc(remote, "environment.status", {}),
-    ]).then(
-      ([list, host, status]) => {
-        if (!current) return;
-        const options: Environment[] = list.environments.map((e) => ({
-          id: e.environmentId,
-          label: e.label,
-          kind: e.kind,
-        }));
-        if (status.principal === null)
-          options.push({ id: "local", label: name, kind: "local" });
-        setEnvironments(options);
-        setBound(
-          status.principal === null ? "local" : host.environment.environmentId,
-        );
-      },
-      () => {
-        if (current) setFailed(true);
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [remote, name, attempt]);
+  const { remote } = computer;
+  const theme = useAppearance();
+  const { colors, page } = useGrouped();
+  const environments = useEnvironments(computer, name);
+  const [navigation] = useState(() => createNavigationContainerRef<Routes>());
+  const [pages] = useState(() => new Pages());
+  const guide = useGuide(computer, environments);
 
-  const selected =
-    environments.find((e) => e.id === (pick ?? bound)) ?? environments[0];
-  const group = sections.find(([label]) => label === section)?.[2];
-  const open = (next: Section) => {
-    setArea(initialArea(next, section === null ? query : ""));
-    setSection(next);
-  };
-  const back = useCallback(() => {
-    if (section !== null) setSection(null);
-    else if (query) setQuery("");
-    else onClose();
-  }, [section, query, onClose]);
-  useEffect(() => {
-    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-      back();
-      return true;
-    });
-    return () => sub.remove();
-  }, [back]);
+  const frame = useMemo<SettingsFrame>(
+    () => ({
+      computer,
+      remote,
+      account: computer.accountReads ?? null,
+      hostName: name,
+      environments,
+      open: (id, anchor) =>
+        navigation.dispatch(
+          StackActions.push("section", { id: sectionId(id), anchor }),
+        ),
+      push: (subpage) =>
+        navigation.dispatch(
+          StackActions.push("page", { key: pages.add(subpage) }),
+        ),
+      present: (sheet) =>
+        navigation.dispatch(
+          StackActions.push("sheet", { key: pages.add(sheet) }),
+        ),
+      back: () => {
+        if (navigation.canGoBack()) navigation.goBack();
+      },
+      close: onClose,
+      switchHost: onSwitch,
+      signOut: onSignOut,
+      startTask: onStart,
+    }),
+    [
+      computer,
+      remote,
+      name,
+      environments,
+      navigation,
+      pages,
+      onClose,
+      onSwitch,
+      onSignOut,
+      onStart,
+    ],
+  );
 
-  const options = visibleSections(selected?.kind === "team", query);
-  const choices = section ? areas[section] : undefined;
-  const groups = [...new Set(options.map(([, , g]) => g))];
-  const page = (current: Section) => {
-    switch (current) {
-      case "Getting started":
-        return (
-          <GettingStarted
-            key={bound}
-            computer={computer}
-            bound={bound}
-            personalId={
-              environments.find((e) => e.kind === "personal")?.id ?? null
-            }
-            onStart={onStart}
-            open={(next) => {
-              setPick(null);
-              open(next);
-            }}
-          />
-        );
-      case "General":
-      case "Appearance":
-      case "Browser":
-      case "Opening behavior":
-      case "Alerts":
-      case "Layout":
-        return <Application section={current} area={area} remote={remote} />;
-      case "Sessions":
-      case "Usage":
-      case "Credits":
-      case "Delete account":
-        return (
-          <AccountPanel
-            section={current}
-            computer={computer}
-            onSignOut={onSignOut}
-          />
-        );
-      case "Overview":
-      case "Worktrees":
-      case "Diagnostics":
-        return (
-          <HostPanel
-            section={current}
-            remote={remote}
-            area={area}
-            name={name}
-            onSwitch={onSwitch}
-          />
-        );
-      default:
-        return (
-          <EnvironmentPanel
-            section={current}
-            remote={remote}
-            area={area}
-            environmentId={selected?.id ?? null}
-            matchesHost={selected?.id === bound}
-            open={open}
-          />
-        );
-    }
+  const navigationTheme = useMemo(
+    () => ({
+      ...theme,
+      colors: { ...theme.colors, background: page, card: page },
+    }),
+    [theme, page],
+  );
+  const options: NativeStackNavigationOptions = {
+    contentStyle: { backgroundColor: page },
+    ...barOver(false, page),
+    headerShadowVisible: false,
+    headerLargeTitleShadowVisible: false,
+    headerTintColor: colors.text,
+    headerTitleStyle: { color: colors.text },
+    headerBackButtonDisplayMode: "minimal",
   };
+  const held = useMemo(() => ({ guide, pages }), [guide, pages]);
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-      style={[common.fill, { backgroundColor: colors.background }]}
-    >
-      <View
+    <SettingsFrameProvider value={frame}>
+      <ReferenceRuntime />
+      <NavigationIndependentTree>
+        <NavigationContainer
+          ref={navigation}
+          theme={navigationTheme}
+          initialState={
+            initialSection && {
+              index: 1,
+              routes: [
+                { name: "index" },
+                {
+                  name: "section",
+                  params: { id: sectionId(initialSection), anchor: null },
+                },
+              ],
+            }
+          }
+        >
+          <Shared.Provider value={held}>
+            <Stack.Navigator screenOptions={options}>
+              <Stack.Screen
+                name="index"
+                component={IndexScreen}
+                options={{
+                  title: "Settings",
+                  ...barOver(true, page),
+                  ...barOptions("left", [
+                    {
+                      label: "Close settings",
+                      symbol: "xmark",
+                      onPress: onClose,
+                      disabled: false,
+                      menu: null,
+                    },
+                  ]),
+                }}
+              />
+              <Stack.Screen
+                name="section"
+                component={SectionScreen}
+                options={({ route }) => ({
+                  title: sectionLabel(route.params.id, environments.pick),
+                  ...barOver(true, page),
+                })}
+              />
+              <Stack.Screen
+                name="page"
+                component={Held}
+                options={({ route }) => ({
+                  title: pages.get(route.params.key)?.title ?? "",
+                })}
+              />
+              <Stack.Screen
+                name="sheet"
+                component={Held}
+                options={({ route }) => {
+                  const sheet = pages.get(route.params.key);
+                  const detents =
+                    sheet !== null && isSheet(sheet) ? sheet.detents : "fit";
+                  return {
+                    title: sheet?.title ?? "",
+                    presentation: "formSheet",
+                    sheetGrabberVisible: true,
+                    sheetAllowedDetents:
+                      detents === "fit" ? "fitToContents" : [...detents],
+                    headerShown: detents !== "fit",
+                  };
+                }}
+              />
+            </Stack.Navigator>
+          </Shared.Provider>
+        </NavigationContainer>
+      </NavigationIndependentTree>
+    </SettingsFrameProvider>
+  );
+}
+
+/**
+ * What every screen shares. A screen is a component of its own, so a new answer
+ * redraws only those that read it.
+ */
+const Shared = createContext<{
+  readonly guide: Guide;
+  readonly pages: Pages;
+} | null>(null);
+
+function useShared() {
+  const shared = useContext(Shared);
+  if (shared === null) throw new Error("A settings screen needs its stack");
+  return shared;
+}
+
+function IndexScreen() {
+  const { guide } = useShared();
+  return (
+    <SheetBody large>
+      <Index guide={guide} />
+    </SheetBody>
+  );
+}
+
+function SectionScreen({ route }: { route: RouteProp<Routes, "section"> }) {
+  const { guide } = useShared();
+  const { id, anchor } = route.params;
+  return (
+    <AnchorContext.Provider value={anchor}>
+      <SheetBody large>
+        <SectionBody id={id} guide={guide} />
+      </SheetBody>
+    </AnchorContext.Provider>
+  );
+}
+
+function Held({
+  route,
+}: {
+  route: RouteProp<Routes, "page"> | RouteProp<Routes, "sheet">;
+}) {
+  const { pages } = useShared();
+  const { key } = route.params;
+  const [held] = useState(() => pages.get(key));
+  useEffect(() => () => pages.remove(key), [pages, key]);
+  const { colors } = useAppearance();
+  if (held === null) return null;
+  if (!isSheet(held) || held.detents !== "fit")
+    return <SheetBody large={false}>{held.body}</SheetBody>;
+  // A sheet sized to its content has no navigation bar, so it draws its title.
+  return (
+    <View style={{ paddingTop: 26, paddingBottom: 28, gap: 18 }}>
+      <Text
+        accessibilityRole="header"
         style={{
-          flexDirection: "row",
-          alignItems: "center",
-          paddingHorizontal: 8,
-          borderBottomWidth: 1,
-          borderColor: colors.border,
-          minHeight: 50,
+          color: colors.text,
+          fontSize: 17,
+          fontWeight: "600",
+          textAlign: "center",
         }}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={section ? "Back to Settings" : "Close settings"}
-          onPress={section ? back : onClose}
-          style={({ pressed }) => [
-            common.action,
-            { flexDirection: "row", gap: 6, paddingHorizontal: 8 },
-            pressed && common.pressed,
-          ]}
+        {held.title}
+      </Text>
+      <View style={{ paddingHorizontal: 16, gap: 20 }}>{held.body}</View>
+    </View>
+  );
+}
+
+/** What an environment's section is for, or null on any other section. */
+function useScope(id: SettingsSectionId): string | null {
+  const { environments, hostName } = useSettings();
+  if (environments.selected === null || !ofEnvironment.has(id)) return null;
+  return id === "host"
+    ? hostScope(environments, hostName)
+    : environments.selected.label;
+}
+
+function hostScope(
+  { selected, bound }: SettingsFrame["environments"],
+  hostName: string,
+): string {
+  const label = (bound ?? selected)?.label ?? hostName;
+  return label === hostName ? label : `${label} › ${hostName}`;
+}
+
+/** Worktrees names the computer it shows, which may not be the connected one. */
+function WorktreesScope({ children }: { children: ReactNode }) {
+  const { environments, hostName } = useSettings();
+  const { target } = useHostChoice();
+  return (
+    <ScopeContext.Provider
+      value={hostScope(environments, target?.name ?? hostName)}
+    >
+      {children}
+    </ScopeContext.Provider>
+  );
+}
+
+const ofEnvironment: ReadonlySet<SettingsSectionId> = new Set(
+  SETTINGS_SECTIONS.flatMap(({ id, group }) =>
+    group === "personal" && id !== "environments" ? [id] : [],
+  ),
+);
+
+function SectionBody({ id, guide }: { id: SettingsSectionId; guide: Guide }) {
+  const { environments } = useSettings();
+  const scope = useScope(id);
+  const Panel = panels[id];
+  if (id === "getting-started") return <GettingStarted guide={guide} />;
+  if (ofEnvironment.has(id) && environments.selected === null)
+    return (
+      <Page>
+        <Pending
+          label="environments"
+          reading={{
+            failed: environments.state === "failed",
+            refresh: async () => environments.retry(),
+          }}
+        />
+      </Page>
+    );
+  const body = Panel === undefined ? <Page>{null}</Page> : <Panel />;
+  return id === "worktrees" ? (
+    <WorktreesScope>{body}</WorktreesScope>
+  ) : (
+    <ScopeContext.Provider value={scope}>{body}</ScopeContext.Provider>
+  );
+}
+
+function Index({ guide }: { guide: Guide }) {
+  const { environments, open, close } = useSettings();
+  const [query, setQuery] = useState("");
+  usePageSearch("Search settings", setQuery);
+  useFocusEffect(
+    useCallback(() => {
+      const back = BackHandler.addEventListener("hardwareBackPress", () => {
+        close();
+        return true;
+      });
+      return () => back.remove();
+    }, [close]),
+  );
+  const canReview =
+    environments.selected?.kind === "team" &&
+    environments.selected.role === "admin";
+  const groups = useMemo(
+    () => sectionGroups(environments.pick, canReview, guideComplete(guide)),
+    [environments.pick, canReview, guide],
+  );
+  if (query.trim())
+    return <Results query={query} canReview={canReview} open={open} />;
+  return (
+    <Page>
+      {groups.map((group) => (
+        <Group
+          key={group.id}
+          title={group.id === "guide" ? undefined : group.label}
         >
-          <Feather name="chevron-left" size={20} color={colors.text} />
-          <Text
-            style={{
-              color: section ? colors.muted : colors.text,
-              fontSize: 16,
-              fontWeight: "600",
-            }}
-          >
-            Settings
-          </Text>
-        </Pressable>
-        {section && (
-          <>
-            <Feather name="chevron-right" size={15} color={colors.muted} />
-            <Text
-              numberOfLines={1}
-              style={{
-                flex: 1,
-                color: colors.text,
-                fontSize: 16,
-                fontWeight: "600",
-                marginLeft: 8,
-              }}
+          {group.id === "personal" && <EnvironmentRow />}
+          {group.rows.map((row) => (
+            <Row
+              key={row.id}
+              label={row.label}
+              symbol={symbols[row.id]}
+              onPress={() => open(row.id, null)}
             >
-              {section}
-            </Text>
-            <Pressable
-              style={common.action}
-              onPress={onClose}
-              accessibilityLabel="Close settings"
-              accessibilityRole="button"
-            >
-              <Feather name="x" size={19} color={colors.text} />
-            </Pressable>
-          </>
-        )}
-        {!section && remote === null && (
-          <Text
-            style={{
-              color: colors.muted,
-              fontSize: 11,
-              marginLeft: "auto",
-              marginRight: 8,
-            }}
-          >
-            Sample
-          </Text>
-        )}
-      </View>
-      <SamplePreferences.Provider
-        value={
-          remote === null
-            ? {
-                values: samples,
-                update: (key, value) =>
-                  setSamples((old) => ({ ...old, [key]: value })),
-              }
-            : null
-        }
-      >
-        <ScrollView
-          keyboardShouldPersistTaps="handled"
-          style={section ? { display: "none" } : common.fill}
-          contentContainerStyle={{ padding: 16, paddingBottom: 36, gap: 12 }}
-        >
-          <Search
-            value={query}
-            change={setQuery}
-            placeholder="Search settings"
-          />
-          {groups.map((g) => (
-            <View key={g} style={{ gap: 3 }}>
-              {g !== "Guide" && (
-                <Text
-                  accessibilityRole="header"
-                  style={{
-                    fontSize: 12,
-                    fontWeight: "600",
-                    letterSpacing: 0.7,
-                    textTransform: "uppercase",
-                    paddingHorizontal: 12,
-                    color: colors.muted,
-                    marginBottom: 5,
-                  }}
-                >
-                  {g}
-                </Text>
-              )}
-              {g === "Environment" &&
-                !query &&
-                (selected ? (
-                  <Picker
-                    label="Environment"
-                    options={environments.map((e) => e.id)}
-                    value={selected.id}
-                    display={(id) =>
-                      environments.find((e) => e.id === id)?.label ?? ""
-                    }
-                    onChange={setPick}
-                  />
-                ) : failed ? (
-                  <Row
-                    label="Retry loading environments"
-                    icon="refresh-cw"
-                    onPress={retryEnvironments}
-                  />
-                ) : (
-                  <Note>Loading environments…</Note>
-                ))}
-              {g === "Hosts" && !query && (
-                <Row icon="monitor" label={name} onPress={onSwitch} />
-              )}
-              <View style={{ marginLeft: g === "Hosts" && !query ? 16 : 0 }}>
-                {options
-                  .filter(([, , group]) => group === g)
-                  .map(([label, icon]) => (
-                    <Row
-                      key={label}
-                      icon={icon}
-                      label={label}
-                      onPress={() => open(label)}
-                    />
-                  ))}
-              </View>
-              {!query && g !== "Hosts" && g !== "Environment" && (
-                <View
-                  style={{
-                    marginHorizontal: -16,
-                    marginTop: 6,
-                    height: 1,
-                    backgroundColor: colors.border,
-                  }}
-                />
-              )}
-            </View>
+              {row.id === "getting-started" && <GuideProgress guide={guide} />}
+              {row.id === "skills" && <SkillsWaitingCount />}
+            </Row>
           ))}
-          {options.length === 0 && <Note>No settings found.</Note>}
-        </ScrollView>
-        {section && (
-          <ScrollView
-            key={section}
-            keyboardShouldPersistTaps="handled"
-            style={common.fill}
-            contentContainerStyle={{
-              paddingHorizontal: 16,
-              paddingTop: 24,
-              paddingBottom: 48,
-              gap: 20,
-            }}
-          >
-            <View style={{ gap: 6 }}>
-              <Text
-                accessibilityRole="header"
-                style={{ fontSize: 24, fontWeight: "600", color: colors.text }}
-              >
-                {section}
-              </Text>
-              {group === "Environment" && selected && (
-                <Note>{selected.label}</Note>
-              )}
-              {group === "Hosts" && (
-                <Note>
-                  {[environments.find((e) => e.id === bound)?.label, name]
-                    .filter(Boolean)
-                    .join(" › ")}
-                </Note>
-              )}
-            </View>
-            {choices && (
-              <Picker
-                label={section + " area"}
-                options={choices}
-                value={area}
-                onChange={setArea}
-              />
-            )}
-            {group === "Environment" && !selected ? (
-              failed ? (
-                <Row
-                  label="Retry loading environments"
-                  icon="refresh-cw"
-                  onPress={retryEnvironments}
-                />
-              ) : (
-                <Note>Loading environments…</Note>
-              )
-            ) : (
-              page(section)
-            )}
-          </ScrollView>
-        )}
-      </SamplePreferences.Provider>
-    </KeyboardAvoidingView>
+        </Group>
+      ))}
+    </Page>
+  );
+}
+
+function EnvironmentRow() {
+  const { environments, open } = useSettings();
+  const { selected, state, retry } = environments;
+  if (selected === null)
+    return state === "failed" ? (
+      <Row
+        label="Couldn’t load environments."
+        detail="Try again"
+        symbol="arrow.clockwise"
+        chevron={false}
+        onPress={retry}
+      />
+    ) : (
+      <Row label="Loading environments…" symbol="cloud" busy />
+    );
+  const kinds = { personal: "Cloud", team: "Team", local: "Local" } as const;
+  return (
+    <Row
+      label={selected.label}
+      value={
+        selected.kind === "team" && selected.role === "viewer"
+          ? "Team · View only"
+          : kinds[selected.kind]
+      }
+      symbol={
+        selected.kind === "local"
+          ? "laptopcomputer"
+          : selected.kind === "team"
+            ? "person.2.fill"
+            : "cloud.fill"
+      }
+      onPress={() => open("environments", null)}
+    />
+  );
+}
+
+function Results({
+  query,
+  canReview,
+  open,
+}: {
+  query: string;
+  canReview: boolean;
+  open: SettingsFrame["open"];
+}) {
+  const { environments } = useSettings();
+  const props = useListProps();
+  const results = useMemo(
+    () => findSettings(query, runnerHost, environments.pick, canReview),
+    [query, environments.pick, canReview],
+  );
+  return (
+    <SectionList
+      {...props}
+      sections={results.length ? [{ data: results }] : []}
+      keyExtractor={(result) => settingsSearchResultKey(result.entry)}
+      renderItem={({ item, index }) => (
+        <Card first={index === 0} last={index === results.length - 1}>
+          <Row
+            label={item.entry.label}
+            detail={[item.scopeLabel, item.sectionLabel, item.entry.group]
+              .filter(Boolean)
+              .join(" › ")}
+            symbol={symbols[item.entry.section]}
+            onPress={() => open(item.entry.section, item.entry.anchor)}
+          />
+        </Card>
+      )}
+      ListEmptyComponent={
+        <Note>{`Nothing in settings matches “${query.trim()}”.`}</Note>
+      }
+    />
   );
 }

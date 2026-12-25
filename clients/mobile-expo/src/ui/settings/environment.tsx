@@ -13,7 +13,7 @@ import {
   type Remote,
 } from "./controls";
 import { Providers } from "./providers";
-import type { Section } from "./sections";
+import type { LegacySection as Section } from "./legacy";
 
 function Permissions({
   area,
@@ -483,8 +483,6 @@ export function EnvironmentPanel({
   matchesHost: boolean;
   open: (section: Section) => void;
 }) {
-  const { save, saving } = useSave();
-  const [progress, setProgress] = useState<string | null>(null);
   if (
     environmentId === "local" &&
     ["Connectors", "Skills", "Sandboxes", "Storage", "Secrets"].includes(
@@ -554,54 +552,6 @@ export function EnvironmentPanel({
           </Read>
         </>
       );
-    case "Memories": {
-      const label = "Let agents use and update common memory";
-      return (
-        <>
-          <Note>What your agents carry from one task to the next.</Note>
-          <Group>
-            {remote === null ? (
-              <Preference label={label} checked />
-            ) : (
-              <Read
-                label="memories"
-                load={() => rpc(remote, "config.agentMemories.get", {})}
-              >
-                {(data, refresh) => (
-                  <View pointerEvents={saving ? "none" : "auto"}>
-                    <Toggle
-                      label={label}
-                      detail="Turning this off keeps saved memories."
-                      value={data.enabled}
-                      onChange={(enabled) =>
-                        void save(async () => {
-                          const result = await rpc(
-                            remote,
-                            "config.agentMemories.set",
-                            { enabled },
-                          );
-                          setProgress(
-                            result.state === "queued"
-                              ? "Waiting to sync."
-                              : result.state === "saved"
-                                ? "Saved. Waiting for this computer to apply the change."
-                                : null,
-                          );
-                        }, refresh)
-                      }
-                    />
-                  </View>
-                )}
-              </Read>
-            )}
-          </Group>
-          {progress && <Note>{progress}</Note>}
-          <Group>
-            <Row label="Provider memories" onPress={() => open("Providers")} />
-          </Group>
-        </>
-      );
-    }
     case "Variables & shells":
       return (
         <>
