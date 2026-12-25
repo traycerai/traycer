@@ -22,6 +22,7 @@ import { useAppReturn } from "@/hooks/use-app-return";
 import { useOpenLink } from "@/lib/links/open-link";
 import {
   needsConnection,
+  slackPressLeadsOn,
   ranOut,
   slackRowState,
   type SlackRowPress,
@@ -41,6 +42,8 @@ export interface SlackRow {
   /** A press is on its way, so no other may start. */
   readonly busy: boolean;
   readonly press: (press: Exclude<SlackRowPress, "copy_request">) => void;
+  /** Whether a press on Slack adds the bot, or tells whom to ask for that. */
+  readonly canAdd: boolean;
   /** ✕: ends a wait, or clears a line. */
   readonly leave: () => void;
   /** Ends any open trip and any server wait or refusal, telling whether both are gone. */
@@ -68,7 +71,7 @@ function pageOf(
   }
 }
 
-export function slackIn(
+function slackIn(
   services: readonly ChatService[] | null | undefined,
 ): ChatService | null {
   return services?.find(({ provider }) => provider === "slack") ?? null;
@@ -388,7 +391,12 @@ export function useSlackRow(args: {
     reading,
     busy: ending || chat.isPending || slackApp.holder === "disconnect",
     press,
+    canAdd: slackPressLeadsOn(canEdit, service),
     leave: () => {
+      if (!canEdit) {
+        setAsked(false);
+        return;
+      }
       if (finishFailed) {
         startOver();
         return;
@@ -410,6 +418,10 @@ export function useSlackRow(args: {
       void clearAfterAttempt(false);
     },
     leaveAll: async () => {
+      if (!canEdit) {
+        setAsked(false);
+        return true;
+      }
       if (finishFailed) {
         startOver();
         return false;
@@ -436,11 +448,13 @@ export function useSlackRow(args: {
 }
 
 /** Which attempt's return code is being typed. The next one starts without. */
-export function useCodeEntry(attempt: ReturnView | null): {
+export interface CodeEntry {
   readonly view: ReturnView | null;
   readonly open: () => void;
   readonly close: () => void;
-} {
+}
+
+export function useCodeEntry(attempt: ReturnView | null): CodeEntry {
   const [typing, setTyping] = useState<number | null>(null);
   const entering =
     attempt !== null &&

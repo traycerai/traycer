@@ -207,7 +207,7 @@ function mountHandAdded() {
   return harness;
 }
 
-const FOUR_SERVICES = ["Slack", "Notion", "Discord", "Microsoft Teams"];
+const FOUR_SERVICES = ["Slack", "Notion", "Discord", "Teams"];
 
 /** Slack and Notion signed in through the browser, Discord and Teams on events alone. */
 function mountFourServices(answered: Promise<void>) {

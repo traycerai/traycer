@@ -28,6 +28,7 @@ export function useListeningTriggers(
   const { data, isError, isFetching, refetch } = useBotSetPlacesQuery(
     bot ?? UNKEYED_BOT,
     provider,
+    null,
     saved,
   );
   const rows = data
