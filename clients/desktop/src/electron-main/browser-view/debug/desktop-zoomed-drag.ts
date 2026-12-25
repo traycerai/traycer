@@ -795,8 +795,8 @@ export class DesktopZoomedDrag {
       liftedAt - velocity.at > FINGER_REST_MS
     )
       return;
-    const perMsX = velocity.perMsX / covered;
-    const perMsY = velocity.perMsY / covered;
+    const perMsX = aim.locked === "x" ? 0 : velocity.perMsX / covered;
+    const perMsY = aim.locked === "y" ? 0 : velocity.perMsY / covered;
     if (Math.hypot(perMsX, perMsY) < GLIDE_LAUNCH_DIP_PER_MS) return;
     const glide: Glide = {
       startedAt: this.port.now(),

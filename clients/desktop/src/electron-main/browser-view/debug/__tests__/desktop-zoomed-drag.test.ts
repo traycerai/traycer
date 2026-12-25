@@ -1539,6 +1539,34 @@ describe("what may want the drag", () => {
     },
   );
 
+  it("does not glide along the way a `touch-action` locks, so the next tap is a tap", async () => {
+    const page = new DragPage();
+    page.under = within("touch-action: pan-y");
+    await page.start(300);
+    for (const place of [
+      { x: 80, y: 270 },
+      { x: 60, y: 240 },
+    ]) {
+      await vi.advanceTimersByTimeAsync(16);
+      await page.step("touchMove", [place]);
+    }
+    expect(page.wheels).not.toEqual([]);
+    // After a rest the finger's speed is that of what follows only.
+    await vi.advanceTimersByTimeAsync(60);
+    for (const x of [30, 0]) {
+      await page.step("touchMove", [{ x, y: 240 }]);
+      await vi.advanceTimersByTimeAsync(16);
+    }
+    await page.lift();
+
+    await page.start(200);
+    const lift = await page.lift();
+
+    expect(page.glides).toEqual([]);
+    expect(lift.stoppedGlide).toBe(false);
+    expect(page.sentTypes().at(-1)).toBe("touchEnd");
+  });
+
   it.each([
     {
       on: "a slider",
