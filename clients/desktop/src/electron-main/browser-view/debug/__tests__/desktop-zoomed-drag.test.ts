@@ -1046,6 +1046,116 @@ describe("a move the page hears after Chromium answered for it", () => {
   });
 });
 
+describe("a finger that moves before its landing is answered", () => {
+  /** Down, and 20 px on, with Chromium yet to answer for the landing. */
+  async function movedEarly(page: DragPage) {
+    const landing = await page.dispatch("touchStart", [at(300)]);
+    const moved = page.move(280);
+    await vi.advanceTimersByTimeAsync(0);
+    return { landing, moved };
+  }
+
+  it("has its drag taken once the landing is answered", async () => {
+    const page = new DragPage();
+    const { landing, moved } = await movedEarly(page);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(page.heights()).toEqual([300]);
+
+    await landing.answered();
+    await moved;
+
+    expect(page.heights()).toEqual([300, 268]);
+    expect(page.cancels).toEqual([undefined]);
+    expect(page.wheels.map((wheel) => wheel.deltaY)).toEqual([3]);
+  });
+
+  it("goes out as it is after 100 ms without that answer", async () => {
+    const page = new DragPage();
+    const { moved } = await movedEarly(page);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(page.heights()).toEqual([300]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await moved;
+
+    expect(page.heights()).toEqual([300, 280]);
+    expect(page.asked).toEqual([]);
+    expect(page.cancels).toEqual([]);
+  });
+
+  it("goes out at once over another site's embed", async () => {
+    const page = new DragPage();
+    page.sessionId = "embed";
+    const { landing, moved } = await movedEarly(page);
+
+    expect(page.heights()).toEqual([300, 280]);
+
+    await landing.answered();
+    await moved;
+    expect(page.asked).toEqual([]);
+    expect(page.cancels).toEqual([]);
+  });
+
+  it("waits for no answer when it only stops a glide on a page that is not zoomed", async () => {
+    const page = new DragPage();
+    await page.flick(1, 10);
+    page.viewport = { ...ZOOMED, layoutWidth: 200, layoutHeight: 300 };
+    await vi.advanceTimersByTimeAsync(50);
+    await page.dispatch("touchStart", [at(200)]);
+
+    const moved = page.dispatch("touchMove", [at(180)]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(page.heights().at(-1)).toBe(180);
+    await moved;
+  });
+
+  it("asks the page nothing when the drag is dropped as the answer comes", async () => {
+    const page = new DragPage();
+    const { landing, moved } = await movedEarly(page);
+
+    // Dropped before the move that waits goes on.
+    const answered = landing.answered();
+    page.renew();
+    await answered;
+    await moved;
+
+    expect(page.asked).toEqual([]);
+    expect(page.heights()).toEqual([300, 280]);
+    expect(page.cancels).toEqual([]);
+    expect(page.wheels).toEqual([]);
+  });
+
+  it("sends that move and the next at once when the page turns out to be at full size", async () => {
+    const page = new DragPage();
+    page.guestScale = 1;
+    const { landing, moved } = await movedEarly(page);
+    const next = page.move(275);
+
+    await landing.answered();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(page.heights()).toEqual([300, 280, 275]);
+    expect(page.asked).toEqual([]);
+    await Promise.all([moved, next]);
+  });
+
+  it("asks the page nothing when the long press comes during the wait", async () => {
+    const page = new DragPage();
+    const landing = await page.dispatch("touchStart", [at(300)]);
+    await vi.advanceTimersByTimeAsync(LONG_PRESS_DELAY_MS - 20);
+    const moved = page.move(280);
+    await vi.advanceTimersByTimeAsync(40);
+
+    await landing.answered();
+    await moved;
+
+    expect(page.asked).toEqual([]);
+    expect(page.heights()).toEqual([300, 280]);
+    expect(page.cancels).toEqual([]);
+  });
+});
+
 describe("a step still unanswered when the drag is judged", () => {
   it("neither asks about the refusal nor takes the drag when its answer comes", async () => {
     const page = new DragPage();
