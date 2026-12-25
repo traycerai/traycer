@@ -111,6 +111,9 @@ export function DeleteBotDialog(props: {
           choice={listChoice}
           disabled={deletion.mutation.isPending}
         />
+        {inUse.isError ? (
+          <p className="text-muted-foreground">Its triggers are deleted too.</p>
+        ) : null}
         {shownError === null ? null : (
           <p
             role="alert"

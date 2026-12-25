@@ -195,4 +195,19 @@ describe("<DeleteBotDialog /> what goes with the bot", () => {
     await waitFor(() => expect(onDeleted).toHaveBeenCalled());
     expect(server.removals()).toEqual([]);
   });
+
+  it("says the triggers are deleted too when the list can't be read", async () => {
+    const server = createRulesServer([webhookRule("rule-1", "Alerts")]);
+    server.inUseFailure = { kind: "unavailable" };
+    const onDeleted = vi.fn<() => void>();
+    mountDialog([BOT], server, onDeleted);
+    expect(
+      await screen.findByText("Its triggers are deleted too."),
+    ).not.toBeNull();
+    expect(screen.queryByTestId("bot-rules-list")).toBeNull();
+    await waitFor(() => expect(confirmButton().disabled).toBe(false));
+    fireEvent.click(confirmButton());
+    await waitFor(() => expect(onDeleted).toHaveBeenCalled());
+    expect(server.removals()).toEqual([]);
+  });
 });
