@@ -96,10 +96,15 @@ class FakeNode {
     whiteSpace: "pre-wrap",
     paddingLeft: "0px",
     paddingRight: "0px",
+    paddingTop: "0px",
+    paddingBottom: "0px",
     borderLeftWidth: "0px",
+    borderTopWidth: "0px",
+    borderBottomWidth: "0px",
     textAlign: "start",
     unicodeBidi: "normal",
     webkitTextSecurity: "none",
+    lineHeight: `${ROW_HEIGHT}px`,
   };
   rect: FakeRect = { left: 0, top: 0, width: 390, height: 844 };
   href = "";
@@ -748,11 +753,13 @@ class TouchGesturesVmHarness {
         fontSize: "16px",
         fontFamily: "sans-serif",
         paddingLeft: el.style.paddingLeft,
-        paddingTop: "0px",
+        paddingTop: el.style.paddingTop,
         paddingRight: el.style.paddingRight,
-        paddingBottom: "0px",
+        paddingBottom: el.style.paddingBottom,
         borderLeftWidth: el.style.borderLeftWidth,
-        lineHeight: "20px",
+        borderTopWidth: el.style.borderTopWidth,
+        borderBottomWidth: el.style.borderBottomWidth,
+        lineHeight: el.style.lineHeight,
         whiteSpace: el.style.whiteSpace,
         direction: el.rightToLeft ? "rtl" : "ltr",
         textAlign: el.style.textAlign,
@@ -3076,8 +3083,38 @@ describe("DesktopTouchGestures", () => {
    */
   type Drawing = readonly (readonly (number | readonly number[] | null)[])[];
 
+  /**
+   * How far a letter's top lies below its row's, how high it is, and how far
+   * apart the rows are drawn.
+   */
+  interface LetterSize {
+    readonly below: number;
+    readonly height: number;
+    readonly pitch: number;
+  }
+
+  /** Half the spare room of a 20 px row, on a screen with 3 pixels to the px. */
+  const LETTERS_OF_A_3X_SCREEN = {
+    below: 7 / 3,
+    height: 46 / 3,
+    pitch: ROW_HEIGHT,
+  };
+
   /** Gives `box` the ranges over its value that a newer Chrome has. */
   function drawLetters(box: FakeNode, drawing: Drawing) {
+    // Lower than its row, as a font's letters are.
+    return drawLettersOfSize(box, drawing, {
+      below: 1,
+      height: 17,
+      pitch: ROW_HEIGHT,
+    });
+  }
+
+  function drawLettersOfSize(
+    box: FakeNode,
+    drawing: Drawing,
+    { below, height, pitch }: LetterSize,
+  ) {
     let drawn = drawing;
     let asked = 0;
     let open = 0;
@@ -3096,9 +3133,8 @@ describe("DesktopTouchGestures", () => {
               );
             if (!here) return [];
             const left = box.rect.left + 8 * column;
-            // Lower than its row, as a font's letters are.
-            const top = box.rect.top + ROW_HEIGHT * line + 1;
-            return [{ left, right: left + 8, top, width: 8, height: 17 }];
+            const top = box.rect.top - box.scrollTop + pitch * line + below;
+            return [{ left, right: left + 8, top, width: 8, height }];
           }),
         );
         return {
@@ -3549,6 +3585,55 @@ describe("DesktopTouchGestures", () => {
       release();
     },
   );
+
+  it("puts the handles of a one-line field exactly on its row on a 3x screen", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    drawTextarea(harness, { rows: ["hello"], width: 120, height: 20 });
+    harness.input.localName = "input";
+    drawLettersOfSize(harness.input, [[0, 1, 2, 3, 4]], LETTERS_OF_A_3X_SCREEN);
+
+    const release = await pressSelection(harness, [0, 5], { x: 24, y: 110 });
+
+    expect(selections(harness).at(-1)).toEqual(handles(20, 100, 60, 100));
+    release();
+  });
+
+  it("puts the handles of a one-line field on its row past a border of 1.5 px and uneven padding", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    drawTextarea(harness, { rows: ["hello"], width: 120, height: 40 });
+    const field = harness.input;
+    field.localName = "input";
+    Object.assign(field.style, {
+      borderTopWidth: "1.5px",
+      paddingTop: "3.3px",
+      paddingBottom: "9.7px",
+      lineHeight: "22.4px",
+    });
+    // Chrome tells these in whole pixels.
+    field.clientTop = 2;
+    field.clientHeight = 38;
+    // The row is in the middle of the room inside the padding, and Chrome
+    // rounds the room above its letters down to a third of a pixel.
+    const row = 1.5 + 3.3 + (40 - 1.5 - 3.3 - 9.7 - 22.4) / 2;
+    const height = 46 / 3;
+    const above = Math.floor(((22.4 - height) / 2) * 3) / 3;
+    drawLettersOfSize(field, [[0, 1, 2, 3, 4]], {
+      below: row + above,
+      height,
+      pitch: ROW_HEIGHT,
+    });
+
+    const release = await pressSelection(harness, [0, 5], { x: 24, y: 110 });
+
+    const y = expect.closeTo(100 + row, 1);
+    expect(selections(harness).at(-1)).toMatchObject({
+      start: { y },
+      end: { y },
+    });
+    release();
+  });
 
   describe("selection handles in a text box with right-to-left text, by its letters", () => {
     /** The harness's text box, and a point on the first unit selected. */
@@ -4005,10 +4090,13 @@ describe("DesktopTouchGestures", () => {
 
       expect(computed).toBeDefined();
       expect(selections(harness).at(-1)?.start).toEqual(computed?.start);
-      // Each read of the start handle begins at the first unit, and the end
-      // handle's one letter is among those counted.
-      expect(letters.askedFor(0)).toBeGreaterThan(0);
-      expect(letters.asked()).toBeLessThanOrEqual(15 * letters.askedFor(0));
+      // Only a read of the start handle gets as far as the third unit, and it
+      // asks 13 times at most. A read of the end handle asks for its one letter
+      // and the first two signs.
+      expect(letters.askedFor(2)).toBeGreaterThan(0);
+      expect(letters.asked()).toBeLessThanOrEqual(
+        13 * letters.askedFor(2) + 3 * letters.askedFor(61),
+      );
       release();
     });
 
@@ -4018,11 +4106,11 @@ describe("DesktopTouchGestures", () => {
       const { harness, box, press } = textBox(value, true, [0, 62]);
       const letters = drawLetters(box, [[61, 60]]);
       const release = await pressSelection(harness, [0, 62], press);
-      const asked = { start: letters.askedFor(0), end: letters.askedFor(61) };
+      const asked = { start: letters.askedFor(2), end: letters.askedFor(61) };
 
       await readAgain(harness);
       expect(letters.askedFor(61)).toBeGreaterThan(asked.end);
-      expect(letters.askedFor(0)).toBe(asked.start);
+      expect(letters.askedFor(2)).toBe(asked.start);
 
       box.setSelectionRange(60, 62, "forward");
       await readAgain(harness);
@@ -4168,6 +4256,85 @@ describe("DesktopTouchGestures", () => {
         release();
       },
     );
+
+    it.each([
+      {
+        row: "the first row",
+        value: "\u05d0\u05d1\u05d2",
+        selected: [0, 3],
+        drawing: [[2, 1, 0]],
+        expected: handles(44, 100, 20, 100),
+      },
+      {
+        row: "a later row",
+        value: "\u05d0\u05d1 \u05d2\u05d3",
+        selected: [3, 5],
+        drawing: [
+          [1, 0],
+          [4, 3],
+        ],
+        expected: handles(36, 120, 20, 120),
+      },
+    ] as const)(
+      "has them exactly on $row on a 3x screen",
+      async ({ value, selected, drawing, expected }) => {
+        vi.useFakeTimers();
+        const { harness, box, press } = textBox(value, true, selected);
+        drawLettersOfSize(box, drawing, LETTERS_OF_A_3X_SCREEN);
+
+        const release = await pressSelection(harness, selected, press);
+
+        expect(selections(harness).at(-1)).toEqual(expected);
+        release();
+      },
+    );
+
+    it("puts the handles of a far row where it is drawn, above its multiple of the line height", async () => {
+      vi.useFakeTimers();
+      const value = `\u05d0${"\n".repeat(100)}\u05d0\u05d1`;
+      const { harness, box, press } = textBox(value, true, [101, 103]);
+      // Scrolled so that row 100 is the box's second.
+      box.scrollTop = 99 * ROW_HEIGHT;
+      drawLettersOfSize(box, [[0], ...Array(99).fill([]), [102, 101]], {
+        ...LETTERS_OF_A_3X_SCREEN,
+        pitch: ROW_HEIGHT - 0.004,
+      });
+
+      const release = await pressSelection(harness, [101, 103], {
+        x: press.x,
+        y: 130,
+      });
+
+      const y = expect.closeTo(119.6, 5);
+      expect(selections(harness).at(-1)).toEqual(handles(36, y, 20, y));
+      release();
+    });
+
+    it("rounds the room above the letters to a whole px where the line height is normal", async () => {
+      vi.useFakeTimers();
+      const { harness, box, press } = textBox(
+        "\u05d0\u05d1\u05d2",
+        true,
+        [0, 3],
+      );
+      box.style.lineHeight = "normal";
+      // The line is taken as 19.2 px, so there are 1.6 px above these letters,
+      // within 1 px of where they lie below the box's first row.
+      drawLettersOfSize(box, [[2, 1, 0]], {
+        below: 5 / 3,
+        height: 16,
+        pitch: ROW_HEIGHT,
+      });
+
+      const release = await pressSelection(harness, [0, 3], press);
+
+      const y = expect.closeTo(100 + 2 / 3, 5);
+      expect(selections(harness).at(-1)).toMatchObject({
+        start: { y },
+        end: { y },
+      });
+      release();
+    });
 
     it("keeps the computed handles when the browser's ranges throw", async () => {
       vi.useFakeTimers();
