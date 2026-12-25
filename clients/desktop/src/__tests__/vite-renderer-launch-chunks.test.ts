@@ -42,7 +42,7 @@ function staticClosure(start: OutputChunk, chunks: readonly OutputChunk[]) {
 }
 
 describe("desktop renderer launch chunks", () => {
-  it("groups app startup dependencies and keeps sibling imports lazy", async () => {
+  it("groups app startup dependencies, keeps sibling imports lazy and table-building libraries apart", async () => {
     const entry = file("entry.ts");
     const preferences = file("preferences.ts");
     // Use one real group root and one ordinary module. The two lazy
@@ -56,6 +56,11 @@ describe("desktop renderer launch chunks", () => {
     const sharedB = file("shared-b.ts");
     const lazyA = file("lazy-a.ts");
     const lazyB = file("lazy-b.ts");
+    // The entry reaches the first two and the app the last two, as in the real
+    // build.
+    const entryTable = file("node_modules/posthog-js/index.js");
+    const sharedTable = file("node_modules/fflate/index.js");
+    const appTable = file("node_modules/tldts/index.js");
     const modules = new Map<string, string>([
       [
         entry,
@@ -66,7 +71,13 @@ Reflect.set(globalThis, "launchLazy", {
 });
 void import(${JSON.stringify(RENDERER_APP)}).then(({ start }) => start());`,
       ],
-      [preferences, 'Reflect.set(globalThis, "preference", "ready");'],
+      [
+        preferences,
+        `import ${JSON.stringify(entryTable)}; import ${JSON.stringify(sharedTable)}; Reflect.set(globalThis, "preference", "ready");`,
+      ],
+      [entryTable, 'Reflect.set(globalThis, "entryTable", "ready");'],
+      [sharedTable, 'Reflect.set(globalThis, "sharedTable", "ready");'],
+      [appTable, 'Reflect.set(globalThis, "appTable", "ready");'],
       [
         sharedA,
         `import ${JSON.stringify(preferences)}; export const a = "a"; Reflect.set(globalThis, "sharedA", a);`,
@@ -124,7 +135,9 @@ void import(${JSON.stringify(RENDERER_APP)}).then(({ start }) => start());`,
               return '<html><head></head><body><script type="module" src="/__launch_fixture__/entry.ts"></script></body></html>';
             }
             if (normalized === RENDERER_APP) {
-              return `import { a } from ${JSON.stringify(sharedA)};
+              return `import ${JSON.stringify(appTable)};
+import ${JSON.stringify(sharedTable)};
+import { a } from ${JSON.stringify(sharedA)};
 import { b } from ${JSON.stringify(sharedB)};
 export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
             }
@@ -159,7 +172,7 @@ export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
       [...closure].some((chunk) => hasModule(chunk, id));
     expect(inClosure(entryClosure, preferences)).toBe(true);
     expect(
-      [RENDERER_APP, sharedA, sharedB].some((id) =>
+      [RENDERER_APP, sharedA, sharedB, appTable].some((id) =>
         inClosure(entryClosure, id),
       ),
     ).toBe(false);
@@ -178,6 +191,9 @@ export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
     const startup = new Set([appChunk, chunkFor(sharedA), chunkFor(sharedB)]);
     expect(startup.size).toBe(2);
     expect(chunkFor(sharedA)).not.toBe(appChunk);
+    for (const table of [entryTable, sharedTable, appTable]) {
+      expect(chunkFor(table).moduleIds.map(normalizedId)).toEqual([table]);
+    }
 
     const index = outputs.find((output) => output.fileName === "index.html");
     if (index?.type !== "asset") throw new Error("Missing renderer HTML");

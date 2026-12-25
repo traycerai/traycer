@@ -200,6 +200,17 @@ export default defineConfig((): UserConfig => {
                 tags: ["$initial"],
                 priority: startupRoots.length + 1,
               },
+              // Each of these builds large tables as it loads. V8 compiles a
+              // chunk's whole start code to machine code once a loop in it runs
+              // long, and keeps that for the life of the window. In chunks of
+              // their own they leave the app's start code out of it. One chunk
+              // each, because the entry needs the first two and would wait for
+              // the third as well if they shared one.
+              ...["posthog-js", "fflate", "tldts"].map((library, index) => ({
+                name: `startup-${library}`,
+                test: new RegExp(`[\\\\/]node_modules[\\\\/]${library}[\\\\/]`),
+                priority: startupRoots.length + 2 + index,
+              })),
               ...startupRoots.map(([name, root], index) => ({
                 name,
                 test: (id: string) => id === normalizePath(root),

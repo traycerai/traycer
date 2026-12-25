@@ -104,8 +104,12 @@ import {
   type StartConfirmation,
 } from "../service/start-confirmation";
 import { assertHostIdleForStop } from "./busy-check";
-import { publishHostStartAdoption } from "./host-start-adoption";
+import {
+  publishHostStartAdoption,
+  type PublishedHostStartAdoptionLease,
+} from "./host-start-adoption";
 import { findLiveIncumbentHost } from "./incumbent-check";
+import { readLiveSupervisorRun } from "./live-supervisor-run";
 import {
   defaultSupervisorRelaunchWaitDeps,
   findLiveServiceSupervisor,
@@ -199,18 +203,33 @@ export async function installHostServiceWithAttempt(
 ): Promise<void> {
   const verify = (): Promise<void> =>
     requireCliUpdateMutationCapability(capability, contenderOptions);
+  const install = async (): Promise<void> => {
+    await requireCliUpdateMutationCapability(capability, contenderOptions);
+    await controller.install(options);
+  };
+  // `systemctl enable --now` starts nothing for a unit that is running, so a
+  // grant published for it has nobody to acknowledge it, and it would hold off
+  // the running supervisor's own relaunches. Linux only: a macOS install
+  // reloads the job, and a Windows install decides for itself whether anything
+  // will start (`withdrawServiceSpawnEdge`).
+  const joinsRunningService = process.platform === "linux";
   await withServiceMutationAuthority(verify, async () => {
+    if (
+      joinsRunningService &&
+      (await findLiveServiceSupervisor(options.label.environment)) !== null
+    ) {
+      await install();
+      return;
+    }
     await runWithHostStartAdoption(
       capability,
       contenderOptions,
       origin,
       controller,
       options.label,
-      async () => {
-        await requireCliUpdateMutationCapability(capability, contenderOptions);
-        await controller.install(options);
-      },
+      install,
       undefined,
+      joinsRunningService,
     );
   });
 }
@@ -604,6 +623,7 @@ export async function restartHostServiceWithAttempt(
         await controller.restart(label);
       },
       undefined,
+      false,
     );
   });
 }
@@ -686,6 +706,7 @@ export async function startHostServiceWithAttempt(
           }
         },
         onAcknowledged,
+        false,
       ),
     );
   if (onAcknowledged === undefined) {
@@ -939,6 +960,7 @@ export async function relaunchHostAfterRestartWithAttempt(
           await controller.relaunchAfterRestart(label, stopped);
         },
         undefined,
+        false,
       ),
     );
   return startRetryingUnacknowledged(
@@ -963,6 +985,8 @@ async function runWithHostStartAdoption(
   label: ServiceLabel,
   start: () => Promise<void>,
   onAcknowledged: ((supervisorPid: number) => void) | undefined,
+  /** The service may already be running: see {@link spawnedOrAlreadyRunning}. */
+  joinsRunningService: boolean,
 ): Promise<void> {
   // Resolving the effective service label and publishing the one-shot
   // adoption proof can both take long enough for a released or forged
@@ -982,6 +1006,12 @@ async function runWithHostStartAdoption(
       serviceLabel,
       origin,
     );
+    if (joinsRunningService) {
+      return {
+        cancel: lease.cancel,
+        waitForSpawn: () => spawnedOrAlreadyRunning(lease, label.environment),
+      };
+    }
     if (onAcknowledged === undefined) return lease;
     return {
       cancel: lease.cancel,
@@ -992,6 +1022,47 @@ async function runWithHostStartAdoption(
     };
   }, start);
 }
+
+/**
+ * The lease's acknowledgement, or a service supervisor that turns out to be
+ * running without the grant. A supervisor records itself only once it has
+ * spawned its host, so one that was a moment ahead is not visible until after
+ * the grant is published, and it will never acknowledge it.
+ *
+ * Unless it takes the grant for a relaunch in that same moment. Ending then
+ * would release the capability it spawns under, and it would kill the host it
+ * just started, so a grant that is no longer there to withdraw is waited for.
+ */
+async function spawnedOrAlreadyRunning(
+  lease: PublishedHostStartAdoptionLease,
+  environment: Environment,
+): Promise<void> {
+  const acknowledged = lease.waitForSpawn();
+  const watch = { over: false };
+  const runningWithoutGrant = async (): Promise<number | void> => {
+    while (!watch.over) {
+      const run = await readLiveSupervisorRun(environment);
+      if (
+        run !== null &&
+        run !== "in-motion" &&
+        run.admission === "unattended"
+      ) {
+        return (await lease.withdraw()) ? undefined : acknowledged;
+      }
+      await new Promise((resolve) => {
+        setTimeout(resolve, RUNNING_SUPERVISOR_POLL_MS);
+      });
+    }
+  };
+  try {
+    await Promise.race([acknowledged, runningWithoutGrant()]);
+  } finally {
+    watch.over = true;
+  }
+}
+
+/** How often a registration looks for a supervisor that needs no grant. */
+const RUNNING_SUPERVISOR_POLL_MS = 250;
 
 /** Final-actuator facade for the Desktop-to-CLI service takeover. */
 export async function takeoverDesktopRegistrationWithAttempt(

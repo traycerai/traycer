@@ -82,6 +82,9 @@ export const skillStoreQueryKeys = {
       search.environmentId,
       search.taskId,
     ] as const,
+  /** What the workers of a bot, or of its thread, changed, for its chat. */
+  workerChanges: (userId: string | null, taskId: string, chatId: string) =>
+    ["skillStore", userId, "workerChanges", taskId, chatId] as const,
   /**
    * The bell's configurations for one sign-in: the raw directory of Personal
    * and the person's teams, each team set its own read.

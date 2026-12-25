@@ -665,7 +665,7 @@ function dashboardRequestMentionAttachmentFromAttrs(
   return {
     kind: "mention",
     contextType: "dashboard-request",
-    path: label,
+    path: `dashboard-request:${requestId}`,
     pathKind: null,
     relPath: null,
     absolutePath: null,
