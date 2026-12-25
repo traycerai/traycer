@@ -1,4 +1,8 @@
 import {
+  isWorkerSkillSegment,
+  type WorkerSkillSegment,
+} from "@/components/chat/segments/worker-skills";
+import {
   isMonitorActivitySegment,
   type MonitorDeliverySegment,
 } from "./chat-monitor-delivery";
@@ -103,6 +107,15 @@ export type ChatActivityTimelineItem =
       readonly kind: "sandbox_group";
       readonly id: string;
       readonly segments: ReadonlyArray<SandboxCreatedSegment>;
+    }
+  | {
+      /**
+       * Skill changes the chat's workers made in one environment with nothing
+       * in between, oldest first, drawn as one row where they were made.
+       */
+      readonly kind: "worker_skills";
+      readonly id: string;
+      readonly segments: ReadonlyArray<WorkerSkillSegment>;
     }
   | {
       readonly kind: "promoted_subagent";
@@ -258,6 +271,11 @@ function buildChatActivityTimelineImpl(
       continue;
     }
     if (endsSandboxGroup(segment)) openSandboxGroup = null;
+    if (isWorkerSkillSegment(segment)) {
+      flushRun();
+      pushWorkerSkill(out, segment);
+      continue;
+    }
     if (isSandboxCreatedSegment(segment)) {
       // A later sandbox joins the card already drawn, so the run it interrupts
       // carries on.
@@ -288,22 +306,7 @@ function buildChatActivityTimelineImpl(
       });
       continue;
     }
-    // Either promotion can start returning true MID-TURN for a segment already
-    // sitting in a rendered group: the durable marker is fixed, but the host's
-    // `backgroundItems` set is transient and grows while the turn runs. The run
-    // then splits around a member it used to contain.
-    if (
-      segment.kind === "tool" &&
-      shouldPromoteToolSegment(segment, promotedToolBlockIds)
-    ) {
-      flushRun();
-      out.push({ kind: "segment", id: segment.id, segment });
-      continue;
-    }
-    if (
-      segment.kind === "command" &&
-      shouldPromoteCommandSegment(segment, promotedToolBlockIds)
-    ) {
+    if (isPromotedCall(segment, promotedToolBlockIds)) {
       flushRun();
       out.push({ kind: "segment", id: segment.id, segment });
       continue;
@@ -321,6 +324,42 @@ function buildChatActivityTimelineImpl(
 
   flushRun();
   return out;
+}
+
+/**
+ * Adds a worker's skill change to the row of them just drawn, or opens one:
+ * whatever stands in between ends it, and so does another environment.
+ */
+function pushWorkerSkill(
+  out: ChatActivityTimelineItem[],
+  segment: WorkerSkillSegment,
+): void {
+  const last = out.at(-1);
+  if (
+    last?.kind === "worker_skills" &&
+    last.segments[0].skillChange.environmentId ===
+      segment.skillChange.environmentId
+  )
+    out[out.length - 1] = { ...last, segments: [...last.segments, segment] };
+  else out.push({ kind: "worker_skills", id: segment.id, segments: [segment] });
+}
+
+/**
+ * A call drawn on its own although it is work. That can start MID-TURN for a
+ * segment already sitting in a rendered group: the durable marker is fixed, but
+ * the host's `backgroundItems` set is transient and grows while the turn runs.
+ * The run then splits around a member it used to contain.
+ */
+function isPromotedCall(
+  segment: MessageSegment,
+  promotedToolBlockIds: ReadonlySet<string>,
+): boolean {
+  if (segment.kind === "tool")
+    return shouldPromoteToolSegment(segment, promotedToolBlockIds);
+  return (
+    segment.kind === "command" &&
+    shouldPromoteCommandSegment(segment, promotedToolBlockIds)
+  );
 }
 
 export function activityGroupSummary(
@@ -665,23 +704,20 @@ function activeChildStartedAt(
 function markTrailingActivityGroupActive(
   timeline: ReadonlyArray<ChatActivityTimelineItem>,
 ): ReadonlyArray<ChatActivityTimelineItem> {
-  if (timeline.length === 0) {
+  // A worker's change is not the agent's work: what the agent does goes on
+  // behind it.
+  const at = timeline.findLastIndex((item) => item.kind !== "worker_skills");
+  const last = timeline.at(at);
+  if (last?.kind !== "activity_group" || last.group.isActive) {
     return timeline;
   }
-  const last = timeline[timeline.length - 1];
-  if (last.kind !== "activity_group" || last.group.isActive) {
-    return timeline;
-  }
-  return [
-    ...timeline.slice(0, -1),
-    {
-      ...last,
-      group: {
-        ...last.group,
-        isActive: true,
-      },
+  return timeline.with(at, {
+    ...last,
+    group: {
+      ...last.group,
+      isActive: true,
     },
-  ];
+  });
 }
 
 function isActivitySegment(

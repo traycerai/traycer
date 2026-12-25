@@ -15,6 +15,15 @@ import {
   OWNER_HOST_ID,
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import "fake-indexeddb/auto";
+import {
+  accountFactsOverride,
+  resetAccountFacts,
+} from "@/hooks/host/__tests__/new-task-host-seams";
+import {
+  accountFacts,
+  sandboxOption,
+} from "@/lib/composer/__tests__/new-task-host-fixture";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { createElement, Profiler } from "react";
 import { act, render, renderHook } from "@testing-library/react";
 import { useDraftInventory } from "@/hooks/drafts/use-draft-inventory";
@@ -1108,6 +1117,49 @@ describe("landing draft host-mirror bookkeeping", () => {
         }
       },
     );
+
+    it("restores a saved view by the serving computer, not by a sandbox the order names for a new task", async () => {
+      mountTestSelectionAuthority({
+        hosts: [
+          {
+            hostId: OWNER_HOST_ID,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay",
+          },
+        ],
+        readyComputers: [OWNER_HOST_ID],
+      });
+      accountFactsOverride.current = accountFacts({
+        hosts: [sandboxOption("own-sandbox", "awake", "me", false)],
+        servingHostId: null,
+        unleased: [],
+      });
+      try {
+        const [oldest, retained, ...newer] = listedLegacyWebLandingDrafts(32);
+        const rows = [
+          { ...oldest, portable: { ...oldest.portable, closed: true } },
+          retained,
+          ...newer,
+        ];
+        await listDraftsOnHost(rows, [], OWNER_HOST_ID);
+        useLandingDraftStore.getState().openDraft(oldest.draftId);
+        useLandingDraftStore.getState().clearActiveDraft();
+        useLandingDraftStore.setState({ resumeDraftId: null });
+        omitLegacyListedDraft(oldest.draftId);
+        await reloadWebLandingAndTabs();
+
+        await listDraftsOnHost(rows, [], OWNER_HOST_ID);
+
+        const restored = useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === oldest.draftId);
+        expect(restored?.closed).toBe(true);
+        expect(restored?.pendingView).toBeUndefined();
+      } finally {
+        resetAccountFacts();
+      }
+    });
 
     it.each([
       { closed: false, placement: "foreign before listing" },

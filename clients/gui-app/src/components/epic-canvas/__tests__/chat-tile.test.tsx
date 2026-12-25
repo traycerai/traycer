@@ -1536,6 +1536,8 @@ import {
   resetHostOlderThanDataRefusalsForTests,
 } from "@/lib/chats/host-older-than-data-refusals";
 import { epicHoldsUnsavedDraft } from "@/lib/epics/epic-draft-guard";
+import { TASK_MOVING_MESSAGE } from "@/lib/task-move/task-move-progress";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { resetQueuedPromptBlobRepairForTests } from "@/hooks/chats/use-queued-prompt-blob-repair";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -1775,7 +1777,7 @@ import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/publ
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
-  newConversationSurfaceKey,
+  newBotSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { __chainCountForTests } from "@/lib/chats/chat-run-settings-write-queue";
@@ -7471,7 +7473,7 @@ describe("<ChatTile />", () => {
     await waitFor(() =>
       expect(
         useSurfaceHostSelectionStore.getState().selections[
-          newConversationSurfaceKey(EPIC_ID)
+          newBotSurfaceKey(EPIC_ID)
         ],
       ).toBe(sandboxHostId),
     );
@@ -7807,7 +7809,7 @@ describe("<ChatTile />", () => {
     await waitFor(() =>
       expect(
         useSurfaceHostSelectionStore.getState().selections[
-          newConversationSurfaceKey(EPIC_ID)
+          newBotSurfaceKey(EPIC_ID)
         ],
       ).toBe(teamHostId),
     );
@@ -15822,6 +15824,7 @@ describe("<ChatTile />", () => {
       arrival: "the agent stopping",
       reason: "The agent is stopping — send again once it settles.",
     },
+    { arrival: "the task's move", reason: TASK_MOVING_MESSAGE },
   ] as const)(
     "sends nothing and toasts the reason when $arrival arrives while checking a step's file",
     async ({ arrival, reason }) => {
@@ -15838,6 +15841,7 @@ describe("<ChatTile />", () => {
       onTestFinished(() => {
         workspaceRpcTestState.answerFindFiles = null;
         answer.resolve({ missing: [], unread: [] });
+        useTaskMoveDialogStore.getState().reset();
       });
 
       setCourierDetailedView(CHAT_ARTIFACT.id, true);
@@ -15859,7 +15863,13 @@ describe("<ChatTile />", () => {
       await asked.promise;
 
       act(() => {
-        if (arrival === "a blocking approval") {
+        if (arrival === "the task's move") {
+          useTaskMoveDialogStore.getState().setFrozenTask(EPIC_ID, {
+            moveId: "move-1",
+            toName: "Acme",
+            line: "Moving to Acme",
+          });
+        } else if (arrival === "a blocking approval") {
           chatHarness.callbacks().onApprovalRequested({
             kind: "approvalRequested",
             hasBinaryPayload: false,

@@ -1,42 +1,16 @@
-import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import {
-  RouterContextProvider,
-  createMemoryHistory,
-  createRootRoute,
-  createRouter,
-} from "@tanstack/react-router";
-import { QueryClientProvider } from "@tanstack/react-query";
 import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
-import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation-types";
 import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
-import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
-import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
-import {
-  createFakeEnvironmentCloudTransport,
-  jsonEnvironmentAnswer,
-} from "../../../__tests__/create-fake-runner-host";
-import {
-  ConfigurationSourceContext,
-  type ConfigurationSource,
-} from "@/components/settings/environment/configuration-source";
-import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
-import { TooltipProvider } from "@/components/ui/tooltip";
-import {
-  HostRuntimeProvider,
-  hostRpcRegistry,
-  type HostRpcRegistry,
-  type MessengerFactory,
-} from "@/lib/host";
-import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { jsonEnvironmentAnswer } from "../../../__tests__/create-fake-runner-host";
+import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
+import type { HostRpcRegistry, MessengerFactory } from "@/lib/host";
 import "@/index.css";
+import { ConnectorPageHarness } from "./connector-page-harness";
+import { ConnectorPageRunner } from "./connector-page-runner";
 import { createPageQueryClient } from "./page-query-client";
 
 /** The real Connectors page over fake server answers. Every write waits until the test answers it. */
@@ -240,59 +214,19 @@ function settleWrite(answer: EnvironmentTransportAnswer): void {
   waiting = null;
 }
 
-const USER = createAuthenticatedUserFixture(undefined);
 const queryClient = createPageQueryClient();
-
-class FixtureRunner extends MockRunnerHost {
-  override readonly environmentTransport = createFakeEnvironmentCloudTransport({
-    environments: () => [],
-    onRequest,
-  });
-  override listEnvironments(
-    _token: string,
-  ): Promise<EnvironmentDirectoryResult> {
-    return Promise.resolve({ kind: "ok", list: { environments: [] } });
-  }
-  override validateAuthTokenIdentity(
-    _token: string,
-  ): Promise<AuthIdentityValidationResult> {
-    return Promise.resolve({ kind: "valid", user: USER });
-  }
-}
-
-const runner = new FixtureRunner({
-  signInUrl: "http://127.0.0.1:9/sign-in",
-  authnBaseUrl: "http://127.0.0.1:9",
+const runner = new ConnectorPageRunner({
   localHost: null,
-  hosts: [],
-  workspaceFolderPickerPaths: undefined,
-  hasLocalHost: undefined,
-  traycerCli: undefined,
+  onRequest,
+  answerBots: () => Promise.resolve({ kind: "unavailable" }),
 });
-const session = runner.tokenStore.signIn(
-  { token: "fixture-token", refreshToken: "fixture-refresh" },
-  credentialsIdentityFromAuthenticatedUser(USER),
-);
-useAuthStore.getState().setSignedIn(
-  {
-    userId: USER.user.id,
-    userName: "Fixture",
-    email: "fixture@example.invalid",
-  },
-  { userId: USER.user.id, username: "Fixture" },
-  [],
-);
+const signedIn = runner.signInFixture();
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger<HostRpcRegistry>({
     registry,
     requestId: () => "fixture-request",
     handlers: {},
   });
-const router = createRouter({
-  routeTree: createRootRoute(),
-  history: createMemoryHistory(),
-});
-
 window.__connectorFocus = {
   writes: () => [...writes],
   answer: () => {
@@ -310,44 +244,15 @@ window.__connectorFocus = {
   },
 };
 
-export function Fixture(): ReactNode {
-  const [ready, setReady] = useState(false);
-  useEffect(() => {
-    let active = true;
-    void session.then(() => {
-      if (active) setReady(true);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-  if (!ready) return null;
-  return (
-    <QueryClientProvider client={queryClient}>
-      <RunnerHostProvider runnerHost={runner}>
-        <HostRuntimeProvider
-          registry={hostRpcRegistry}
-          messengerFactory={messengerFactory}
-          invalidator={null}
-          requestId={null}
-          remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
-          fallback={null}
-        >
-          <RouterContextProvider router={router}>
-            <TooltipProvider>
-              <ConfigurationSourceContext value={SOURCE}>
-                <main className="mx-auto max-w-3xl p-6">
-                  <EnvironmentMcpServersPage />
-                </main>
-              </ConfigurationSourceContext>
-            </TooltipProvider>
-          </RouterContextProvider>
-        </HostRuntimeProvider>
-      </RunnerHostProvider>
-    </QueryClientProvider>
-  );
-}
-
 const root = document.getElementById("root");
 if (root === null) throw new Error("fixture root missing");
-createRoot(root).render(<Fixture />);
+createRoot(root).render(
+  <ConnectorPageHarness
+    queryClient={queryClient}
+    runner={runner}
+    signedIn={signedIn}
+    messengerFactory={messengerFactory}
+    source={SOURCE}
+    beside={null}
+  />,
+);

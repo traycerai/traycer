@@ -299,9 +299,12 @@ function bringIntoClearView(range: Range): void {
   while (scroller !== null) {
     const outer = scrollerOf(scroller);
     const match = range.getBoundingClientRect();
-    // Things float over the transcript, the outermost, not over a card in it.
-    const { top, bottom } =
-      outer === null ? clearView(scroller) : scroller.getBoundingClientRect();
+    // Things float over the transcript, not over a card in it.
+    const isCard =
+      outer !== null || scroller.closest("[data-message-id]") !== null;
+    const { top, bottom } = isCard
+      ? scroller.getBoundingClientRect()
+      : clearView(scroller);
     if (match.top < top || match.bottom > bottom) {
       scroller.scrollBy({ top: (match.top + match.bottom - top - bottom) / 2 });
     }

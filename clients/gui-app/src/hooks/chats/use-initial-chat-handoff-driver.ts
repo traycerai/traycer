@@ -82,6 +82,7 @@ import {
   type SuppliedFiles,
 } from "@/lib/composer/message-files";
 import type { ChatFilesSupply } from "@/hooks/composer/use-supply-message-files";
+import { useSignInLifetimeWhile } from "@/hooks/auth/use-verified-session";
 import { useWritePress } from "@/hooks/use-write-press";
 import {
   hashOnlyImageHashes,
@@ -514,6 +515,9 @@ function useSeededSend(
     readonly send: SeededSend;
   } | null>(null);
   const supply = hasFiles ? supplyFiles : null;
+  // Signing in again as the same person ends an upload and changes nothing
+  // else here, so the files are supplied again on the new sign-in.
+  const signIn = useSignInLifetimeWhile(supply !== null);
   useEffect(() => {
     if (content === null || identity === null || undecided !== null) return;
     let cancelled = false;
@@ -588,6 +592,7 @@ function useSeededSend(
     hostId,
     identity,
     nodeId,
+    signIn,
     supply,
     undecided,
   ]);
