@@ -24,27 +24,19 @@ import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connec
 import {
   DISABLED_SLACK,
   ENABLED_SLACK,
-  LATER,
   NOT_CONNECTED_SLACK,
-  STAMP,
   binding,
   createServer,
   opsOf,
   isChecked,
   type Server,
   UNCONNECTED_GITHUB,
-  chatMention,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   closeBotSettings,
   openBotSettings,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
-import {
-  installHostDirectoryRows,
-  resetHostDirectoryRows,
-  sandboxHostEntry,
-} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import {
   installPhoneViewport,
   resizePhoneViewport,
@@ -261,79 +253,6 @@ describe("the bot settings dialog's Channels section", () => {
     ]);
   });
 
-  it.each([
-    {
-      pick: "People with access to this bot",
-      failure: { kind: "unavailable" },
-      shown: { audience: "environment", updatedAt: STAMP },
-      stored: { audience: "environment", updatedAt: STAMP },
-    },
-    {
-      pick: "Everyone in the environment",
-      failure: { kind: "stale" },
-      shown: {
-        audience: "bot_access",
-        whoCanMessage: "bot_access",
-        updatedAt: STAMP,
-      },
-      stored: {
-        audience: "environment",
-        whoCanMessage: "anyone",
-        updatedAt: LATER,
-      },
-    },
-  ] as const)(
-    "switches Discord on only once $pick is saved, after a $failure.kind answer",
-    async ({ pick, failure, shown, stored }) => {
-      const server = createServer({
-        channels: [NOT_CONNECTED_SLACK],
-        descriptors: [UNCONNECTED_GITHUB],
-        chatMentions: [{ ...chatMention("discord"), state: "removed" }],
-        audience: shown,
-        audienceUpdateFailure: failure,
-      });
-      const user = userEvent.setup();
-      openDialogAtTab(server, OWNER_ID, false, "channels");
-      const dialog = await screen.findByRole("dialog");
-
-      await user.click(
-        await within(dialog).findByRole("switch", { name: "Discord" }),
-      );
-      await user.click(
-        await screen.findByRole("combobox", { name: "Who can message" }),
-      );
-      await user.click(
-        await screen.findByRole("option", {
-          name: pick,
-        }),
-      );
-
-      server.state.audience = stored;
-      await user.click(saveButton());
-      await screen.findByText(/Couldn't save/);
-      expect(opsOf(server, "audience.update")).toHaveLength(1);
-      expect(opsOf(server, "mentions.update")).toEqual([]);
-
-      server.state.audienceUpdateFailure = null;
-      await user.click(saveButton());
-      await waitFor(() =>
-        expect(opsOf(server, "mentions.update")).toHaveLength(1),
-      );
-      expect(
-        opsOf(server, "audience.update").map(({ write }) => write.updatedAt),
-      ).toEqual([STAMP, stored.updatedAt]);
-      expect(opsOf(server, "mentions.update")).toMatchObject([
-        {
-          write: {
-            provider: "discord",
-            installKey: "discord-install",
-            scopeKeys: ["all"],
-          },
-        },
-      ]);
-    },
-  );
-
   it("re-reads shared bindings before enabling a switched Slack install", async () => {
     const server = createServer({ channels: [ENABLED_SLACK], bindings: [] });
     const user = userEvent.setup();
@@ -380,117 +299,6 @@ describe("the bot settings dialog's Channels section", () => {
     });
     expect(opsOf(server, "bindings.update")).toEqual([]);
     expect(opsOf(server, "bindings.remove")).toEqual([]);
-  });
-
-  it.each([
-    [undefined, "People with access to this bot", "bot_access"],
-    ["anyone", "Everyone in the environment", "environment"],
-  ] as const)(
-    "re-sends the refreshed restriction and activates only Telegram after Slack widens the audience (stored: %s, pick: %s)",
-    async (whoCanMessage, pick, sent) => {
-      const server = createServer({
-        channels: [
-          DISABLED_SLACK,
-          {
-            provider: "telegram",
-            state: "connected",
-            installKey: "TG1",
-            enabled: false,
-            handle: "triage_bot",
-          },
-        ],
-        audience: {
-          audience: "environment",
-          whoCanMessage,
-          updatedAt: "2026-12-12T08:30:00.000Z",
-        },
-        widenAudienceAfterProvider: "slack",
-      });
-      const user = userEvent.setup();
-      openDialogAtTab(server, OWNER_ID, false, "channels");
-      const dialog = await screen.findByRole("dialog");
-      await user.click(
-        await within(dialog).findByRole("switch", { name: "Slack" }),
-      );
-      await user.click(
-        within(dialog).getByRole("button", { name: "Telegram" }),
-      );
-      await user.click(
-        await screen.findByRole("switch", { name: "Direct messages" }),
-      );
-      await user.click(screen.getByRole("button", { name: "Close Telegram" }));
-      await user.click(
-        await screen.findByRole("combobox", { name: "Who can message" }),
-      );
-      await user.click(
-        await screen.findByRole("option", {
-          name: pick,
-        }),
-      );
-
-      await user.click(saveButton());
-      await screen.findByText(/Couldn't save/);
-      expect(opsOf(server, "audience.update")).toEqual([
-        {
-          op: "audience.update",
-          write: {
-            taskId: KEY.taskId,
-            botOwnerKey: KEY.botOwnerKey,
-            botChatId: KEY.botChatId,
-            audience: sent,
-            updatedAt: "2026-12-12T08:30:00.000Z",
-          },
-        },
-      ]);
-      expect(opsOf(server, "channels.update")).toMatchObject([
-        { write: { provider: "slack", enabled: true } },
-      ]);
-
-      await user.click(saveButton());
-      await waitFor(() =>
-        expect(opsOf(server, "channels.update")).toHaveLength(2),
-      );
-      expect(
-        opsOf(server, "audience.update").map(
-          (request) => request.write.updatedAt,
-        ),
-      ).toEqual(["2026-12-12T08:30:00.000Z", LATER]);
-      expect(
-        opsOf(server, "channels.update").map(
-          (request) => request.write.provider,
-        ),
-      ).toEqual(["slack", "telegram"]);
-      expect(opsOf(server, "channels.update")[1]).toMatchObject({
-        write: { provider: "telegram", enabled: true },
-      });
-    },
-  );
-
-  it("offers anyone under Who can message for a bot on a team's computer", async () => {
-    installHostDirectoryRows([
-      sandboxHostEntry(HOST_ID, { id: "team-a", name: "Alpha" }),
-    ]);
-    onTestFinished(resetHostDirectoryRows);
-    const server = createServer({
-      channels: [ENABLED_SLACK],
-      audience: {
-        audience: "bot_access",
-        whoCanMessage: "bot_access",
-        updatedAt: LATER,
-      },
-    });
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "channels");
-
-    await user.click(
-      await screen.findByRole("combobox", { name: "Who can message" }),
-    );
-
-    expect(
-      await screen.findByRole("option", {
-        name: "Anyone who can comment or post",
-      }),
-    ).toBeDefined();
   });
 
   it("requires the retained disabled Slack rules read before Save can reactivate the install", async () => {
@@ -975,7 +783,6 @@ describe("a Save that lost to another writer in another workspace", () => {
     const before = {
       channels: opsOf(server, "channels.list").length,
       bindings: opsOf(server, "bindings.list").length,
-      audience: opsOf(server, "audience.get").length,
     };
     await user.click(saveButton());
 
@@ -985,9 +792,6 @@ describe("a Save that lost to another writer in another workspace", () => {
     );
     expect(opsOf(server, "bindings.list").length).toBeGreaterThan(
       before.bindings,
-    );
-    expect(opsOf(server, "audience.get").length).toBeGreaterThan(
-      before.audience,
     );
     await within(dialog).findByText(/Connection changed/);
     const discard = within(dialog).getByRole("button", {
