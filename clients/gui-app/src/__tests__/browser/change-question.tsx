@@ -332,6 +332,11 @@ function ChangeQuestionScene(props: {
       setBusy(true);
       return null;
     },
+    confirmDecision: (_requestId, decision) => {
+      sent.push(decision);
+      setBusy(true);
+      return Promise.resolve({ kind: "accepted" });
+    },
     provideRequestSecret: () => null,
     interruptRequestNow: () => null,
     worktreeBinding: null,

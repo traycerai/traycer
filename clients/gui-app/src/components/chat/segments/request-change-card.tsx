@@ -94,6 +94,37 @@ export function RequestChangeCard(props: {
   );
 }
 
+function wantsChangeAlways(
+  line: ConnectorChangedLine | null,
+  settlement: ChatRequestSettlement | null,
+  savedHere: boolean,
+): boolean {
+  if (line === null) return true;
+  if (line.outcome === "declined") return false;
+  return (
+    line.always !== null || settlement?.outcome === "allowedAlways" || savedHere
+  );
+}
+
+function SettledWithoutLine(props: {
+  readonly settlement: ChatRequestSettlement;
+  readonly savedHere: boolean;
+  readonly always: ChangeAlways | null;
+}): ReactNode {
+  const { always, savedHere, settlement } = props;
+  const { verdict } = outcomeLook(settlement.outcome);
+  const showAskAgain =
+    (settlement.outcome === "allowedAlways" || savedHere) &&
+    always !== null &&
+    always.granted;
+  return (
+    <>
+      <span className="text-muted-foreground">{verdict}</span>
+      {showAskAgain ? <AskAgainAction always={always} /> : null}
+    </>
+  );
+}
+
 function ChangeFooter(props: {
   readonly requestId: string;
   readonly change: ChatRequestChange;
@@ -102,15 +133,24 @@ function ChangeFooter(props: {
   readonly session: RequestSession<"permission">;
 }): ReactNode {
   const { change, requestId, session, settlement } = props;
+  const [savedForRequestId, setSavedForRequestId] = useState<string | null>(
+    null,
+  );
+  const savedHere = savedForRequestId === requestId;
   const line = props.line?.kind === "changed" ? props.line : null;
   const always = useChangeAlways(
     change,
-    session.isOwner && (line === null || line.always !== null),
+    session.isOwner && wantsChangeAlways(line, settlement, savedHere),
   );
   if (line !== null) return <ChangeOutcome line={line} always={always} />;
   if (settlement !== null && !isLineToCome(settlement, session)) {
-    const { verdict } = outcomeLook(settlement.outcome);
-    return <span className="text-muted-foreground">{verdict}</span>;
+    return (
+      <SettledWithoutLine
+        settlement={settlement}
+        savedHere={savedHere}
+        always={always}
+      />
+    );
   }
   if (!session.isOwner) {
     return settlement === null && session.live !== null ? (
@@ -125,9 +165,11 @@ function ChangeFooter(props: {
   return (
     <ChangeAnswers
       requestId={requestId}
+      change={change}
       settlement={settlement}
       session={session}
       always={always}
+      onSavedAlways={() => setSavedForRequestId(requestId)}
     />
   );
 }
@@ -197,15 +239,20 @@ type ChangeAnswer = "no" | "always" | "yes";
 
 /**
  * The three answers. "Always" is saved for the bot first and only then
- * answers yes, so a yes that could not be saved changes nothing.
+ * answers yes, so a yes that could not be saved changes nothing; if another
+ * window already settled the question another way, the standing yes this
+ * press created is taken back in the same step.
  */
 function ChangeAnswers(props: {
   readonly requestId: string;
+  readonly change: ChatRequestChange;
   readonly settlement: ChatRequestSettlement | null;
   readonly session: RequestSession<"permission">;
   readonly always: ChangeAlways | null;
+  readonly onSavedAlways: () => void;
 }): ReactNode {
-  const { always, requestId, session, settlement } = props;
+  const { always, change, onSavedAlways, requestId, session, settlement } =
+    props;
   const [pressed, setPressed] = useState<ChangeAnswer | null>(null);
   const [unsaved, setUnsaved] = useState(false);
   const saving = useWriteSlot<"always">();
@@ -217,7 +264,8 @@ function ChangeAnswers(props: {
   const waiting = held
     ? (pressed ?? heldAnswer(settlement, always?.granted === true))
     : null;
-  function answer(given: ChangeAnswer): void {
+  function press(given: "no" | "yes"): void {
+    if (held) return;
     setPressed(given);
     setUnsaved(false);
     session.decideRequest(
@@ -226,25 +274,37 @@ function ChangeAnswers(props: {
       null,
     );
   }
-  function press(given: "no" | "yes"): void {
-    if (!held) answer(given);
-  }
-  function pressAlways(save: () => Promise<void>): void {
+  function pressAlways(standing: ChangeAlways): void {
     if (held) return;
     const release = saving.take("always");
     if (release === null) return;
+    const hadBefore = standing.granted;
+    const decision =
+      change.acceptsAlways === true ? "allowAlways" : "allowOnce";
     setPressed("always");
     setUnsaved(false);
-    void save().then(
-      () => {
-        answer("always");
-        release();
-      },
-      () => {
-        setUnsaved(true);
-        release();
-      },
-    );
+    void standing
+      .allow()
+      .then(
+        async () => {
+          const outcome = await session.confirmDecision(requestId, decision);
+          if (outcome.kind === "accepted") {
+            onSavedAlways();
+            return;
+          }
+          if (
+            outcome.kind === "rejected" &&
+            !hadBefore &&
+            outcome.settled?.outcome !== "allowedAlways"
+          ) {
+            await standing.askAgain().catch(() => undefined);
+          }
+        },
+        () => {
+          setUnsaved(true);
+        },
+      )
+      .finally(release);
   }
   return (
     <>
@@ -262,7 +322,7 @@ function ChangeAnswers(props: {
           variant="outline"
           held={held}
           waiting={waiting === "always"}
-          onPress={() => pressAlways(always.allow)}
+          onPress={() => pressAlways(always)}
         >
           <span className="truncate">{always.label}</span>
         </AnswerButton>
@@ -317,6 +377,7 @@ function heldAnswer(
 ): ChangeAnswer | null {
   if (settlement === null) return null;
   if (settlement.outcome === "denied") return "no";
+  if (settlement.outcome === "allowedAlways") return "always";
   return granted ? "always" : "yes";
 }
 
@@ -341,28 +402,9 @@ function ChangeOutcome(props: {
   const { always } = props;
   const { line, outcome, url } = props.line;
   const openLink = useOpenLink();
-  const [unsaved, setUnsaved] = useState(false);
-  function askAgain({ askAgain: takeBack, pending }: ChangeAlways): void {
-    if (pending) return;
-    setUnsaved(false);
-    takeBack().catch(() => setUnsaved(true));
-  }
   let action: ReactNode = null;
   if (always !== null && always.granted) {
-    action = (
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        className={cn(SERVICE_CARD_TARGET, HELD_BUTTON)}
-        aria-disabled={always.pending}
-        aria-busy={always.pending}
-        onClick={() => askAgain(always)}
-      >
-        Ask again
-        {always.pending ? <Waiting /> : null}
-      </Button>
-    );
+    action = <AskAgainAction always={always} />;
   } else if (url !== null && always?.loading !== true) {
     action = (
       <Button
@@ -391,8 +433,34 @@ function ChangeOutcome(props: {
         ) : null}
         {line}
       </span>
-      {unsaved ? <Unsaved /> : null}
       {action}
+    </>
+  );
+}
+
+function AskAgainAction(props: { readonly always: ChangeAlways }): ReactNode {
+  const { always } = props;
+  const [unsaved, setUnsaved] = useState(false);
+  function takeBack(): void {
+    if (always.pending) return;
+    setUnsaved(false);
+    always.askAgain().catch(() => setUnsaved(true));
+  }
+  return (
+    <>
+      {unsaved ? <Unsaved /> : null}
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className={cn(SERVICE_CARD_TARGET, HELD_BUTTON)}
+        aria-disabled={always.pending}
+        aria-busy={always.pending}
+        onClick={takeBack}
+      >
+        Ask again
+        {always.pending ? <Waiting /> : null}
+      </Button>
     </>
   );
 }

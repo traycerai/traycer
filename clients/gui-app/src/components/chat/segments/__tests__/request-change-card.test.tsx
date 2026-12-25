@@ -287,6 +287,34 @@ function rowToOpen(): Element | null {
   return document.querySelector("button[aria-expanded]");
 }
 
+function ackDecision(
+  clientActionId: string,
+  status: "accepted" | "rejected",
+  code: string | null,
+): void {
+  session.callbacks().onActionAck({
+    kind: "actionAck",
+    hasBinaryPayload: false,
+    ...REQUEST_IDS,
+    clientActionId,
+    action: "requestDecide",
+    status,
+    code,
+    reason: null,
+    backgroundStopTaskIds: [],
+    token: null,
+  });
+}
+
+function settleOnStream(settled: ChatRequestSettlement): void {
+  session.callbacks().onRequestFrame({
+    kind: "requestChanged",
+    hasBinaryPayload: false,
+    ...REQUEST_IDS,
+    request: answered(settled),
+  });
+}
+
 function decisions() {
   return session.sent.filter((frame) => frame.kind === "requestDecide");
 }
@@ -372,6 +400,115 @@ describe("the question before a change", () => {
     expect(allHeld()).toBe(true);
   });
 
+  it("sends allowAlways when the computer accepts it", async () => {
+    const saved = Promise.withResolvers<void>();
+    standing.allow.mockReturnValue(saved.promise);
+    ask(OWNER_ACCESS, { ...OPEN, change: { ...CHANGE, acceptsAlways: true } });
+
+    press("Always resolve");
+    await act(async () => {
+      saved.resolve();
+      await saved.promise;
+    });
+
+    expect(decisions()).toEqual([
+      expect.objectContaining({ decision: "allowAlways" }),
+    ]);
+  });
+
+  it("takes Always back without sending a decision when another window denies while Always is saving", async () => {
+    const saved = Promise.withResolvers<void>();
+    standing.allow.mockReturnValue(saved.promise);
+    ask(OWNER_ACCESS, { ...OPEN, change: { ...CHANGE, acceptsAlways: true } });
+
+    press("Always resolve");
+    expect(standing.allow).toHaveBeenCalledExactlyOnceWith(KEY);
+
+    act(() => {
+      settleOnStream(settlement({ outcome: "denied" }));
+    });
+    await act(async () => {
+      saved.resolve();
+      await saved.promise;
+    });
+
+    expect(decisions()).toEqual([]);
+    expect(standing.askAgain).toHaveBeenCalledExactlyOnceWith(KEY);
+  });
+
+  it("takes Always back when the host rejects the decision after another window denied", async () => {
+    const saved = Promise.withResolvers<void>();
+    standing.allow.mockReturnValue(saved.promise);
+    ask(OWNER_ACCESS, { ...OPEN, change: { ...CHANGE, acceptsAlways: true } });
+
+    press("Always resolve");
+    await act(async () => {
+      saved.resolve();
+      await saved.promise;
+    });
+    const [{ clientActionId }] = decisions();
+
+    await act(async () => {
+      settleOnStream(settlement({ outcome: "denied" }));
+      ackDecision(clientActionId, "rejected", "REQUEST_SETTLED");
+      await Promise.resolve();
+    });
+
+    expect(standing.askAgain).toHaveBeenCalledExactlyOnceWith(KEY);
+  });
+
+  it.each([
+    {
+      why: "the host accepts this window's decision",
+      hadBefore: false,
+      settledOutcome: null,
+      ackStatus: "accepted",
+      ackCode: null,
+    },
+    {
+      why: "another window already settled as allowedAlways",
+      hadBefore: false,
+      settledOutcome: "allowedAlways",
+      ackStatus: "rejected",
+      ackCode: "REQUEST_SETTLED",
+    },
+    {
+      why: "standing was already granted before the press",
+      hadBefore: true,
+      settledOutcome: "denied",
+      ackStatus: "rejected",
+      ackCode: "REQUEST_SETTLED",
+    },
+  ] as const)(
+    "does not take Always back when $why",
+    async ({ hadBefore, settledOutcome, ackStatus, ackCode }) => {
+      if (hadBefore) standing.rows = [SAVED_YES];
+      const saved = Promise.withResolvers<void>();
+      standing.allow.mockReturnValue(saved.promise);
+      ask(OWNER_ACCESS, {
+        ...OPEN,
+        change: { ...CHANGE, acceptsAlways: true },
+      });
+
+      press("Always resolve");
+      await act(async () => {
+        saved.resolve();
+        await saved.promise;
+      });
+      const [{ clientActionId }] = decisions();
+
+      await act(async () => {
+        if (settledOutcome !== null) {
+          settleOnStream(settlement({ outcome: settledOutcome }));
+        }
+        ackDecision(clientActionId, ackStatus, ackCode);
+        await Promise.resolve();
+      });
+
+      expect(standing.askAgain).not.toHaveBeenCalled();
+    },
+  );
+
   it("saves once for two quick presses of Always", async () => {
     ask(OWNER_ACCESS, OPEN);
     const always = screen.getByRole("button", { name: "Always resolve" });
@@ -444,8 +581,26 @@ describe("the question before a change", () => {
     ).toBe("true");
   });
 
+  it("shows the spinner on Always when reopened with allowedAlways before standing rows load", () => {
+    standing.status = "loading";
+    standing.rows = [];
+    const allowed = settlement({ outcome: "allowedAlways" });
+    seatRequests(session, OWNER_ACCESS, [answered(allowed)]);
+    render(card({ ...OPEN, settlement: allowed }));
+
+    expect(labels()).toEqual(["No", "Always resolve", "Yes"]);
+    expect(allHeld()).toBe(true);
+    expect(waiting()).toEqual(["Always resolve"]);
+    expect(
+      screen
+        .getByRole("button", { name: /^Always resolve/ })
+        .getAttribute("aria-busy"),
+    ).toBe("true");
+  });
+
   it.each([
     { outcome: "allowedOnce", verdict: "Allowed once" },
+    { outcome: "allowedAlways", verdict: "Always allowed" },
     { outcome: "denied", verdict: "Denied" },
   ] as const)(
     "reads $verdict once the request is gone without a line",
@@ -458,6 +613,32 @@ describe("the question before a change", () => {
       expect(rowToOpen()).toBeNull();
     },
   );
+
+  it("offers Ask again beside Always allowed once the request is gone without a line while granted", async () => {
+    const removed = Promise.resolve();
+    standing.rows = [SAVED_YES];
+    standing.askAgain.mockImplementation(() => {
+      standing.rows = [];
+      return removed;
+    });
+    const drawing: Drawing = {
+      ...OPEN,
+      settlement: settlement({ outcome: "allowedAlways" }),
+    };
+    const view = reopen(drawing);
+
+    expect(screen.getByText("Always allowed")).toBeDefined();
+    expect(labels()).toEqual(["Ask again"]);
+
+    press("Ask again");
+    await act(async () => {
+      await removed;
+    });
+    view.rerender(card(drawing));
+
+    expect(standing.askAgain).toHaveBeenCalledExactlyOnceWith(KEY);
+    expect(labels()).toEqual([]);
+  });
 
   it.each([
     {
@@ -548,6 +729,104 @@ describe("the question before a change", () => {
     expect(standing.askAgain).toHaveBeenCalledExactlyOnceWith(KEY);
   });
 
+  it.each([
+    {
+      outcome: "failed",
+      line: "Sentry refused it",
+      url: null,
+      afterTakeBack: [],
+    },
+    {
+      outcome: "unknown",
+      line: "Sentry didn't answer",
+      url: URL,
+      afterTakeBack: ["Open"],
+    },
+  ] as const)(
+    "offers Ask again on a $outcome line from Always, then leaves $afterTakeBack",
+    async ({ outcome, line, url, afterTakeBack }) => {
+      const removed = Promise.resolve();
+      standing.rows = [SAVED_YES];
+      standing.askAgain.mockImplementation(() => {
+        standing.rows = [];
+        return removed;
+      });
+      const drawing: Drawing = {
+        ...OPEN,
+        settlement: settlement({ outcome: "allowedAlways" }),
+        line: {
+          kind: "changed",
+          provider: "sentry",
+          outcome,
+          line,
+          url,
+          always: "resolve",
+        },
+      };
+      const view = reopen(drawing);
+
+      expect(screen.getByRole("status").textContent).toBe(line);
+      expect(labels()).toEqual(["Ask again"]);
+
+      press("Ask again");
+      await act(async () => {
+        await removed;
+      });
+      view.rerender(card(drawing));
+
+      expect(standing.askAgain).toHaveBeenCalledExactlyOnceWith(KEY);
+      expect(labels()).toEqual(afterTakeBack);
+    },
+  );
+
+  it.each([
+    {
+      outcome: "failed",
+      line: "Sentry refused it",
+      settledAs: "allowedOnce",
+      after: ["Ask again"],
+    },
+    {
+      outcome: "declined",
+      line: "Not changed",
+      settledAs: "denied",
+      after: [],
+    },
+  ] as const)(
+    "keeps Ask again on a $outcome line with no always in the window that saved Always, unless declined",
+    async ({ outcome, line, settledAs, after }) => {
+      const saved = Promise.withResolvers<void>();
+      standing.allow.mockImplementation(() => {
+        standing.rows = [SAVED_YES];
+        return saved.promise;
+      });
+      const view = ask(OWNER_ACCESS, OPEN);
+
+      press("Always resolve");
+      await act(async () => {
+        saved.resolve();
+        await saved.promise;
+      });
+      const [{ clientActionId, decision }] = decisions();
+      expect(decision).toBe("allowOnce");
+
+      await act(async () => {
+        ackDecision(clientActionId, "accepted", null);
+        await Promise.resolve();
+      });
+      seatRequests(session, OWNER_ACCESS, []);
+      view.rerender(
+        card({
+          ...OPEN,
+          settlement: settlement({ outcome: settledAs }),
+          line: changed(outcome, line, null),
+        }),
+      );
+
+      expect(labels()).toEqual(after);
+    },
+  );
+
   it("keeps Open when the saved yes is for another service", () => {
     standing.rows = [
       { ...KEY, provider: "linear", label: "Resolve", allowedBy: null },
@@ -561,16 +840,38 @@ describe("the question before a change", () => {
     expect(labels()).toEqual(["Open"]);
   });
 
-  it("keeps Open on a change answered with a plain Yes, whatever the bot may do now", () => {
-    standing.rows = [SAVED_YES];
-    reopen({
-      ...OPEN,
-      settlement: settlement({ outcome: "allowedOnce" }),
-      line: changed("done", "Resolved in Sentry", URL),
-    });
+  it.each([
+    {
+      outcome: "done",
+      line: "Resolved in Sentry",
+      url: URL,
+      after: ["Open"],
+    },
+    {
+      outcome: "failed",
+      line: "Sentry refused it",
+      url: null,
+      after: [],
+    },
+    {
+      outcome: "unknown",
+      line: "Sentry didn't answer",
+      url: URL,
+      after: ["Open"],
+    },
+  ] as const)(
+    "shows no Ask again on a $outcome line from a plain Yes, whatever the bot may do now",
+    ({ outcome, line, url, after }) => {
+      standing.rows = [SAVED_YES];
+      reopen({
+        ...OPEN,
+        settlement: settlement({ outcome: "allowedOnce" }),
+        line: changed(outcome, line, url),
+      });
 
-    expect(labels()).toEqual(["Open"]);
-  });
+      expect(labels()).toEqual(after);
+    },
+  );
 
   it("goes back to Open once the saved yes is gone", () => {
     reopen({
