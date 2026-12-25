@@ -71,10 +71,6 @@ import {
 import { parseTraycerNextStepsMarkdown } from "@/markdown/traycer-next-steps";
 import { drawnComposerText } from "@/components/chat/composer/content-renderer/drawn-composer-text";
 import { COURIER_QUOTE_BLOCKS_SHOWN } from "@/components/courier/courier-reply-quote";
-import {
-  artifactOperationVerb,
-  skillOperationVerb,
-} from "@/lib/chat/artifact-operation-verb";
 import { segmentStepLabel } from "@/lib/chat/todo-status-tones";
 import {
   PLAN_PREVIEW_STEP_LIMIT,
@@ -352,6 +348,11 @@ export function chatFindNextStepsUnitId(segmentId: string): string {
 
 export function chatFindSegmentUnitId(segmentId: string): string {
   return `segment:${segmentId}`;
+}
+
+/** The command a background command's card folds away. */
+export function chatFindBackgroundCommandUnitId(segmentId: string): string {
+  return `tool:${segmentId}:background-command`;
 }
 
 export function chatFindToolImageGalleryUnitId(segmentId: string): string {
@@ -694,6 +695,39 @@ function requestCard(
   return segment.kind === "tool" ? toolCard(segment, reading) : null;
 }
 
+/** A line of the app's own words over text it folds away. */
+function textCard(
+  segment: MessageSegment,
+  reading: ChatFindUnitReading,
+): FoldingCard | null {
+  const unitId = chatFindSegmentUnitId(segment.id);
+  if (segment.kind === "compaction") {
+    const { status, summary, notApplied, error } = segment;
+    const failure = notApplied ? null : error;
+    const text =
+      status === "completed" ? reading.markdownText(summary ?? "") : failure;
+    return { cardId: unitId, texts: [{ unitId, text: text ?? "" }] };
+  }
+  if (
+    segment.kind === "provider_notice" &&
+    isUncheckedCommandNotice(segment.id)
+  ) {
+    const text = uncheckedCommandOf(segment.message ?? null);
+    return { cardId: unitId, texts: [{ unitId, text }] };
+  }
+  if (segment.kind === "tool" && segment.managedCommand !== null) {
+    const { inputDetail, managedCommand } = segment;
+    const commandUnitId = chatFindBackgroundCommandUnitId(segment.id);
+    const asked = inputDetail?.kind === "command" ? inputDetail.command : "";
+    const text =
+      managedCommand.event === "restarted"
+        ? managedCommand.effectiveCommand
+        : asked;
+    return { cardId: commandUnitId, texts: [{ unitId: commandUnitId, text }] };
+  }
+  return null;
+}
+
 function toolCard(
   segment: ToolSegment,
   reading: ChatFindUnitReading,
@@ -808,7 +842,7 @@ function permissionAnswer(
 /** A message drawn by `UserMessageBody`: its content, and what stands around it. */
 function personMessageSearchUnits(
   message: ChatMessageModel,
-  rendering: ChatFindRendering,
+  rendering: ChatFindReading,
 ): ReadonlyArray<ChatFindUnit> {
   // Every other user/system message renders its own words as ONE anchor
   // (message:{id}:content) via UserMessageBody - never per-segment anchors. Its
@@ -845,7 +879,13 @@ function personMessageSearchUnits(
         replyQuote?.rest ?? message.structuredContent,
         rendering,
       ),
-      owningChain: [],
+      // A long message is folded past its first lines.
+      owningChain: [
+        deriveInterviewCollapsibleKey(
+          rendering.tileInstanceId,
+          chatFindMessageContentUnitId(message.id),
+        ),
+      ],
     }),
     slackMessage === undefined || externalMessage !== undefined
       ? null
@@ -1115,17 +1155,8 @@ function segmentSearchUnits(
       nextStepsSearchUnit(segment, parentChain),
     ]);
   }
-  const card = requestCard(segment, reading);
+  const card = requestCard(segment, reading) ?? textCard(segment, reading);
   if (card !== null) return foldingCardUnits(card, reading, parentChain);
-  if (
-    segment.kind === "provider_notice" &&
-    isUncheckedCommandNotice(segment.id)
-  ) {
-    const unitId = chatFindSegmentUnitId(segment.id);
-    const text = uncheckedCommandOf(segment.message ?? null);
-    const notice = { cardId: unitId, texts: [{ unitId, text }] };
-    return foldingCardUnits(notice, reading, parentChain);
-  }
   if (segment.kind === "approval") {
     return decidedApprovalUnits(
       segment,
@@ -1268,45 +1299,20 @@ function segmentSearchText(
     case "subagent":
       return subagentBodySearchText(segment);
     case "approval":
-      // Drawn as units of their own (`decidedApprovalUnits`).
+    case "compaction":
+    case "interview":
+      // Drawn as units of their own.
       return [];
     case "artifact_operation":
-      return [
-        normalizeSearchableText(
-          [
-            artifactOperationVerb(segment.operation),
-            segment.artifactKind,
-            segment.title ?? "",
-          ].join(" "),
-        ),
-      ];
+      return [searchableLine(segment.title ?? "")];
     case "plan":
       return planSegmentSearchText(segment);
     case "todo":
       return todoSegmentSearchText(segment);
     case "error":
       return [transcriptErrorText(segment)];
-    case "compaction":
-      if (segment.status === "errored" && segment.notApplied) {
-        return [
-          normalizeSearchableText(
-            segment.trigger === "auto"
-              ? "Auto-compaction not applied"
-              : "Compaction not applied",
-          ),
-        ];
-      }
-      return [
-        normalizeSearchableText(
-          [segment.summary ?? "", segment.error ?? "", segment.status].join(
-            " ",
-          ),
-        ),
-      ];
     case "provider_notice":
-      return providerNoticeSegmentSearchText(segment);
-    case "interview":
-      return [];
+      return [providerNoticeSearchText(segment)];
     case "forked-chat-link":
       return [
         normalizeSearchableText(`Forked from ${segment.sourceChatTitle}`),
@@ -1410,19 +1416,13 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
   if (segment.artifact !== null) return [];
-  // A skill card is found as an artifact card is: its change, kind and name.
+  // A skill card is found as an artifact card is: by its name.
   if (segment.skillChange !== undefined)
-    return [
-      normalizeSearchableText(
-        [
-          skillOperationVerb(segment.skillChange.operation),
-          "skill",
-          segment.skillChange.name,
-        ].join(" "),
-      ),
-    ];
+    return [searchableLine(segment.skillChange.name)];
   // The same for an app row: the app is a sandboxed document too.
   if (isMcpAppToolCall(segment)) return [];
+  // Its line names it by a description; the command is a unit of its own.
+  if (segment.managedCommand !== null) return [];
   if (segment.agentMessageSend !== null) {
     // The header's "Sent message" label is screen-reader-only, so it is not
     // indexed: a find hit on it would highlight nothing. The collapsed
@@ -1495,22 +1495,17 @@ function commandSegmentSearchText(
   return [normalizeSearchableText(segment.command)];
 }
 
-function providerNoticeSegmentSearchText(
+/** A notice's line. The details it folds away are the harness's own. */
+function providerNoticeSearchText(
   segment: Extract<MessageSegment, { kind: "provider_notice" }>,
-): ReadonlyArray<string> {
-  // Retry diagnostics are optional disclosure content, outside the Find unit.
-  if (segment.presentation === "retry") {
-    return [normalizeSearchableText(segment.title)];
-  }
-  return [
-    normalizeSearchableText(
-      [
-        segment.title,
-        inlineMessageFor(segment.noticeKind, segment.message ?? null) ?? "",
-        ...segment.details.flatMap((detail) => [detail.label, detail.value]),
-      ].join(" "),
-    ),
-  ];
+): string {
+  const message =
+    segment.presentation === "retry"
+      ? null
+      : inlineMessageFor(segment.noticeKind, segment.message ?? null);
+  return normalizeSearchableText(
+    message === null ? segment.title : `${segment.title} · ${message}`,
+  );
 }
 
 // A subagent card projects, in DOM order:
