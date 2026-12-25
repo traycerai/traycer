@@ -76,6 +76,8 @@ export type Status = {
     readonly key: string;
     readonly name: string;
   }[];
+  /** The ids behind the name; absent from a server that doesn't send them. */
+  readonly ids?: readonly string[];
 };
 
 /** Lists each status under its name in lower case, as the server does. */

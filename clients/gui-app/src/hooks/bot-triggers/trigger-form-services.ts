@@ -91,6 +91,7 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
           // The server lists a status under its name in lower case.
           read: (entry) => ({ key: entry.trim().toLowerCase(), label: entry }),
           unnamed: (key) => key,
+          idsIn: "stateIds",
         },
       },
       counted: null,
