@@ -90,6 +90,12 @@ import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summ
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import { answeredQuestionFindTexts } from "@/components/courier/courier-answered-question";
 import { isCourierLine } from "@/components/courier/courier-lines";
+import {
+  connectorLineText,
+  courierConnectorLineOf,
+  drawnConnectorLine,
+  type DrawnConnectorLine,
+} from "@/components/courier/courier-connector-lines";
 import { courierSkillChangesOf } from "@/components/courier/courier-skills";
 import {
   questionBodyFindUnitId,
@@ -299,6 +305,11 @@ export function chatFindNextStepsUnitId(segmentId: string): string {
 
 export function chatFindSegmentUnitId(segmentId: string): string {
   return `segment:${segmentId}`;
+}
+
+/** The line a call draws about one of the bot's services. */
+export function chatFindConnectorLineUnitId(segmentId: string): string {
+  return `segment:${segmentId}:connector-line`;
 }
 
 export function chatFindToolImageGalleryUnitId(segmentId: string): string {
@@ -954,18 +965,9 @@ function segmentSearchUnits(
   reading: ChatFindUnitReading,
   parentChain: ReadonlyArray<ChatCollapsibleKey>,
 ): ReadonlyArray<ChatFindUnit> {
-  const skillChanges = courierSkillChangesOf(segment);
-  if (skillChanges !== null) {
-    return compactUnits([
-      chatFindUnit({
-        unitId: chatFindSegmentUnitId(segment.id),
-        text: skillsLineFindText(skillChanges),
-        owningChain: parentChain,
-      }),
-    ]);
+  if (isCourierLine(segment)) {
+    return compactUnits([courierLineSearchUnit(segment, parentChain)]);
   }
-  // Any other line names chats or documents, not what was sent or written.
-  if (isCourierLine(segment)) return [];
   if (segment.kind === "interview") {
     return interviewSearchUnits(segment, reading);
   }
@@ -1023,6 +1025,11 @@ function segmentSearchUnits(
         owningChain: parentChain,
       }),
       genericToolImageGallerySearchUnit(segment, parentChain),
+      connectorLineSearchUnit(
+        segment.id,
+        drawnConnectorLine(segment.connectorLine),
+        parentChain,
+      ),
     ]);
   }
 
@@ -1034,6 +1041,42 @@ function segmentSearchUnits(
     }),
     segment.kind === "text" ? nextStepsSearchUnit(segment, parentChain) : null,
   ]);
+}
+
+/** What a line in the bot view says of its own. */
+function courierLineSearchUnit(
+  segment: MessageSegment,
+  owningChain: ReadonlyArray<ChatCollapsibleKey>,
+): ChatFindUnit | null {
+  const skillChanges = courierSkillChangesOf(segment);
+  if (skillChanges !== null) {
+    return chatFindUnit({
+      unitId: chatFindSegmentUnitId(segment.id),
+      text: skillsLineFindText(skillChanges),
+      owningChain,
+    });
+  }
+  // Any other line names chats or documents, not what was sent or written.
+  return connectorLineSearchUnit(
+    segment.id,
+    courierConnectorLineOf(segment),
+    owningChain,
+  );
+}
+
+/** What a call says about one of the bot's services (`CourierConnectorLine`). */
+function connectorLineSearchUnit(
+  segmentId: string,
+  line: DrawnConnectorLine | null,
+  owningChain: ReadonlyArray<ChatCollapsibleKey>,
+): ChatFindUnit | null {
+  return line === null
+    ? null
+    : chatFindUnit({
+        unitId: chatFindConnectorLineUnitId(segmentId),
+        text: connectorLineText(line),
+        owningChain,
+      });
 }
 
 /** A decided approval's line, and the reason under it, which a match opens. */

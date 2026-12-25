@@ -95,6 +95,8 @@ import {
   isCourierLine,
   leadingLineCount,
 } from "@/components/courier/courier-lines";
+import { CourierConnectorLine } from "@/components/courier/courier-connector-line";
+import { drawnConnectorLine } from "@/components/courier/courier-connector-lines";
 import { CourierLine } from "@/components/courier/courier-line";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
@@ -2162,51 +2164,57 @@ export function AssistantSegment({
           />
         );
       const isBackgroundRunning = backgroundToolBlockIds.has(segment.id);
+      const connectorLine = drawnConnectorLine(segment.connectorLine);
       return (
-        <ToolSegment
-          id={segment.id}
-          toolName={segment.toolName}
-          inputSummary={segment.inputSummary}
-          inputDetail={segment.inputDetail}
-          error={segment.error}
-          agentMessageSend={segment.agentMessageSend}
-          externalReply={segment.externalReply}
-          managedCommand={segment.managedCommand}
-          agentMessageReceipt={segment.agentMessageReceipt}
-          agentMessageDelivery={segment.agentMessageDelivery}
-          isStreaming={segment.isStreaming || isBackgroundRunning}
-          endState={isBackgroundRunning ? null : segment.endState}
-          stopped={segment.stopped}
-          progress={segment.progress}
-          backgroundOutput={segment.backgroundOutput}
-          backgroundTask={segment.backgroundTask}
-          startedAt={segment.startedAt}
-          durationMs={segment.durationMs}
-          imageResults={segment.imageResults}
-          artifact={segment.artifact}
-          mcpApp={segment.mcpApp}
-          feedbackDraft={segment.feedbackDraft}
-          connectorProposal={segment.connectorProposal}
-          triggerProposal={segment.triggerProposal}
-          deferredTriggerProposal={segment.deferredTriggerProposal}
-          skillChange={segment.skillChange ?? null}
-          personNextSteps={
-            segment.nextSteps === undefined ? null : (
-              <ReplyNextSteps
-                blockId={segment.id}
-                steps={segment.nextSteps}
-                actionHandler={nextStepActions}
-                // The Detailed view draws the message as plain text, with no
-                // bubble whose corner the steps would match.
-                rowCorner={null}
-              />
-            )
-          }
-          variant="card"
-          headerFindUnitId={
-            segment.agentMessageSend === null ? findUnitId : null
-          }
-        />
+        <>
+          <ToolSegment
+            id={segment.id}
+            toolName={segment.toolName}
+            inputSummary={segment.inputSummary}
+            inputDetail={segment.inputDetail}
+            error={segment.error}
+            agentMessageSend={segment.agentMessageSend}
+            externalReply={segment.externalReply}
+            managedCommand={segment.managedCommand}
+            agentMessageReceipt={segment.agentMessageReceipt}
+            agentMessageDelivery={segment.agentMessageDelivery}
+            isStreaming={segment.isStreaming || isBackgroundRunning}
+            endState={isBackgroundRunning ? null : segment.endState}
+            stopped={segment.stopped}
+            progress={segment.progress}
+            backgroundOutput={segment.backgroundOutput}
+            backgroundTask={segment.backgroundTask}
+            startedAt={segment.startedAt}
+            durationMs={segment.durationMs}
+            imageResults={segment.imageResults}
+            artifact={segment.artifact}
+            mcpApp={segment.mcpApp}
+            feedbackDraft={segment.feedbackDraft}
+            connectorProposal={segment.connectorProposal}
+            triggerProposal={segment.triggerProposal}
+            deferredTriggerProposal={segment.deferredTriggerProposal}
+            skillChange={segment.skillChange ?? null}
+            personNextSteps={
+              segment.nextSteps === undefined ? null : (
+                <ReplyNextSteps
+                  blockId={segment.id}
+                  steps={segment.nextSteps}
+                  actionHandler={nextStepActions}
+                  // The Detailed view draws the message as plain text, with no
+                  // bubble whose corner the steps would match.
+                  rowCorner={null}
+                />
+              )
+            }
+            variant="card"
+            headerFindUnitId={
+              segment.agentMessageSend === null ? findUnitId : null
+            }
+          />
+          {connectorLine === null ? null : (
+            <CourierConnectorLine segmentId={segment.id} line={connectorLine} />
+          )}
+        </>
       );
     }
     case "file_change":
