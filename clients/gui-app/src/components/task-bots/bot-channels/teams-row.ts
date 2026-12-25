@@ -75,6 +75,8 @@ export interface TeamsRowInput {
   readonly refusalSeen: boolean;
   /** Whose account is in no team, once the list of teams came back empty. */
   readonly noTeams: { readonly ofName: string | null } | null;
+  /** Channels where the bot hears everything, for the connected status line. */
+  readonly everythingIn: readonly string[];
 }
 
 /** Every part of a row that says nothing and offers nothing. */
@@ -99,6 +101,24 @@ function disconnect(installKey: string | null): TeamsRowStep {
 export function teamNames(names: readonly string[]): string {
   if (names.length < 2) return names.join("");
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/**
+ * Whether the bot is in Teams (so its Listening panel can open). Null while
+ * the app state is still loading.
+ */
+export function teamsAppInTeams(
+  app: TeamsAppState | undefined,
+  pending: readonly TeamsAppWrite[],
+): boolean | null {
+  if (app === undefined) return null;
+  if (app.state !== "connected") return false;
+  if (app.teams.length === 0) {
+    if (pending.some((write) => write.op === "teams" && write.add.length > 0))
+      return false;
+    return !app.removedInTeams && app.access === "each";
+  }
+  return !app.teams.every((team) => team.state === "adding");
 }
 
 /**
@@ -209,7 +229,32 @@ function connectedRow(input: TeamsRowInput, app: ConnectedTeamsApp): TeamsRow {
     return { ...inTeams, line: COPY.canTakeHours(app.name) };
   if (app.name !== bot.name)
     return { ...inTeams, line: COPY.stillShows(app.name) };
-  return inTeams;
+  return { ...inTeams, line: connectedLine(app, input.everythingIn) };
+}
+
+/** The teams the bot is in, without those that are still adding it. */
+export function addedTeams(app: ConnectedTeamsApp): ConnectedTeamsApp["teams"] {
+  return app.teams.filter((team) => team.state === "added");
+}
+
+function connectedLine(
+  app: ConnectedTeamsApp,
+  everythingIn: readonly string[],
+): string {
+  const added = addedTeams(app);
+  const limited = added.filter((team) => !team.hearsAll);
+  // Such a team hears no whole channel, whatever is set for the channel.
+  if (limited.length > 0 && limited.length === added.length)
+    return `@${app.name} · ${COPY.mentionsOnly}`;
+  const parts = [`@${app.name}`];
+  if (everythingIn.length === 1)
+    parts.push(COPY.everythingInOne(everythingIn[0]));
+  else if (everythingIn.length > 1)
+    parts.push(COPY.everythingInMany(everythingIn.length));
+  if (limited.length === 1) parts.push(COPY.mentionsOnlyInOne(limited[0].name));
+  else if (limited.length > 1)
+    parts.push(COPY.mentionsOnlyInMany(limited.length));
+  return parts.join(" · ");
 }
 
 /** The app is in the organization, and in none of its teams. */

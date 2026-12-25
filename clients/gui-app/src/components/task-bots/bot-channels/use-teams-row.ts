@@ -79,6 +79,9 @@ type TeamsRowControlArgs = {
   readonly named: TeamsRowInput["bot"];
   readonly canEdit: boolean;
   readonly removalsOnly: boolean;
+  /** Channels where the bot hears everything, for the connected status line. */
+  readonly everythingIn: readonly string[];
+  readonly onOpenPanel: () => void;
   readonly onRename: () => void;
 };
 
@@ -318,6 +321,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
     pending,
     failed,
     refusalSeen,
+    everythingIn: args.everythingIn,
   };
   const { row, choices, adds } = useRowWithTeams({
     app,
@@ -351,7 +355,12 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
   const leaveUnconnected = () => {
     if (app?.state === "not_connected") leave();
   };
+  const openPanel = (kind: TeamsPanelKind) => {
+    args.onOpenPanel();
+    setOpened(kind);
+  };
   const add = () => {
+    args.onOpenPanel();
     begin?.();
     teamsApp.forgetFailed();
     setRefusalSeen(true);
@@ -362,7 +371,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
   const run = (step: TeamsRowStep) =>
     runTeamsStep(step, {
       startTrip: (approval) => connect.start(approval),
-      pick: () => setOpened("add"),
+      pick: () => openPanel("add"),
       rename: args.onRename,
       open: (url) => void openLink(url, "app", null),
       write,
@@ -392,7 +401,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
     pending,
     busy: pending.length > 0 || change.isPending,
     panel: adds ? "add" : opened,
-    openPanel: setOpened,
+    openPanel,
     closePanel: () => {
       setOpened(null);
       if (adds) leave();

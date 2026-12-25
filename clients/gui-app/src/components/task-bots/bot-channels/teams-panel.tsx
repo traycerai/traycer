@@ -64,7 +64,11 @@ export function TeamsPanel(props: {
       disabled={disabled}
       stateOf={(teamId) =>
         kind === "add"
-          ? { ticked: ticked.includes(teamId), adding: false }
+          ? {
+              ticked: ticked.includes(teamId),
+              adding: false,
+              mentionsOnly: false,
+            }
           : teamState(teamId, app, teams.pending)
       }
       onTick={(teamId, on) => {
@@ -113,6 +117,7 @@ export function TeamsPanel(props: {
 interface TeamState {
   readonly ticked: boolean;
   readonly adding: boolean;
+  readonly mentionsOnly: boolean;
 }
 
 /** Where a team stands once every tick that is on its way has landed. */
@@ -128,12 +133,13 @@ function teamState(
   );
   if (wanted?.op === "teams") {
     const adding = wanted.add.includes(teamId);
-    return { ticked: adding, adding };
+    return { ticked: adding, adding, mentionsOnly: false };
   }
-  const state = app?.teams.find((team) => team.teamId === teamId)?.state;
+  const team = app?.teams.find((entry) => entry.teamId === teamId);
   return {
-    ticked: state === "added" || state === "adding",
-    adding: state === "adding",
+    ticked: team?.state === "added" || team?.state === "adding",
+    adding: team?.state === "adding",
+    mentionsOnly: team?.state === "added" && !team.hearsAll,
   };
 }
 
@@ -192,7 +198,7 @@ function TeamList(props: {
       ) : (
         <ul className="flex min-w-0 flex-col">
           {found.map(({ teamId, name }) => {
-            const { ticked, adding } = stateOf(teamId);
+            const { ticked, adding, mentionsOnly } = stateOf(teamId);
             return (
               <li key={teamId}>
                 <label
@@ -207,12 +213,7 @@ function TeamList(props: {
                     onCheckedChange={(on) => props.onTick(teamId, on === true)}
                   />
                   <span className="min-w-0 flex-1 wrap-anywhere">{name}</span>
-                  {adding ? (
-                    <span className="flex items-center gap-1.5 text-ui-xs text-muted-foreground">
-                      <MutedAgentSpinner />
-                      {COPY.addingTeam}
-                    </span>
-                  ) : null}
+                  <TeamNote adding={adding} mentionsOnly={mentionsOnly} />
                 </label>
               </li>
             );
@@ -221,6 +222,26 @@ function TeamList(props: {
       )}
     </>
   );
+}
+
+function TeamNote(props: {
+  readonly adding: boolean;
+  readonly mentionsOnly: boolean;
+}): ReactNode {
+  if (props.adding)
+    return (
+      <span className="flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
+        <MutedAgentSpinner />
+        {COPY.addingTeam}
+      </span>
+    );
+  if (props.mentionsOnly)
+    return (
+      <span className="shrink-0 text-ui-xs text-muted-foreground">
+        {COPY.mentionsOnlyTeam}
+      </span>
+    );
+  return null;
 }
 
 function matchingTeams(

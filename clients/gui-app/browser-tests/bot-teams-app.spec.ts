@@ -113,3 +113,98 @@ test("the list of teams covers the phone's sheet", async ({ page }) => {
   const box = await boxOf(add);
   expect(box.y + box.height).toBeLessThanOrEqual(PHONE.height);
 });
+
+for (const phone of [false, true])
+  test(`Listening in Teams opens ${phone ? "over the phone's sheet" : "beside the dialog"}`, async ({
+    page,
+  }) => {
+    if (phone) await page.setViewportSize(PHONE);
+    await open(page, "on");
+    await page.getByRole("button", { name: "Teams settings" }).click();
+    const panel = page.getByRole("dialog", { name: "Listening in Teams" });
+    await expect(panel).toBeVisible();
+    await expect(
+      panel.getByRole("radiogroup", { name: "Who can message" }),
+    ).toBeVisible();
+    await expect(panel.getByText("Everywhere")).toBeVisible();
+    await expect(
+      panel.getByRole("button", { name: "2 teams, 6 channels" }),
+    ).toBeVisible();
+    const overflow = await panel.evaluate((root) =>
+      Math.max(
+        ...[root, ...root.querySelectorAll("*")]
+          .filter((node) =>
+            ["auto", "scroll"].includes(getComputedStyle(node).overflowX),
+          )
+          .map((node) => node.scrollWidth - node.clientWidth),
+        0,
+      ),
+    );
+    expect(overflow).toBe(0);
+    if (!phone) {
+      const editor = await boxOf(
+        page.getByRole("dialog", { name: "Reviewer", exact: true }),
+      );
+      expect((await boxOf(panel)).x).toBeGreaterThanOrEqual(
+        editor.x + editor.width,
+      );
+      await page.getByRole("button", { name: "More for Teams" }).click();
+      await page.getByRole("menuitem", { name: "Change teams" }).click();
+      await expect(panel).toBeHidden();
+      await expect(
+        page.getByRole("dialog", { name: "Teams with @Reviewer" }),
+      ).toBeVisible();
+    }
+  });
+
+test("listening-set shows the channel on the Teams row and in the panel", async ({
+  page,
+}) => {
+  await open(page, "listening-set");
+  await expect(
+    page
+      .getByRole("region", { name: "Channels" })
+      .getByText("@Reviewer · everything in Engineering › Alerts", {
+        exact: true,
+      }),
+  ).toBeVisible();
+  const panel = page.getByRole("dialog", { name: "Listening in Teams" });
+  await expect(panel).toBeVisible();
+  await expect(panel.getByText("Engineering › Alerts")).toBeVisible();
+  await expect(panel.getByText("Set by Priya Shah")).toBeVisible();
+});
+
+test("mentions-only row still opens Listening in Teams and marks Change teams", async ({
+  page,
+}) => {
+  await open(page, "mentions-only");
+  await expect(
+    page
+      .getByRole("region", { name: "Channels" })
+      .getByText("@Reviewer · mentions only", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Teams settings" }).click();
+  const panel = page.getByRole("dialog", { name: "Listening in Teams" });
+  await expect(panel).toBeVisible();
+  await expect(
+    panel.getByRole("radiogroup", { name: "Who can message" }),
+  ).toBeVisible();
+
+  await open(page, "change-teams-mentions-only");
+  await expect(
+    page
+      .getByRole("region", { name: "Channels" })
+      .getByText("@Reviewer · mentions only in Marketing", { exact: true }),
+  ).toBeVisible();
+  const teamsPanel = page.getByRole("dialog", { name: "Teams with @Reviewer" });
+  await expect(
+    teamsPanel
+      .locator("li", { hasText: "Marketing" })
+      .getByText("Mentions only"),
+  ).toBeVisible();
+  await expect(
+    teamsPanel
+      .locator("li", { hasText: "Engineering" })
+      .getByText("Mentions only"),
+  ).toHaveCount(0);
+});
