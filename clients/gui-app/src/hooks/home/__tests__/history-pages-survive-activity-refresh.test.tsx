@@ -512,6 +512,7 @@ describe("history in a hidden window across an activity refresh", () => {
       ...heard[0],
       // The refresh begins one debounce after the save asks for it.
       beganAt: Date.now() + DEBOUNCE_MS,
+      filterCounts: "current",
       page,
     });
   }
@@ -675,6 +676,7 @@ describe("history in a hidden window across an activity refresh", () => {
     otherWindow.postMessage({
       ...heard[0],
       beganAt: Date.now() - 10,
+      filterCounts: "current",
       page: { tasks: [taskLight("stale-before-edge")], hasMore: false },
     });
     const readsBefore = mockHostClient.request.mock.calls.length;
@@ -816,6 +818,7 @@ describe("history in a hidden window across an activity refresh", () => {
     otherWindow.postMessage({
       ...baseMsg,
       beganAt: start + DEBOUNCE_MS,
+      filterCounts: "current",
       page: { tasks: [taskLight("attempt-1-v1")], hasMore: false },
     });
     await act(async () => {
@@ -828,6 +831,7 @@ describe("history in a hidden window across an activity refresh", () => {
     otherWindow.postMessage({
       ...baseMsg,
       beganAt: start + DEBOUNCE_MS + 10,
+      filterCounts: "current",
       page: { tasks: [taskLight("attempt-1-v2")], hasMore: false },
     });
     await act(async () => {

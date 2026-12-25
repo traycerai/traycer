@@ -8,6 +8,7 @@ import {
   listCloudTasksRequestForHistorySearch,
   negotiatedListTasksServesLocalFirst,
 } from "@/lib/cloud-epic-tasks-query";
+import { showFilterCounts } from "@/lib/cloud-epic-tasks-query/filter-counts";
 import {
   readHistoryPagePeerId,
   registerHistoryPrefetchPeer,
@@ -96,9 +97,13 @@ export const Route = createFileRoute("/epics/")({
     });
     const hostId = registerHistoryPrefetchPeer(client, request);
     if (hostId === null) return { historyNowMs };
-    void context.queryClient.prefetchQuery(
-      cloudEpicTasksFirstPageQueryOptions(hostId, userId, request),
-    );
+    // The page about to open has a filter menu.
+    const prefetched = showFilterCounts();
+    void context.queryClient
+      .prefetchQuery(
+        cloudEpicTasksFirstPageQueryOptions(hostId, userId, request),
+      )
+      .finally(prefetched);
     return { historyNowMs };
   },
   component: EpicsIndexRoute,

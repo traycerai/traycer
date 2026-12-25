@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { describe, expect, it, vi } from "vitest";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import { hostRpcRegistry } from "@traycer/protocol/host";
 import { createIndexedDbViewReplicaBackend } from "@traycer-clients/shared/view-replica/indexeddb-backend";
 import { organizationRowScope } from "@traycer-clients/shared/view-replica/row-scope";
 import { ViewReplicaService } from "@traycer-clients/shared/view-replica/service";
@@ -14,6 +15,7 @@ import type {
 } from "@traycer-clients/shared/view-replica/store";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
 import {
+  HISTORY_REPLICA_PAGE_VERSION,
   historyReplicaAddress,
   historyReplicaService,
 } from "@/lib/view-replica/history-replica";
@@ -705,5 +707,18 @@ describe("ViewReplicaStore: a window reads back its own write", () => {
     await reloaded.warm(ACCOUNT);
     expect(reloaded.read(service, addressFor(ACCOUNT))).not.toBeNull();
     expect(join).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the version the kept History page is stored under", () => {
+  // A new `epic.listTasks` version that changes the answer has to move
+  // HISTORY_REPLICA_PAGE_VERSION, or pages kept in the old shape are read back.
+  it("answers in the shape of the newest epic.listTasks version", () => {
+    const line =
+      hostRpcRegistry["epic.listTasks"][HISTORY_REPLICA_PAGE_VERSION.major];
+
+    expect(line.versions[line.latestMinor].contract.responseSchema).toBe(
+      line.versions[HISTORY_REPLICA_PAGE_VERSION.minor].contract.responseSchema,
+    );
   });
 });

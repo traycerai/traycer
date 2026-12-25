@@ -6,8 +6,8 @@ import {
 } from "@traycer/protocol/host/epic/task-kind";
 import {
   taskFiltersSchema,
-  listTasksRequestSchema,
   listTasksRequestSchemaPre110,
+  listTasksRequestSchemaPre113,
   listTasksResponseSchemaPre17,
   listTasksResponseSchemaPre18,
   listTaskLightSchemaPre17,
@@ -356,19 +356,19 @@ export const cloudListTasksRequestSchemaPre12 = lazySchema(() =>
 );
 // `organization.history@1.2` requests, frozen before `taskKinds` (`@1.3`).
 export const cloudListTasksRequestSchemaPre13 = lazySchema(() =>
-  listTasksRequestSchema.extend({
+  listTasksRequestSchemaPre113.extend({
     filters: cloudTaskFiltersSchemaPre13.nullable(),
   }),
 );
 // `organization.history@1.3` requests, frozen before `environmentIds` and
 // `taskKindsMatchSeparate` (`@1.4`).
 export const cloudListTasksRequestSchemaPre14 = lazySchema(() =>
-  listTasksRequestSchema.extend({
+  listTasksRequestSchemaPre113.extend({
     filters: cloudTaskFiltersSchemaPre14.nullable(),
   }),
 );
 export const cloudListTasksRequestSchema = lazySchema(() =>
-  listTasksRequestSchema.extend({
+  listTasksRequestSchemaPre113.extend({
     filters: cloudTaskFiltersSchema.nullable(),
   }),
 );

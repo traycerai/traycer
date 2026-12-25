@@ -62,6 +62,11 @@ import {
   type UnsupportedHistoryFilterReason,
 } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import {
+  filterCountsOnScreen,
+  noteFilterCounts,
+  type FilterCountsState,
+} from "@/lib/cloud-epic-tasks-query/filter-counts";
+import {
   ORGANIZATION_HISTORY_TASK_KINDS_FLOOR,
   negotiatedOrganizationHistorySupportsTaskKinds,
 } from "@/lib/cloud-epic-tasks-query/task-kinds-filter-admission";
@@ -196,6 +201,8 @@ interface FetchCloudEpicTasksScopedPageOptions {
   readonly abortSignal: AbortSignal | undefined;
   /** Cursor pages are ordinary settled requests and omit this directive. */
   readonly localFirstPhase: LocalFirstPhase | undefined;
+  /** Leaves the filter counts out of the answer. The plain list only. */
+  readonly omitFacets: boolean;
   /**
    * The initial page may wait for a rotating request context to become usable.
    * A cache-owned follow-up must instead fail closed if that context no longer
@@ -273,6 +280,45 @@ interface FetchCloudEpicTasksFirstPageOptions {
   readonly queryClient: QueryClient;
 }
 
+interface CloudEpicTasksFirstPageRead {
+  readonly page: ListTasksResponse;
+  readonly filterCounts: FilterCountsState;
+}
+
+/**
+ * The answer, with the filter counts the list has now if it brought none. Tasks
+ * deleted during the read have already left those counts, so they must have
+ * left the answer too: hence `admitted`.
+ */
+function withHeldFacets(
+  admitted: ListTasksResponse,
+  omitFacets: boolean,
+  list: {
+    readonly queryClient: QueryClient;
+    readonly queryKey: readonly unknown[];
+  },
+): CloudEpicTasksFirstPageRead {
+  // An older peer answers with counts although none were asked for.
+  if (!omitFacets || admitted.facets !== undefined) {
+    return { page: admitted, filterCounts: "current" };
+  }
+  const facets = list.queryClient.getQueryData<ListTasksResponse>(
+    list.queryKey,
+  )?.facets;
+  if (facets === undefined) return { page: admitted, filterCounts: "behind" };
+  return {
+    page: {
+      ...admitted,
+      facets,
+      completeness:
+        admitted.completeness === undefined
+          ? undefined
+          : { ...admitted.completeness, facets: "partial" },
+    },
+    filterCounts: "behind",
+  };
+}
+
 function offlineFirstPage(
   { hostId, userId }: { readonly hostId: string; readonly userId: string },
   options: FetchCloudEpicTasksFirstPageOptions,
@@ -327,6 +373,21 @@ export function fetchCloudEpicTasksFirstPageByHostId(
   userId: string,
   options: FetchCloudEpicTasksFirstPageOptions,
 ): Promise<ListTasksResponse> {
+  return readCloudEpicTasksFirstPage(hostId, userId, options, false).then(
+    ({ page }) => page,
+  );
+}
+
+/**
+ * That read, or with `omitFacets` one of the plain list that asks for no
+ * filter counts and keeps the ones the list already has.
+ */
+function readCloudEpicTasksFirstPage(
+  hostId: string,
+  userId: string,
+  options: FetchCloudEpicTasksFirstPageOptions,
+  omitFacets: boolean,
+): Promise<CloudEpicTasksFirstPageRead> {
   const readSequence = historyReadSequence(options.queryClient);
   const observedAt = Date.now();
   const localTarget = historyLocalTarget(hostId);
@@ -341,6 +402,7 @@ export function fetchCloudEpicTasksFirstPageByHostId(
     cursor: undefined,
     abortSignal: options.abortSignal,
     localFirstPhase: options.localFirstPhase,
+    omitFacets,
     requestContextPolicy: options.requestContextPolicy,
   });
   return Promise.allSettled([pool, contribution]).then(
@@ -380,21 +442,25 @@ export function fetchCloudEpicTasksFirstPageByHostId(
           composition,
           local,
         );
-        return trackHistoryRead(
-          options.queryClient,
-          readSequence,
-          admitCloudEpicTasksFirstPage(fallback, { hostId, userId }),
-        );
+        return {
+          page: trackHistoryRead(
+            options.queryClient,
+            readSequence,
+            admitCloudEpicTasksFirstPage(fallback, { hostId, userId }),
+          ),
+          filterCounts: "current",
+        };
       }
       const { response, answeringHostId } = poolResult.value;
-      const page = trackHistoryRead(
-        options.queryClient,
-        readSequence,
-        admitCloudEpicTasksFirstPage(response, {
-          hostId,
-          userId,
-        }),
+      const { page, filterCounts } = withHeldFacets(
+        admitCloudEpicTasksFirstPage(response, { hostId, userId }),
+        omitFacets,
+        {
+          queryClient: options.queryClient,
+          queryKey: cloudEpicTasksQueryKey(hostId, userId, options.request),
+        },
       );
+      trackHistoryRead(options.queryClient, readSequence, page);
       fenceDeletionsAfterPoolPage(hostId, userId, {
         localTarget,
         filters: options.request.filters,
@@ -411,18 +477,21 @@ export function fetchCloudEpicTasksFirstPageByHostId(
       });
       // The pool key can stay current while the computer supplying local
       // History changes. Keep the account page independent of that computer.
-      if (hostId === POOL_HOST_ID) return page;
-      return trackHistoryRead(
-        options.queryClient,
-        readSequence,
-        admitCloudEpicTasksFirstPage(
-          composeHistoryPage({
-            ...composition,
-            page: historyPageFromAddress(page, hostId),
-          }),
-          { hostId, userId },
+      if (hostId === POOL_HOST_ID) return { page, filterCounts };
+      return {
+        page: trackHistoryRead(
+          options.queryClient,
+          readSequence,
+          admitCloudEpicTasksFirstPage(
+            composeHistoryPage({
+              ...composition,
+              page: historyPageFromAddress(page, hostId),
+            }),
+            { hostId, userId },
+          ),
         ),
-      );
+        filterCounts,
+      };
     },
   );
 }
@@ -636,6 +705,7 @@ export function fetchCloudEpicTasksCursorPageByHostId(
       cursor: options.cursor,
       abortSignal: options.abortSignal,
       localFirstPhase: undefined,
+      omitFacets: false,
       requestContextPolicy: "require-current",
     }),
     contribution,
@@ -749,6 +819,7 @@ interface PendingFirstPageCommit {
     readonly previousFirstPage: ListTasksResponse;
   } | null;
   readonly pendingReopenSeq: number | null;
+  readonly filterCounts: FilterCountsState;
 }
 
 /**
@@ -775,6 +846,7 @@ function applyPendingFirstPageCommit(
     coveredReopenSeq: pending.pendingReopenSeq,
     kept: pending.keptPages !== null,
   });
+  noteFilterCounts(pending.identity, pending.filterCounts);
   if (pending.keptPages !== null && isListTasksResponse(admitted)) {
     keepCloudEpicTasksRowsLeavingFirstPage(
       pending.identity,
@@ -831,14 +903,34 @@ export function cloudEpicTasksFirstPageQueryOptions(
               previousFirstPage: replacedPage,
             },
       );
-      const firstPage = fetchCloudEpicTasksFirstPageByHostId(hostId, userId, {
-        request,
-        abortSignal: signal,
-        localFirstPhase: "initial",
-        requestContextPolicy: "wait",
-        queryClient: client,
-      });
-      return firstPage.then((page) => {
+      const read = (
+        omitFacets: boolean,
+      ): Promise<CloudEpicTasksFirstPageRead> =>
+        readCloudEpicTasksFirstPage(
+          hostId,
+          userId,
+          {
+            request,
+            abortSignal: signal,
+            localFirstPhase: "initial",
+            requestContextPolicy: "wait",
+            queryClient: client,
+          },
+          omitFacets,
+        );
+      const readPage = async (): Promise<CloudEpicTasksFirstPageRead> => {
+        const answer = await read(
+          request.filters === null &&
+            replacedPage?.facets !== undefined &&
+            !filterCountsOnScreen(),
+        );
+        // A filter menu can come on screen meanwhile. Its rows must not change
+        // without their counts, so the page is read again with them.
+        return answer.filterCounts === "behind" && filterCountsOnScreen()
+          ? read(false)
+          : answer;
+      };
+      return readPage().then(({ page, filterCounts }) => {
         // Fresh unaliased wrapper so only this fetch's own `setData` write
         // triggers `applyPendingFirstPageCommit`, never a manual patch or an
         // aborted fetch that reverted before committing.
@@ -855,6 +947,7 @@ export function cloudEpicTasksFirstPageQueryOptions(
                   previousFirstPage: effectiveKeptPages.previousFirstPage,
                 },
           pendingReopenSeq,
+          filterCounts,
         });
         return taggedPage;
       });
@@ -987,10 +1080,7 @@ function buildListTasksRequest(
   request: ListCloudTasksRequest,
   cursor: string | undefined,
 ): ListTasksRequest {
-  if (cursor === undefined) {
-    return request;
-  }
-  return { ...request, cursor };
+  return cursor === undefined ? { ...request } : { ...request, cursor };
 }
 
 function parseRepoLabel(label: string): TaskRepoIdentifier[] {
@@ -1092,11 +1182,13 @@ async function dispatchScopedPageWithCurrentRequestContext(
     return fetchOrganizationHistory(client, hostId, options);
   }
   const request = buildListTasksRequest(options.request, options.cursor);
+  if (options.localFirstPhase !== undefined) {
+    request.localFirstPhase = options.localFirstPhase;
+  }
+  if (options.omitFacets) request.omitFacets = "all";
   const response = await client.requestWithSignal(
     "epic.listTasks",
-    options.localFirstPhase === undefined
-      ? request
-      : { ...request, localFirstPhase: options.localFirstPhase },
+    request,
     options.abortSignal,
   );
   return {

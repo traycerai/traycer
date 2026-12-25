@@ -1061,6 +1061,8 @@ import {
   epicListTasksV111,
   epicListTasksV112,
   epicListTasksUpgradeV111ToV112,
+  epicListTasksV113,
+  epicListTasksUpgradeV112ToV113,
   epicMentionArtifactsV10,
   epicMentionEpicsV10,
   epicMentionReviewsV10,
@@ -9756,7 +9758,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.listTasks": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 12,
+      latestMinor: 13,
       versions: {
         11: {
           contract: epicListTasksV111,
@@ -9765,6 +9767,10 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         12: {
           contract: epicListTasksV112,
           upgradeFromPreviousVersion: epicListTasksUpgradeV111ToV112,
+        },
+        13: {
+          contract: epicListTasksV113,
+          upgradeFromPreviousVersion: epicListTasksUpgradeV112ToV113,
         },
       },
       downgradePathsFromLatest: {},

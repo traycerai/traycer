@@ -52,6 +52,7 @@ import {
   setEpicLocalHomeInCloudTasksResponse,
   setEpicPinnedInCloudTasksResponse,
 } from "@/lib/cloud-epic-tasks-query/response-patches";
+import { filterCountsState } from "@/lib/cloud-epic-tasks-query/filter-counts";
 import { taskListRequestByAnswer } from "@/lib/epics/host-task-reads";
 import {
   taskOwningTeamId,
@@ -823,6 +824,32 @@ export function refreshCloudEpicTasksOnHistoryInvalidation(
   const queries = queryClient.getQueryCache().findAll({
     predicate: (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope),
+  });
+  for (const query of queries) {
+    enlistQueryInHistoryInvalidationRefresh(queryClient, query);
+  }
+}
+
+/**
+ * Reads the plain lists in `scope` whose filter counts fell behind their rows
+ * again, for a filter menu that has come on screen. A list nobody shows is
+ * read when it is shown, and a read under way brings the counts by itself.
+ */
+export function refreshFilterCountsBehind(
+  queryClient: QueryClient,
+  scope: CloudEpicTasksCacheScope,
+): void {
+  const queries = queryClient.getQueryCache().findAll({
+    predicate: (query) => {
+      if (
+        query.state.fetchStatus !== "idle" ||
+        !cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope)
+      ) {
+        return false;
+      }
+      const identity = cloudEpicTasksPageIdentityFromQueryKey(query.queryKey);
+      return identity !== null && filterCountsState(identity) === "behind";
+    },
   });
   for (const query of queries) {
     enlistQueryInHistoryInvalidationRefresh(queryClient, query);

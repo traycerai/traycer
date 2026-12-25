@@ -37,6 +37,7 @@ import type { UnsupportedHistoryFilterReason } from "@/lib/cloud-epic-tasks-quer
 import { MobileHistory } from "@/components/epics/mobile/mobile-history";
 import { MobileHistoryDeleteSheet } from "@/components/epics/mobile/mobile-history-delete-sheet";
 import { useHistoryOpenItem } from "@/components/epics/use-history-open-item";
+import { useFilterCountsOnScreen } from "@/hooks/epics/use-filter-counts-on-screen";
 import { useOptimisticActivityHistoryItems } from "@/hooks/home/use-optimistic-activity-history-items";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import type { HistoryMessageHitsInputs } from "@/components/epics/history-message-hits";
@@ -309,6 +310,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     currentUserId,
     activityRefreshScope,
   } = history;
+  useFilterCountsOnScreen({ hostId, userId: currentUserId });
 
   const poolConfigured = readProcessHostRpcTierPlan().pool !== null;
   const servingPeerId = useServingPeerHostId();

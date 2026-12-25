@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it } from "vitest";
 import { waitFor } from "@testing-library/react";
@@ -8,6 +9,8 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type {
   ListTaskLight,
+  ListTasksFacets,
+  ListTasksRequest,
   ListTasksResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HistorySearchState } from "@/lib/history-search";
@@ -25,7 +28,18 @@ import {
   LIST_CLOUD_TASKS_REQUEST,
   listCloudTasksRequestForHistorySearch,
   registerCloudEpicTasksClient,
+  type ListCloudTasksRequest,
 } from "@/lib/cloud-epic-tasks-query";
+import {
+  refreshCloudEpicTasksOnHistoryInvalidation,
+  removeDeletedEpicsFromCloudTaskCaches,
+} from "@/lib/cloud-epic-tasks-query/cache";
+import { showFilterCounts } from "@/lib/cloud-epic-tasks-query/filter-counts";
+import {
+  historyReplicaAddress,
+  historyReplicaService,
+} from "@/lib/view-replica/history-replica";
+import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
 import {
   fetchHostLocalHistoryPageByHostId,
   historyPageMethod,
@@ -580,33 +594,45 @@ describe("the first page when the pool leg does not answer", () => {
   });
 });
 
-describe("the deletion fence after the pool's page", () => {
-  function row(id: string): ListTaskLight {
-    return {
-      epic: {
-        light: {
-          id,
-          title: id,
-          initialUserPrompt: "",
-          ticketCount: 0,
-          specCount: 0,
-          storyCount: 0,
-          reviewCount: 0,
-          status: "draft",
-          createdAt: 0,
-          updatedAt: 0,
-          createdBy: USER_ID,
-          version: "1.0.0",
-        },
-        permission: null,
-        repos: [],
-        workspaces: [],
-        roomInfo: null,
-      },
-      pinned: false,
-    };
-  }
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
 
+function row(id: string): ListTaskLight {
+  return {
+    epic: {
+      light: {
+        id,
+        title: id,
+        initialUserPrompt: "",
+        ticketCount: 0,
+        specCount: 0,
+        storyCount: 0,
+        reviewCount: 0,
+        status: "draft",
+        createdAt: 0,
+        updatedAt: 0,
+        createdBy: USER_ID,
+        version: "1.0.0",
+      },
+      permission: null,
+      repos: [],
+      workspaces: [],
+      roomInfo: null,
+    },
+    pinned: false,
+  };
+}
+
+function paintedIds(page: ListTasksResponse | undefined): string[] {
+  return (page?.tasks ?? []).map((task) => task.epic?.light?.id ?? "");
+}
+
+describe("the deletion fence after the pool's page", () => {
   // The deletion ledger is process-wide, so each case deletes its own id.
   function setup(goneId: string, fenceTombstones: readonly string[]) {
     const queryClient = new QueryClient({
@@ -659,10 +685,6 @@ describe("the deletion fence after the pool's page", () => {
     return { queryClient, options, reads };
   }
 
-  function paintedIds(page: ListTasksResponse | undefined): string[] {
-    return (page?.tasks ?? []).map((task) => task.epic?.light?.id ?? "");
-  }
-
   it("removes a task the host deleted after its first read from the cached page", async () => {
     const { queryClient, options, reads } = setup("gone-deleted", [
       "gone-deleted",
@@ -712,40 +734,6 @@ describe("the deletion fence after the pool's page", () => {
 });
 
 describe("the deletion fence after a cursor page's pool response", () => {
-  function row(id: string): ListTaskLight {
-    return {
-      epic: {
-        light: {
-          id,
-          title: id,
-          initialUserPrompt: "",
-          ticketCount: 0,
-          specCount: 0,
-          storyCount: 0,
-          reviewCount: 0,
-          status: "draft",
-          createdAt: 0,
-          updatedAt: 0,
-          createdBy: USER_ID,
-          version: "1.0.0",
-        },
-        permission: null,
-        repos: [],
-        workspaces: [],
-        roomInfo: null,
-      },
-      pinned: false,
-    };
-  }
-
-  function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
-    let resolve: (value: T) => void = () => undefined;
-    const promise = new Promise<T>((r) => {
-      resolve = r;
-    });
-    return { promise, resolve };
-  }
-
   // The first-page read and its fence are reads 1 and 2; the cursor's own
   // contribution is read 3 and its fence is read 4.
   async function runCursorRace(goneId: string, holdFence: boolean) {
@@ -1470,6 +1458,391 @@ describe("taskKinds filter admission on organization.history", () => {
       resetNegotiatedManifests();
       __resetCloudEpicTasksClientsForTests();
       useAuthStore.getState().setSignedOut();
+    }
+  });
+});
+
+describe("the plain list's refresh without filter counts", () => {
+  const HOST_ID = mockLocalHostEntry.hostId;
+
+  function counts(mine: number): ListTasksFacets {
+    return {
+      repos: [],
+      workspaces: [],
+      ownershipScopes: [{ value: "mine", count: mine }],
+    };
+  }
+
+  function answer(
+    ids: readonly string[],
+    facets: ListTasksFacets | undefined,
+  ): ListTasksResponse {
+    return {
+      tasks: ids.map(row),
+      hasMore: false,
+      facets,
+      completeness: {
+        cloudPage: "settled",
+        facets: "server",
+        localRows: "present",
+        sort: "server",
+      },
+    };
+  }
+
+  const nothingDeleted = (): string[] => [];
+
+  // One answer per `epic.listTasks` read, in order; `sent` is what each asked.
+  // `deletedAt` is what the computer lists as deleted at its nth local read.
+  function setup(
+    request: ListCloudTasksRequest,
+    answers: ReadonlyArray<ListTasksResponse | Promise<ListTasksResponse>>,
+    deletedAt: (read: number) => string[],
+  ) {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const sent: ListTasksRequest[] = [];
+    let localReads = 0;
+    const messenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "without-counts",
+      handlers: {
+        "epic.listTasks": (params) => {
+          const next = answers.at(sent.length);
+          sent.push(params);
+          if (next === undefined) throw new Error("Unexpected extra read");
+          return next;
+        },
+        "epic.localHistory.read": () => {
+          localReads += 1;
+          return {
+            complete: true,
+            willComplete: true,
+            localHomeRows: [],
+            preservedRows: [],
+            tombstonedEpicIds: deletedAt(localReads),
+            localRows: "none",
+          };
+        },
+      },
+    });
+    const spine = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: createHostQueryInvalidator(queryClient),
+      findHostById: (hostId) =>
+        hostId === HOST_ID ? mockLocalHostEntry : null,
+      messenger,
+    });
+    spine.setRequestContext(requestContextFor(USER_ID));
+    useAuthStore.getState().setSignedIn(USER_PROFILE, USER_CONTEXT, []);
+    __resetCloudEpicTasksClientsForTests();
+    __resetHistoryContributionsForTests();
+    registerCloudEpicTasksClient(
+      HOST_ID,
+      spine.createRequester(mockLocalHostEntry),
+    );
+    const options = cloudEpicTasksFirstPageQueryOptions(
+      HOST_ID,
+      USER_ID,
+      request,
+    );
+    const observer = new QueryObserver(queryClient, options);
+    const unsubscribe = observer.subscribe(() => undefined);
+    const held = () =>
+      queryClient.getQueryData<ListTasksResponse>(options.queryKey);
+    const settled = (reads: number) =>
+      waitFor(() => {
+        expect(sent).toHaveLength(reads);
+        expect(queryClient.isFetching()).toBe(0);
+      });
+    return {
+      queryClient,
+      options,
+      observer,
+      sent,
+      held,
+      settled,
+      localReads: () => localReads,
+      // What an activity or history marker does.
+      markerMoved: () => {
+        refreshCloudEpicTasksOnHistoryInvalidation(queryClient, {
+          hostId: HOST_ID,
+          userId: USER_ID,
+        });
+      },
+      dispose: () => {
+        unsubscribe();
+        queryClient.clear();
+        __resetCloudEpicTasksClientsForTests();
+        useAuthStore.getState().setSignedOut();
+      },
+    };
+  }
+
+  it("asks a refresh that keeps pages for no counts and keeps the held ones over its new rows", async () => {
+    const requestBefore = structuredClone(LIST_CLOUD_TASKS_REQUEST);
+    await viewReplicaStore.warm(USER_ID);
+    const list = setup(
+      LIST_CLOUD_TASKS_REQUEST,
+      [
+        answer(["held-first"], counts(5)),
+        answer(["held-second", "held-first"], undefined),
+      ],
+      nothingDeleted,
+    );
+
+    try {
+      await list.settled(1);
+      expect(list.sent[0]).not.toHaveProperty("omitFacets");
+
+      list.markerMoved();
+      await list.settled(2);
+
+      expect(list.sent[1]?.omitFacets).toBe("all");
+      expect(paintedIds(list.held())).toEqual(["held-second", "held-first"]);
+      expect(list.held()?.facets).toEqual(counts(5));
+      expect(list.held()?.completeness?.facets).toBe("partial");
+      const address = historyReplicaAddress(
+        USER_ID,
+        HOST_ID,
+        LIST_CLOUD_TASKS_REQUEST,
+      );
+      if (address === null) throw new Error("Expected a History address");
+      const stored = viewReplicaStore.read(
+        historyReplicaService,
+        address,
+      )?.page;
+      expect(stored?.tasks).toHaveLength(2);
+      expect(stored?.facets).toEqual(counts(5));
+      expect(list.options.queryKey).toEqual(
+        cloudEpicTasksQueryKey(HOST_ID, USER_ID, requestBefore),
+      );
+      expect(LIST_CLOUD_TASKS_REQUEST).toEqual(requestBefore);
+      expect(list.queryClient.getQueryCache().getAll()).toHaveLength(1);
+    } finally {
+      list.dispose();
+    }
+  });
+
+  it("asks for counts on a read that resets the pages", async () => {
+    const list = setup(
+      LIST_CLOUD_TASKS_REQUEST,
+      [answer(["reset-a"], counts(5)), answer(["reset-a"], counts(6))],
+      nothingDeleted,
+    );
+
+    try {
+      await list.settled(1);
+      await list.observer.refetch();
+
+      expect(list.sent[1]).not.toHaveProperty("omitFacets");
+      expect(list.held()?.facets).toEqual(counts(6));
+    } finally {
+      list.dispose();
+    }
+  });
+
+  it("asks a filtered list for counts on a refresh that keeps pages", async () => {
+    const request = {
+      ...LIST_CLOUD_TASKS_REQUEST,
+      filters: { query: "api" },
+    };
+    const list = setup(
+      request,
+      [answer(["filtered-a"], counts(1)), answer(["filtered-b"], counts(2))],
+      nothingDeleted,
+    );
+
+    try {
+      await list.settled(1);
+      list.markerMoved();
+      await list.settled(2);
+
+      expect(paintedIds(list.held())).toEqual(["filtered-b"]);
+      expect(list.sent[0]).not.toHaveProperty("omitFacets");
+      expect(list.sent[1]).not.toHaveProperty("omitFacets");
+    } finally {
+      list.dispose();
+    }
+  });
+
+  it("uses the counts an older computer answers with although none were asked for", async () => {
+    const list = setup(
+      LIST_CLOUD_TASKS_REQUEST,
+      [answer(["older-a"], counts(5)), answer(["older-a"], counts(8))],
+      nothingDeleted,
+    );
+
+    try {
+      await list.settled(1);
+      list.markerMoved();
+      await list.settled(2);
+
+      expect(list.sent[1]?.omitFacets).toBe("all");
+      expect(list.held()?.facets).toEqual(counts(8));
+      expect(list.held()?.completeness?.facets).toBe("server");
+    } finally {
+      list.dispose();
+    }
+  });
+
+  it("takes a task deleted during the refresh out of the held counts once", async () => {
+    const refresh = deferred<ListTasksResponse>();
+    const list = setup(
+      LIST_CLOUD_TASKS_REQUEST,
+      [answer(["stays", "deleted-mid-refresh"], counts(5)), refresh.promise],
+      nothingDeleted,
+    );
+
+    try {
+      await list.settled(1);
+      list.markerMoved();
+      await waitFor(() => {
+        expect(list.sent).toHaveLength(2);
+      });
+      removeDeletedEpicsFromCloudTaskCaches(
+        list.queryClient,
+        { hostId: HOST_ID, userId: USER_ID },
+        ["deleted-mid-refresh"],
+      );
+      refresh.resolve(answer(["stays", "deleted-mid-refresh"], undefined));
+      await list.settled(2);
+
+      expect(paintedIds(list.held())).toEqual(["stays"]);
+      expect(list.held()?.facets).toEqual(counts(4));
+    } finally {
+      list.dispose();
+    }
+  });
+
+  it("takes a task the computer reports deleted after the refresh's answer out of the held counts once", async () => {
+    // Each refresh reads the computer twice: with the page, and after it.
+    const list = setup(
+      LIST_CLOUD_TASKS_REQUEST,
+      [
+        answer(["still-there", "reported-after-answer"], counts(5)),
+        answer(["still-there", "reported-after-answer"], undefined),
+      ],
+      (read) => (read === 4 ? ["reported-after-answer"] : []),
+    );
+
+    try {
+      await list.settled(1);
+      await waitFor(() => {
+        expect(list.localReads()).toBe(2);
+      });
+      list.markerMoved();
+      await list.settled(2);
+      await waitFor(() => {
+        expect(list.localReads()).toBe(4);
+        expect(paintedIds(list.held())).toEqual(["still-there"]);
+      });
+
+      expect(list.sent[1]?.omitFacets).toBe("all");
+      expect(list.held()?.facets).toEqual(counts(4));
+    } finally {
+      list.dispose();
+    }
+  });
+
+  it("asks for counts while a filter menu is on screen, and not once it has closed", async () => {
+    const list = setup(
+      LIST_CLOUD_TASKS_REQUEST,
+      [
+        answer(["menu-a"], counts(5)),
+        answer(["menu-a"], counts(6)),
+        answer(["menu-a"], undefined),
+      ],
+      nothingDeleted,
+    );
+    let close: () => void = () => undefined;
+
+    try {
+      await list.settled(1);
+      close = showFilterCounts();
+      list.markerMoved();
+      await list.settled(2);
+      close();
+      list.markerMoved();
+      await list.settled(3);
+
+      expect(list.sent[1]).not.toHaveProperty("omitFacets");
+      expect(list.sent[2]?.omitFacets).toBe("all");
+    } finally {
+      close();
+      list.dispose();
+    }
+  });
+
+  it("never holds new rows with old counts when the menu opens during a refresh without them", async () => {
+    const withoutCounts = deferred<ListTasksResponse>();
+    const list = setup(
+      LIST_CLOUD_TASKS_REQUEST,
+      [
+        answer(["opening-a"], counts(1)),
+        withoutCounts.promise,
+        answer(["opening-b", "opening-a"], counts(2)),
+      ],
+      nothingDeleted,
+    );
+    let close: () => void = () => undefined;
+    const written: unknown[] = [];
+
+    try {
+      await list.settled(1);
+      list.queryClient.getQueryCache().subscribe(() => {
+        const page = list.held();
+        if (page !== undefined) {
+          written.push({ rows: paintedIds(page), facets: page.facets });
+        }
+      });
+      list.markerMoved();
+      await waitFor(() => {
+        expect(list.sent).toHaveLength(2);
+      });
+      close = showFilterCounts();
+      withoutCounts.resolve(answer(["opening-b", "opening-a"], undefined));
+      await list.settled(3);
+
+      expect(list.sent[1]?.omitFacets).toBe("all");
+      expect(list.sent[2]).not.toHaveProperty("omitFacets");
+      const before = { rows: ["opening-a"], facets: counts(1) };
+      const after = { rows: ["opening-b", "opening-a"], facets: counts(2) };
+      for (const page of written) expect([before, after]).toContainEqual(page);
+      expect(written).toContainEqual(after);
+    } finally {
+      close();
+      list.dispose();
+    }
+  });
+
+  it("asks for counts again after an answer that never reached the cloud", async () => {
+    const list = setup(
+      LIST_CLOUD_TASKS_REQUEST,
+      [answer(["offline-a"], counts(5)), answer(["offline-a"], counts(7))],
+      nothingDeleted,
+    );
+
+    try {
+      await list.settled(1);
+
+      // A session without a verdict sends no cloud read at all.
+      useAuthStore.getState().setUnverifiedSession(USER_PROFILE, USER_CONTEXT);
+      list.markerMoved();
+      await waitFor(() => {
+        expect(list.held()?.completeness?.cloudPage).toBe("unavailable");
+      });
+      expect(list.held()?.facets).toBeUndefined();
+
+      useAuthStore.getState().setSignedIn(USER_PROFILE, USER_CONTEXT, []);
+      list.markerMoved();
+      await list.settled(2);
+
+      expect(list.sent[1]).not.toHaveProperty("omitFacets");
+      expect(list.held()?.facets).toEqual(counts(7));
+    } finally {
+      list.dispose();
     }
   });
 });

@@ -1226,9 +1226,20 @@ export type ListTasksRequestPre110 = z.infer<
   typeof listTasksRequestSchemaPre110
 >;
 
-export const listTasksRequestSchema = lazySchema(() =>
+export const listTasksRequestSchemaPre113 = lazySchema(() =>
   listTasksRequestSchemaPre110.extend({
     sort: listTasksSortSchema.optional(),
+  }),
+);
+
+export const listTasksRequestSchema = lazySchema(() =>
+  listTasksRequestSchemaPre113.extend({
+    /**
+     * Leaves `facets` out of a first page, for a reader that already has them.
+     * An answer can still carry them: a server that does not know the field
+     * ignores it.
+     */
+    omitFacets: z.literal("all").optional(),
   }),
 );
 export type ListTasksRequest = z.infer<typeof listTasksRequestSchema>;
