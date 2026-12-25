@@ -71,6 +71,10 @@ import {
 } from "@/stores/tabs/system-tab-modal-bridge";
 import { useSystemTabModalController } from "@/stores/tabs/use-system-tab-modal";
 import { connectorVisit } from "./connector-settings-visit-mock";
+import {
+  ALERTS,
+  webhookServer,
+} from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
 
 setupDialogChannelsHooks();
 
@@ -721,6 +725,7 @@ describe("the bot settings dialog's Triggers section", () => {
       descriptors: [UNCONNECTED_GITHUB, LINEAR_DESCRIPTOR, JIRA_DESCRIPTOR],
       optionsClosed: ["J1"],
       canEditMentions: false,
+      webhooks: webhookServer([ALERTS]),
     });
     openDialogAtTab(server, OWNER_ID, false, "triggers");
     const region = within(
@@ -738,6 +743,8 @@ describe("the bot settings dialog's Triggers section", () => {
       const card = await region.findByTestId(`bot-trigger-service-${provider}`);
       expect(within(card).getByText(row)).toBeTruthy();
     }
+    const webhook = await region.findByRole("region", { name: "Alerts" });
+    expect(within(webhook).queryAllByRole("button")).toEqual([]);
     expect(region.queryByRole("button", { name: "Add by hand" })).toBeNull();
     expect(region.queryByRole("button", { name: "Ask in chat" })).toBeNull();
     expect(region.queryByRole("button", { name: "Edit" })).toBeNull();

@@ -162,11 +162,7 @@ export function BotTriggersSection(props: {
       {bot === null ? null : (
         <ListeningTriggers bot={bot} provider="slack" rows={listening.rows} />
       )}
-      {right.asksAdmin ? (
-        <p className="text-ui-xs text-muted-foreground">
-          Ask a team admin to change the triggers.
-        </p>
-      ) : null}
+      <AskAdminLine shown={right.asksAdmin} />
       {controller.saveFailed ? (
         <p className="text-ui-xs text-destructive">
           Couldn't save Triggers. {onlyAdding ? "Add" : "Save"} again to retry.
@@ -285,6 +281,35 @@ function offersTriggers(props: {
   );
 }
 
+function AskAdminLine(props: { readonly shown: boolean }) {
+  if (!props.shown) return null;
+  return (
+    <p className="text-ui-xs text-muted-foreground">
+      Ask a team admin to change the triggers.
+    </p>
+  );
+}
+
+/** Which of the tab's reads failed, among those this person makes. */
+function failedReads(props: {
+  readonly controller: BotTriggersController;
+  readonly webhooks: BotWebhooksForm | null;
+  readonly listening: ListeningTriggersRead;
+  readonly noRight: boolean;
+}) {
+  const { controller, webhooks, listening } = props;
+  // Someone who can only look at the bot is refused the other services'
+  // triggers. An owner without the connector right still reads them.
+  const readsServices = webhooks?.canEdit !== false || props.noRight;
+  // A refused list says it all, unless something else is also out.
+  const listeningSays = controller.loadFailed || !controller.refused;
+  return {
+    servicesFailed: controller.loadFailed && readsServices,
+    webhooksFailed: webhooks?.failed === true,
+    listeningFailed: listening.failed && readsServices && listeningSays,
+  };
+}
+
 function LoadFailed(props: {
   readonly controller: BotTriggersController;
   readonly webhooks: BotWebhooksForm | null;
@@ -292,20 +317,12 @@ function LoadFailed(props: {
   readonly noRight: boolean;
 }) {
   const { controller, webhooks, listening } = props;
-  const webhooksFailed = webhooks?.failed === true;
-  // Someone who can only look at the bot is refused the other services'
-  // triggers. An owner without the connector right still reads them.
-  const readsServices = webhooks?.canEdit !== false || props.noRight;
-  const servicesFailed = controller.loadFailed && readsServices;
-  // A refused list says it all, unless something else is also out.
-  const listeningFailed =
-    listening.failed &&
-    readsServices &&
-    (controller.loadFailed || !controller.refused);
+  const { servicesFailed, webhooksFailed, listeningFailed } =
+    failedReads(props);
   if (!servicesFailed && !webhooksFailed && !listeningFailed) return null;
   const fetching =
     (servicesFailed && controller.loadFetching) ||
-    (webhooksFailed && webhooks.fetching) ||
+    (webhooksFailed && webhooks?.fetching === true) ||
     (listeningFailed && listening.fetching);
   return (
     <div className="flex items-center gap-2">
@@ -319,7 +336,7 @@ function LoadFailed(props: {
         disabled={fetching}
         onClick={() => {
           if (servicesFailed) controller.retryLoad();
-          if (webhooksFailed) webhooks.retry();
+          if (webhooksFailed) webhooks?.retry();
           if (listeningFailed) listening.retry();
         }}
       >
