@@ -38,6 +38,16 @@ export function listedEntriesOf(
   );
 }
 
+/** The ids the server keeps behind the names a trigger stored. */
+export function storedIdsOf(
+  { idsIn }: ListedChoices,
+  parameters: TriggerDraft["parameters"],
+): readonly string[] {
+  return idsIn !== undefined && Object.hasOwn(parameters, idsIn)
+    ? entriesOf(parameters[idsIn])
+    : [];
+}
+
 /**
  * What a trigger listens to, line by line: where and to which events, then
  * their filters. Events with other filters than the rest get their own line.

@@ -21,7 +21,6 @@ import {
   listeningWords,
   type ListeningWords,
 } from "@/components/task-bots/bot-channels/listening/listening-words";
-import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
 import { BotEditorOverlay } from "@/components/task-bots/bot-editor-overlay";
 import { BotKnownPeople } from "@/components/task-bots/bot-people/bot-known-people";
 import { BotServiceAudience } from "@/components/task-bots/bot-people/bot-service-audience";
@@ -153,10 +152,7 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
   );
 }
 
-/**
- * Both parts draw nothing for someone who may not read them, and the title
- * goes with them.
- */
+/** Both parts draw nothing for someone who may not read them. */
 function WhoCanMessage(props: {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
@@ -167,17 +163,12 @@ function WhoCanMessage(props: {
   return (
     <div
       className={cn(
-        "flex min-w-0 flex-col gap-2 py-2.5 has-[>:last-child:empty]:hidden",
-        last && "border-t border-border/60",
+        "flex min-w-0 flex-col border-border/60 empty:hidden",
+        last ? "border-t" : "border-b",
       )}
     >
-      <h3 className="text-ui-sm text-foreground">
-        {BOT_CONNECTION_COPY.audience}
-      </h3>
-      <div className="flex min-w-0 flex-col rounded-lg border border-border/60">
-        <BotServiceAudience bot={bot} provider={provider} />
-        <BotKnownPeople bot={bot} provider={provider} />
-      </div>
+      <BotServiceAudience bot={bot} provider={provider} />
+      <BotKnownPeople bot={bot} provider={provider} />
     </div>
   );
 }

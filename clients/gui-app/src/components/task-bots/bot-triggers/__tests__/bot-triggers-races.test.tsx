@@ -359,7 +359,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
 });
 
 describe("Triggers scope labels", () => {
-  it("shows an option whose label sanitizes to nothing as its key", async () => {
+  it("shows an option whose label sanitizes to nothing as a count, not its key", async () => {
     const server = createServer({
       options: [{ key: "repo:2", label: "‮ \n\t" }],
     });
@@ -369,10 +369,12 @@ describe("Triggers scope labels", () => {
 
     await openPlaces(user, "linear");
 
-    expect(await screen.findByRole("option", { name: "repo:2" })).toBeTruthy();
+    expect(
+      await screen.findByRole("option", { name: "1 repository" }),
+    ).toBeTruthy();
   });
 
-  it("shows a stored scope the loaded page does not list by its key", async () => {
+  it("shows a stored scope the loaded page does not list without its key", async () => {
     const missing = { ...MAIN_ONLY, scopeKey: "repo:9" };
     const server = createServer({ bindings: [missing] });
     const user = userEvent.setup();
@@ -381,11 +383,11 @@ describe("Triggers scope labels", () => {
     await openPlaces(user, "linear");
     await screen.findByRole("option", { name: "Repo One" });
 
-    expect(placeControl("linear").textContent).toBe("repo:9");
+    expect(placeControl("linear").textContent).toBe("1 repository");
     expect(branchInput().value).toBe("main");
   });
 
-  it("shows a stored scope whose label sanitizes to nothing by its key", async () => {
+  it("shows a stored scope whose label sanitizes to nothing without its key", async () => {
     const server = createServer({
       bindings: [{ ...MAIN_ONLY, scopeKey: "repo:2" }],
       options: [
@@ -399,7 +401,7 @@ describe("Triggers scope labels", () => {
     await openPlaces(user, "linear");
     await screen.findByRole("option", { name: "Repo One" });
 
-    expect(placeControl("linear").textContent).toBe("repo:2");
+    expect(placeControl("linear").textContent).toBe("1 repository");
   });
 });
 

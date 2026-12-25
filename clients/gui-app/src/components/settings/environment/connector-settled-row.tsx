@@ -16,7 +16,6 @@ import type { SlackServiceResponse } from "@traycer/protocol/environment/slack-s
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { CopyRequestButton } from "@/components/task-bots/bot-channels/copy-request-button";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { GuardedConnectorFence } from "@/hooks/environment/team/use-mcp-servers";
 import { AddToTeamButton } from "./add-to-team-button";
@@ -26,6 +25,7 @@ import {
   connectorApprovalEnded,
   type ConnectorApprovalWait,
 } from "./connector-approval";
+import { CopyMessageButton } from "./connector-attempt";
 import {
   AddToFirstBotButton,
   ConnectorBotList,
@@ -72,6 +72,7 @@ import { useKnownConfigurationName } from "./mcp-servers-model";
 import { ADD_BOT_TO_SLACK } from "./mcp-skills-copy";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { AddBotToSlackButton, SlackPickItems } from "./slack-bot-pick";
+import { connectorApprovalLine } from "./use-connector-approval";
 import { useLastUsage, useRowPanel } from "./use-row-panel";
 import { useSlackRowBots, type SlackRowBots } from "./use-slack-row-bots";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
@@ -148,16 +149,6 @@ interface SettledRowProps extends ListingProps {
   readonly slackBots: SlackRowBots | null;
 }
 
-/** A Slack that waits for its admins, or that somebody has to connect again. */
-function slackLine(
-  { service }: ConnectorListing,
-  { request }: SlackStanding,
-): StandingLine | null {
-  if (request !== null) return { tone: "asked", line: "Waiting for approval" };
-  const account = connectorShownAccount(service);
-  return account === null ? null : { tone: "plain", line: account };
-}
-
 /** Where a server of the person's own is; one Traycer manages shows none. */
 function ownAddress({ server, managed }: ConnectorListing): string | null {
   return server === undefined || managed ? null : connectorAddress(server);
@@ -167,8 +158,9 @@ function standingLine(
   listing: ConnectorListing,
   slack: SlackStanding,
 ): StandingLine | null {
-  if (slack.request !== null || slack.connectAgain)
-    return slackLine(listing, slack);
+  // Slack has no workspace to name until its admins have approved.
+  if (slack.request !== null)
+    return connectorApprovalLine("requested", "Slack", null);
   const address = ownAddress(listing);
   switch (listing.standing) {
     case "connected":
@@ -449,15 +441,13 @@ function menuHeld(page: ConnectorListPage, turnOn: TurnOn | null): boolean {
 function hasWideButton(
   listing: ConnectorListing,
   page: ConnectorListPage,
-  firstBot: SlackRowBots["pick"],
 ): boolean {
   const { difference, addToTeam } = rowExtras(listing, page);
   return (
     difference !== undefined ||
     addToTeam !== undefined ||
-    firstBot !== null ||
     shownNeed(listing) !== null ||
-    slackStanding(listing, page.slack).connectAgain
+    slackStanding(listing, page.slack).request !== null
   );
 }
 
@@ -484,7 +474,7 @@ function SettledRow(
       <ConnectorRowHead
         name={name}
         catalogueId={catalogueId}
-        wraps={hasWideButton(listing, page, firstPick)}
+        wraps={hasWideButton(listing, page)}
         status={<Standing listing={listing} page={page} />}
         actions={
           <>
@@ -537,6 +527,7 @@ function SettledRow(
               // Adding a team doesn't repair a lapsed Microsoft sign-in, which
               // reads the same as no team yet.
               variant={addToTeam === undefined ? "default" : "outline"}
+              wait={slackBots?.wait ?? null}
             />
             <LinearActions listing={listing} need={need} page={page} />
             <RowMenu
@@ -672,6 +663,7 @@ function Standing(props: ListingProps): ReactNode {
   const personal = useConfigurationIsPersonal();
   const slack = slackStanding(listing, page.slack);
   const standing = rowLine(listing, page.usage, personal, slack);
+  const ended = slack.connectAgain || connectorApprovalEnded(listing.service);
   return (
     <>
       {standing === null ? null : (
@@ -679,7 +671,7 @@ function Standing(props: ListingProps): ReactNode {
           {null}
         </ConnectorStatus>
       )}
-      {standing !== null && connectorApprovalEnded(listing.service) ? (
+      {standing !== null && ended ? (
         <ConnectorLine tone="waiting">
           {COPY.approvalEnded(connectorShortName(catalogueId, name))}
         </ConnectorLine>
@@ -830,47 +822,63 @@ function offersConnect(listing: ConnectorListing): boolean {
   );
 }
 
+function CancelWait(props: {
+  readonly wait: NonNullable<SlackRowBots["wait"]>;
+  readonly held: boolean;
+}): ReactNode {
+  const { wait, held } = props;
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      disabled={held || wait.pending}
+      onClick={() => wait.end("dismiss")}
+    >
+      {COPY.cancel}
+      {wait.pending ? <MutedAgentSpinner /> : null}
+    </Button>
+  );
+}
+
 /** Finishes or repairs a connection, or signs in to somebody's own connector. */
 function ConnectButton(
-  props: ListingProps & { readonly variant: "default" | "outline" },
+  props: ListingProps & {
+    readonly variant: "default" | "outline";
+    /** Slack's wait for its admins, where this person may end it. */
+    readonly wait: SlackRowBots["wait"];
+  },
 ): ReactNode {
   const { listing, page } = props;
   const { service, standing, need } = listing;
   if (!page.canEdit || page.environmentId === null) return null;
   const disabled = page.held || listing.blocked;
   const slack = slackStanding(listing, page.slack);
-  if (slack.connectAgain && service !== undefined)
-    return (
-      <Button
-        type="button"
-        disabled={disabled}
-        onClick={({ currentTarget }) =>
-          page.onReconnect(service, currentTarget)
-        }
-      >
-        Connect Slack again
-        <ArrowUpRight aria-hidden />
-      </Button>
-    );
   if (slack.request !== null)
     return (
       <>
-        <CopyRequestButton text={slack.request} next size="default" />
+        <CopyMessageButton
+          look="row"
+          message={slack.request}
+          describedBy={undefined}
+        />
         <Button
           type="button"
-          variant="outline"
           disabled={disabled}
           onClick={(event) => page.onPress(listing, event.currentTarget)}
         >
           Finish in Slack
           <ArrowUpRight aria-hidden />
         </Button>
+        {props.wait === null ? null : (
+          <CancelWait wait={props.wait} held={page.held} />
+        )}
       </>
     );
+  // It still works, and signing in again is what repairs it.
   const live =
     service !== undefined &&
     standing !== "unsure" &&
-    connectorApprovalEnded(service);
+    (slack.connectAgain || connectorApprovalEnded(service));
   // Only a Linear admin can give what is missing.
   if (need?.kind === "admin" || (!live && !offersConnect(listing))) return null;
   const reconnects = standing === "unfinished" || standing === "lost" || live;

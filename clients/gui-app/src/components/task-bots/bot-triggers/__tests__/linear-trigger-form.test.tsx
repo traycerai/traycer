@@ -114,9 +114,13 @@ describe("the statuses of a Linear trigger", () => {
     ]);
   });
 
-  it("removes the names when Any status is chosen", async () => {
+  it("removes the names, and what stood behind them, when Any status is chosen", async () => {
     const server = linearServer(STATUSES, [
-      linearRow("all", { statusNames: ["Done"] }),
+      linearRow("all", {
+        statusNames: ["Done"],
+        stateIds: ["s-done"],
+        stateTypes: ["completed"],
+      }),
     ]);
     const user = userEvent.setup();
     mount(server, { ...BASE, services: [LINEAR_FORM] });
@@ -177,6 +181,164 @@ describe("the statuses of a Linear trigger", () => {
       ...NAMES,
       "QAStatus no longer in Linear",
     ]);
+  });
+
+  const engineering = { key: "team:1", name: "Engineering" };
+  const design = { key: "team:2", name: "Design" };
+  const inProgress = {
+    statusNames: ["In Progress"],
+    stateIds: ["e-1", "d-1"],
+    stateTypes: ["started"],
+  };
+  const doing: Status = {
+    label: "Doing",
+    projects: [engineering, design],
+    ids: ["e-1", "d-1"],
+  };
+
+  it.each<{
+    readonly name: string;
+    readonly scopeKey: string;
+    readonly statuses: readonly Status[];
+    readonly says: string;
+    readonly gone: boolean;
+  }>([
+    {
+      name: "renamed in every team",
+      scopeKey: "all",
+      statuses: [doing],
+      says: "Doing",
+      gone: false,
+    },
+    {
+      name: "renamed in one team of all",
+      scopeKey: "all",
+      statuses: [
+        { label: "Doing", projects: [engineering], ids: ["e-1"] },
+        { label: "In Progress", projects: [design], ids: ["d-1"] },
+      ],
+      says: "In Progress",
+      gone: false,
+    },
+    {
+      name: "renamed in the trigger's own team only",
+      scopeKey: "team:1",
+      statuses: [
+        { label: "Doing", projects: [engineering], ids: ["e-1"] },
+        { label: "In Progress", projects: [design], ids: ["d-1"] },
+      ],
+      says: "Doing",
+      gone: false,
+    },
+    {
+      name: "deleted",
+      scopeKey: "all",
+      statuses: [{ ...doing, ids: ["e-2"] }],
+      says: "In Progress",
+      gone: true,
+    },
+    {
+      name: "renamed, from a server that sends no ids",
+      scopeKey: "all",
+      statuses: [{ label: "Doing" }],
+      says: "In Progress",
+      gone: true,
+    },
+  ])(
+    "says what a saved status is called now: $name",
+    async ({ scopeKey, statuses, says, gone }) => {
+      const server = linearServer(statuses, [linearRow(scopeKey, inProgress)]);
+      mount(server, { ...BASE, services: [LINEAR_FORM] });
+      const list = await screen.findByRole("list", { name: "Event triggers" });
+      if (gone) await within(list).findByRole("alert");
+      expect(await within(list).findByText(says)).toBeTruthy();
+      expect(within(list).queryByRole("alert")?.textContent ?? null).toBe(
+        gone ? "Status no longer in Linear" : null,
+      );
+    },
+  );
+
+  it("ticks one line for a status that teams renamed differently", async () => {
+    const server = linearServer(
+      [
+        { label: "Todo", ids: ["e-0"] },
+        { label: "Doing", ids: ["e-1"] },
+        { label: "Active", ids: ["d-1"] },
+      ],
+      [linearRow("all", inProgress)],
+    );
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [LINEAR_FORM] });
+    const list = await screen.findByRole("list", { name: "Event triggers" });
+    expect(await within(list).findByText("Doing, Active")).toBeTruthy();
+
+    await openEdit(user, "All teams");
+    await openStatuses(user);
+    expect(rows()).toEqual(["Any status", "Todo", "Doing, Active"]);
+    expect(isChecked(item("Doing, Active"))).toBe(true);
+    await user.click(item("Todo"));
+    expect(rows()).toEqual(["Any status", "Todo", "Doing", "Active"]);
+    closeMenu();
+    await user.click(saveButton());
+
+    expect(await sentTriggers(server, "bindings.update")).toStrictEqual([
+      {
+        kind: "issue_status_changed",
+        parameters: { statusNames: ["Todo", "Doing", "Active"] },
+      },
+    ]);
+  });
+
+  it("keeps one of two renamed statuses under today's name when the other is taken off", async () => {
+    const server = linearServer(
+      [
+        { label: "Next", ids: ["e-0"] },
+        { label: "Doing", ids: ["e-1"] },
+      ],
+      [
+        linearRow("all", {
+          statusNames: ["In Progress", "Todo"],
+          stateIds: ["e-1", "e-0"],
+        }),
+      ],
+    );
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [LINEAR_FORM] });
+    await openEdit(user, "All teams");
+    await openStatuses(user);
+    expect(rows()).toEqual(["Any status", "Next", "Doing"]);
+    await user.click(item("Doing"));
+    expect(isChecked(item("Next"))).toBe(true);
+    expect(isChecked(item("Doing"))).toBe(false);
+    closeMenu();
+    await user.click(saveButton());
+
+    expect(await sentTriggers(server, "bindings.update")).toStrictEqual([
+      { kind: "issue_status_changed", parameters: { statusNames: ["Next"] } },
+    ]);
+  });
+
+  it("doesn't give a deleted status the name of a renamed one taken off", async () => {
+    const server = linearServer(
+      [{ label: "Doing", ids: ["e-1"] }],
+      [
+        linearRow("all", {
+          statusNames: ["In Progress", "QA"],
+          stateIds: ["e-1", "e-9"],
+        }),
+      ],
+    );
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [LINEAR_FORM] });
+    await openEdit(user, "All teams");
+    await openStatuses(user);
+    await user.click(item("Doing"));
+    expect(rows()).toEqual([
+      "Any status",
+      "Doing",
+      "QAStatus no longer in Linear",
+    ]);
+    expect(isChecked(item("Doing"))).toBe(false);
   });
 
   it("ticks a status typed in other capitals, and sends it back as saved", async () => {

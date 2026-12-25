@@ -89,6 +89,8 @@ const connectorBindingOptionSchema = lazySchema(() =>
     sendsToTraycer: z.boolean().optional(),
     /** The projects a Sentry alert rule watches. Absent as `sendsToTraycer` is. */
     projects: z.array(connectorOptionProjectSchema).max(100).optional(),
+    /** The service's ids behind an option listed by its name. */
+    ids: z.array(identifier).max(5_000).optional(),
   }),
 );
 /** Answers `scopeKind: "alert"` too, with a Sentry organization's alert rules. */
@@ -112,6 +114,7 @@ export const connectorBindingOptionsResponseReaderSchema = lazySchema(() =>
             .array(connectorOptionProjectSchema.strip())
             .optional()
             .catch(undefined),
+          ids: z.array(identifier).optional().catch(undefined),
         }),
       )
       .max(1_000),

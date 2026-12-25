@@ -12,7 +12,7 @@ import {
 export const SLACK_READ = `GET ${CONNECTOR_SERVICES_PATH}/slack`;
 export const REQUEST_TEXT =
   "Can you approve Traycer for our Slack?\n  https://slack.com/apps/A1?team=T1 ";
-export const WAITING = "Waiting for approval";
+export const WAITING = "Waiting for a Slack admin";
 export const QUIET: SlackServiceResponse = {
   waiting: null,
   connectAgain: false,
