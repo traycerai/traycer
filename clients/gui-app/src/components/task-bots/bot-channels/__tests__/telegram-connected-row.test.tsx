@@ -285,7 +285,7 @@ describe("listening in Telegram", () => {
       .map((level) => [level.getAttribute("aria-label"), level.textContent]);
     expect(levels).toEqual([
       ["What it hears in Launch", "Mentions only"],
-      ["What it hears in Deploys", "Every reply"],
+      ["What it hears in Launch › Deploys", "Every reply"],
     ]);
     const places = within(panel).getByRole("list", { name: HEARS });
     expect(within(places).getAllByRole("listitem").at(-1)?.textContent).toBe(
@@ -311,6 +311,31 @@ describe("listening in Telegram", () => {
     ).toEqual(["Mentions, direct messages, repliesTriage Bot"]);
     expect(within(panel).queryByText("In no channels yet")).toBeNull();
   });
+
+  it.each([
+    { name: "Exports", title: "Support › Exports" },
+    { name: "", title: "Support" },
+  ])(
+    "titles a topic's row $title, and doesn't say its group again",
+    async ({ name, title }) => {
+      const view = mountConnected(CONNECTED, {});
+      view.server.state.places = placesPage({
+        threads: [{ ...DEPLOY, name, inPlace: "Support" }],
+      });
+
+      const panel = await openListening(view);
+
+      const [row] = within(
+        within(panel).getByRole("list", { name: HEARS }),
+      ).getAllByRole("listitem");
+      expect(row.textContent).toBe(`${title}Another chatEvery reply`);
+      expect(
+        within(row).getByRole("combobox", {
+          name: `What it hears in ${title}`,
+        }),
+      ).not.toBeNull();
+    },
+  );
 
   /** Groups the bot is in, whose names come with the full list. */
   function inGroups(

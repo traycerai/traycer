@@ -14,6 +14,11 @@ export interface ListeningWords {
   readonly direct: string;
   /** Between a place and the chat it was given to. */
   readonly givenTo: string;
+  /**
+   * Between a place and a thread of it, where threads have names. Null where a
+   * thread is known by the words that began it.
+   */
+  readonly threadOf: string | null;
 }
 
 const COMMON: Omit<ListeningWords, "title"> = {
@@ -27,6 +32,7 @@ const COMMON: Omit<ListeningWords, "title"> = {
   search: { placeholder: "Search", label: "Search channels and threads" },
   direct: "direct message",
   givenTo: "→",
+  threadOf: null,
 };
 
 const TELEGRAM: ListeningWords = {
@@ -41,6 +47,7 @@ const TELEGRAM: ListeningWords = {
   search: { placeholder: "Search groups", label: "Search groups" },
   direct: "private chat",
   givenTo: "›",
+  threadOf: "›",
 };
 
 export function listeningWords(provider: string): ListeningWords {

@@ -3169,6 +3169,13 @@ describe("<UserMessageBody /> a message from a place outside", () => {
       external: { place: undefined },
       line: "Priya Shah",
     },
+    {
+      where: "the channel alone for a thread with a title",
+      external: {
+        place: { ...PLACE, thread: "thread-1", threadTitle: "Exports" },
+      },
+      line: "Priya Shah · #eng",
+    },
   ])("names the writer and $where", ({ external, line }) => {
     expect(headLine(outsideMessage(external))).toBe(line);
   });
@@ -3186,6 +3193,30 @@ describe("<UserMessageBody /> a message from a place outside", () => {
         note: { kind: "level" as const, level: "everything" as const },
       },
       line: "Priya Shah set Launch team to All messages",
+    },
+    {
+      external: {
+        place: {
+          ...PLACE,
+          kind: "group" as const,
+          name: "Support",
+          thread: "7",
+          threadTitle: "Exports",
+        },
+      },
+      line: "Priya Shah · Support › Exports",
+    },
+    {
+      external: {
+        place: {
+          ...PLACE,
+          kind: "group" as const,
+          name: "Support",
+          thread: "7",
+          threadTitle: null,
+        },
+      },
+      line: "Priya Shah · Support",
     },
   ])("says in Telegram's words $line", ({ external, line }) => {
     render(

@@ -8,7 +8,10 @@ import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { formatAbsoluteDateTime, formatClockTime } from "@/lib/relative-time";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
-import { placeName } from "@/components/task-bots/bot-channels/listening/listening-names";
+import {
+  placeAndThread,
+  placeName,
+} from "@/components/task-bots/bot-channels/listening/listening-names";
 import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
 import {
   connectorHeaderLabel,
@@ -135,12 +138,28 @@ function outsidePlaceLabel(
     : connectorHeaderLabel(place.name);
 }
 
+/** Where a message stands: its place, and its thread where threads have names. */
+function messagePlaceLabel(
+  place: Pick<ExternalMessagePlace, "kind" | "name" | "threadTitle">,
+  provider: string,
+): string {
+  const label = outsidePlaceLabel(place, provider);
+  const { threadOf } = listeningWords(provider);
+  return threadOf === null
+    ? label
+    : placeAndThread(
+        label,
+        connectorHeaderLabel(place.threadTitle ?? ""),
+        threadOf,
+      );
+}
+
 /** The writer and the place, "Priya Shah · #eng". */
 export function externalWriterAndPlace(external: ExternalMessage): string {
   const { sender, place } = external;
   return [
     externalSenderName(sender),
-    place === undefined ? "" : outsidePlaceLabel(place, sender.provider),
+    place === undefined ? "" : messagePlaceLabel(place, sender.provider),
   ]
     .filter((part) => part.length > 0)
     .join(" · ");
@@ -151,7 +170,7 @@ export function externalHeadDetail(external: ExternalMessage): string {
   return [
     external.place === undefined
       ? ""
-      : outsidePlaceLabel(external.place, external.sender.provider),
+      : messagePlaceLabel(external.place, external.sender.provider),
     connectorHeaderLabel(external.sender.detail ?? ""),
   ]
     .filter((part) => part.length > 0)

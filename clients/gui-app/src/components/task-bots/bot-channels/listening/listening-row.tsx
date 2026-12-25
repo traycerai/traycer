@@ -9,17 +9,25 @@ import {
   rowTitle,
   threadPlace,
 } from "@/components/task-bots/bot-channels/listening/listening-names";
+import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 
-/** What `row` shows after its receiver: what came in, or where a thread is. */
-function besideReceiver(row: ConnectorPlaceRow): string | null {
+/**
+ * What `row` shows after its receiver: what came in, or where a thread is when
+ * its title doesn't say.
+ */
+function besideReceiver(
+  row: ConnectorPlaceRow,
+  provider: PlacesProvider,
+): string | null {
   const { posts } = row;
   const inPlace = threadPlace(row);
-  if (inPlace !== null) return `in ${inPlace}`;
+  if (inPlace !== null)
+    return listeningWords(provider).threadOf === null ? `in ${inPlace}` : null;
   return posts === null ? null : postsIn24h(posts);
 }
 
@@ -33,11 +41,12 @@ function setterOf({ setBy }: ConnectorPlaceRow, names: boolean): string | null {
 /** Who gets the messages, by the name the task's own chat list has. */
 function Receiver(props: {
   readonly bot: ConnectorBotKey;
+  readonly provider: PlacesProvider;
   readonly row: ConnectorPlaceRow;
   /** Who set the level, where the service says it on this line. */
   readonly setter: string | null;
 }): ReactNode {
-  const { bot, row, setter } = props;
+  const { bot, provider, row, setter } = props;
   const leaveSettings = use(LeaveBotSettingsContext);
   const chatId = row.receiverChatId ?? bot.botChatId;
   const role = useMaybeEpicStore((state) => taskChatRole(state, chatId), null);
@@ -45,7 +54,7 @@ function Receiver(props: {
     (state) => chatRow(state.chats.byId, chatId)?.title ?? "",
     "",
   );
-  const beside = [besideReceiver(row), setter]
+  const beside = [besideReceiver(row, provider), setter]
     .filter((part) => part !== null)
     .join(" · ");
   const thread = row.thread !== null;
@@ -104,8 +113,8 @@ export function ListeningRow(props: {
   readonly dense: boolean;
   readonly children: ReactNode;
 }): ReactNode {
-  const { bot, row } = props;
-  const oneLine = props.provider === "telegram";
+  const { bot, provider, row } = props;
+  const oneLine = provider === "telegram";
   const setter = setterOf(row, oneLine);
   const untouched =
     row.thread === null &&
@@ -121,10 +130,15 @@ export function ListeningRow(props: {
     >
       <div className="min-w-0 flex-1">
         <div className="truncate text-ui-sm text-foreground">
-          {rowTitle(row)}
+          {rowTitle(row, provider)}
         </div>
         {untouched ? null : (
-          <Receiver bot={bot} row={row} setter={oneLine ? setter : null} />
+          <Receiver
+            bot={bot}
+            provider={provider}
+            row={row}
+            setter={oneLine ? setter : null}
+          />
         )}
         {setter === null || oneLine ? null : (
           <div className="mt-0.5 truncate text-ui-xs text-muted-foreground">

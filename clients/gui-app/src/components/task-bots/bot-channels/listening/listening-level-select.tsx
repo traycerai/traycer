@@ -3,7 +3,10 @@ import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bo
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
 import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { levelChoices } from "@/components/task-bots/bot-channels/listening/listening-levels";
-import { rowName } from "@/components/task-bots/bot-channels/listening/listening-names";
+import {
+  namedThread,
+  rowName,
+} from "@/components/task-bots/bot-channels/listening/listening-names";
 import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
 import {
   Select,
@@ -66,7 +69,7 @@ export function ListeningLevelSelect(props: {
       >
         <SelectTrigger
           size={phone ? "sm" : "xs"}
-          aria-label={`What it hears in ${rowName(row)}`}
+          aria-label={`What it hears in ${namedThread(row, props.provider) ?? rowName(row)}`}
           // Not `disabled`, which would drop the focus of whoever just picked.
           aria-disabled={saving}
           className="shrink-0 pointer-coarse:min-h-11"
