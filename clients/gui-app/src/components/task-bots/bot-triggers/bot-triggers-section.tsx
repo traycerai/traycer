@@ -55,6 +55,7 @@ export function BotTriggersSection(props: {
     formKey: form === null ? null : openFormKey(form),
     choosing: adding === "choose",
   });
+  const choosing = listsServices(controller);
   const viewer = useBotConnectorViewer();
   const listening = useListeningTriggers(bot, "slack");
   const listKey = controller.bindings
@@ -76,8 +77,8 @@ export function BotTriggersSection(props: {
         controller={controller}
         empty={controller.bindings.length === 0 && listening.none}
         canAdd={!sandboxRemoved}
-        choosing={adding === "choose"}
-        onToggle={() => setAdding(adding === "choose" ? null : "choose")}
+        choosing={choosing}
+        onToggle={() => setAdding(choosing ? null : "choose")}
       />
       {sandboxRemoved ? <SandboxRemovedLine /> : null}
       <LoadFailed controller={controller} listening={listening} />
@@ -90,7 +91,7 @@ export function BotTriggersSection(props: {
         />
       ) : null}
       <UnavailableEdits controller={controller} />
-      {adding === "choose" && controller.canEdit && !sandboxRemoved ? (
+      {choosing && !sandboxRemoved ? (
         <TriggerServiceList
           services={controller.services}
           disabled={controller.saving}
@@ -137,6 +138,18 @@ export function BotTriggersSection(props: {
       )}
     </section>
   );
+}
+
+/**
+ * Whether the list of services is open. It stays while an Add in it is saved,
+ * though the window takes the right to edit away for that time.
+ */
+function listsServices({
+  adding,
+  canEdit,
+  saving,
+}: BotTriggersController): boolean {
+  return adding === "choose" && (canEdit || saving);
 }
 
 function openFormKey(form: OpenTriggerForm): string {
@@ -300,6 +313,7 @@ function TriggerHeading({
   readonly choosing: boolean;
   readonly onToggle: () => void;
 }) {
+  const adds = choosing && controller.saving;
   return (
     <div
       hidden={hidden}
@@ -311,7 +325,7 @@ function TriggerHeading({
           : "Event triggers"}
       </h2>
       {canAdd &&
-      controller.canEdit &&
+      (controller.canEdit || choosing) &&
       controller.services.some((service) => service.provider !== "webhook") ? (
         <div className="flex flex-wrap gap-2">
           {onAsk !== undefined ? (
@@ -331,6 +345,7 @@ function TriggerHeading({
             size="sm"
             variant="outline"
             aria-expanded={choosing}
+            disabled={adds}
             onClick={onToggle}
           >
             <Plus aria-hidden /> Add by hand

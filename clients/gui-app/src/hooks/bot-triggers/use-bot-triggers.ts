@@ -362,8 +362,10 @@ export function useBotTriggers(input: {
   const send = (
     touches: Held["touches"],
     newDrafts: Held["newDrafts"],
+    rereadsLost: boolean,
   ): Promise<BotTriggerSaveResult> =>
     runSave({
+      rereadsLost,
       savingRef,
       saveOwnerRef,
       saveGenerationRef,
@@ -387,9 +389,22 @@ export function useBotTriggers(input: {
       newId,
     });
   const save = async (): Promise<BotTriggerSaveResult> => {
-    const result = await send(draft.touches, open);
+    const result = await send(draft.touches, open, false);
     void rereadGitlabProjects(queryClient, draft.touches, open);
     return result;
+  };
+  /** Whether the bot has it now. The server can make it and its answer be lost. */
+  const makeAtOnce = async (
+    key: string,
+    start: NewTriggerDraft,
+  ): Promise<boolean> => {
+    if ((await send({}, { [key]: start }, true)) === "saved") return true;
+    const made = hasSameTrigger(
+      listedBindings(queryClient, viewer, bot),
+      start,
+    );
+    if (made) setSaveFailed(false);
+    return made;
   };
   const addAtOnce = async (picked: PickedTriggerService): Promise<void> => {
     if (savingRef.current) return;
@@ -401,7 +416,7 @@ export function useBotTriggers(input: {
     const landed =
       start !== undefined &&
       !hasSameTrigger(read.owned, start[1]) &&
-      (await send({}, Object.fromEntries([start]))) === "saved";
+      (await makeAtOnce(...start));
     setHeld((current) =>
       current.stamp === stamp && current.client === viewer.client
         ? { ...withoutForms(current), adding: landed ? null : picked }
@@ -496,6 +511,18 @@ function bindingsSettled(
   return succeeded && !fetching && !invalidated;
 }
 
+function listedBindings(
+  queryClient: QueryClient,
+  viewer: BotConnectorViewer,
+  bot: ConnectorBotKey | null,
+): readonly ConnectorBindingDetails[] {
+  if (bot === null || !isBotKey(bot)) return [];
+  const list = queryClient.getQueryData<BotBindingsList>(
+    botConnectorQueryKeys.bindings(viewer, bot),
+  );
+  return list?.bindings ?? [];
+}
+
 function bindingReadInvalidated(
   queryClient: QueryClient,
   viewer: BotConnectorViewer,
@@ -555,6 +582,8 @@ type SaveOwner = {
 };
 
 type SaveRun = {
+  /** Reads the triggers again when nobody can say whether the write landed. */
+  readonly rereadsLost: boolean;
   readonly currentServices: {
     readonly current: readonly BotTriggerServiceAdvertisement[];
   };
@@ -1474,7 +1503,7 @@ async function settleStopped(
   if (outcome !== "unavailable") {
     if (mine()) target.setHeld(markStaleConfirm);
     await refreshBotReads(target);
-  } else if (target.cacheBehind.current) {
+  } else if (target.cacheBehind.current || input.rereadsLost) {
     await refreshBindings(target);
   }
   if (mine()) input.setSaveFailed(true);

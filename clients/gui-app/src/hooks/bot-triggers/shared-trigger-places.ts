@@ -14,6 +14,13 @@ export function placeId(scopeKey: string | null): string | null {
   return scopeKey.slice(scopeKey.indexOf(":") + 1);
 }
 
+/** The places in a list that can start with a row for all of them. */
+export function placesIn(
+  options: BotTriggerScopeOptions["options"],
+): BotTriggerScopeOptions["options"] {
+  return options.filter(({ key }) => placeId(key) !== null);
+}
+
 /** The IDs of the places a trigger listens to; null for all of them. */
 export function chosenPlaces(
   shared: SharedTriggerFilters,

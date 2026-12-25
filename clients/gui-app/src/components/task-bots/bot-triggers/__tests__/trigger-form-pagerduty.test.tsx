@@ -222,6 +222,39 @@ describe("the services", () => {
     ]);
   });
 
+  it("are counted without the row for all of them", async () => {
+    const server = pagerDutyServer({
+      bindings: [
+        pagerDutyRow("p1", "all", [
+          { kind: "incident.triggered", parameters: {} },
+        ]),
+      ],
+    });
+    const user = userEvent.setup();
+    mountPagerDuty(server);
+    await openEdit(user, "All services");
+
+    await openServices(user);
+
+    expect(screen.getByPlaceholderText("Search 3 services")).toBeDefined();
+    expect(screen.getAllByRole("option")).toHaveLength(4);
+  });
+
+  it("says so when the account has none", async () => {
+    const server = pagerDutyServer({
+      options: [{ key: "all", label: "All services" }],
+      bindings: [
+        pagerDutyRow("p1", "all", [
+          { kind: "incident.triggered", parameters: {} },
+        ]),
+      ],
+    });
+    mountPagerDuty(server);
+    await openEdit(userEvent.setup(), "All services");
+
+    expect(await screen.findByText(/^No services available/)).toBeDefined();
+  });
+
   it("names one PagerDuty no longer has, and lets a person untick it", async () => {
     const server = pagerDutyServer({
       bindings: [

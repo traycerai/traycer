@@ -124,7 +124,7 @@ function AddButton(props: {
       variant="default"
       className="ml-auto pointer-coarse:min-h-11"
       aria-label={props.label}
-      disabled={props.disabled || adding}
+      disabled={props.disabled}
       onClick={() => void add()}
     >
       Add

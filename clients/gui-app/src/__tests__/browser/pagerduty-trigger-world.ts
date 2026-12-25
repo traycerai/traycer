@@ -128,7 +128,7 @@ export function pagerDutyTriggerAnswers(input: {
         },
       ]
     : [];
-  const services = (
+  const named = (
     scene === "pagerduty-full"
       ? Array.from(
           { length: 70 },
@@ -139,6 +139,7 @@ export function pagerDutyTriggerAnswers(input: {
     key: `service:PSVC${String(index + 1)}`,
     label,
   }));
+  const services = [{ key: "all", label: "All services" }, ...named];
 
   const options = (
     scopeKind: string,
@@ -206,7 +207,8 @@ export function pagerDutyTriggerAnswers(input: {
       }
       case "bindings.create":
       case "bindings.update": {
-        if (scene === "pagerduty-saving") return PENDING;
+        if (scene === "pagerduty-saving" || scene === "pagerduty-adding")
+          return PENDING;
         if (scene === "pagerduty-save-failed")
           return Promise.resolve({ kind: "unavailable" });
         const binding = { ...request.binding, ...details };
