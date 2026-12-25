@@ -459,6 +459,26 @@ function sentFromOutside(
   };
 }
 
+/** A guest's reaction to the bot's post: one line, and no message of theirs. */
+function reactedOutside(displayName: string, at: number): OpenMessage {
+  return {
+    role: "user",
+    messageId: displayName,
+    sender: { type: "user", userId: VIEWER_ID },
+    message: {
+      kind: "external",
+      content: CONTENT,
+      sender: { displayName, provider: "slack", standing: "outside" },
+      replyable: true,
+      late: false,
+      place: ENG,
+      note: { kind: "reaction", emoji: "👍", removed: false },
+    },
+    timestamp: at,
+    sessionAnchor: null,
+  };
+}
+
 /** The rows the app makes of `messages` for the viewer. */
 function rowsOf(
   messages: ReadonlyArray<OpenMessage>,
@@ -592,6 +612,20 @@ describe("messages from outside, in a bot's thread", () => {
         element.textContent === "Dan Kim · #eng",
     ).parentElement;
     expect(head?.classList.contains("justify-end")).toBe(false);
+  });
+
+  it("gives nobody a face for a line saying what happened there", async () => {
+    mount(
+      scene(null, [
+        userRow(0, "Is the deploy green?", 100),
+        bubbleRow(1, "Yes, it is green.", 110, false),
+        ...rowsOf([reactedOutside("Dan Kim", 120)]),
+      ]),
+    );
+    await settle();
+
+    expect(rowOfMessage("Dan Kim").textContent).toContain("Dan Kim reacted 👍");
+    expect(document.querySelector("[data-courier-author]")).toBeNull();
   });
 
   it.each(["env_team", VIEWER_ID])(
