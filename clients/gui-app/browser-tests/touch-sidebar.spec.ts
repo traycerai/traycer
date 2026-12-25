@@ -187,7 +187,7 @@ test("the closed Duo has no menu button, and a swipe from the edge opens the men
 }) => {
   await open(page, "duo", DUO_CLOSED);
   const header = page.getByTestId("app-header");
-  await expect(header.getByTestId("history-button")).toBeVisible();
+  await expect(header.getByTestId("mobile-notifications-button")).toBeVisible();
   await expect(page.getByTestId("mobile-nav-trigger")).toHaveCount(0);
   await swipeHorizontally(page, 8, 200, 400);
   await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "open");
