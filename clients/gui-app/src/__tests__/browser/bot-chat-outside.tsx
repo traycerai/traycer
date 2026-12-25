@@ -150,6 +150,8 @@ function outside(index: number, said: Said): ChatMessage {
   const row: ChatMessage = {
     ...makeMessageAt(index, "user", START + index * MINUTE),
     content: said.text,
+    senderLabel: said.writer,
+    senderUserId: `outside:${said.writer}`,
     persistentMessageId: `message-${String(index)}`,
     externalMessage: {
       sender: { displayName: said.writer, provider: "slack" },
