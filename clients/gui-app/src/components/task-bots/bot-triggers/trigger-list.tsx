@@ -100,7 +100,7 @@ export function TriggerList(props: {
             item={item}
             service={service}
             live={!sandboxRemoved && !accessEnded(service)}
-            shown={props.shown && !props.readsHeld}
+            shown={props.readsHeld ? false : props.shown}
             readOnly={props.readOnly}
             supportsPause={controller.supportsPause}
             projectOff={props.projectOff(item.binding)}
