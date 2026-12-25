@@ -888,6 +888,7 @@ export function deleteNewChatDraftRow(
   useNewConversationModalStore.getState().clearDraft(row.epicId, press);
   const cleared =
     useNewConversationModalStore.getState().draftPatchesByEpicId[row.epicId];
+  if (cleared !== undefined) return { deleted: false };
   const place =
     routed || row.ownerHostId === null
       ? null

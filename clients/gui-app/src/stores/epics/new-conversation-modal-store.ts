@@ -31,7 +31,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { desktopLandingDraftAdmission } from "@/lib/persist/landing-sends-port";
 import type { DraftDocument } from "@traycer/protocol/host";
-import { serializeUnstampedMirroredDraft } from "@traycer-clients/shared/landing-send-operations";
+import {
+  parseMirroredDraftRow,
+  serializeUnstampedMirroredDraft,
+} from "@traycer-clients/shared/landing-send-operations";
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import {
@@ -395,7 +398,7 @@ const draftsOnDesktop = draftsServedByMainProcess();
  * write's diff never removes one, so a draft another read dropped from
  * memory stays saved.
  */
-function sendDraftRemoval(epicId: string): void {
+function sendDraftRemoval(epicId: string, draftId: string | null): void {
   if (!draftsOnDesktop) return;
   const owner = currentDraftOwner();
   if (owner === null) return;
@@ -403,8 +406,44 @@ function sendDraftRemoval(epicId: string): void {
     {
       kind: "delete",
       path: ["draftPatchesByEpicId", stampDraftKey(owner, epicId)],
+      ...(draftId === null ? {} : { draftId }),
     },
   ]);
+}
+
+/**
+ * Checks with main that `removed` is still the latest edit of `id`, and
+ * returns a sibling window's newer occupied draft when one replaced it.
+ */
+function clearNewChatOnDesktop(
+  epicId: string,
+  removed: NewConversationModalDraftPatch,
+  id: string,
+): NewConversationModalDraftPatch | null {
+  const answer = restoredDesktopDraft(
+    { kind: "new-chat", key: epicId },
+    { ...persistedPatch(EMPTY_DRAFT_PATCH), draftId: id },
+    {
+      kind: "row",
+      draftId: id,
+      editId: removed.draftEditId ?? null,
+    },
+    null,
+  );
+  if (answer.kind !== "conflict") return null;
+  const parsed = parsePersistedNewChatPatch(parseMirroredDraftRow(answer.row));
+  if (
+    parsed === null ||
+    !isNewConversationDraftOccupied(parsed, signedInUserId())
+  )
+    return null;
+  return {
+    ...parsed,
+    draftId: answer.draftId,
+    draftEditId: answer.editId ?? undefined,
+    epicTitle: parsed.epicTitle ?? removed.epicTitle,
+    revision: Math.max(parsed.revision, removed.revision + 1),
+  };
 }
 
 let phoneStorage: PhoneDraftStorage | null = null;
@@ -581,14 +620,36 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
       clearDraft: (epicId, press) => {
         const removed = get().draftPatchesByEpicId[epicId];
         const id = removed?.draftId ?? null;
-        if (id !== null) retireNewChatDraftId(id);
+        const adopted =
+          draftsOnDesktop && removed !== undefined && id !== null
+            ? clearNewChatOnDesktop(epicId, removed, id)
+            : null;
+        if (adopted !== null) {
+          set((state) => ({
+            draftPatchesByEpicId: {
+              ...state.draftPatchesByEpicId,
+              [epicId]: adopted,
+            },
+          }));
+          markDraftOnSandbox(
+            epicId,
+            adopted.returnedSandbox === undefined
+              ? (adopted.placedHost?.hostId ?? null)
+              : null,
+          );
+          return;
+        }
+        if (id !== null) {
+          retireNewChatDraftId(id);
+          releaseDeletedDraftSlot({ kind: "new-chat", key: epicId }, id);
+        }
         set((state) => {
           const { [epicId]: _removed, ...draftPatchesByEpicId } =
             state.draftPatchesByEpicId;
           return { draftPatchesByEpicId };
         });
         markDraftOnSandbox(epicId, null);
-        sendDraftRemoval(epicId);
+        sendDraftRemoval(epicId, id);
         // Keep the route after removal so the host waits for local persistence.
         if (id !== null) notifyDraftLocalDelete({ draftId: id, epicId }, press);
       },
@@ -1655,7 +1716,7 @@ export function applyNewChatHostDelete(draftId: string): void {
   });
   markDraftOnSandbox(found.epicId, null);
   releaseDeletedDraftSlot({ kind: "new-chat", key: found.epicId }, draftId);
-  sendDraftRemoval(found.epicId);
+  sendDraftRemoval(found.epicId, draftId);
 }
 
 export function collectNewChatDirtyWrites(): ReadonlyArray<{

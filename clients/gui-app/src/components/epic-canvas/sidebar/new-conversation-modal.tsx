@@ -2204,7 +2204,11 @@ function ComputerNewConversationModalBody(
     ): void => {
       clearDraft(epicId, press);
       clearSubmittedState(lifetime);
-      editorRef.current?.clear();
+      if (
+        useNewConversationModalStore.getState().draftPatchesByEpicId[epicId] ===
+        undefined
+      )
+        editorRef.current?.clear();
       onSubmitted(sent);
     },
     [clearDraft, clearSubmittedState, epicId, onSubmitted],

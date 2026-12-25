@@ -109,10 +109,14 @@ export async function takeReturnedDraft(message: {
   // An account change empties the drafts, which reads the same.
   if (now === "replaced") return "occupied";
   if (!saved) {
-    // Main deletes the draft whatever its latest edit is, so newer text stays.
     if (now === "added-to") return "both";
     // Two copies could both be sent.
     modal.clearDraft(epicId, null);
+    const after = newChatDraft(epicId);
+    if (after !== undefined)
+      return placedMessageNow(after, placed) === "added-to"
+        ? "both"
+        : "occupied";
     return "failed";
   }
   moveReturnedSendToTask(sendId, {
