@@ -571,8 +571,12 @@ test.describe("the box's label", () => {
     await page.getByRole("button", { name: "Comment", exact: true }).click();
     await writeWords(page);
     const place = await boardPlace(page, await underOutline(page));
-    await page.getByRole("button", { name: "Pages", exact: true }).click();
+    const pages = page.getByRole("button", { name: "Pages", exact: true });
+    await pages.click();
     await page.getByRole("button", { name: "New page" }).click();
+    // The closed menu hands the keyboard to its button from a timer. A press
+    // before that could have the button take it back from the box.
+    await expect(pages).toBeFocused();
     await expect.poll(() => lineSays(commentBox(page))).toEqual(ELSEWHERE);
 
     await label(page).click();
