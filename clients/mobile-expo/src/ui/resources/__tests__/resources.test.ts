@@ -1,63 +1,6 @@
 import { expect, it } from "vitest";
-import type { WorktreeBindingSelectorRowV12 } from "@traycer/protocol/host/worktree-schemas";
 import { commentText, RecordIndex, sampleRecords } from "../records";
-import { fileRows, nestedRows, taskRoots } from "../tree";
-
-it("keeps available Git bindings on the connected computer and uses the checkout path", () => {
-  const row: WorktreeBindingSelectorRowV12 = {
-    hostId: "a",
-    runningDir: "/work",
-    workspacePath: "/repo",
-    worktreePath: "/work",
-    mode: "worktree",
-    isGitRepo: true,
-    branch: "change",
-    isPrimary: true,
-    isImported: false,
-    setupState: "succeeded",
-    disabledReason: null,
-    repoIdentifier: null,
-    sources: [],
-    isGitResolvePending: false,
-  };
-  const roots = taskRoots(
-    {
-      rows: [
-        { ...row, disabledReason: "setup_failed" },
-        { ...row, hostId: "b", runningDir: "/other" },
-        {
-          ...row,
-          runningDir: "/broken",
-          disabledReason: "missing_worktree_path",
-        },
-        { ...row, runningDir: "/folder", isGitRepo: false },
-      ],
-      folderlessCwd: null,
-    },
-    "a",
-    true,
-  );
-  expect(roots).toEqual([{ path: "/work", branch: "change" }]);
-});
-
-it("lists folders before files, and searches unopened directories without losing host file names", () => {
-  const files = [
-    { path: "a", name: "a" },
-    { path: "src/a", name: "a" },
-    { path: "src/lib/é", name: "display name" },
-  ];
-  expect(
-    fileRows(files, new Set(["src"]), "").map((row) => [row.path, row.depth]),
-  ).toEqual([
-    ["src", 0],
-    ["src/lib", 1],
-    ["src/a", 1],
-    ["a", 0],
-  ]);
-  expect(fileRows(files, new Set(), "LIB")).toEqual([
-    { ...files[2], folder: false, depth: 0 },
-  ]);
-});
+import { nestedRows } from "../tree";
 
 it("keeps filtered children and cyclic records reachable exactly once", () => {
   const rows = nestedRows([

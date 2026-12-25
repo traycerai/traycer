@@ -11,7 +11,6 @@ export type Live = NonNullable<Source["remote"]>;
 
 type ReadMethod =
   | "worktree.listBindingsForEpic"
-  | "workspace.listFileTree"
   | "workspace.readFile"
   | "git.listChangedFiles"
   | "git.getFileDiff"
