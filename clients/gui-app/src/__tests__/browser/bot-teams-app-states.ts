@@ -1,3 +1,9 @@
+import type { ConnectorServiceAudience } from "@traycer/protocol/environment/connector-bot-audience";
+import type { ConnectorBotPeopleResponse } from "@traycer/protocol/environment/connector-bot-people";
+import type {
+  ConnectorPlaceRow,
+  ConnectorPlacesResponse,
+} from "@traycer/protocol/environment/connector-places";
 import type {
   TeamsAppChoices,
   TeamsAppState,
@@ -20,10 +26,14 @@ const TEAMS = ["Engineering", "Marketing", "Sales", "Support"].map(
 type ConnectedTeamsApp = Extract<TeamsAppState, { state: "connected" }>;
 type TeamState = ConnectedTeamsApp["teams"][number]["state"];
 
-function team(name: string, state: TeamState): ConnectedTeamsApp["teams"][0] {
+function team(
+  name: string,
+  state: TeamState,
+  hearsAll: boolean,
+): ConnectedTeamsApp["teams"][0] {
   const found = TEAMS.find((item) => item.name === name);
   if (found === undefined) throw new Error(`no team ${name}`);
-  return { ...found, state, hearsAll: true };
+  return { ...found, state, hearsAll };
 }
 
 const CONNECTED: ConnectedTeamsApp = {
@@ -31,7 +41,7 @@ const CONNECTED: ConnectedTeamsApp = {
   installKey: INSTALL_KEY,
   access: "full",
   name: "Reviewer",
-  teams: [team("Engineering", "added"), team("Marketing", "added")],
+  teams: [team("Engineering", "added", true), team("Marketing", "added", true)],
   removedInTeams: false,
   reached: true,
   change: null,
@@ -73,18 +83,128 @@ const TRIP: ReturnView = {
   teamsApproval: "full",
 };
 
+const LISTENING_STAMP = "2026-12-25T09:00:00.000Z";
+const TEAMS_LEVELS: ConnectorPlacesResponse["levels"] = {
+  place: ["everything", "mentions"],
+  thread: ["everything", "replies", "mentions"],
+};
+
+function place(
+  fields: Partial<ConnectorPlaceRow> &
+    Pick<ConnectorPlaceRow, "place" | "name">,
+): ConnectorPlaceRow {
+  return {
+    thread: null,
+    kind: "public",
+    inPlace: null,
+    level: "mentions",
+    receiverChatId: null,
+    posts: null,
+    setBy: null,
+    updatedAt: LISTENING_STAMP,
+    ...fields,
+  };
+}
+
+const ALERTS_EVERYTHING = place({
+  place: "T1:alerts",
+  name: "Engineering › Alerts",
+  level: "everything",
+  posts: { count: 214, more: false },
+  setBy: { how: "set", name: "Priya Shah" },
+});
+const ALL_CHANNELS: readonly ConnectorPlaceRow[] = [
+  place({ place: "T1:alerts", name: "Engineering › Alerts" }),
+  place({ place: "T1:review", name: "Engineering › Code review" }),
+  place({ place: "T1:general", name: "Engineering › General" }),
+  place({ place: "T1:releases", name: "Engineering › Releases" }),
+  place({ place: "T2:general", name: "Marketing › General" }),
+  place({ place: "T2:launches", name: "Marketing › Launches" }),
+];
+
+function placesResponse(
+  rows: readonly ConnectorPlaceRow[],
+): ConnectorPlacesResponse {
+  return {
+    places: [...rows],
+    threads: [],
+    counts: { places: ALL_CHANNELS.length, threads: 0 },
+    levels: TEAMS_LEVELS,
+    nextCursor: null,
+  };
+}
+
+export interface TeamsPageListening {
+  readonly open: boolean;
+  readonly set: ConnectorPlacesResponse;
+  readonly all: ConnectorPlacesResponse;
+  readonly audience: ConnectorServiceAudience;
+  readonly people: ConnectorBotPeopleResponse["people"];
+}
+
+const DEFAULT_LISTENING: TeamsPageListening = {
+  open: false,
+  set: placesResponse([]),
+  all: placesResponse(ALL_CHANNELS),
+  audience: "anyone",
+  people: [],
+};
+const SET_LISTENING: TeamsPageListening = {
+  ...DEFAULT_LISTENING,
+  open: true,
+  set: placesResponse([ALERTS_EVERYTHING]),
+  all: placesResponse([ALERTS_EVERYTHING, ...ALL_CHANNELS.slice(1)]),
+};
+const WHO_LISTENING: TeamsPageListening = {
+  ...DEFAULT_LISTENING,
+  open: true,
+  audience: "approved",
+  people: [
+    {
+      person: "P1",
+      displayName: "Sam Lee",
+      username: "sam.lee",
+      answer: "yes",
+      answeredAt: "2026-12-25T08:00:00.000Z",
+    },
+    {
+      person: "P2",
+      displayName: "Tom Baker",
+      username: "tom.baker",
+      answer: "yes",
+      answeredAt: "2026-12-22T08:00:00.000Z",
+    },
+  ],
+};
+
+const MENTIONS_ONLY_ALL: ConnectedTeamsApp = {
+  ...CONNECTED,
+  teams: [
+    team("Engineering", "added", false),
+    team("Marketing", "added", false),
+  ],
+};
+const MENTIONS_ONLY_ONE: ConnectedTeamsApp = {
+  ...CONNECTED,
+  teams: [
+    team("Engineering", "added", true),
+    team("Marketing", "added", false),
+  ],
+};
+
 export interface TeamsPageState {
   readonly app: OwnTeamsAppState;
   readonly input: Partial<Omit<TeamsRowInput, "app">>;
   readonly trip: ReturnView | null;
   readonly panel: TeamsPanelKind | null;
+  readonly listening: TeamsPageListening | null;
 }
 
 function shows(
   app: OwnTeamsAppState,
   input: TeamsPageState["input"],
 ): TeamsPageState {
-  return { app, input, trip: null, panel: null };
+  return { app, input, trip: null, panel: null, listening: null };
 }
 
 /** Each named after the board that draws it, or after what the row says. */
@@ -212,14 +332,40 @@ export const TEAMS_PAGE_STATES: Readonly<Record<string, TeamsPageState>> = {
     {},
   ),
   "each-approved": shows({ ...EACH, teams: [], openUrl: null }, {}),
-  on: shows(CONNECTED, {}),
-  "on-each": shows(EACH, {}),
-  "on-read-only": shows(CONNECTED, { canEdit: false }),
+  on: { ...shows(CONNECTED, {}), listening: DEFAULT_LISTENING },
+  "on-each": { ...shows(EACH, {}), listening: DEFAULT_LISTENING },
+  "on-read-only": {
+    ...shows(CONNECTED, { canEdit: false }),
+    listening: DEFAULT_LISTENING,
+  },
+  listening: {
+    ...shows(CONNECTED, {}),
+    listening: { ...DEFAULT_LISTENING, open: true },
+  },
+  "listening-set": {
+    ...shows(CONNECTED, { everythingIn: ["Engineering › Alerts"] }),
+    listening: SET_LISTENING,
+  },
+  "listening-who": {
+    ...shows(CONNECTED, {}),
+    listening: WHO_LISTENING,
+  },
+  "mentions-only": {
+    ...shows(MENTIONS_ONLY_ALL, {}),
+    listening: DEFAULT_LISTENING,
+  },
+  "mentions-only-one": {
+    ...shows(MENTIONS_ONLY_ONE, {}),
+    listening: DEFAULT_LISTENING,
+  },
   soon: shows({ ...CONNECTED, reached: false }, {}),
   "not-in": shows(
     {
       ...CONNECTED,
-      teams: [team("Engineering", "added"), team("Support", "failed")],
+      teams: [
+        team("Engineering", "added", true),
+        team("Support", "failed", true),
+      ],
     },
     {},
   ),
@@ -230,6 +376,10 @@ export const TEAMS_PAGE_STATES: Readonly<Record<string, TeamsPageState>> = {
   "name-asked": shows({ ...EACH, change: "asked" }, {}),
   "name-differs": shows({ ...CONNECTED, name: "Code reviewer" }, {}),
   "change-teams": { ...shows(CONNECTED, {}), panel: "change" },
+  "change-teams-mentions-only": {
+    ...shows(MENTIONS_ONLY_ONE, {}),
+    panel: "change",
+  },
   "change-teams-adding": {
     ...shows(CONNECTED, {
       pending: [

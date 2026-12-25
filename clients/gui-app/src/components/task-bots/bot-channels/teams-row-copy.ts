@@ -36,6 +36,14 @@ export const TEAMS_ROW_COPY = {
   changeAsked: (name: string) => `@${name} · new name waits for a Teams admin`,
   stillShows: (name: string) => `Teams still shows @${name}`,
   notIn: (name: string, teams: string) => `@${name} · not in ${teams}`,
+  everythingInOne: (place: string) => `everything in ${place}`,
+  everythingInMany: (count: number) =>
+    `everything in ${count.toLocaleString()} channels`,
+  mentionsOnly: "mentions only",
+  mentionsOnlyTeam: "Mentions only",
+  mentionsOnlyInOne: (team: string) => `mentions only in ${team}`,
+  mentionsOnlyInMany: (count: number) =>
+    `mentions only in ${count.toLocaleString()} teams`,
   removedInTeams: "Removed in Teams · comes back with no teams",
   addAgain: "Add again",
   addToTeam: "Add to a team",

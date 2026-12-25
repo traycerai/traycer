@@ -28,6 +28,8 @@ import {
   slackHandleFieldHints,
   type SlackChannelSelection,
 } from "@/components/task-bots/bot-channels/slack-channel-model";
+import { BotListeningPanel } from "@/components/task-bots/bot-channels/listening/bot-listening-panel";
+import { useBotListening } from "@/components/task-bots/bot-channels/listening/use-bot-listening";
 import type {
   BotChannelsForm,
   SlackChannelRow,
@@ -70,6 +72,7 @@ import {
   type BotChannelConnectOptions,
 } from "./slack-app-channel";
 import { TeamsAppChannel } from "./teams-app-channel";
+import { teamsAppInTeams } from "./teams-row";
 import { TelegramChannel } from "./telegram-channel";
 import { teamsRowShown, useTeamsRow } from "./use-teams-row";
 import { BotAddToTeam } from "@/components/settings/environment/add-to-team-button";
@@ -620,6 +623,68 @@ interface ServiceRow {
   readonly row: ReactNode;
 }
 
+function beforeMenuPress(
+  menu: ChannelRowMenu | null,
+  before: () => void,
+): ChannelRowMenu | null {
+  return menu === null
+    ? null
+    : {
+        ...menu,
+        onPress: () => {
+          before();
+          menu.onPress();
+        },
+      };
+}
+
+function useChatListening(args: {
+  readonly form: BotChannelsForm;
+  readonly mentions: BotMentionsForm;
+  readonly disabled: boolean;
+  readonly locked: boolean;
+}) {
+  const { form, mentions, disabled, locked } = args;
+  const slackState = form.slackApp.query.data?.state;
+  const slack = useBotListening({
+    bot: form.bot,
+    provider: "slack",
+    connected: slackState === undefined ? null : slackState === "connected",
+    disabled,
+    locked,
+    leaveOthers: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        then();
+      }),
+  });
+  const teams = useBotListening({
+    bot: form.bot,
+    provider: "teams",
+    connected: teamsAppInTeams(
+      form.teamsApp.query.data?.teamsApp,
+      form.teamsApp.pending,
+    ),
+    disabled,
+    locked,
+    leaveOthers: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        slack.close();
+        then();
+      }),
+  });
+  return {
+    slack,
+    teams,
+    close: () => {
+      slack.close();
+      teams.close();
+    },
+    panels: [slack.panel, teams.panel].filter((panel) => panel !== null),
+  };
+}
+
 function ChannelList(
   props: ChannelSectionProps & {
     readonly channels: readonly BotChannel[];
@@ -631,14 +696,6 @@ function ChannelList(
   const { panel } = form;
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const { sandboxRemoved, removeLocked, locked } = channelLocks(props);
-  const teams = useTeamsRow({
-    teamsApp: form.teamsApp,
-    bot: form.bot,
-    named: form.named,
-    canEdit: form.canEdit,
-    removalsOnly: sandboxRemoved,
-    onRename: props.onRename,
-  });
   // A press here waits for a running name check, or leaves it to finish.
   const mentionRowLocked = locked || mentions.pending;
   const mentionProps = {
@@ -647,8 +704,32 @@ function ChannelList(
     locked: mentionRowLocked || mentions.names.pending,
     form: mentions,
   };
+  const chatListening = useChatListening({
+    form,
+    mentions,
+    disabled: props.disabled,
+    locked,
+  });
+  const teams = useTeamsRow({
+    teamsApp: form.teamsApp,
+    bot: form.bot,
+    named: form.named,
+    canEdit: form.canEdit,
+    removalsOnly: sandboxRemoved,
+    everythingIn: chatListening.teams.everythingIn,
+    onOpenPanel: () =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        chatListening.close();
+      }),
+    onRename: props.onRename,
+  });
   function setPanel(next: BotChannelProvider | null) {
-    mentions.leave(() => form.setPanel(next));
+    mentions.leave(() => {
+      chatListening.close();
+      teams.closePanel();
+      form.setPanel(next);
+    });
   }
   function chatMenu(provider: BotChannelProvider): ChannelRowMenu {
     const expanded = panel === provider;
@@ -781,6 +862,8 @@ function ChannelList(
                   onPress: () =>
                     mentions.leave(() => {
                       form.setPanel(null);
+                      chatListening.close();
+                      teams.closePanel();
                       if (!expanded) mentions.show(service);
                     }),
                 }
@@ -809,13 +892,21 @@ function ChannelList(
       provider: "slack",
       connected: true,
       row: (
-        <ChannelRow provider="slack" menu={null}>
-          <SlackAppChannel
-            slackApp={form.slackApp}
-            locked={removeLocked}
-            onConnect={props.onConnect}
-            onHandle={() => form.setPanel("slack")}
-          />
+        <ChannelRow
+          provider="slack"
+          menu={beforeMenuPress(chatListening.slack.menu, () => {
+            chatListening.teams.close();
+            teams.closePanel();
+          })}
+        >
+          <div className="flex min-w-0 flex-1 [&_:is(a,button)]:relative">
+            <SlackAppChannel
+              slackApp={form.slackApp}
+              locked={removeLocked}
+              onConnect={props.onConnect}
+              onHandle={() => form.setPanel("slack")}
+            />
+          </div>
         </ChannelRow>
       ),
     };
@@ -830,7 +921,7 @@ function ChannelList(
           <TeamsAppChannel
             teams={teams}
             botName={form.named.name}
-            menu={null}
+            menu={beforeMenuPress(chatListening.teams.menu, teams.closePanel)}
             canEdit={form.canEdit}
             removalsOnly={sandboxRemoved}
             disabled={props.disabled}
@@ -886,6 +977,9 @@ function ChannelList(
           title={<ChannelTitle provider={mentions.active.provider} />}
         />
       ) : null}
+      {chatListening.panels.map((listeningPanel) => (
+        <BotListeningPanel key={listeningPanel.provider} {...listeningPanel} />
+      ))}
       {active === undefined ? null : (
         <ChannelSheet
           key={active.provider}
