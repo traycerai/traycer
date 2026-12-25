@@ -4,7 +4,10 @@ import type { ConnectorBindingDetails } from "@traycer/protocol/environment/conn
 import { PUSH_WITH_MENTION_DESCRIPTOR } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import { JIRA_EVENTS } from "@/components/task-bots/bot-triggers/__tests__/jira-trigger-test-support";
 import { SENTRY_EVENTS } from "@/components/task-bots/bot-triggers/__tests__/sentry-trigger-test-support";
-import { triggerLines } from "@/hooks/bot-triggers/trigger-words";
+import {
+  proposedFilterWords,
+  triggerLines,
+} from "@/hooks/bot-triggers/trigger-words";
 
 interface LineCase {
   readonly name: string;
@@ -89,13 +92,13 @@ const CASES: readonly LineCase[] = [
     expected: ["Inbox · issue.archived"],
   },
   {
-    name: "a listed filter whose name cannot be read",
+    name: "a listed filter whose name is not known",
     provider: "sentry",
     descriptor: SENTRY_EVENTS,
     place: "Inbox",
     triggers: [{ kind: "alert.triggered", parameters: { rules: ["id:99"] } }],
     listed: {},
-    expected: ["Inbox · Alert triggered"],
+    expected: ["Inbox · Alert triggered", "Rule 99"],
   },
   {
     name: "a readable listed filter beside an unreadable one, skipping mentions",
@@ -172,4 +175,141 @@ describe("triggerLines", () => {
       ).toEqual(expected);
     },
   );
+});
+
+describe("proposedFilterWords", () => {
+  it.each<{
+    readonly kind: string;
+    readonly parameters: LineCase["triggers"][number]["parameters"];
+    readonly listed: LineCase["listed"];
+    readonly expected: readonly string[];
+  }>([
+    {
+      kind: "issue.created",
+      parameters: { levels: ["fatal"] },
+      listed: {},
+      expected: ["Fatal"],
+    },
+    {
+      kind: "issue.created",
+      parameters: { levels: ["fatal", "error"] },
+      listed: {},
+      expected: ["Fatal, Error"],
+    },
+    {
+      kind: "issue.created",
+      parameters: { levels: ["fatal", "error", "warning", "info", "debug"] },
+      listed: {},
+      expected: ["All levels"],
+    },
+    {
+      kind: "issue.created",
+      parameters: {},
+      listed: {},
+      expected: ["All levels"],
+    },
+    {
+      kind: "issue.regressed",
+      parameters: { levels: [] },
+      listed: {},
+      expected: ["All levels"],
+    },
+    {
+      kind: "alert.triggered",
+      parameters: { rules: ["id:7:Checkout error spike"] },
+      listed: { "id:7:Checkout error spike": "Checkout error spike" },
+      expected: ["Checkout error spike"],
+    },
+    {
+      kind: "alert.triggered",
+      parameters: { rules: ["id:7:Checkout error spike", "id:9"] },
+      listed: { "id:7:Checkout error spike": "Checkout error spike" },
+      expected: ["Checkout error spike, Rule 9"],
+    },
+    {
+      kind: "alert.triggered",
+      parameters: { rules: "Checkout error spike" },
+      listed: {},
+      expected: ["Checkout error spike"],
+    },
+    {
+      kind: "issue.created",
+      parameters: { levels: "fatal" },
+      listed: {},
+      expected: ["Fatal"],
+    },
+    {
+      kind: "issue.created",
+      parameters: { levels: ["FATAL", "fatal", "Error"] },
+      listed: {},
+      expected: ["Fatal, Error"],
+    },
+    {
+      kind: "alert.triggered",
+      parameters: {},
+      listed: {},
+      expected: ["Any rule"],
+    },
+    { kind: "issue.resolved", parameters: {}, listed: {}, expected: [] },
+  ])(
+    "says a Sentry $kind rule with $parameters as the trigger list does",
+    ({ kind, parameters, listed, expected }) => {
+      const words = proposedFilterWords("sentry", { kind, parameters });
+      const lines = triggerLines({
+        binding: { provider: "sentry", triggers: [{ kind, parameters }] },
+        descriptor: SENTRY_EVENTS,
+        place: "Inbox",
+        listedName: (entry) =>
+          Object.hasOwn(listed, entry) ? listed[entry] : null,
+      });
+
+      expect(words).toEqual(expected);
+      // The list's first line is the place and the event.
+      expect(lines.slice(1).join(" · ")).toBe(words.join(" · "));
+    },
+  );
+
+  it("says Jira's filters by status name, and counts people it can't name", () => {
+    expect(
+      proposedFilterWords("jira", {
+        kind: "issue.transitioned",
+        parameters: { toStatuses: ["In Review", "Done"] },
+      }),
+    ).toEqual(["New status: In Review, Done"]);
+    expect(
+      proposedFilterWords("jira", {
+        kind: "issue.assigned",
+        parameters: { assigneeAccountIds: ["acc-1", "acc-2"] },
+      }),
+    ).toEqual(["Assignee: 2 people"]);
+    expect(
+      proposedFilterWords("jira", { kind: "issue.assigned", parameters: {} }),
+    ).toEqual(["Anyone"]);
+  });
+
+  it("says typed filters under their keys as words", () => {
+    expect(
+      proposedFilterWords("linear", {
+        kind: "issue_updated",
+        parameters: {
+          toStatuses: ["In Review"],
+          assigneeAccountIds: ["acc-1", "acc-2"],
+          issuePriority: "High",
+        },
+      }),
+    ).toEqual([
+      "New status: In Review",
+      "Assignee: acc-1, acc-2",
+      "Issue priority: High",
+    ]);
+  });
+
+  it("says the filter of a service the app does not know", () => {
+    expect(
+      proposedFilterWords(null, {
+        kind: "thing.happened",
+        parameters: { customField: ["x"] },
+      }),
+    ).toEqual(["Custom field: x"]);
+  });
 });

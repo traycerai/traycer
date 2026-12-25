@@ -5,6 +5,7 @@ import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bo
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import {
+  botWindowUp,
   settleUsageBotSettings,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
@@ -150,7 +151,10 @@ function usePickerChoices(): {
   /** The task a new bot joins, or null for a new one. */
   readonly newBotTaskId: string | null;
   readonly bots: readonly PickableBot[];
-  /** The computers a new bot can start on. None while its task is opened. */
+  /**
+   * The computers a new bot can start on, best first. None while one that may
+   * come before them is still unread, nor while the task is opened.
+   */
   readonly startable: readonly string[];
   /** Whether more may still be offered. */
   readonly loading: boolean;
@@ -175,6 +179,8 @@ function usePickerChoices(): {
   const hostsFailed =
     environment.state === "failed" ||
     (environment.state === "ready" && !environment.complete && ownStatusFailed);
+  const loading =
+    taskLoading || directory.loading || (!environment.complete && !hostsFailed);
   return {
     task,
     newBotTaskId: takesNoNewBot ? null : openTaskId,
@@ -182,13 +188,10 @@ function usePickerChoices(): {
     bots: (task === null ? NO_BOTS : ownBots(task)).filter(
       ({ hostId }) => hostId !== null && here.has(hostId),
     ),
-    startable: taskLoading
+    startable: loading
       ? []
       : startableHostIds(environment.hosts, directory.entries),
-    loading:
-      taskLoading ||
-      directory.loading ||
-      (!environment.complete && !hostsFailed),
+    loading,
     hostsFailed,
   };
 }
@@ -250,7 +253,9 @@ function BotItem(props: {
 }): ReactNode {
   const { service, bot } = props;
   const leaveForTask = useLeaveSettingsForTask();
-  const busy = useBotSettingsDialogStore((state) => state.target !== null);
+  const busy = useBotSettingsDialogStore(
+    (state) => botWindowUp(state.target) !== null,
+  );
 
   function pick(): void {
     const opener = props.opener();

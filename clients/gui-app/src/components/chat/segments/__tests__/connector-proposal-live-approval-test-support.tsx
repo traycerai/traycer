@@ -9,6 +9,7 @@ import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environm
 import { sentryServiceRow } from "@/components/settings/environment/__tests__/environment-connectors-plain-row-support";
 import { EMPTY_ACTION_SNAPSHOT } from "@/components/settings/environment/__tests__/environment-connectors-support";
 import {
+  DIRECTORY_URL,
   installOwnEnvironmentTransport,
   jsonResponse,
 } from "@/hooks/environment/__tests__/own-environment-authn-test-support";
@@ -27,6 +28,12 @@ export const TEAM_LABEL = "Acme Team";
 export const APPROVAL_LINK = `https://platform.example.test/sentry/approve/${"a".repeat(43)}`;
 
 export type TeamRole = "editor" | "viewer";
+
+/**
+ * Whose chat the card is in: the person's own, a team bot's they may write in,
+ * one the window's computer holds as another's, or one they only read.
+ */
+export type TeamChat = "own" | "team" | "foreign" | "read";
 
 function teamDirectory(role: TeamRole): EnvironmentListResponseV11 {
   return {
@@ -107,6 +114,8 @@ export interface TeamCardWorld {
   readonly connect: Mock<UnifiedConnectorConnect>;
   /** What the next read of the connectors answers. */
   show(next: () => Response): void;
+  /** Every later read of the environments fails. */
+  failEnvironments(): void;
   cancels(): number;
 }
 
@@ -117,15 +126,22 @@ export interface TeamCardWorld {
 export function mountTeamCard(input: {
   readonly catalogueId: string;
   readonly role: TeamRole;
+  readonly chat?: TeamChat;
+  /** The chat's computer has no way to dismiss a proposal. */
+  readonly noDismiss?: boolean;
   readonly first: () => Response;
   readonly cancel: () => Response | Promise<Response>;
 }): TeamCardWorld {
   let read = input.first;
   let cancels = 0;
+  let environmentsDown = false;
   const environmentPath = `/api/v3/environments/${ENVIRONMENT_ID}`;
   harness.transport?.restore();
   harness.transport = installOwnEnvironmentTransport((request) => {
     const { pathname } = request.url;
+    if (environmentsDown && request.url.toString() === DIRECTORY_URL) {
+      return jsonResponse(503, {});
+    }
     if (
       request.method === "POST" &&
       pathname === `${environmentPath}/connector-installs/sentry/request/cancel`
@@ -143,17 +159,25 @@ export function mountTeamCard(input: {
   }, teamDirectory(input.role));
   harness.servicesRoute = () => read();
   const connect = vi.fn<UnifiedConnectorConnect>();
+  const chat = input.chat ?? "own";
   const live = renderLive({
     environmentResolver: environmentAnswer(ENVIRONMENT_ID),
     connect,
-    dismiss: vi.fn(),
+    dismiss: input.noDismiss === true ? undefined : vi.fn(),
     catalogueId: input.catalogueId,
+    canEdit: chat === "own",
+    canWrite: true,
+    canDismissConnect: chat === "own" || chat === "foreign",
+    viewer: chat === "read",
   });
   return {
     live,
     connect,
     show: (next) => {
       read = next;
+    },
+    failEnvironments: () => {
+      environmentsDown = true;
     },
     cancels: () => cancels,
   };

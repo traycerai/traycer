@@ -10,7 +10,10 @@ import { RENEW_APPROVAL_FAILED } from "@/hooks/environment/use-renew-connector-a
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { writeClipboardTextWhenReady } from "@/lib/native-clipboard";
-import type { ConnectorApprovalWait } from "./connector-approval";
+import {
+  noteApprovalMessageCopied,
+  type ConnectorApprovalWait,
+} from "./connector-approval";
 import { ATTEMPT_LOOKS, type AttemptLook } from "./attempt-look";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import {
@@ -85,6 +88,10 @@ export function ConnectorApprovalRow(props: {
                 onRenewFailed={() =>
                   page.onIssue({ kind: "refused", line: RENEW_APPROVAL_FAILED })
                 }
+                onCopied={() => {
+                  if (page.environmentId !== null && catalogueId !== null)
+                    noteApprovalMessageCopied(page.environmentId, catalogueId);
+                }}
               />
             ) : null}
             {asked && phase === "approved" ? (
@@ -132,12 +139,14 @@ export function CopyApprovalMessage(props: {
   readonly ended: boolean;
   readonly onRenew: () => Promise<string | null>;
   readonly onRenewFailed: () => void;
+  /** The message is on the clipboard. */
+  readonly onCopied: (() => void) | null;
 }): ReactNode {
   const { message, ended, endsAt } = props;
   const { take, holder } = useWriteSlot<"renew">();
   const { copied, copy, copyWith } = useClipboardCopy({
     resetMs: 2_000,
-    onSuccess: null,
+    onSuccess: props.onCopied,
     onError: null,
   });
   const copyNew = (): void => {

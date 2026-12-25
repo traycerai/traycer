@@ -65,6 +65,8 @@ export type BotTriggerScopeOptions = {
   readonly whole: readonly BotTriggerScopeOption[] | null;
   readonly retry: (() => void) | null;
   readonly hasMore: boolean;
+  /** The page `loadMore` asks for. Null once there is none. */
+  readonly nextPage: string | null;
   readonly loadingMore: boolean;
   /** The last later page didn't load. `loadMore` asks for it again. */
   readonly moreFailed: boolean;
@@ -377,17 +379,11 @@ export function useBotTriggerScopeOptions(input: {
     hasPage: page !== null,
     laterClosed: pageClosed,
   });
+  const nextPage = status === "ready" ? nextCursor : null;
   const loadMore = async (): Promise<void> => {
-    const cursor = nextCursor;
+    const cursor = nextPage;
     const origin = liveSignIn(viewer.client, viewer.signIn);
-    if (
-      status !== "ready" ||
-      cursor === null ||
-      origin === null ||
-      loadingMore
-    ) {
-      return;
-    }
+    if (cursor === null || origin === null || loadingMore) return;
     await loadLaterPage({
       viewer,
       origin,
@@ -417,7 +413,8 @@ export function useBotTriggerScopeOptions(input: {
             void query.refetch({ cancelRefetch: false });
           }
         : null,
-    hasMore: status === "ready" && nextCursor !== null,
+    hasMore: nextPage !== null,
+    nextPage,
     loadingMore,
     moreFailed,
     loadMore,
@@ -525,6 +522,12 @@ export function useBotTriggerWholeOptions(input: {
   const status = wholeStatus(enabled, query);
   const refreshing =
     query.isFetching && !query.isPending && !query.isFetchingNextPage;
+  // None while the pages are read again, so that it is asked for once that has
+  // ended.
+  const nextPage =
+    status === "ready" && !refreshing
+      ? (query.data?.pages.at(-1)?.nextCursor ?? null)
+      : null;
   return {
     status,
     ...pagesRead(status, query),
@@ -534,9 +537,8 @@ export function useBotTriggerWholeOptions(input: {
             void query.refetch({ cancelRefetch: false });
           }
         : null,
-    // Held while the pages are read again, so that the next one is asked for
-    // once that has ended.
-    hasMore: status === "ready" && query.hasNextPage && !refreshing,
+    hasMore: nextPage !== null,
+    nextPage,
     loadingMore: query.isFetchingNextPage,
     moreFailed: query.isFetchNextPageError,
     loadMore: async () => {
@@ -549,14 +551,20 @@ export function useBotTriggerWholeOptions(input: {
   };
 }
 
-/** Reads page after page while `wanted`; one that fails waits for a retry. */
+/**
+ * Reads page after page while `wanted`; one that fails waits for a retry.
+ *
+ * It follows which page is next, not whether there is one: a page can come
+ * before the wait for it is drawn, and then there was one next all along.
+ */
 export function useNextPages(
   list: BotTriggerScopeOptions,
   wanted: boolean,
 ): void {
-  const next = wanted && list.hasMore && !list.loadingMore && !list.moreFailed;
+  const next =
+    wanted && !list.loadingMore && !list.moreFailed ? list.nextPage : null;
   const readNextPage = useEffectEvent(() => void list.loadMore());
   useEffect(() => {
-    if (next) readNextPage();
+    if (next !== null) readNextPage();
   }, [next]);
 }

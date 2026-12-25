@@ -1,4 +1,7 @@
-import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
+import type {
+  ConnectorBindingSchema,
+  ConnectorProviderId,
+} from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   shownLabel,
@@ -8,6 +11,7 @@ import {
 import {
   formEvents,
   triggerServiceForm,
+  knownChoice,
   type FixedChoices,
   type ListedChoices,
 } from "@/hooks/bot-triggers/trigger-form-services";
@@ -47,7 +51,7 @@ export function triggerLines(input: {
   readonly binding: Pick<ConnectorBindingDetails, "provider" | "triggers">;
   readonly descriptor: ConnectorBindingSchema;
   readonly place: string;
-  /** The name of an entry of the filter the service lists. */
+  /** The name of an entry of the filter the service lists, where it is read. */
   readonly listedName: (entry: string) => string | null;
 }): readonly string[] {
   const { binding, descriptor, place } = input;
@@ -104,12 +108,55 @@ function eventWords(
   return { label, filter: filters.join(" · ") };
 }
 
+/**
+ * The filters of a rule a bot proposed, in the words {@link triggerLines} has
+ * for them once it is a trigger. Its service can't be asked for names here.
+ */
+export function proposedFilterWords(
+  provider: ConnectorProviderId | null,
+  { kind, parameters }: TriggerDraft,
+): readonly string[] {
+  const offered = Object.entries(triggerServiceForm(provider).choices).flatMap(
+    ([key, { events }]) => (events.includes(kind) ? [key] : []),
+  );
+  return [...new Set([...offered, ...Object.keys(parameters)])]
+    .map((key) =>
+      proposedWords(
+        provider,
+        key,
+        Object.hasOwn(parameters, key) ? parameters[key] : undefined,
+      ),
+    )
+    .filter((words) => words !== null);
+}
+
+/**
+ * A filter of a proposed rule in its own words; null where it filters nothing
+ * out. A card names the event in the service's words, so a choice that a row
+ * reads after the event's name says here what it is.
+ */
+function proposedWords(
+  provider: ConnectorProviderId | null,
+  key: string,
+  value: ParameterValue | undefined,
+): string | null {
+  const { choices } = triggerServiceForm(provider);
+  const choice = Object.hasOwn(choices, key) ? choices[key] : null;
+  const unlisted = (): null => null;
+  if (choice?.source !== "listed" || choice.afterEvent === null)
+    return filterWords(provider, key, value, unlisted);
+  const entries = entriesOf(value);
+  return entries.length === 0
+    ? choice.any
+    : `${triggerParameterLabel(key)}: ${listedWords(choice, entries, unlisted)}`;
+}
+
 function joined(parts: readonly string[]): string {
   return parts.filter((part) => part !== "").join(" · ");
 }
 
 function filterWords(
-  provider: ConnectorBindingDetails["provider"],
+  provider: ConnectorProviderId | null,
   key: string,
   value: ParameterValue | undefined,
   listedName: (entry: string) => string | null,
@@ -127,7 +174,10 @@ function filterWords(
   return words === "" ? null : `${label}: ${words}`;
 }
 
-function fixedWords(choice: FixedChoices, stored: readonly string[]): string {
+function fixedWords(choice: FixedChoices, entries: readonly string[]): string {
+  const stored = [
+    ...new Set(entries.map((entry) => knownChoice(choice, entry))),
+  ];
   if (
     stored.length === 0 ||
     choice.items.every(({ value }) => stored.includes(value))
@@ -145,20 +195,33 @@ function listedWords(
   choice: ListedChoices,
   stored: readonly string[],
   listedName: (entry: string) => string | null,
-): string | null {
+): string {
   const { afterEvent } = choice;
   if (stored.length === 0)
     return afterEvent === null ? choice.any : choice.any.toLowerCase();
-  const names = stored.map(listedName).filter((name) => name !== null);
-  if (afterEvent === null) return names.length === 0 ? null : names.join(", ");
+  if (afterEvent === null)
+    return stored
+      .map((entry) => listedName(entry) ?? storedName(choice, entry))
+      .join(", ");
   // The event's name can't end there, so what has no name is counted.
+  const names = stored
+    .map((entry) => listedName(entry) ?? choice.read(entry).label)
+    .filter((name) => name !== null);
   const unnamed = stored.length - names.length;
   if (names.length === 0)
     return `${unnamed} ${unnamed === 1 ? afterEvent.one : choice.plural}`;
   return [...names, ...(unnamed === 0 ? [] : [`${unnamed} more`])].join(", ");
 }
 
+/** What to call a listed entry whose name the service has not given. */
+function storedName(choice: ListedChoices, entry: string): string {
+  const { key, label } = choice.read(entry);
+  return shownLabel(label ?? "", key === null ? entry : choice.unnamed(key));
+}
+
+/** A filter's entries. A bot can propose a single one as plain text. */
 function entriesOf(value: ParameterValue | undefined): readonly string[] {
+  if (typeof value === "string") return value === "" ? [] : [value];
   return Array.isArray(value)
     ? value.filter((entry) => typeof entry === "string")
     : [];

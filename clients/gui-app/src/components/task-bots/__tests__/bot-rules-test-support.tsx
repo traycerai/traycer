@@ -19,11 +19,16 @@ import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
-import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  BotChannel,
+  ConnectorBindingDetails,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import type {
   ConnectorInUseItem,
   ConnectorInUseRemove,
 } from "@traycer/protocol/environment/connector-in-use";
+import type { ConnectorMentionChoice } from "@traycer/protocol/environment/connector-mentions";
+import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
   hostRpcRegistry,
   type HostRpcRegistry,
@@ -45,12 +50,23 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import type { LaneServedSession } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type { UnaskedBotLeave } from "@/stores/task-bots/unasked-bot-leave-store";
 
 /** The two calls about what a service keeps in a bot. */
 export const IN_USE_LIST = "in-use.list";
 export const IN_USE_REMOVE = "in-use.remove";
 
 export const BOT_OWNER = "owner-1";
+
+let pressed = 0;
+
+/** A press with no window, as the task's surface hands it to the dialog. */
+export function unaskedPress(
+  press: Pick<UnaskedBotLeave, "taskId" | "botChatId" | "view" | "pressedAt">,
+): UnaskedBotLeave {
+  pressed += 1;
+  return { ...press, id: pressed };
+}
 
 /** The bot chat an item names; no window reads it. */
 const ITEM_BOT_CHAT = "bot-chat";
@@ -168,6 +184,11 @@ export interface RulesServer {
   removeFailures: BotConnectorSettingsFailure[];
   /** Holds the in-use read until it settles. */
   inUseHold: Promise<void> | null;
+  /** The reads a row's words come from; null leaves that read unanswered. */
+  descriptors: ConnectorTriggerDescriptors | null;
+  mentions: ConnectorMentionChoice[] | null;
+  channels: BotChannel[] | null;
+  places: Array<{ key: string; label: string }> | null;
   readonly requests: BotConnectorSettingsRequest[];
   /** Calls in the order they arrived; a suite appends the host's own. */
   readonly events: string[];
@@ -213,6 +234,44 @@ export function createRulesServer(rules: ConnectorInUseItem[]): RulesServer {
             },
           }
         );
+      case "descriptors.list":
+        return server.descriptors === null
+          ? { kind: "unavailable" }
+          : {
+              kind: "ok",
+              answer: { op: request.op, descriptors: server.descriptors },
+            };
+      case "mentions.list":
+        return server.mentions === null
+          ? { kind: "unavailable" }
+          : {
+              kind: "ok",
+              answer: {
+                op: request.op,
+                mentions: server.mentions,
+                gitlabProjects: null,
+                chatMentions: null,
+                gitlabConnected: null,
+                canEdit: true,
+              },
+            };
+      case "channels.list":
+        return server.channels === null
+          ? { kind: "unavailable" }
+          : {
+              kind: "ok",
+              answer: { op: request.op, channels: server.channels },
+            };
+      case "options.list":
+        return server.places === null
+          ? { kind: "unavailable" }
+          : {
+              kind: "ok",
+              answer: {
+                op: request.op,
+                page: { options: server.places, nextCursor: null },
+              },
+            };
       default:
         return { kind: "unavailable" };
     }
@@ -224,6 +283,10 @@ export function createRulesServer(rules: ConnectorInUseItem[]): RulesServer {
     bindingsFailure: null,
     removeFailures: [],
     inUseHold: null,
+    descriptors: null,
+    mentions: null,
+    channels: null,
+    places: null,
     requests,
     events,
     client: new FakeClient(respond),

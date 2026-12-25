@@ -27,6 +27,11 @@ export function countBotRules(rules: readonly CountedRule[]): string {
   return `${String(rules.length)} ${botRuleNoun(rules)}`;
 }
 
+/** "1 thread", "2 threads". */
+export function countOf(n: number, noun: string): string {
+  return `${String(n)} ${noun}${n === 1 ? "" : "s"}`;
+}
+
 const ruleNames = new Intl.ListFormat("en", { type: "conjunction" });
 
 /**
@@ -41,21 +46,6 @@ export function removedBotRuleParts(
     ...(counted.length > 0 ? [countBotRules(counted)] : []),
     ...(counted.length < rules.length ? ["Jira name"] : []),
   ];
-}
-
-/**
- * The line above what an archive removes. Jira's lines carry their own count,
- * so a list that shows them has a heading; anything else says the count here.
- */
-export function botRulesRemovedSentence(
-  rules: readonly ListedRule[],
-  listed: boolean,
-): string {
-  if (listed && rules.some((rule) => rule.provider === "jira")) {
-    return "Removed for good";
-  }
-  const verb = rules.length === 1 ? "is" : "are";
-  return `${ruleNames.format(removedBotRuleParts(rules))} ${verb} removed for good.`;
 }
 
 /** What a delete of the chats that receive `rules` says happens to them. */

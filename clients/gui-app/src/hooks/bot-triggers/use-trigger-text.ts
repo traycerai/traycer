@@ -103,14 +103,12 @@ function useStoredChoices(
   return {
     // After an event's name stands the service's name for a choice: what is
     // stored may be an account id, or a status typed in another case.
-    entries:
-      choices.afterEvent === null
-        ? entries
-        : entries.map((entry) =>
-            entry.option === null
-              ? entry
-              : { ...entry, label: choiceLabel(choices, entry.option) },
-          ),
+    // Elsewhere the stored name stands, and the service's where none is stored.
+    entries: entries.map((entry) => {
+      if (entry.option === null) return entry;
+      if (choices.afterEvent === null && entry.label !== null) return entry;
+      return { ...entry, label: choiceLabel(choices, entry.option) };
+    }),
     gone: entries.some((entry) => entry.gone) ? filter.choices.gone : null,
   };
 }
