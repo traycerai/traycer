@@ -10,6 +10,7 @@ import {
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_CODEX_GOAL_MINOR, codexGoalSchema } from "./codex-goal";
@@ -203,6 +204,7 @@ import {
   openRuntimeEventSchemaPreSkillChange,
   openRuntimeEventSchemaPreTriggerProposal,
   openRuntimeEventSchemaPreDeferredTriggerProposal,
+  openRuntimeEventSchemaPreOutsideConversations,
   openRuntimeEventSchemaPreSandboxSetupProposal,
   openRuntimeEventSchemaPreSandbox,
   openRuntimeEventSchemaPreNotApplied,
@@ -266,6 +268,7 @@ import {
   openChatRangeResponseSchemaPreSkillChange,
   openChatRangeResponseSchemaPreTriggerProposal,
   openChatRangeResponseSchemaPreDeferredTriggerProposal,
+  openChatRangeResponseSchemaPreOutsideConversations,
   openChatRangeResponseSchemaPreCodexGoal,
   openChatRangeResponseSchemaPreRemoteShell,
   openChatRangeResponseSchemaPreQuotedPerson,
@@ -293,6 +296,7 @@ import {
   openChatTranscriptWindowSchemaPreSkillChange,
   openChatTranscriptWindowSchemaPreTriggerProposal,
   openChatTranscriptWindowSchemaPreDeferredTriggerProposal,
+  openChatTranscriptWindowSchemaPreOutsideConversations,
   openChatTranscriptWindowSchemaPreCodexGoal,
   openChatTranscriptWindowSchemaPreRemoteShell,
   openChatTranscriptWindowSchemaPreQuotedPerson,
@@ -10449,7 +10453,7 @@ const openChatSubscribeWindowedServerFrameSchemaV168 = lazySchema(() =>
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
         ...accountWaitFieldsV146,
-        tail: openChatTranscriptWindowSchema,
+        tail: openChatTranscriptWindowSchemaPreOutsideConversations,
         ...pendingRequestsFields,
         ...accessPublicationFieldsRequiredV163,
         ...historyFieldsV164,
@@ -10461,8 +10465,8 @@ const openChatSubscribeWindowedServerFrameSchemaV168 = lazySchema(() =>
         chatSubscribeTurnStateChangedServerFrameSchemaV155.extend(
           activeTurnFieldsV165,
         ),
-      range: openChatRangeResponseSchema,
-      runtimeEvent: openRuntimeEventSchema,
+      range: openChatRangeResponseSchemaPreOutsideConversations,
+      runtimeEvent: openRuntimeEventSchemaPreOutsideConversations,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV168,
@@ -10486,7 +10490,7 @@ const openChatSubscribeWindowedServerFrameSchemaV169 = lazySchema(() =>
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
         ...accountWaitFieldsV146,
-        tail: openChatTranscriptWindowSchema,
+        tail: openChatTranscriptWindowSchemaPreOutsideConversations,
         ...pendingRequestsFields,
         ...accessPublicationFieldsRequiredV163,
         ...historyFieldsV164,
@@ -10499,8 +10503,8 @@ const openChatSubscribeWindowedServerFrameSchemaV169 = lazySchema(() =>
         chatSubscribeTurnStateChangedServerFrameSchemaV155.extend(
           activeTurnFieldsV165,
         ),
-      range: openChatRangeResponseSchema,
-      runtimeEvent: openRuntimeEventSchema,
+      range: openChatRangeResponseSchemaPreOutsideConversations,
+      runtimeEvent: openRuntimeEventSchemaPreOutsideConversations,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV168,
@@ -10520,6 +10524,45 @@ const openChatSubscribeWindowedServerFrameSchemaV169 = lazySchema(() =>
 
 /** The open server frame `chat.subscribe@1.70` ships: 1.69's frames, whose snapshot says whether the host gets its environment's secrets. */
 const openChatSubscribeWindowedServerFrameSchemaV170 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
+        ...accountWaitFieldsV146,
+        tail: openChatTranscriptWindowSchemaPreOutsideConversations,
+        ...pendingRequestsFields,
+        ...accessPublicationFieldsRequiredV163,
+        ...historyFieldsV164,
+        ...activeTurnFieldsV165,
+        ...portForwardsFieldsV166,
+        ...codexGoalFieldsV167,
+        ...deliverySenderFieldsV169,
+        ...environmentSecretsFieldsV170,
+      }),
+      turnState:
+        chatSubscribeTurnStateChangedServerFrameSchemaV155.extend(
+          activeTurnFieldsV165,
+        ),
+      range: openChatRangeResponseSchemaPreOutsideConversations,
+      runtimeEvent: openRuntimeEventSchemaPreOutsideConversations,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV170,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+      portForwardsChanged:
+        chatSubscribePortForwardsChangedServerFrameSchemaV166,
+      messageDeliveryChanged: messageDeliveryChangedServerFrameSchemaV169,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+    chatSubscribeAccessPublicationChangedServerFrameSchema,
+    chatSubscribeHistoryChangedServerFrameSchema,
+    chatSubscribeCodexGoalChangedServerFrameSchema,
+    waitingTriggerStatusServerFrameSchema,
+  ]),
+);
+
+/** The open server frame `chat.subscribe@1.71` ships: 1.70's frames, whose tool calls carry a post, a quiet line and the message they answer. */
+const openChatSubscribeWindowedServerFrameSchemaV171 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
@@ -11428,6 +11471,27 @@ export const chatSubscribeV170 = defineStreamRpcContract({
   openRequestSchema: chatSubscribeV169.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV170,
   clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+});
+
+/**
+ * 1.71: conversations outside Traycer in a bot's own chat. A tool call carries
+ * the post it made (`connectorPost`), its quiet line (`connectorLine`) and the
+ * message it answers (`answersEvent`). The open request and the client frames
+ * are 1.70's.
+ *
+ * `1.70` and every older line are sent the tool call without the three keys
+ * (`CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR`). What else 1.71 names sits on
+ * objects those lines read while dropping the keys they do not know.
+ */
+export const chatSubscribeV171 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV170.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV171,
+  clientFrameSchema: chatSubscribeV170.clientFrameSchema,
 });
 
 const chatSubscribeCommonServerFrameSchemasLive = [

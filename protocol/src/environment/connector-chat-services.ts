@@ -1,12 +1,17 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import { connectorBotKeySchema } from "./connector-bot-settings";
+import {
+  connectorBotKeySchema,
+  type ConnectorBotKey,
+} from "./connector-bot-settings";
 import { connectorProviderIdSchema } from "./connector-bindings";
 
 /**
  * What a bot's chat services say beyond the channel list, whose released
- * readers take no new key: `GET /api/connector-bindings/chat-services` with
- * the bot's key. A server without the route answers 404: the rows draw from
+ * readers take no new key: `GET /api/connector-bindings/chat-services`. With a
+ * bot's key it answers for that bot. With `taskId` alone it answers for every
+ * bot of the task the person can see, which "Needs you" reads for `permissions`
+ * and `removed`. A server without the route answers 404: the rows draw from
  * the list alone.
  */
 
@@ -65,8 +70,16 @@ export const chatServiceSchema = lazySchema(() =>
 );
 export type ChatService = z.infer<typeof chatServiceSchema>;
 
+const botOfTaskSchema = lazySchema(() =>
+  connectorBotKeySchema.omit({ taskId: true }),
+);
+
 export const chatServicesResponseSchema = lazySchema(() =>
-  z.strictObject({ services: z.array(chatServiceSchema).max(32) }),
+  z.strictObject({
+    bots: z.array(
+      botOfTaskSchema.extend({ services: z.array(chatServiceSchema).max(32) }),
+    ),
+  }),
 );
 
 const chatServiceReaderSchema = lazySchema(() =>
@@ -80,14 +93,35 @@ const chatServiceReaderSchema = lazySchema(() =>
  */
 export const chatServicesResponseReaderSchema = lazySchema(() =>
   z.object({
-    services: z.array(z.unknown()).transform((services) =>
-      services.flatMap((service) => {
-        const parsed = chatServiceReaderSchema.safeParse(service);
-        return parsed.success ? [parsed.data] : [];
+    bots: z.array(
+      botOfTaskSchema.strip().extend({
+        services: z.array(z.unknown()).transform((services) =>
+          services.flatMap((service) => {
+            const parsed = chatServiceReaderSchema.safeParse(service);
+            return parsed.success ? [parsed.data] : [];
+          }),
+        ),
       }),
     ),
   }),
 );
+export type ChatServicesOfBot = z.infer<
+  typeof chatServicesResponseReaderSchema
+>["bots"][number];
+
+/** One bot's services, or none when the answer does not name it. */
+export function chatServicesOf(
+  bots: readonly ChatServicesOfBot[],
+  bot: ConnectorBotKey,
+): readonly ChatService[] {
+  return (
+    bots.find(
+      (entry) =>
+        entry.botOwnerKey === bot.botOwnerKey &&
+        entry.botChatId === bot.botChatId,
+    )?.services ?? []
+  );
+}
 
 /**
  * `PUT` on the same route: the row's own buttons that no other route has.

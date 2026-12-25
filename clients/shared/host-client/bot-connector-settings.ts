@@ -51,9 +51,11 @@ import {
 } from "@traycer/protocol/environment/connector-bot-picture";
 import {
   chatServiceAnswerReaderSchema,
+  chatServicesOf,
   chatServicesResponseReaderSchema,
   chatServiceWriteSchema,
   type ChatService,
+  type ChatServicesOfBot,
 } from "@traycer/protocol/environment/connector-chat-services";
 import {
   connectorPlaceAnswerReaderSchema,
@@ -196,6 +198,10 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     bot: connectorBotKeySchema,
   }),
   z.strictObject({
+    op: z.literal("chat-services.task"),
+    taskId: connectorBotKeySchema.shape.taskId,
+  }),
+  z.strictObject({
     op: z.literal("chat-services.update"),
     write: chatServiceWriteSchema,
   }),
@@ -327,6 +333,11 @@ export type BotConnectorSettingsAnswer =
       readonly op: "chat-services.list";
       /** Null when this server does not serve them: rows draw from the channel list. */
       readonly services: readonly ChatService[] | null;
+    }
+  | {
+      readonly op: "chat-services.task";
+      /** Null when this server does not serve them. */
+      readonly bots: readonly ChatServicesOfBot[] | null;
     }
   | {
       readonly op: "chat-services.update";
@@ -580,6 +591,14 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: botQuery(request.bot),
         body: null,
       };
+    case "chat-services.task":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "chat-services",
+        query: { taskId: request.taskId },
+        body: null,
+      };
     case "chat-services.update":
     case "places.update":
       return {
@@ -826,8 +845,15 @@ function answerOf(
     case "chat-services.list": {
       const parsed = chatServicesResponseReaderSchema.safeParse(body);
       return parsed.success
-        ? { op: request.op, services: parsed.data.services }
+        ? {
+            op: request.op,
+            services: chatServicesOf(parsed.data.bots, request.bot),
+          }
         : null;
+    }
+    case "chat-services.task": {
+      const parsed = chatServicesResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, bots: parsed.data.bots } : null;
     }
     case "chat-services.update": {
       const parsed = chatServiceAnswerReaderSchema.safeParse(body);
@@ -1040,6 +1066,8 @@ function notOfferedAnswer(
       return { op: request.op, slackApp: { state: "unavailable" } };
     case "chat-services.list":
       return { op: request.op, services: null };
+    case "chat-services.task":
+      return { op: request.op, bots: null };
     case "places.list":
       return { op: request.op, page: null };
     default:
