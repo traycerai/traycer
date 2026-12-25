@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -1101,19 +1109,26 @@ describe("a thread on a person's own sandbox", () => {
   });
 
   it("asks a sleeping sandbox nothing until it is awake", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     threadStartHost.answerWith(THREAD, "present");
     listSays("suspended");
     mountOnSandbox();
 
+    // Past every repeat a thread's start is asked with.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200_000);
+    });
     expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
     expect(threadStartHost.requests).toEqual([]);
 
-    act(() => {
+    await act(async () => {
       listSays("awake");
+      await vi.advanceTimersByTimeAsync(1_000);
     });
-    await vi.waitFor(() => {
-      expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
-    });
+    expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
     expect(threadStartHost.requests).toHaveLength(1);
   });
 });

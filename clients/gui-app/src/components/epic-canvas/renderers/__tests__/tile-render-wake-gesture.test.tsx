@@ -76,6 +76,12 @@ describe("whether opening a chat tile starts its sandbox", () => {
     ).toBeNull();
   });
 
+  it("starts a person's own sandbox for a chat with no published copy, which names no owner", () => {
+    expect(mountedWakeOf({ ...BASE_NODE, type: "chat" })?.props.hostId).toBe(
+      BASE_NODE.hostId,
+    );
+  });
+
   it("starts a team's sandbox", () => {
     expect(
       wakeGestureOf({ ...BASE_NODE, type: "chat", ownerUserId: "env_team-1" }),
