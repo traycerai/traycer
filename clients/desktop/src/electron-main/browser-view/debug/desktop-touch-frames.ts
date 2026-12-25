@@ -1000,7 +1000,12 @@ export class DesktopTouchFrames implements WindowTouchTab {
         ? this.fingers.nudged(told.points)
         : told.points;
     const before =
-      type === "touchEnd" ? this.fingers.beforeLift(told.points) : null;
+      type === "touchEnd"
+        ? this.fingers.beforeLift(
+            told.points,
+            !mayScroll || this.isScrollRefused(),
+          )
+        : null;
     const step = this.fingers.take(
       type,
       type === "touchStart" && isPaired && mayScroll
