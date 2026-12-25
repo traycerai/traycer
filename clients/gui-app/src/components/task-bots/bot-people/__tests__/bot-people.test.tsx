@@ -46,6 +46,7 @@ const DAN: ConnectorBotPeopleResponse["people"][number] = {
   username: "dan",
   answer: "yes",
   answeredAt: STAMP,
+  version: "version-dan",
 };
 const LEE: ConnectorBotPeopleResponse["people"][number] = {
   person: "person-lee",
@@ -53,6 +54,7 @@ const LEE: ConnectorBotPeopleResponse["people"][number] = {
   username: null,
   answer: "no",
   answeredAt: null,
+  version: "version-lee",
 };
 
 /** Both parts as a service's panel places them, in the bot's open task. */
@@ -278,7 +280,12 @@ describe("the people the bot's team answered about", () => {
     expect(opsOf(server, "people.remove")).toEqual([
       {
         op: "people.remove",
-        query: { ...BOT, provider: "gitlab", person: "person-dan" },
+        query: {
+          ...BOT,
+          provider: "gitlab",
+          person: "person-dan",
+          version: "version-dan",
+        },
       },
     ]);
 
@@ -288,6 +295,30 @@ describe("the people the bot's team answered about", () => {
     await waitFor(() => {
       expect(screen.queryByText("People you answered about")).toBeNull();
     });
+  });
+
+  it("shows an answer given since the list was read, instead of removing it", async () => {
+    const server = createServer({ people: [DAN] });
+    const user = userEvent.setup();
+    mountPeople(server);
+    await rows();
+    const newer = { ...DAN, answer: "no", version: "version-newer" } as const;
+    server.state.people = [newer];
+
+    await user.click(screen.getByRole("button", { name: "Remove Dan Kim" }));
+
+    await waitFor(async () => {
+      expect((await rows())[0]?.textContent).toMatch(/· No, /u);
+    });
+    expect(server.state.people).toEqual([newer]);
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Remove Dan Kim" }));
+
+    await waitFor(() => {
+      expect(screen.queryByText("People you answered about")).toBeNull();
+    });
+    expect(server.state.people).toEqual([]);
   });
 
   it("keeps a person whose Remove failed, and says so", async () => {
