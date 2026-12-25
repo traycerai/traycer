@@ -11,7 +11,10 @@ import {
   laterTime,
   type CourierDayWalk,
 } from "@/components/courier/courier-transcript-projection";
-import { isExternalNoteLine } from "@/components/chat/external-sender-label";
+import {
+  drawsExternalEvent,
+  isExternalNoteLine,
+} from "@/components/chat/external-sender-label";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
 import {
@@ -346,12 +349,13 @@ interface Authorship {
  * Who wrote a person's row: another person, by the member id the row names
  * only for someone other than the viewer, or by the Slack author, a member
  * when their Slack account is linked to one; else the viewer. An agent's
- * message is no person's.
+ * message and a trigger's event are no person's.
  */
 function personSide(message: ChatMessage, authorship: Authorship): Side {
   const requestId = requestIdOfAnswerMessage(message.id);
   if (requestId !== null) return answerSide(requestId, authorship);
   if (message.agentSenderInfo !== null) return "you";
+  if (drawsExternalEvent(message)) return "you";
   const slack = message.slackMessage;
   if (slack !== undefined) {
     const member = slack.author.traycerUserId;
@@ -381,7 +385,9 @@ function answerSide(requestId: string, authorship: Authorship): Side {
 /**
  * The member id of whoever answered a request settled `by` a role, when that
  * is someone other than the viewer: empty for a member the chat cannot name,
- * and `null` where the answer reads as the viewer's.
+ * and `null` where the answer reads as the viewer's. A chat on a team's
+ * computer belongs to the environment (`env_`), where each member answers as
+ * the owner, so that role rules no viewer out.
  */
 export function otherAnswererOf(
   by: ChatRequestSettlement["by"] | null,
@@ -392,6 +398,7 @@ export function otherAnswererOf(
 ): string | null {
   const { viewerUserId, ownerUserId } = people;
   if (ownerUserId === null || viewerUserId === null) return null;
+  if (ownerUserId.startsWith("env_")) return null;
   if (by === "owner" && ownerUserId !== viewerUserId) return ownerUserId;
   return by === "member" && ownerUserId === viewerUserId ? "" : null;
 }
@@ -426,7 +433,10 @@ function rowSettlements(
   return settlements;
 }
 
-/** Whether a row the list holds is another person's message. */
+/**
+ * Whether a row the list holds is another person's message. A line saying what
+ * happened in a place outside is nobody's.
+ */
 function isOtherPersonRow(
   row: TranscriptListRow,
   authorship: Authorship,
@@ -434,6 +444,7 @@ function isOtherPersonRow(
   return (
     row.kind === "hydrated" &&
     row.model.role === "user" &&
+    !isExternalNoteLine(row.model) &&
     personSide(row.model, authorship) !== "you"
   );
 }

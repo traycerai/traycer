@@ -50,6 +50,7 @@ import {
   type ReturnView,
 } from "../connector-return-broker";
 import { ConnectorAttempt } from "../connector-attempt";
+import { troubleItems } from "./environment-connectors-github-test-support";
 import { ConnectorReturnControls } from "../connector-return-controls";
 import type { GithubChoice } from "../connector-selection";
 import { useConnectorReturn } from "../use-connector-return";
@@ -760,10 +761,28 @@ async function claimUndecided(
     deliverConnectorReturn({ attemptId, receipt: "A".repeat(43) });
   });
   await advance(0);
-  expect(screen.getByRole("status").textContent).toBe(
-    `We're checking whether ${press.name} connected.`,
+  expect(screen.getByRole("status").textContent).toContain(
+    `Checking ${press.name}`,
   );
   return attemptId;
+}
+
+/** The line under the return code field, which the field points to. */
+function codeLine(input: HTMLElement): HTMLElement {
+  const line = document.getElementById(
+    input.getAttribute("aria-describedby") ?? "",
+  );
+  if (line === null) throw new Error("The field has no line.");
+  return line;
+}
+
+/** One entry of the "Having trouble?" menu of the open attempt. */
+function troubleItem(name: string): HTMLElement {
+  const item = troubleItems(document.body).find(
+    (entry) => entry.textContent === name,
+  );
+  if (item === undefined) throw new Error(`No "${name}" in the menu.`);
+  return item;
 }
 
 /** When each status read went out, in seconds on the fake clock. */
@@ -1401,19 +1420,19 @@ describe("unified connector return broker", () => {
     });
     await beginConnector(test.press, test.runtime);
     render(<ReturnPanel catalogueId="slack" />);
-    fireEvent.click(screen.getByRole("button", { name: "Enter return code" }));
+    fireEvent.click(troubleItem("Enter return code"));
     fireEvent.change(screen.getByLabelText("Return code"), {
       target: { value: "ABCD-EFGH" },
     });
     expect(
-      await screen.findByText(
-        "Too many incorrect codes. Start again from Connectors.",
-      ),
+      await screen.findByText(CONNECTOR_LIST_COPY.tooManyCodes),
     ).toBeTruthy();
     expect(screen.queryByLabelText("Return code")).toBeNull();
+    // Nothing is left to type into: the menu that holds the field is gone.
     expect(
-      screen.getByRole("button", { name: "Enter return code" }),
-    ).toHaveProperty("disabled", true);
+      screen.queryByRole("button", { name: "Having trouble?" }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Start again" })).toBeTruthy();
   });
 
   it("clears a wrong-code line during an incomplete edit and restores it for the same normalized code without another preview", async () => {
@@ -1426,17 +1445,17 @@ describe("unified connector return broker", () => {
     });
     await beginConnector(test.press, test.runtime);
     render(<ReturnPanel catalogueId="slack" />);
-    fireEvent.click(screen.getByRole("button", { name: "Enter return code" }));
+    fireEvent.click(troubleItem("Enter return code"));
     const input = screen.getByLabelText("Return code");
     fireEvent.change(input, { target: { value: "ABCD-EFGH" } });
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      CONNECTOR_LIST_COPY.wrongCode,
+    await waitFor(() =>
+      expect(codeLine(input).textContent).toBe(CONNECTOR_LIST_COPY.wrongCode),
     );
     fireEvent.change(input, { target: { value: "ABCD-EF" } });
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(codeLine(input).textContent).toBe(CONNECTOR_LIST_COPY.codeWarning);
     fireEvent.change(input, { target: { value: "ABCD EFGH" } });
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      CONNECTOR_LIST_COPY.wrongCode,
+    await waitFor(() =>
+      expect(codeLine(input).textContent).toBe(CONNECTOR_LIST_COPY.wrongCode),
     );
     expect(
       test.requests.filter(({ path }) => path.endsWith("/preview")),
@@ -1454,11 +1473,13 @@ describe("unified connector return broker", () => {
     });
     await beginConnector(test.press, test.runtime);
     render(<ReturnPanel catalogueId="slack" />);
-    fireEvent.click(screen.getByRole("button", { name: "Enter return code" }));
+    fireEvent.click(troubleItem("Enter return code"));
     const input = screen.getByLabelText("Return code");
     fireEvent.change(input, { target: { value: "ABCD-EFGH" } });
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "Connecting is temporarily unavailable. Try again in a few minutes.",
+    await waitFor(() =>
+      expect(codeLine(input).textContent).toBe(
+        "Connecting is temporarily unavailable. Try again in a few minutes.",
+      ),
     );
     fireEvent.change(input, { target: { value: "ABCD-EF" } });
     fireEvent.change(input, { target: { value: "ABCD-EFGH" } });
@@ -1476,7 +1497,7 @@ describe("unified connector return broker", () => {
     const test = harness({ previewGate });
     await beginConnector(test.press, test.runtime);
     render(<ReturnPanel catalogueId="slack" />);
-    fireEvent.click(screen.getByRole("button", { name: "Enter return code" }));
+    fireEvent.click(troubleItem("Enter return code"));
     const input = screen.getByLabelText("Return code");
     fireEvent.change(input, { target: { value: "ABCD-EFGH" } });
     await vi.waitFor(() =>
@@ -2080,13 +2101,12 @@ describe("unified connector return broker", () => {
         ).toBe(true),
       );
       // A copied link would start a new phase and drop the claim.
-      fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
+      // Nothing on the card offers a copy while the claim is held; the broker must still refuse one.
+      act(() => returnActions(waiting).submit({ kind: "copy" }));
       preview.resolve();
 
-      expect(
-        await screen.findByText("Waiting for Jira · Northstar"),
-      ).toBeTruthy();
       await vi.waitFor(() => expect(redemptions(test)).toHaveLength(2));
+      expect(returnView(jiraKey)?.workspace).toBe("Northstar");
       const steps = test.requests
         .map(({ path }) => path.split("/").slice(-2))
         .filter(([id]) => id === NEXT_ID)
@@ -2176,7 +2196,10 @@ describe("unified connector return broker", () => {
       });
       await waitFor(() => expect(redemptions(test)).toHaveLength(1));
 
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      // The card offers no Cancel while the first claim is out; the broker must still take one.
+      const claiming = returnView(jiraKey);
+      if (claiming === null) throw new Error("the attempt has no view");
+      act(() => returnActions(claiming).cancel());
       await screen.findByRole("button", { name: "Cancel again" });
       statusResults.set(first.attemptId, { ...toolsConnected, next });
       act(() => refreshConnectorReturns());
@@ -2191,7 +2214,7 @@ describe("unified connector return broker", () => {
     });
 
     it("tells a Linear member who is not an admin what to do until both approvals are given", async () => {
-      const hint = "Not a Linear admin? Cancel, then connect again.";
+      const notAnAdmin = { name: CONNECTOR_LIST_COPY.notAnAdmin };
       const linear = { ...toolsOnly, catalogueId: "linear" };
       const test = trip(
         { readbackRow: linear, second: null },
@@ -2220,7 +2243,7 @@ describe("unified connector return broker", () => {
       );
       await beginConnector({ ...test.press, name: "Linear" }, test.runtime);
       render(<ReturnPanel catalogueId="linear" />);
-      expect(screen.getByText(hint)).toBeTruthy();
+      expect(screen.getByRole("button", notAnAdmin)).toBeTruthy();
 
       const waiting = returnView(connectorKey(ENVIRONMENT_ID, "linear", null));
       if (waiting === null) throw new Error("the attempt has no view");
@@ -2229,11 +2252,8 @@ describe("unified connector return broker", () => {
       );
       expect(await screen.findByRole("alert")).toBeTruthy();
       expect(ownedAttempts()).toEqual([NEXT_ID]);
-      expect(screen.getByRole("button", { name: "Copy link" })).toHaveProperty(
-        "disabled",
-        false,
-      );
-      expect(screen.queryByText(hint)).toBeNull();
+      expect(troubleItem("Copy link").getAttribute("aria-disabled")).toBeNull();
+      expect(screen.queryByRole("button", notAnAdmin)).toBeNull();
     });
 
     it("claims the second approval once an automatic read names its phase, and never again by itself", async () => {
@@ -2544,7 +2564,7 @@ describe("unified connector return broker", () => {
     await beginConnector(test.press, test.runtime);
     render(<ReturnPanel catalogueId="slack" />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Enter return code" }));
+    fireEvent.click(troubleItem("Enter return code"));
     fireEvent.change(screen.getByLabelText("Return code"), {
       target: { value: "abcd-efgh" },
     });
@@ -2585,9 +2605,7 @@ describe("unified connector return broker", () => {
       },
     ]);
     expect(screen.queryByLabelText("Return code")).toBeNull();
-    expect(
-      screen.getByText("We're checking whether Slack connected."),
-    ).toBeTruthy();
+    expect(screen.getByText("Checking Slack")).toBeTruthy();
     expect(
       test.requests.filter(({ path }) => path.endsWith("/preview")),
     ).toHaveLength(1);
@@ -2680,7 +2698,9 @@ describe("a claim the server has yet to decide", () => {
 
     await advance(3_000);
 
-    expect(screen.getByRole("status").textContent).toBe("Waiting for Slack");
+    expect(screen.getByRole("status").textContent).toContain(
+      "Waiting for Slack",
+    );
   });
 
   it("finishes by itself once a status read answers connected, and claims only once", async () => {
@@ -2736,11 +2756,10 @@ describe("a claim the server has yet to decide", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await advance(3_000);
 
-    expect(screen.getByRole("button", { name: "Refresh" })).toHaveProperty(
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveProperty(
       "disabled",
-      false,
+      true,
     );
-    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
 
     statusResults.set(attemptId, { kind: "cancelled" });
     await advance(3_000);
@@ -2779,9 +2798,7 @@ describe("a claim the server has yet to decide", () => {
       reason: null,
     });
     await advance(1_000);
-    expect(screen.getByRole("status").textContent).toBe(
-      "We're checking whether Slack connected.",
-    );
+    expect(screen.getByRole("status").textContent).toContain("Checking Slack");
 
     await advance(15_000);
     expect(screen.getByRole("alert").textContent).toBe(
@@ -2845,12 +2862,12 @@ describe("a claim the server has yet to decide", () => {
     await claimUndecided(test, test.press, "slack");
 
     await advance(6_000);
-    expect(screen.getByRole("status").textContent).toBe(
-      "We're checking whether Slack connected.",
-    );
+    expect(screen.getByRole("status").textContent).toContain("Checking Slack");
 
     await advance(3_000);
-    expect(screen.getByRole("status").textContent).toBe("Waiting for Slack");
+    expect(screen.getByRole("status").textContent).toContain(
+      "Waiting for Slack",
+    );
     expect(statusSeconds(test)).toEqual([3, 6, 9]);
   });
 });
@@ -3013,7 +3030,9 @@ describe("Sentry's second approval in the same browser trip", () => {
 
     await advance(60_000);
 
-    expect(screen.getByRole("status").textContent).toBe("Waiting for Slack");
+    expect(screen.getByRole("status").textContent).toContain(
+      "Waiting for Slack",
+    );
     expect(statusSeconds(test)).toEqual([]);
   });
 });

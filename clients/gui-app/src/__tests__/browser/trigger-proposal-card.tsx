@@ -97,9 +97,10 @@ export function TriggerProposalCardFixture(props: {
 
 const CONNECTOR = {
   name: "Sentry",
+  catalogueId: "sentry",
   readOnly: false,
   environmentLabel: undefined,
-  returnControls: null,
+  standing: null,
   waiting: false,
   workspace: null,
   connected: false,

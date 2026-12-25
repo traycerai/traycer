@@ -389,7 +389,7 @@ function AccountActions(
   return (
     <>
       {message === null ? null : (
-        <CopyMessageButton message={message} describedBy={nameId} />
+        <CopyMessageButton look="row" message={message} describedBy={nameId} />
       )}
       {start === null ? null : (
         <Button
