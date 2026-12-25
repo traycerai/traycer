@@ -26,6 +26,16 @@ export function useLiveAgentsInStrip(): boolean {
 export const LiveAgentsListedContext = createContext<boolean | null>(null);
 
 /**
+ * Whether the reader sits in the phone shell's task list: its strip, or the
+ * upright phone's menu, which holds the same list with no strip around it.
+ * There a live session answers for a request the feed has not cleared.
+ */
+export function usePhoneTaskList(): boolean {
+  const listed = useContext(LiveAgentsListedContext);
+  return useMobileStripForm() !== null || listed === true;
+}
+
+/**
  * Whether a vertical strip draws its rows in sections: the collapsed rail's
  * runs of tiles. The phone shell's strip does not: it draws its task history.
  */

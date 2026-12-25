@@ -907,11 +907,11 @@ function TaskHistoryScopes(props: {
   );
   return (
     <DrawerTaskIndicatorsScope epicIds={props.epicIds}>
-      <StripNeedsYouScope controller={source}>
-        <LiveAgentsListedContext value>
+      <LiveAgentsListedContext value>
+        <StripNeedsYouScope controller={source}>
           {props.children}
-        </LiveAgentsListedContext>
-      </StripNeedsYouScope>
+        </StripNeedsYouScope>
+      </LiveAgentsListedContext>
     </DrawerTaskIndicatorsScope>
   );
 }

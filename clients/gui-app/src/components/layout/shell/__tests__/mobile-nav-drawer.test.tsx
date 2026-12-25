@@ -13,6 +13,7 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { holdChatSession } from "@/stores/chats/test-support/held-chat-session";
+import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { cloudRow } from "@/components/layout/tabs/side-strip/__tests__/strip-sections-fixture";
 
@@ -323,6 +324,11 @@ vi.mock(
 );
 vi.mock("@/hooks/notifications/use-open-mobile-notification-center", () => ({
   useOpenMobileNotificationCenter: () => rowSpies.openNotifications,
+}));
+// A nested agent group reads the needs-you activation, which needs a host
+// runtime to mark a notification read. Nothing here presses one.
+vi.mock("@/components/layout/tabs/side-strip/use-needs-you-activation", () => ({
+  useNeedsYouActivation: () => () => undefined,
 }));
 vi.mock("@/hooks/host/use-connectable-host-ids", () => ({
   useConnectableHostIds: () => ({ hostIds: [], resolved: true }),
@@ -2236,6 +2242,80 @@ describe("MobileNavDrawer", () => {
         ).toBeNull();
       } finally {
         cleanup();
+        coolAllEpics();
+      }
+    });
+
+    it("nests no waiting row for an open task's agent whose live chat already answered", async () => {
+      testState.items = [
+        historyItem({ id: "a", title: "Two bots", updatedAtMs: NOW_MS }),
+      ];
+      const pending = {
+        unreadFailure: false,
+        pendingFork: false,
+        pendingApproval: true,
+        pendingInterview: false,
+        unreadDone: false,
+        unreadCount: 1,
+      };
+      testState.indicators = { a: pending };
+      testState.chatIndicators = {
+        "chat-live-a": pending,
+        "chat-waiting-b": pending,
+      };
+      useEpicCanvasStore
+        .getState()
+        .seedEpic("a", { tabId: "tab-a", name: "Two bots" }, []);
+      const ref: TabRef = { kind: "epic", id: "tab-a" };
+      useTabsStore.setState({
+        version: 2,
+        items: [{ kind: "tab", id: tabItemId(ref), ref }],
+        activeItemId: tabItemId(ref),
+        stripOrder: [ref],
+        systemTabs: { history: null, settings: null },
+      });
+      warmEpic("a", [
+        chatProjection("chat-live-a", { chatKind: "bot" }),
+        chatProjection("chat-waiting-b", { chatKind: "bot" }),
+      ]);
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          cloudRow({
+            entryId: "live-a",
+            at: 1000,
+            epicId: "a",
+            entry: { kind: "approval.requested", agentTitle: "Bot A" },
+          }),
+          cloudRow({
+            entryId: "waiting-b",
+            at: 999,
+            epicId: "a",
+            entry: { kind: "approval.requested", agentTitle: "Bot B" },
+          }),
+        ],
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+        version: 1,
+      });
+      useCloudNotificationsStore.setState({ connectionState: "connected" });
+      holdChatSession({
+        epicId: "a",
+        chatId: "chat-live-a",
+        connectionStatus: "open",
+        pendingApprovals: [],
+      });
+
+      try {
+        renderCloudDrawer();
+        const group = await screen.findByTestId("strip-agent-group");
+        expect(
+          within(group).getByTestId("strip-agent-chat-waiting-b"),
+        ).toBeTruthy();
+        expect(
+          within(group).queryByTestId("strip-agent-chat-live-a"),
+        ).toBeNull();
+      } finally {
+        cleanup();
+        disposeAllChatSessions();
         coolAllEpics();
       }
     });
