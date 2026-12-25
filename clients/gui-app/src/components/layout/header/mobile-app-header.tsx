@@ -15,6 +15,7 @@ import { MobileEpicHeaderTitle } from "@/components/epic-canvas/mobile/epic-mobi
 import { MobileArtifactSyncControl } from "@/components/layout/header/mobile-artifact-sync-control";
 import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useKeyboardFocusOwner } from "@/hooks/ui/use-keyboard-focus-layout";
+import { useStatusColumn } from "@/lib/layout/status-column";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { useRegionShown, useStatusBarVisible } from "@/lib/layout-overrides";
@@ -42,6 +43,7 @@ import { useTaskCreatePending } from "@/stores/home/pending-task";
  */
 export function MobileAppHeader(): ReactNode {
   const setNavOpen = useMobileNavStore((state) => state.setOpen);
+  const statusColumn = useStatusColumn();
   const stripForm = useMobileStripForm();
   // Resolved, not read from a cell: the presented surface's registered actions,
   // derived from the same tab layout the title comes from. See
@@ -117,16 +119,20 @@ export function MobileAppHeader(): ReactNode {
             </>
           ) : (
             <>
-              <Button
-                type="button"
-                variant="muted"
-                size="icon-touch"
-                aria-label="Open menu"
-                data-testid="mobile-nav-trigger"
-                onClick={() => setNavOpen(true)}
-              >
-                <PanelLeft className="size-4" />
-              </Button>
+              {/* The closed Duo's top left corner is hard to press, so there
+                  the edge swipe alone opens the menu. */}
+              {statusColumn ? null : (
+                <Button
+                  type="button"
+                  variant="muted"
+                  size="icon-touch"
+                  aria-label="Open menu"
+                  data-testid="mobile-nav-trigger"
+                  onClick={() => setNavOpen(true)}
+                >
+                  <PanelLeft className="size-4" />
+                </Button>
+              )}
               <MobileNotificationsButton />
             </>
           )}
