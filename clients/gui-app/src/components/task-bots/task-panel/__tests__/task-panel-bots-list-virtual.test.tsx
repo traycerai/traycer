@@ -590,7 +590,7 @@ describe("virtual Bots rows", () => {
       expect(row.isConnected).toBe(true);
       const focusReturn = listenForFocus(trigger);
       try {
-        await user.click(screen.getByRole("button", { name: "Cancel" }));
+        await user.click(screen.getByRole("button", { name: "Close" }));
         await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
         await focusReturn.whenFocused;
         expect(document.activeElement).toBe(trigger);
@@ -1114,9 +1114,9 @@ describe('closing Bot settings opened from a row\'s "…"', () => {
 
   const CLOSES = [
     {
-      how: "Cancel",
+      how: "the X",
       close: async (user: UserEvent) =>
-        user.click(screen.getByRole("button", { name: "Cancel" })),
+        user.click(screen.getByRole("button", { name: "Close" })),
     },
     {
       how: "Escape",
@@ -1164,7 +1164,7 @@ describe('closing Bot settings opened from a row\'s "…"', () => {
     try {
       await userEvent
         .setup()
-        .click(screen.getByRole("button", { name: "Cancel" }));
+        .click(screen.getByRole("button", { name: "Close" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await focusReturn.whenFocused;
       expect(document.activeElement).toBe(more);

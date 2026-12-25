@@ -156,7 +156,8 @@ describe("botConnectorSettingsViaHttp routes", () => {
     expect(sent[0]?.request.headers).toEqual({
       Authorization: `Bearer ${BEARER}`,
       Accept: "application/json",
-      "x-traycer-host-capabilities": "connector-usage-appearance",
+      "x-traycer-host-capabilities":
+        "connector-usage-appearance,connector-usage-triggers",
     });
   });
 
@@ -1818,5 +1819,234 @@ describe("botConnectorSettingsViaHttp a bot in Jira", () => {
       kind: "ok",
       answer: { op: "jira-app.get", jiraApp: { state: "unavailable" } },
     });
+  });
+});
+
+describe("botConnectorSettingsViaHttp the Sentry redesign's routes", () => {
+  const restore = { ...BOT, bindingId: BINDING.id };
+  const resolve = { ...BOT, provider: "sentry", action: "resolve" } as const;
+  const row = {
+    provider: "sentry",
+    action: "resolve",
+    label: "Resolve issues in Sentry",
+    allowedBy: "user-1",
+  } as const;
+  const editable = { ...BOT, title: "Build bot", taskTitle: "Checkout" };
+
+  async function sendOne(
+    answer: EnvironmentTransportAnswer,
+    request: BotConnectorSettingsRequest,
+  ) {
+    const { transport, sent } = transportAnswering(answer);
+    const result = await call(transport, request);
+    expect(sent).toHaveLength(1);
+    const [only] = sent;
+    return {
+      result,
+      method: only?.request.method,
+      path: only?.url.pathname,
+      query: [...(only?.url.searchParams ?? [])],
+      body: only?.request.body,
+    };
+  }
+
+  it("brings a removed trigger back with POST, naming bot and binding in the body", async () => {
+    expect(
+      await sendOne(json(200, { binding: BINDING }), {
+        op: "bindings.restore",
+        write: restore,
+      }),
+    ).toEqual({
+      result: {
+        kind: "ok",
+        answer: { op: "bindings.restore", binding: BINDING },
+      },
+      method: "POST",
+      path: "/api/connector-bindings/restore",
+      query: [],
+      body: restore,
+    });
+  });
+
+  it("says whether a removed trigger can be brought back", async () => {
+    const { transport } = transportAnswering(json(200, { restorable: true }));
+
+    expect(
+      await call(transport, { op: "bindings.remove", query: restore }),
+    ).toStrictEqual({
+      kind: "ok",
+      answer: { op: "bindings.remove", restorable: true },
+    });
+  });
+
+  it("sends Allow the agent that gets the events", async () => {
+    const write: ConnectorBindingAllowRequest = {
+      ...ALLOW_WRITE,
+      to: { chatId: "agent-1" },
+    };
+
+    const sent = await sendOne(
+      json(200, { binding: MANUAL_DUPLICATE, alreadyAdded: false }),
+      { op: "bindings.allow", write },
+    );
+
+    expect(sent.body).toEqual(write);
+    expect(sent.result).toMatchObject({ kind: "ok" });
+  });
+
+  it("lists the bots of an environment", async () => {
+    expect(
+      await sendOne(json(200, { bots: [editable] }), {
+        op: "bots.list",
+        query: { environmentId: "env-1" },
+      }),
+    ).toEqual({
+      result: { kind: "ok", answer: { op: "bots.list", bots: [editable] } },
+      method: "GET",
+      path: "/api/connector-bindings/bots",
+      query: [["environmentId", "env-1"]],
+      body: null,
+    });
+  });
+
+  it("asks for counts with one scopeKey each and answers in the order asked", async () => {
+    const counted = (scopeKey: string, week: number) => ({
+      scopeKey,
+      week,
+      byLevel: null,
+      open: null,
+    });
+
+    expect(
+      await sendOne(
+        json(200, {
+          counts: [counted("project:c", 3), counted("project:a", 1)],
+        }),
+        {
+          op: "counts.list",
+          query: {
+            ...BOT,
+            provider: "sentry",
+            installKey: "S1",
+            scopeKeys: ["project:a", "project:b", "project:c"],
+            want: "week",
+          },
+        },
+      ),
+    ).toEqual({
+      result: {
+        kind: "ok",
+        answer: {
+          op: "counts.list",
+          counts: [
+            counted("project:a", 1),
+            { scopeKey: "project:b", week: null, byLevel: null, open: null },
+            counted("project:c", 3),
+          ],
+        },
+      },
+      method: "GET",
+      path: "/api/connector-bindings/counts",
+      query: [
+        ...Object.entries(BOT_QUERY),
+        ["provider", "sentry"],
+        ["installKey", "S1"],
+        ["want", "week"],
+        ["scopeKey", "project:a"],
+        ["scopeKey", "project:b"],
+        ["scopeKey", "project:c"],
+      ],
+      body: null,
+    });
+  });
+
+  it("sends each level a count is narrowed to, and none when it isn't", async () => {
+    const levelsSent = async (levels: string[] | undefined) => {
+      const { query } = await sendOne(json(200, { counts: [] }), {
+        op: "counts.list",
+        query: {
+          ...BOT,
+          provider: "sentry",
+          installKey: "S1",
+          scopeKeys: ["project:a"],
+          want: "week",
+          levels,
+        },
+      });
+      return query.filter(([key]) => key.startsWith("level"));
+    };
+
+    expect(await levelsSent(["fatal", "error"])).toEqual([
+      ["level", "fatal"],
+      ["level", "error"],
+    ]);
+    expect(await levelsSent(undefined)).toEqual([]);
+  });
+
+  it("lists what a bot may do without asking", async () => {
+    expect(
+      await sendOne(json(200, { standing: [row] }), {
+        op: "standing.list",
+        bot: BOT,
+      }),
+    ).toEqual({
+      result: { kind: "ok", answer: { op: "standing.list", standing: [row] } },
+      method: "GET",
+      path: "/api/connector-bindings/standing",
+      query: Object.entries(BOT_QUERY),
+      body: null,
+    });
+  });
+
+  it("allows an action with PUT", async () => {
+    expect(
+      await sendOne(json(200, { row }), {
+        op: "standing.allow",
+        write: resolve,
+      }),
+    ).toEqual({
+      result: { kind: "ok", answer: { op: "standing.allow", row } },
+      method: "PUT",
+      path: "/api/connector-bindings/standing",
+      query: [],
+      body: resolve,
+    });
+  });
+
+  it("ends an action with DELETE, naming it in the query", async () => {
+    expect(
+      await sendOne(
+        { status: 204, text: "" },
+        { op: "standing.remove", query: resolve },
+      ),
+    ).toEqual({
+      result: { kind: "ok", answer: { op: "standing.remove" } },
+      method: "DELETE",
+      path: "/api/connector-bindings/standing",
+      query: Object.entries(resolve),
+      body: null,
+    });
+  });
+
+  it.each<[string, BotConnectorSettingsRequest, unknown]>([
+    [
+      "another trigger restored",
+      { op: "bindings.restore", write: restore },
+      { binding: { ...BINDING, id: "binding-2" } },
+    ],
+    [
+      "another bot's trigger restored",
+      { op: "bindings.restore", write: restore },
+      { binding: { ...BINDING, botChatId: "chat-2" } },
+    ],
+    [
+      "another action allowed",
+      { op: "standing.allow", write: resolve },
+      { row: { ...row, action: "set_up" } },
+    ],
+  ])("refuses an answer with %s", async (_label, request, body) => {
+    const { transport } = transportAnswering(json(200, body));
+
+    expect(await call(transport, request)).toEqual({ kind: "unavailable" });
   });
 });

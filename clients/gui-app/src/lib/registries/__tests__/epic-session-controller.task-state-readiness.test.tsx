@@ -28,7 +28,6 @@ vi.mock(
         ...actual.CLIENT_SERVED_STREAM_MAJORS,
         "epic.state.subscribe": [1, 2],
       },
-      TASK_STATE_SELECTION_SUPPORTED: true,
     };
   },
 );

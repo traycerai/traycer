@@ -108,6 +108,8 @@ export interface BotRowProbe {
   readonly clickedControls: () => ReadonlyArray<string>;
   /** Bot connector operations sent through the fixture client. */
   readonly connectorOperations: () => ReadonlyArray<string>;
+  /** Answers the channel writes `settings-slow-writes` holds. */
+  readonly releaseWrites: () => void;
   /** Retitles the surface's bot (`?surface`) in the open task's store, while it is drawn. */
   readonly renameSurfaceBot: (title: string) => void;
   readonly reset: () => void;
@@ -1138,6 +1140,11 @@ const JIRA_BINDINGS: ConnectorBindingDetails[] = [
   }));
 const JIRA_PROJECT_OPTIONS = [{ key: "project:10001", label: "SUP Support" }];
 const connectorOperations: string[] = [];
+/** The Slack rules as the server holds them: the dialog sends each change. */
+let slackBindings: ConnectorBindingDetails[] = SLACK_BINDINGS;
+/** `&settings-slow-writes` holds each channel write until the probe lets it go. */
+const SETTINGS_SLOW_WRITES = PARAMS.has("settings-slow-writes");
+const heldWrites: Array<() => void> = [];
 
 type MentionFixtureRequest = Extract<
   BotConnectorSettingsRequest,
@@ -1255,6 +1262,63 @@ function connectorChannels(): BotChannel[] {
     : [SLACK_CONNECTED, TEAMS_DISABLED];
 }
 
+type BindingFixtureRequest = Extract<
+  BotConnectorSettingsRequest,
+  {
+    op:
+      | "bindings.list"
+      | "bindings.create"
+      | "bindings.update"
+      | "options.list";
+  }
+>;
+
+function connectorBindingAnswer(
+  request: BindingFixtureRequest,
+): BotConnectorSettingsResult {
+  switch (request.op) {
+    case "bindings.list":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          bindings:
+            SETTINGS_CHANNELS === null
+              ? []
+              : [...slackBindings, ...JIRA_BINDINGS],
+          supportsPause: true,
+        },
+      };
+    case "bindings.create":
+    case "bindings.update": {
+      const stored: ConnectorBindingDetails = {
+        ...request.binding,
+        paused: false,
+        origin: "manual",
+      };
+      slackBindings = [
+        ...slackBindings.filter((binding) => binding.id !== stored.id),
+        stored,
+      ];
+      return { kind: "ok", answer: { op: request.op, binding: stored } };
+    }
+    case "options.list":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          page: {
+            options:
+              request.query.provider === "jira"
+                ? JIRA_PROJECT_OPTIONS
+                : SLACK_CHANNEL_OPTIONS,
+            nextCursor: null,
+          },
+        },
+      };
+  }
+}
+
 /**
  * The bot's connector settings as the server answers them for a bot whose
  * Slack is not connected yet, on a server without the trigger descriptors
@@ -1273,31 +1337,10 @@ function connectorAnswer(
         },
       };
     case "bindings.list":
-      return {
-        kind: "ok",
-        answer: {
-          op: request.op,
-          bindings:
-            SETTINGS_CHANNELS === null
-              ? []
-              : [...SLACK_BINDINGS, ...JIRA_BINDINGS],
-          supportsPause: true,
-        },
-      };
+    case "bindings.create":
+    case "bindings.update":
     case "options.list":
-      return {
-        kind: "ok",
-        answer: {
-          op: request.op,
-          page: {
-            options:
-              request.query.provider === "jira"
-                ? JIRA_PROJECT_OPTIONS
-                : SLACK_CHANNEL_OPTIONS,
-            nextCursor: null,
-          },
-        },
-      };
+      return connectorBindingAnswer(request);
     // A server without the picture routes.
     case "picture.get":
       return { kind: "not_found" };
@@ -1348,6 +1391,11 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
   ): Promise<BotConnectorSettingsResult> {
     connectorOperations.push(request.op);
     const answer = connectorAnswer(request);
+    if (SETTINGS_SLOW_WRITES && request.op === "channels.update") {
+      return new Promise((resolve) => {
+        heldWrites.push(() => resolve(answer));
+      });
+    }
     if (request.op !== "mention-name.check") return Promise.resolve(answer);
     // A real check takes longer than a frame, and a frame is when Chrome
     // drops the focus of the input that turned off for it.
@@ -1478,6 +1526,9 @@ function buildProbe(): BotRowProbe {
       useBotSettingsDialogStore.getState().target?.botChatId ?? null,
     clickedControls: () => [...clickedControls],
     connectorOperations: () => [...connectorOperations],
+    releaseWrites: () => {
+      for (const release of heldWrites.splice(0)) release();
+    },
     renameSurfaceBot: (title) => {
       SESSION.store.setState((state) => {
         if (!Object.hasOwn(state.chats.byId, SURFACE_BOT_ID)) return state;

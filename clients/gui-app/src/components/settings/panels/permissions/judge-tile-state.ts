@@ -30,6 +30,7 @@ import {
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
 import {
+  harnessCanJudge,
   judgeProviderBlocker,
   judgeWarningCause,
   offeredJudgeProfileIds,
@@ -146,13 +147,14 @@ export function shownJudgePick(
  * runnable, and a click would save it.
  *
  * `runnable(last)` is {@link judgeWarningCause} over the last pick with
- * `blocked: null`: it sees provider state, the harness roster, the model
- * offered and the account offered. Two findings it cannot make before the
- * save, and the save's echo corrects both in one round trip:
- * the host's own `unsupported-harness` verdict, which the
- * host computes only for the STORED selection; and a model the machine no
- * longer offers, which is known only once that provider's models load - the
- * card does not wait on a per-provider model read before it can be clicked.
+ * `blocked: null`: it sees provider state, the harness roster, a harness the
+ * host says it never judges on (`canJudge`), the model offered and the account
+ * offered. Two findings it cannot make before the save, and the save's echo
+ * corrects both in one round trip: the `unsupported-harness` verdict of a host
+ * too old to send `canJudge`, computed only for the STORED selection; and a
+ * model the machine no longer offers, which is known only once that provider's
+ * models load - the card does not wait on a per-provider model read before it
+ * can be clicked.
  */
 export function judgeTileState(input: {
   readonly record: AutoJudgeGetResponse | undefined;
@@ -260,7 +262,7 @@ export function judgeStoreSelection(
 /**
  * What the judge's toolbar store starts from when there is no pick to show:
  * Traycer on the model Automatic resolves to when the host names one, else
- * the first provider that can run here with `""`, which the store resolves to
+ * the first provider that can judge here with `""`, which the store resolves to
  * that provider's catalog default once it loads. Only where the picker opens
  * depends on it; nothing is saved until something in it is clicked.
  */
@@ -284,7 +286,10 @@ export function judgeUnpickedSeed(
     harnesses === undefined
       ? undefined
       : sortGuiHarnessesByProviderOrder(harnesses).find(
-          (row) => row.available && judgeProviderBlocker(row) === null,
+          (row) =>
+            harnessCanJudge(row) &&
+            row.available &&
+            judgeProviderBlocker(row) === null,
         );
   return {
     harnessId: runnable?.id ?? TRAYCER_HARNESS_ID,

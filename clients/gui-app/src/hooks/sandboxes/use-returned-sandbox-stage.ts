@@ -19,7 +19,7 @@ import {
 import {
   confirmSandboxPick,
   suggestionIsEditable,
-} from "@/components/composer/use-pool-sandbox-default";
+} from "@/lib/sandboxes/sandbox-suggestions";
 import { stageIsRestingPick } from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { sandboxSetupStageTarget } from "@/lib/sandboxes/sandbox-setup-draft-stage";
 import {

@@ -23,6 +23,7 @@ import {
   okPut,
   testWritePress,
   targetFor,
+  uploadsTo,
 } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import {
   containsPendingFileAttachment,
@@ -110,7 +111,7 @@ function attachTo(input: {
     file: new File([crypto.randomUUID()], "clip.mov", {
       type: "video/quicktime",
     }),
-    target: targetFor("host-1"),
+    destination: uploadsTo("host-1"),
     press: testWritePress().press,
     put: input.put,
     insert: input.insert,

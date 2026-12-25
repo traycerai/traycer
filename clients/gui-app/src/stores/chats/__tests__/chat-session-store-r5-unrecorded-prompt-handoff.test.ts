@@ -84,6 +84,7 @@ import {
   MAX_ACTIVE_CHAT_IDLE_DEFER_MS,
   type ChatSessionTarget,
 } from "@/stores/chats/session-registry";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 vi.mock("@/lib/drafts/draft-mirror-coordinator", () => ({
   draftMirrorClientForHost: () => null,
@@ -284,7 +285,7 @@ function sendMessageWithContent(
   content: JsonContent,
 ): { readonly clientActionId: string; readonly messageId: string } {
   const action = harness.handle.store.getState().sendMessage({
-    content,
+    content: sendable(content),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: buildAttachmentsFromJSONContent(content),
@@ -548,7 +549,7 @@ describe("R5F2: lastCopyPrompts covers a notice created well before disposal", (
       droppedElementCount: 0,
     };
     const action = harness.handle.store.getState().sendMessage({
-      content: plainContent(text),
+      content: sendable(plainContent(text)),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: buildAttachmentsFromJSONContent(plainContent(text)),
@@ -1423,7 +1424,7 @@ describe("a disposed chat's prompt whose draft the browser refuses to save", () 
     ): Promise<{ readonly clientActionId: string; readonly seen: string[][] }> {
       emitOwnerSnapshot(chat.callbacks());
       const action = chat.handle.store.getState().sendMessage({
-        content,
+        content: sendable(content),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         attachments: buildAttachmentsFromJSONContent(content),
