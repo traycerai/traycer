@@ -194,6 +194,8 @@ function unreadOf(
 /** What happens to a bot that is being added without another press. */
 function useAddingGoesOn(args: {
   readonly app: OwnTeamsAppState | null;
+  /** When `app` was read. */
+  readonly readAt: number;
   readonly about: TeamsRowAbout;
   readonly adding: boolean;
   readonly mayAdd: boolean;
@@ -201,11 +203,12 @@ function useAddingGoesOn(args: {
   readonly submit: () => void;
   readonly leave: () => void;
 }): { readonly again: () => void } {
-  const { app, about, trip } = args;
+  const { app, readAt, about, adding, trip } = args;
+  const onTrip = trip !== null;
   const sendsIn =
-    args.adding &&
+    adding &&
     args.mayAdd &&
-    trip === null &&
+    !onTrip &&
     about.pending.length === 0 &&
     goesInByItself(app, about);
   const sentIn = useRef(false);
@@ -218,16 +221,19 @@ function useAddingGoesOn(args: {
     if (sendsIn) submit();
   }, [sendsIn]);
 
-  const done =
-    args.adding &&
-    (hasApp(app) ||
-      (trip === null &&
-        app?.state === "not_connected" &&
-        app.askName === null));
+  const added = adding && hasApp(app);
+  const nothingAsked =
+    adding && !onTrip && app?.state === "not_connected" && app.askName === null;
+  // A trip can end as a request to an administrator, and only a read after its
+  // end says so.
+  const readOnTrip = useRef<number | null>(null);
+  useEffect(() => {
+    if (onTrip) readOnTrip.current = readAt;
+  }, [onTrip, readAt]);
   const leave = useEffectEvent(args.leave);
   useEffect(() => {
-    if (done) leave();
-  }, [done]);
+    if (added || (nothingAsked && readAt !== readOnTrip.current)) leave();
+  }, [added, nothingAsked, readAt]);
 
   // A trip that was cancelled ends here, unless there is a request to go back to.
   const phase = trip === null ? null : attemptPhase(trip);
@@ -345,6 +351,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
   };
   const { again } = useAddingGoesOn({
     app,
+    readAt: query.dataUpdatedAt,
     about,
     adding,
     mayAdd,
