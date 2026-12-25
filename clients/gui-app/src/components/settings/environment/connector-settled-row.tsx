@@ -435,7 +435,7 @@ function SettledRow(
   const usedBy = connectorBots(service, useLastUsage(page.usage));
   const [open, setOpen] = useRowPanel(usedBy);
   const { difference, addToTeam } = rowExtras(listing, page);
-  const givesBots = page.canEdit && takesBots(service) && !props.rowBusy;
+  const givesBots = page.canEdit && takesBots(service);
   const firstPick = firstBotPick(usedBy, slackBots);
   const held = page.held || props.rowBusy;
   return (
@@ -471,6 +471,7 @@ function SettledRow(
                     usedBy={usedBy}
                     catalogueId={catalogueId}
                     canEdit={givesBots}
+                    held={held}
                   />
                 )
               }

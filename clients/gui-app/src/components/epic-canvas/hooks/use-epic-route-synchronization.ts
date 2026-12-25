@@ -267,10 +267,19 @@ function useRestoredRouteFocus(
 ): {
   readonly namedFocus: string | undefined;
   readonly focusArtifactId: string | undefined;
+  /** The first id of a chat named by its second one is still being asked. */
+  readonly firstIdWaiting: boolean;
 } {
   const namedFocus = restoredFocus(epicId, routeFocus);
-  const firstId = useContinuedChatFirstId(handle, namedFocus ?? null);
-  return { namedFocus, focusArtifactId: firstId ?? namedFocus };
+  const { firstId, waiting } = useContinuedChatFirstId(
+    handle,
+    namedFocus ?? null,
+  );
+  return {
+    namedFocus,
+    focusArtifactId: firstId ?? namedFocus,
+    firstIdWaiting: waiting,
+  };
 }
 
 function focusRequestKeyOf(request: {
@@ -309,7 +318,7 @@ export function useEpicRouteSynchronization(
   const snapshotLoaded = useEpicSnapshotLoaded();
   // For back and forward, which need the canvas and no current records.
   const taskShown = useEpicShown();
-  const { namedFocus, focusArtifactId } = useRestoredRouteFocus(
+  const { namedFocus, focusArtifactId, firstIdWaiting } = useRestoredRouteFocus(
     handle,
     epicId,
     routeFocus,
@@ -460,7 +469,8 @@ export function useEpicRouteSynchronization(
     poolChats: intent.poolChats,
   });
   const tellMissingLinkedChat = useMissingLinkedChatNotice({
-    chatListsAnswered,
+    // A chat named by its second id is missing only once that lookup is over.
+    chatListsAnswered: chatListsAnswered && !firstIdWaiting,
     cloudChats,
     poolServesTask,
   });
@@ -1146,7 +1156,8 @@ export function useEpicRouteSynchronization(
       //
       // The one request that says so is a link's, once every list has
       // answered without its chat. It stays pending like the others.
-      tellMissingLinkedChat(epicId, requestedArtifactId, focusedAt);
+      // Under the id the link named, which is how it is marked.
+      tellMissingLinkedChat(epicId, namedFocus, focusedAt);
       // A LANDING still spends its key on a null resolve, with the
       // exceptions `nullResolveSpendsKey` names.
       if (
@@ -1308,6 +1319,7 @@ export function useEpicRouteSynchronization(
     sessionHostId,
     directory,
     census,
+    namedFocus,
   ]);
 
   const lastSyncedFocus = useRef<string | null>(persistedFocus);

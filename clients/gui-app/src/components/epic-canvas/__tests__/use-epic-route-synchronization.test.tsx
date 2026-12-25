@@ -177,6 +177,7 @@ interface TestState {
   chatRecordListFailed: boolean;
   /** Whether the `useCloudChatList` mock has answered (`isSuccess`) yet. */
   cloudChatListAnswered: boolean;
+  continuedChat: { firstId: string | null; waiting: boolean };
   /** Whether the `useCloudChatList` mock is reading the list again. */
   cloudChatListFetching: boolean;
   /** When the `useCloudChatList` mock's list was read. */
@@ -268,6 +269,7 @@ const testState = vi.hoisted<TestState>(() => ({
   chatRecordListAuthoritative: true,
   chatRecordListFailed: false,
   cloudChatListAnswered: true,
+  continuedChat: { firstId: null, waiting: false },
   cloudChatListFetching: false,
   cloudChatListReadAt: 1_000,
   cloudChatListFailed: false,
@@ -488,6 +490,15 @@ vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
 
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => testState.sessionHostId,
+}));
+
+// What the host says of an id the task does not list; only "chat-second" is
+// ever a second id here.
+vi.mock("@/hooks/chats/use-continued-chat", () => ({
+  useContinuedChatFirstId: (_handle: unknown, chatId: string | null) =>
+    chatId === "chat-second"
+      ? testState.continuedChat
+      : { firstId: null, waiting: false },
 }));
 
 // The directory the landing reads, as the sidebar row's reachability does, to
@@ -3258,6 +3269,44 @@ describe("useEpicRouteSynchronization", () => {
           told.mockRestore();
         }
       });
+
+      it.each([
+        ["opens the chat under its first id", "chat-first", ["chat-first"], 0],
+        ["tells the person when there is none", null, [], 1],
+      ])(
+        "says nothing while a second id is still asked about, then %s",
+        async (_label, firstId, openedIds, tellings) => {
+          const told = vi.spyOn(chatLinkMissingToast, "info");
+          try {
+            await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+              testState.useRealResolver = true;
+              testState.records = [landingRecord("chat-first", "chat")];
+              testState.continuedChat = { firstId: null, waiting: true };
+              const request = chatRequest(tabId, "chat-second");
+              markChatLinkRequest({
+                epicId: EPIC_ID,
+                chatId: "chat-second",
+                focusedAt: request.focusedAt,
+              });
+              const hook = mount(request);
+              hook.rerender({ ...request });
+              expect(told).not.toHaveBeenCalled();
+              expect(openedTileIds()).toEqual([]);
+
+              testState.continuedChat = { firstId, waiting: false };
+              hook.rerender({ ...request });
+
+              await waitFor(() => {
+                expect(openedTileIds()).toEqual(openedIds);
+                expect(told).toHaveBeenCalledTimes(tellings);
+              });
+            });
+          } finally {
+            testState.continuedChat = { firstId: null, waiting: false };
+            told.mockRestore();
+          }
+        },
+      );
 
       it.each([
         ["opens a chat made since", ["theirs-1", "theirs-2"], ["theirs-2"], 0],

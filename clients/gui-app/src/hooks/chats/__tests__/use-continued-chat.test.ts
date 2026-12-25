@@ -9,9 +9,14 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 const SECOND = "bcb127befecbadb420f4a35ccf6f9985";
 
 const asked = vi.hoisted(
-  (): { chatIds: readonly string[]; enabled: boolean } => ({
+  (): {
+    chatIds: readonly string[];
+    enabled: boolean;
+    lookup: "answered" | "out" | "failed";
+  } => ({
     chatIds: [],
     enabled: false,
+    lookup: "answered",
   }),
 );
 
@@ -25,10 +30,13 @@ vi.mock("@/hooks/host/use-host-query", () => ({
   }) => {
     asked.chatIds = args.params.chatIds;
     asked.enabled = args.options.enabled;
+    const answered = args.options.enabled && asked.lookup === "answered";
     return {
-      data: args.options.enabled
+      data: answered
         ? { redirected: [{ chatId: "first", publicationChatId: SECOND }] }
         : undefined,
+      // As TanStack has it: a query that is off is pending too.
+      isPending: !answered && asked.lookup !== "failed",
     };
   },
 }));
@@ -47,6 +55,7 @@ describe("useContinuedChatFirstId", () => {
     });
     asked.chatIds = [];
     asked.enabled = false;
+    asked.lookup = "answered";
   });
 
   it("names the chat that carried on under an id the task does not list", () => {
@@ -54,8 +63,21 @@ describe("useContinuedChatFirstId", () => {
       useContinuedChatFirstId(HANDLE, SECOND),
     );
 
-    expect(result.current).toBe("first");
+    expect(result.current).toEqual({ firstId: "first", waiting: false });
     expect(asked.chatIds).toEqual(["first", "other"]);
+  });
+
+  it.each([
+    ["out", true],
+    ["failed", false],
+  ] as const)("while the lookup is %s, waiting is %s", (lookup, waiting) => {
+    asked.lookup = lookup;
+
+    const { result } = renderHook(() =>
+      useContinuedChatFirstId(HANDLE, SECOND),
+    );
+
+    expect(result.current).toEqual({ firstId: null, waiting });
   });
 
   it("asks nothing about a chat the task lists, or about no chat", () => {
@@ -64,7 +86,7 @@ describe("useContinuedChatFirstId", () => {
         useContinuedChatFirstId(HANDLE, chatId),
       );
 
-      expect(result.current).toBeNull();
+      expect(result.current).toEqual({ firstId: null, waiting: false });
       expect(asked.enabled).toBe(false);
     }
   });

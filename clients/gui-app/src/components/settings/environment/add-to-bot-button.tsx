@@ -24,9 +24,12 @@ export function AddToBotButton(props: {
   readonly triggersOn: TriggersOpening | null;
   readonly variant: "default" | "outline";
   readonly size: "default" | "sm";
+  /** While its row is being written: it opens nothing. */
+  readonly held: boolean;
 }): ReactNode {
   const { environmentId, catalogueId } = props;
   const { editing, opened, edit } = useUsageBotLinks();
+  const off = editing || props.held;
   const newBot = useNewBotWindow();
   const [open, setOpen] = useState(false);
   /** This button, once a pick from it opened a bot. */
@@ -49,7 +52,7 @@ export function AddToBotButton(props: {
     <AddToBotPicker
       title={props.title}
       open={open}
-      onOpenChange={(next) => setOpen(next && !editing)}
+      onOpenChange={(next) => setOpen(next && !off)}
       bots={bots}
       onPick={(bot, button) => {
         setPickedFrom(button);
@@ -71,7 +74,7 @@ export function AddToBotButton(props: {
         size={props.size}
         variant={props.variant}
         // Not `disabled`, which would drop the focus until the bot is drawn.
-        aria-disabled={editing || undefined}
+        aria-disabled={off || undefined}
         className="aria-disabled:opacity-50"
       >
         Add to a bot

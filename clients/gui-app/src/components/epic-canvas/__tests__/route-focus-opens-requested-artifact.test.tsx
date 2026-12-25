@@ -257,8 +257,10 @@ const continuedChat = vi.hoisted(() => {
 });
 
 vi.mock("@/hooks/chats/use-continued-chat", () => ({
-  useContinuedChatFirstId: () =>
-    useSyncExternalStore(continuedChat.subscribe, continuedChat.get),
+  useContinuedChatFirstId: () => ({
+    firstId: useSyncExternalStore(continuedChat.subscribe, continuedChat.get),
+    waiting: false,
+  }),
 }));
 
 vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
