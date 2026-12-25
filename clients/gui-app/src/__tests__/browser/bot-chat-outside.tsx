@@ -253,7 +253,8 @@ function rowsTranscript(): ChatMessage[] {
 }
 
 /** Two discussions of one GitLab project, told apart by their numbers. */
-function gitlabTranscript(): ChatMessage[] {
+/** `finished` ones fold: one with an answer, then two of one issue without. */
+function gitlabTranscript(finished: boolean): ChatMessage[] {
   const project = {
     id: "42",
     name: LONG
@@ -279,6 +280,7 @@ function gitlabTranscript(): ChatMessage[] {
           ...project,
           thread,
         },
+        ...(finished ? { ended: true as const } : {}),
       },
     };
   };
@@ -288,6 +290,9 @@ function gitlabTranscript(): ChatMessage[] {
       {
         ...sent,
         toolName: "traycer_post",
+        // Its turn holds the person's own message too, so the post names whose
+        // answer it is.
+        answersEvent: { messageId: `message-${String(index - 1)}` },
         connectorPost: {
           sendId: `send-gitlab-${String(index)}`,
           provider: "gitlab",
@@ -302,6 +307,17 @@ function gitlabTranscript(): ChatMessage[] {
       },
     ]);
   };
+  const silent = (index: number): ChatMessage =>
+    turn(index, [
+      {
+        id: `silent-${String(index)}`,
+        kind: "text",
+        markdown: "Somebody is on it already.",
+        isStreaming: false,
+        answersEvent: { messageId: `message-${String(index - 1)}` },
+      },
+    ]);
+  const asks = "@reviewer-acme can you reproduce this?";
   return [
     written(0, "Review the open merge requests in acme/web."),
     asked(
@@ -314,8 +330,10 @@ function gitlabTranscript(): ChatMessage[] {
       "!42",
       "Not yet. The retry sends a new request without the first one’s idempotency key, so a charge that went through but timed out is taken twice. Pass the same key on the retry.",
     ),
-    asked(3, "#7", "@reviewer-acme can you reproduce this?"),
-    answer(4, "#7", "Yes, with an empty cart."),
+    asked(3, "#7", asks),
+    ...(finished
+      ? [silent(4), asked(5, "#7", asks), silent(6)]
+      : [answer(4, "#7", "Yes, with an empty cart.")]),
   ];
 }
 
@@ -450,7 +468,8 @@ function raiseTranscript(): ChatMessage[] {
 function transcript(): ChatMessage[] {
   if (ASK_STATE !== null) return askTranscript(ASK_STATE);
   if (VIEW === "fold") return foldTranscript();
-  if (VIEW === "m-mention") return gitlabTranscript();
+  if (VIEW === "m-mention") return gitlabTranscript(false);
+  if (VIEW === "m-mention-fold") return gitlabTranscript(true);
   if (VIEW === "raise") return raiseTranscript();
   if (VIEW.startsWith("lines")) return linesTranscript();
   return rowsTranscript();

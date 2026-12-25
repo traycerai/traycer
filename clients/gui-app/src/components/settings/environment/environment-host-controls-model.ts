@@ -504,6 +504,8 @@ export interface EnvironmentOverrideHostList {
   readonly complete: boolean;
   /** A listed host whose own status is still unread: it joins `hosts` once read. */
   readonly pendingHostId: string | null;
+  /** Reads a list that failed again. */
+  readonly retry: () => void;
 }
 
 /**
@@ -564,5 +566,6 @@ export function useEnvironmentOverrideHostList(): EnvironmentOverrideHostList {
     state: membership.state,
     complete,
     pendingHostId: membership.unreadListedHostId,
+    retry: membership.retry,
   };
 }

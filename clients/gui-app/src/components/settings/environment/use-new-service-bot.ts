@@ -1,5 +1,7 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { retryHostStatusRead } from "@/components/host/retry-host-status-read";
 import { openIntroDraftWithText } from "@/components/task-bots/intro-drafts";
 import {
   useHostScopeFor,
@@ -10,6 +12,7 @@ import { useHostDirectoryReading } from "@/hooks/host/use-host-directory-reading
 import { createTaskBotWithDraft } from "@/lib/bots-in-tasks/start-thread";
 import { useActiveEpicProjection } from "@/lib/commands/sources/open/use-active-epic-projection";
 import { isEditableRole } from "@/lib/epic-permissions";
+import { useHostBinding } from "@/lib/host";
 import { readActiveEpicIdFromPath } from "@/lib/routes";
 import { closeSystemOverlay } from "@/lib/settings-navigation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -24,9 +27,14 @@ import { useLeaveSettingsForTask } from "./use-leave-settings-for-task";
 import { useStatusReadStandsFailed } from "./use-listed-hosts";
 
 export interface NewServiceBot {
-  /** Whether a computer of the environment is known to take one. */
-  readonly read: "loading" | "none" | "ready";
+  /**
+   * Whether a computer of the environment is known to take one. "loading"
+   * until all have answered: a new bot starts on the best of them.
+   */
+  readonly read: "loading" | "none" | "failed" | "ready";
   readonly start: () => void;
+  /** Reads the computers again after "failed". */
+  readonly retry: () => void;
 }
 
 /**
@@ -36,6 +44,8 @@ export interface NewServiceBot {
  */
 export function useNewServiceBot(service: BotService): NewServiceBot {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const binding = useHostBinding();
   const leaveForTask = useLeaveSettingsForTask();
   const task = useOpenTask();
   // The assistant's task holds one bot.
@@ -47,9 +57,8 @@ export function useNewServiceBot(service: BotService): NewServiceBot {
   const thisComputer = useHostScopeFor(WINDOW_HOST_SELECTION).hosts.find(
     ({ isLocalMachine }) => isLocalMachine,
   );
-  const ownStatusFailed = useStatusReadStandsFailed(
-    thisComputer?.hostId ?? null,
-  );
+  const ownHostId = thisComputer?.hostId ?? null;
+  const ownStatusFailed = useStatusReadStandsFailed(ownHostId);
   // An answered list still waits for this computer's own status.
   const hostsFailed =
     environment.state === "failed" ||
@@ -66,17 +75,23 @@ export function useNewServiceBot(service: BotService): NewServiceBot {
     leaveForTask(taskId, () => undefined);
     createTaskBotWithDraft(taskId, service.ask, hostIds);
   };
+  const retry = (): void => {
+    environment.retry();
+    if (ownStatusFailed && ownHostId !== null)
+      retryHostStatusRead(queryClient, binding, ownHostId);
+  };
   const loading =
     taskLoading || directory.loading || (!environment.complete && !hostsFailed);
-  return { read: readOf(hostIds, loading), start };
+  const read = loading ? "loading" : readOf(hostIds, hostsFailed);
+  return { read, start, retry };
 }
 
 function readOf(
   hostIds: readonly string[],
-  loading: boolean,
+  failed: boolean,
 ): NewServiceBot["read"] {
   if (hostIds.length > 0) return "ready";
-  return loading ? "loading" : "none";
+  return failed ? "failed" : "none";
 }
 
 /**

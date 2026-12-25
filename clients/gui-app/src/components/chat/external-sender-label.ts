@@ -172,15 +172,18 @@ export function externalHead({ sender, place }: ExternalMessage): ExternalHead {
   };
 }
 
-/** The writer and the place, "Priya Shah · #eng". */
-export function externalWriterAndPlace(external: ExternalMessage): string {
+/** The writer and the place, "Priya Shah · #eng", and the place's number. */
+export function externalWriterAndPlace(
+  external: ExternalMessage,
+): Pick<ExternalHead, "number"> & { readonly label: string } {
   const { place, number } = externalHead(external);
-  return `${externalSenderName(external.sender)}${place}${number === null ? "" : ` ${number}`}`;
+  return { label: `${externalSenderName(external.sender)}${place}`, number };
 }
 
 /** The whole head of a message's row, as one text. */
 export function externalHeadText(external: ExternalMessage): string {
-  return `${externalWriterAndPlace(external)}${externalHead(external).detail}`;
+  const { label, number } = externalWriterAndPlace(external);
+  return `${label}${number === null ? "" : ` ${number}`}${externalHead(external).detail}`;
 }
 
 /** Whether a row is one quiet line: a note with no words of a person's under it. */

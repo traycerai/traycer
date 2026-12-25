@@ -30,6 +30,8 @@ const PICTURES: ReadonlyArray<Picture> = [
   { view: "fold", long: true, press: null, ready: "Omar Farouk ·" },
   shown("m-mention", "Sent to"),
   { view: "m-mention", long: true, press: null, ready: "Sent to" },
+  shown("m-mention-fold", "Sam Rivera ·"),
+  { view: "m-mention-fold", long: true, press: null, ready: "Sam Rivera ·" },
   shown("ask-asked", "Add to Slack"),
   {
     view: "ask-waiting",
@@ -130,11 +132,14 @@ for (const form of FORMS) {
         await picture(page, testInfo, name);
         expect(await runsPast(page)).toEqual([]);
 
-        if (view === "m-mention") {
-          // Each number stands whole, in both lines, however long the project.
-          for (const number of ["!42", "#7"]) {
+        if (view.startsWith("m-mention")) {
+          // Each number stands whole, however long the project: in the line
+          // over a comment and in the one under its answer, or in the one both
+          // fold into, before how many it counts.
+          const fold = view === "m-mention-fold";
+          for (const number of ["!42", "#7", ...(fold ? ["· 2"] : [])]) {
             const shownNumbers = page.getByText(number, { exact: true });
-            await expect(shownNumbers).toHaveCount(2);
+            await expect(shownNumbers).toHaveCount(fold ? 1 : 2);
             for (const one of await shownNumbers.all())
               expect(
                 await one.evaluate((element) => {

@@ -69,6 +69,8 @@ interface Exchange {
   /** An event a trigger brought: its answers are messages to the person. */
   readonly issue: boolean;
   readonly label: string;
+  /** Of the merge request or issue the message is in. */
+  readonly number: string | null;
   readonly placeKey: string;
   readonly asked: boolean;
   readonly items: HydratedRow[];
@@ -380,6 +382,7 @@ function foldableExchanges(
         event: row,
         issue: false,
         label,
+        number: null,
         placeKey: JSON.stringify(["webhook", bindingId, webhookName]),
         asked: false,
         items: [],
@@ -393,18 +396,20 @@ function foldableExchanges(
       });
       continue;
     }
-    const label =
+    const { label, number } =
       event === undefined
         ? externalWriterAndPlace(external)
-        : externalEventName(external.sender, event);
+        : { label: externalEventName(external.sender, event), number: null };
     exchanges.set(row.model.id, {
       event: row,
       issue: event !== undefined,
       label,
+      number,
       placeKey: JSON.stringify([
         external.sender.provider,
         external.place?.id ?? null,
         label,
+        number,
       ]),
       asked: external.place?.asked !== false,
       items: [],
@@ -701,6 +706,7 @@ function sharesDivider(earlier: Exchange, later: Exchange): boolean {
 interface FoldDivider {
   readonly exchanges: ReadonlyArray<Exchange>;
   readonly label: string;
+  readonly number: string | null;
   /** It counts a webhook's requests under the webhook's name alone. */
   readonly requests: boolean;
 }
@@ -715,7 +721,8 @@ function dividersOver(
 ): ReadonlyArray<FoldDivider> {
   if (group.length === 0) return [];
   if (group[0].webhook === null) {
-    return [{ exchanges: group, label: group[0].label, requests: false }];
+    const { label, number } = group[0];
+    return [{ exchanges: group, label, number, requests: false }];
   }
   const dividers: FoldDivider[] = [];
   for (const exchanges of webhookTurns(group)) {
@@ -726,7 +733,12 @@ function dividersOver(
       exchanges.length > 1 &&
       !(equal && webhook.titled)
     ) {
-      dividers.push({ exchanges, label: webhook.name, requests: true });
+      dividers.push({
+        exchanges,
+        label: webhook.name,
+        number: null,
+        requests: true,
+      });
       continue;
     }
     const last = dividers.at(-1);
@@ -734,7 +746,7 @@ function dividersOver(
       dividers.pop();
       dividers.push({ ...last, exchanges: [...last.exchanges, ...exchanges] });
     } else {
-      dividers.push({ exchanges, label, requests: false });
+      dividers.push({ exchanges, label, number: null, requests: false });
     }
   }
   return dividers;
@@ -789,6 +801,7 @@ function drawGroup(
   const head = {
     events,
     label: divider.label,
+    number: divider.number,
     count: messages.length,
     // Nobody writes a webhook's request.
     written: group.some(

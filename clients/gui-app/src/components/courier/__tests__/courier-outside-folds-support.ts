@@ -71,10 +71,16 @@ export const ALERTS: ExternalMessagePlace = {
   name: "#sentry-alerts",
 };
 
+/** A project in GitLab, by the merge request or issue the message is in. */
+export function gitlabPlace(thread: string): ExternalMessagePlace {
+  return { ...ENG, id: "42", name: "acme/web", kind: "project", thread };
+}
+
 export interface Outside {
   readonly id: string;
   readonly at: number;
   readonly name: string;
+  readonly provider: string;
   readonly place: ExternalMessagePlace;
   readonly ended: boolean;
   readonly note: ExternalMessageNote | null;
@@ -85,6 +91,7 @@ export function priya(id: string, at: number): Outside {
     id,
     at,
     name: "Priya Shah",
+    provider: "slack",
     place: ENG,
     ended: true,
     note: null,
@@ -104,7 +111,7 @@ export function outsideRow(input: Outside): UserRow {
           { type: "paragraph", content: [{ type: "text", text: input.id }] },
         ],
       },
-      sender: { displayName: input.name, provider: "slack" },
+      sender: { displayName: input.name, provider: input.provider },
       replyable: true,
       late: false,
       place: input.place,
@@ -463,7 +470,9 @@ export function unreadSince(
 }
 
 export function dividerWords(head: OutsideFoldHead): string {
-  const words = `${head.label} · ${String(head.count)}`;
+  const label =
+    head.number === null ? head.label : `${head.label} ${head.number}`;
+  const words = `${label} · ${String(head.count)}`;
   return head.open ? `(${words})` : `[${words}]`;
 }
 

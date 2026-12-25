@@ -8,9 +8,7 @@ test.use({ viewport: PHONE });
 /** The real Connectors page with GitLab connected as `scene` has it. */
 async function open(page: Page, scene: string): Promise<void> {
   await page.goto(`${fixture("connector-list")}?scene=${scene}`);
-  await expect(
-    page.getByRole("heading", { name: /^Add a connector/ }),
-  ).toBeVisible({ timeout: 30_000 });
+  await expect(row(page)).toBeVisible({ timeout: 30_000 });
 }
 
 const row = (page: Page): Locator =>

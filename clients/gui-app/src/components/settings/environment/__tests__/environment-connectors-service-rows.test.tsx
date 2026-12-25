@@ -5,7 +5,15 @@ import {
   oauthAuthnServer,
   authnWritesSince,
 } from "./environment-mcp-servers-test-support";
-import { press, settled } from "./environment-connectors-plain-row-support";
+import {
+  connectedOAuthAuthnServer,
+  press,
+  settled,
+} from "./environment-connectors-plain-row-support";
+import {
+  gitlabDeclaration,
+  gitlabService,
+} from "./environment-connectors-gitlab-projects-support";
 import {
   openForm,
   paste,
@@ -62,7 +70,9 @@ import {
   connectorReturnSteps,
   mountConnectorReturns,
   wireEnvelope,
+  wireJson,
   type ConnectorReturnWire,
+  type WireCall,
 } from "./connector-return-runtime-test-support";
 import {
   choose,
@@ -960,6 +970,9 @@ async function continueButton(): Promise<HTMLElement> {
   return button;
 }
 
+/** The approval of a service's events that follows its tools' in one trip. */
+const EVENTS_ATTEMPT_ID = "66666666-6666-4666-8666-666666666666";
+
 describe("a Connect visit over the return runtime", () => {
   /** The connectors page comes down on a failed read, and back on Retry. */
   async function failThenRetry(
@@ -1088,6 +1101,128 @@ describe("a Connect visit over the return runtime", () => {
     await userEvent.click(again);
     await waitFor(() => expect(runtime.opened).toHaveLength(2));
   });
+
+  it.each([
+    { was: "not connected", tools: false },
+    { was: "connected without its events", tools: true },
+  ])(
+    "opens GitLab's page at once when it is $was, and returns once it is connected",
+    async ({ tools }) => {
+      negotiateMethods(ALL_METHODS);
+      const declaration = gitlabDeclaration();
+      const signedOut = oauthAuthnServer(declaration, "DISCONNECTED", false);
+      const withTools = gitlabService({
+        tools: true,
+        events: false,
+        ended: false,
+      });
+      let service = gitlabService({ tools, events: false, ended: false });
+      let servers: ReadonlyArray<object> = tools
+        ? [connectedOAuthAuthnServer(declaration)]
+        : [];
+      const harness = mountSignedInTeamPage(poolSource("editor"), {
+        ...handlers({
+          servers: () => (servers.length === 0 ? [] : [declaration]),
+          hostServers: [],
+        }),
+        "environment.list": () => teamEnvironmentList("editor"),
+      });
+      harness.cloudResponses.set(`GET ${BASE}/mcp-servers`, () => ({
+        status: 200,
+        text: JSON.stringify({ servers }),
+      }));
+      // GitLab's tools are added first where the environment never had them.
+      harness.cloudResponses.set(`POST ${BASE}/mcp-servers`, () => {
+        servers = [signedOut];
+        service = {
+          ...withTools,
+          tools: { status: "disconnected", serverId: declaration.serverId },
+        };
+        return { status: 201, text: JSON.stringify({ server: signedOut }) };
+      });
+      harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+        status: 200,
+        text: JSON.stringify({ connectors: [service] }),
+      }));
+      const signedIn = (call: WireCall, next: object) =>
+        wireEnvelope(
+          call,
+          {
+            kind: "connected",
+            actionSnapshot: service.actionSnapshot,
+            githubLink: null,
+            ...next,
+          },
+          WIRE_PHASE_ID,
+        );
+      const { wire, runtime } = await mountConnectorReturns(harness, {
+        capabilities: () =>
+          wireJson(200, {
+            version: 1,
+            providers: ["mcp", "gitlab"],
+            fixedMcpCatalogueIds: [],
+            continuesToEvents: true,
+          }),
+        attempt: (call, operation) => {
+          if (operation !== "redeem") return null;
+          const updatedAt = "2026-12-12T08:35:00.000Z";
+          const committed = { serverId: declaration.serverId, updatedAt };
+          servers = [
+            {
+              ...connectedOAuthAuthnServer(declaration),
+              updatedAt: Date.parse(updatedAt),
+            },
+          ];
+          if (tools || call.attemptId === EVENTS_ATTEMPT_ID) {
+            const connected = gitlabService({
+              tools: true,
+              events: true,
+              ended: false,
+            });
+            service = {
+              ...connected,
+              actionSnapshot: { ...connected.actionSnapshot, tools: committed },
+            };
+            return signedIn(call, {});
+          }
+          service = {
+            ...withTools,
+            actionSnapshot: { tools: committed, install: null },
+          };
+          return signedIn(call, {
+            next: {
+              attemptId: EVENTS_ATTEMPT_ID,
+              provider: "gitlab",
+              selection: {
+                catalogueId: "gitlab",
+                part: "events",
+                serverId: null,
+                offer: { tools: "connected", events: "disconnected" },
+                actionSnapshot: service.actionSnapshot,
+              },
+            },
+          });
+        },
+      });
+      wire.serve(EVENTS_ATTEMPT_ID, "gitlab");
+      const { onReturn } = renderVisitWindow(harness, "gitlab");
+      await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
+      const attemptId = wire.prepares()[0]?.attemptId;
+      if (typeof attemptId !== "string") throw new Error("no attempt prepared");
+      expect(onReturn).not.toHaveBeenCalled();
+
+      act(() => {
+        runtime.receive({ attemptId, receipt: "A".repeat(43) });
+      });
+
+      // Two approvals of one trip, so more than the one second by default.
+      await waitFor(
+        () => expect(onReturn).toHaveBeenCalledExactlyOnceWith(true),
+        { timeout: 5_000 },
+      );
+      expect(runtime.opened).toHaveLength(1);
+    },
+  );
 
   it("shows a trip already open and starts nothing over it", async () => {
     const { harness, runtime, close } = await mountSlackVisit({

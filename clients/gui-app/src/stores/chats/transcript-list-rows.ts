@@ -146,6 +146,8 @@ export interface OutsideFoldHead {
   /** The outside messages it stands for, by id, oldest first. */
   readonly events: ReadonlyArray<string>;
   readonly label: string;
+  /** After the label, "!42": which merge request or issue of the project it is. */
+  readonly number: string | null;
   /** How many messages it stands for. */
   readonly count: number;
   /**

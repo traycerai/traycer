@@ -36,18 +36,20 @@ interface BotServicePicking {
   readonly environmentId: string | null;
 }
 
+type NewServiceBotActions = Pick<NewServiceBot, "start" | "retry">;
+
 /**
  * Whether a new bot can be started for a service, told to the picker beside
  * it. Drawn only while the picker is open, so a closed one reads nothing.
  */
 function NewServiceBotReads(props: {
-  readonly ref: Ref<Pick<NewServiceBot, "start">>;
+  readonly ref: Ref<NewServiceBotActions>;
   readonly service: BotService;
   readonly onRead: (read: NewServiceBot["read"]) => void;
 }): ReactNode {
   const { ref, service, onRead } = props;
-  const { read, start } = useNewServiceBot(service);
-  useImperativeHandle(ref, () => ({ start }), [start]);
+  const { read, start, retry } = useNewServiceBot(service);
+  useImperativeHandle(ref, () => ({ start, retry }), [start, retry]);
   const tell = useEffectEvent(onRead);
   useEffect(() => tell(read), [read]);
   return null;
@@ -64,12 +66,20 @@ function BotServicePicker(
 ): ReactNode {
   const { service, picking, held } = props;
   const { editing, editWebhooks } = useUsageBotLinks();
-  const newBot = useRef<Pick<NewServiceBot, "start">>(null);
+  const newBot = useRef<NewServiceBotActions>(null);
   const [newBotRead, setNewBotRead] =
     useState<NewServiceBot["read"]>("loading");
   if (!picking && newBotRead !== "loading") setNewBotRead("loading");
   const read = pickableBots(useEditableBots(props.environmentId, picking));
-  const none = read.kind === "ready" && read.bots.length === 0;
+  const retryComputers = (): void => newBot.current?.retry();
+  let bots = read;
+  if (read.kind === "ready" && read.bots.length === 0) {
+    // An open picker goes straight to a new bot, so whether one can be started
+    // has to be known by then.
+    if (newBotRead === "loading") bots = { kind: "loading" };
+    if (newBotRead === "failed")
+      bots = { kind: "failed", retry: retryComputers };
+  }
   return (
     <>
       <AddToBotPicker
@@ -77,8 +87,7 @@ function BotServicePicker(
         headed
         open={picking}
         onOpenChange={(open) => props.onPicking(open && !held && !editing)}
-        // An open picker acts on "none", so a new bot has to be known by then.
-        bots={none && newBotRead === "loading" ? { kind: "loading" } : read}
+        bots={bots}
         onPick={(bot, button) => editWebhooks(bot, service.opening, button)}
         onNewBot={newBotRead === "ready" ? () => newBot.current?.start() : null}
       >

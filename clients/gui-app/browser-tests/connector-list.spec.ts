@@ -1034,7 +1034,10 @@ async function end(
   name: "Disconnect" | "Remove",
 ): Promise<void> {
   await buttonIn(page, id, `More for ${more}`).press("Enter");
-  await item(page, name).press("Enter");
+  // Slack's own item also says whom it disconnects.
+  await item(page, id === "slack" ? `${name} for Acme Team` : name).press(
+    "Enter",
+  );
   await page
     .getByRole("dialog")
     .or(page.getByRole("alertdialog"))

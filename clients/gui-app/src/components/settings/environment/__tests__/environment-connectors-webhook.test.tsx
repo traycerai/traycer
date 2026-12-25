@@ -14,6 +14,7 @@ import type {
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import {
   coolAllEpics,
@@ -24,6 +25,7 @@ import {
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import {
   BotConnectorSettingsClientContext,
@@ -85,6 +87,7 @@ vi.mock("@/lib/bots-in-tasks/start-thread", async (importOriginal) => ({
 const TASK = "webhook-task";
 const ASSISTANT_TASK = assistantTaskIdFor(TEAM_TEST_VIEWER);
 const HOSTS_PATH = "/api/v3/environments/env-a/hosts";
+const PERSONAL_HOSTS_PATH = "/api/v3/environments/env-personal/hosts";
 const closeSettings = vi.fn();
 
 interface HostRow {
@@ -294,17 +297,17 @@ async function mountPage(role: "editor" | "viewer", initialPath: string) {
   );
 }
 
-/** Personal, where this computer's own status read fails. */
-async function mountPersonalPageWithUnreadComputer() {
+/** Personal, where this computer's own status is `status`. */
+async function mountPersonalPage(
+  status: () => Promise<EnvironmentStatusResponseV14>,
+) {
   return mountPageOver(
     personalPoolSource(),
     {
       ...handlers({ servers: () => [], hostServers: [] }),
       "environment.configuration.revision": () => ({ revision: "1" }),
       "environment.list": () => PERSONAL_ENVIRONMENTS,
-      "environment.status": () => {
-        throw new Error("status read failed");
-      },
+      "environment.status": status,
     },
     "/",
   );
@@ -835,14 +838,14 @@ describe("Webhook in Connectors", () => {
   ])(
     "still offers New bot when this computer's status fails and the Personal list $list",
     async ({ listed }) => {
-      const page = await mountPersonalPageWithUnreadComputer();
-      page.harness.cloudResponses.set(
-        "GET /api/v3/environments/env-personal/hosts",
-        (request) =>
-          hostsAnswer(
-            listed.map((hostId) => ({ hostId, hostKind: "personal" })),
-            request,
-          ),
+      const page = await mountPersonalPage(() =>
+        Promise.reject(new Error("status read failed")),
+      );
+      page.harness.cloudResponses.set(`GET ${PERSONAL_HOSTS_PATH}`, (request) =>
+        hostsAnswer(
+          listed.map((hostId) => ({ hostId, hostKind: "personal" })),
+          request,
+        ),
       );
       page.usage.editable = ["Release bot"];
       page.show();
@@ -854,6 +857,70 @@ describe("Webhook in Connectors", () => {
       );
     },
   );
+
+  it("starts nothing with no bot to pick until this computer's status answers, which comes first", async () => {
+    openTask({});
+    const status = Promise.withResolvers<EnvironmentStatusResponseV14>();
+    const page = await mountPersonalPage(() => status.promise);
+    // A host that never offered its status counts as not moved to Personal.
+    negotiateMethods({
+      ...ALL_METHODS,
+      "environment.status": { major: 1, minor: 4 },
+    });
+    page.harness.cloudResponses.set(`GET ${PERSONAL_HOSTS_PATH}`, (request) =>
+      hostsAnswer([{ hostId: "host-a", hostKind: "personal" }], request),
+    );
+    page.show();
+    await userEvent.click(await webhookTile());
+
+    const menu = await screen.findByRole("menu");
+    await waitForOffer(() =>
+      expect(
+        page.harness.cloudRequests.some(({ url }) =>
+          url.includes(PERSONAL_HOSTS_PATH),
+        ),
+      ).toBe(true),
+    );
+    expect(within(menu).getByTestId("bots-to-pick-loading")).toBeTruthy();
+    expect(opened.newBot).not.toHaveBeenCalled();
+
+    await act(async () => {
+      status.resolve(environmentStatusFixture({}));
+      await status.promise;
+    });
+
+    await waitForOffer(() =>
+      expect(opened.newBot).toHaveBeenCalledExactlyOnceWith(
+        TASK,
+        "Add a webhook: ",
+        [WINDOW_HOST_ID, "host-a"],
+      ),
+    );
+  });
+
+  it("offers to read the computers again when they could not be read and there is no bot", async () => {
+    const page = await mountPage("editor", "/");
+    page.harness.cloudResponses.set(`GET ${HOSTS_PATH}`, () =>
+      authnAnswer(500, {}),
+    );
+    page.show();
+    await userEvent.click(await webhookTile());
+    const retry = await screen.findByRole(
+      "menuitem",
+      { name: "Retry" },
+      { timeout: 10_000 },
+    );
+    expect(screen.getByText("Couldn't load bots.")).toBeTruthy();
+
+    page.harness.cloudResponses.set(`GET ${HOSTS_PATH}`, (request) =>
+      hostsAnswer([{ hostId: "host-b", hostKind: "personal" }], request),
+    );
+    await userEvent.click(retry);
+
+    await waitForOffer(() =>
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
+    );
+  });
 
   it("opens on the tile when Settings opens at Webhook and the count read is refused", async () => {
     openSettingsAtWebhook();

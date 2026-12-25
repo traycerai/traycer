@@ -14,6 +14,7 @@ import {
   DAY_TWO,
   ENG,
   ALERTS,
+  gitlabPlace,
   priya,
   outsideRow,
   eventRow,
@@ -133,6 +134,40 @@ describe("foldOutsideExchanges: a shared divider", () => {
     );
 
     expect(shape(drawn.rows)).toEqual([`first [${ONE}]`, `second [${label}]`]);
+  });
+
+  it.each([
+    {
+      where: "one merge request",
+      thread: "!42",
+      lines: ["first [Priya Shah · acme/web !42 · 2]"],
+    },
+    {
+      where: "a merge request and an issue",
+      thread: "#7",
+      lines: [
+        "first [Priya Shah · acme/web !42 · 1]",
+        "second [Priya Shah · acme/web #7 · 1]",
+      ],
+    },
+  ])("names $where of a GitLab project, each its own", ({ thread, lines }) => {
+    const on = (message: Outside, of: string): Outside => ({
+      ...message,
+      provider: "gitlab",
+      place: gitlabPlace(of),
+    });
+    const drawn = draw(
+      [
+        outsideRow(on(first, "!42")),
+        firstTurn,
+        outsideRow(on(second, thread)),
+        secondTurn(second.at),
+      ],
+      [],
+      asListed,
+    );
+
+    expect(shape(drawn.rows)).toEqual(lines);
   });
 
   it("does not join an exchange that posted", () => {
