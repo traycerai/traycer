@@ -68,6 +68,21 @@ function plainTool(id: string): ToolSegment {
   return { ...sendTool(id, ""), toolName: "Read", agentMessageSend: null };
 }
 
+/** The card the host wrote for a change to the skill `skillId`, whose block is `id`. */
+function skillCard(id: string, skillId: string): ToolSegment {
+  return {
+    ...plainTool(id),
+    skillChange: {
+      operation: "update",
+      environmentId: "env-1",
+      skillId,
+      version: `${skillId}-v2`,
+      name: skillId,
+      waiting: false,
+    },
+  };
+}
+
 function courierTranscriptWithTurn(turn: ChatMessage): ChatMessage[] {
   const trailing: ChatMessage[] = [];
   for (let i = 0; i < 8; i += 1) {
@@ -199,6 +214,65 @@ describe("bot view split-turn reader anchor and block navigation", () => {
       CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX,
     );
   });
+
+  it.each<{
+    readonly where: string;
+    readonly turns: ReadonlyArray<ReadonlyArray<ToolSegment>>;
+    readonly asked: { readonly turn: number; readonly block: string };
+  }>([
+    {
+      where: "a later turn",
+      turns: [
+        [sendTool("send-first", "On it."), skillCard("save-1", "notes")],
+        [skillCard("save-2", "drafts")],
+        [skillCard("save-3", "guide")],
+      ],
+      asked: { turn: 2, block: "save-3" },
+    },
+    {
+      where: "a later part of its turn",
+      turns: [
+        [
+          sendTool("send-first", "Starting on the skills."),
+          sendTool("send-second", "Two of them need a change."),
+          skillCard("save-1", "notes"),
+          skillCard("save-2", "drafts"),
+        ],
+      ],
+      asked: { turn: 0, block: "save-2" },
+    },
+  ])(
+    "lands a scroll request for a skill change on the line that took it in from $where",
+    async ({ turns, asked }) => {
+      const rows = turns.map((segments, index): ChatMessage => ({
+        ...makeMessageAt(30 + index, "assistant", 210 + index * 10),
+        completedAt: 215 + index * 10,
+        segments: [...segments],
+      }));
+      const messages = courierTranscriptWithTurn(rows[0]);
+      messages.splice(4, 0, ...rows.slice(1));
+      setLegendListScrollContainerScrollHeightOverride(2_400);
+      const view = mount(scene(null, messages));
+      await settle();
+
+      view.update({
+        scrollRequest: {
+          kind: "message",
+          messageId: rows[asked.turn].id,
+          blockId: asked.block,
+          requestId: 1,
+        },
+      });
+      await settle();
+
+      const row = document
+        .querySelector("[data-courier-skill-line]")
+        ?.closest("[data-row-key]");
+      expect(row?.getBoundingClientRect().top).toBe(
+        CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX,
+      );
+    },
+  );
 
   it("follows the block being read into the part a newly decided approval pushes it to", async () => {
     const turn: ChatMessage = {
