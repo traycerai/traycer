@@ -4,12 +4,11 @@ import {
   dialLive,
   order,
   setUpCall,
-  settle,
   tearDownCall,
   track,
   world,
 } from "./call-controller-harness";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
@@ -29,15 +28,22 @@ describe("<HeaderCallControl /> with the call's controller", () => {
     expect(track.enabled).toBe(true);
 
     fireEvent.click(screen.getByTestId("header-call-mute"));
-    await settle();
 
     expect(track.enabled).toBe(false);
     expect(order).not.toContain("mic.stop");
 
-    fireEvent.click(screen.getByTestId("header-call-end"));
-    await settle();
+    const asked = Promise.withResolvers<void>();
+    world().endRoute.mockImplementationOnce(() => {
+      order.push("end-route");
+      asked.resolve();
+      return Promise.resolve({ kind: "ok", closedAt: 1 });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("header-call-end"));
+      await asked.promise;
+    });
 
-    expect(order).toContain("mic.stop");
+    expect(order).toEqual(["mic.stop", "end-route"]);
     expect(world().endRoute.mock.calls).toEqual([["user-1-token", "vs1"]]);
     expect(useVoiceSessionStore.getState().phase).toBe("idle");
     expect(screen.queryByTestId("header-call-control")).toBeNull();

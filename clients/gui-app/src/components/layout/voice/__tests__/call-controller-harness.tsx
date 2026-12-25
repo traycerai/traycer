@@ -862,7 +862,7 @@ export async function dialLive(target: CallTarget): Promise<void> {
 }
 
 export async function endCall(): Promise<void> {
-  act(() => driver().end());
+  act(() => driver().end("ended"));
   await settle();
 }
 

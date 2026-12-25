@@ -734,9 +734,11 @@ function useFullscreenSurface(
         (surface.compareDocumentPosition(target) &
           Node.DOCUMENT_POSITION_PRECEDING) !==
         0;
+      // The title row's first control, which is a running call's when one is.
+      const first = surface.querySelector<HTMLElement>("button:enabled");
       (cameBack
         ? (surface.querySelector("iframe") ?? exitRef.current)
-        : exitRef.current
+        : (first ?? exitRef.current)
       )?.focus({ preventScroll: true });
     };
     document.addEventListener("focusin", onFocusIn);

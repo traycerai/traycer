@@ -1,5 +1,8 @@
 import { FrameCommentPortalContext } from "./frame-comment-surface-context";
-import { COMMENT_OPENER_ATTRIBUTE } from "@/lib/comments/comment-opener";
+import {
+  COMMENT_OPENER_ATTRIBUTE,
+  KEEPS_COMMENT_DRAFT_ATTRIBUTE,
+} from "@/lib/comments/comment-opener";
 import type { ElementStamper } from "@/lib/comments/element-stamp";
 import { savePendingComment } from "@/lib/comments/pending-comment-sender";
 import {
@@ -273,7 +276,8 @@ export function AnchoredDraftPopover(
           (target) =>
             target instanceof Element &&
             (target.getAttribute("data-slot") === "mention-suggestion" ||
-              target.hasAttribute(COMMENT_OPENER_ATTRIBUTE)),
+              target.hasAttribute(COMMENT_OPENER_ATTRIBUTE) ||
+              target.hasAttribute(KEEPS_COMMENT_DRAFT_ATTRIBUTE)),
         )
     )
       return;

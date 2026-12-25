@@ -1350,7 +1350,7 @@ export function CallController(): ReactNode {
       start: (target, title) => {
         void start(target, title);
       },
-      end: () => end("ended"),
+      end,
       setMuted,
     });
     return () => {

@@ -106,7 +106,8 @@ export interface VoiceSessionRecord {
 export interface VoiceSessionDriver {
   /** Calls `target`, whose bot the call names `title`. */
   readonly start: (target: CallTarget, title: string) => void;
-  readonly end: () => void;
+  /** `unreachable` when the app gives way to its no-computer screen. */
+  readonly end: (reason: "ended" | "unreachable") => void;
   readonly setMuted: (muted: boolean) => void;
 }
 

@@ -13,6 +13,7 @@ import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/s
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { AppHeader } from "@/components/layout/header/app-header";
+import { CallEndWithoutApp } from "@/components/layout/voice/call-end-without-app";
 import { HostBootCard } from "@/components/centered-card";
 import { HostBootSurface } from "@/components/host/host-boot-surface";
 import { HostEnsureFailureMessage } from "@/components/host/host-ensure-failure-message";
@@ -927,6 +928,7 @@ export function DefaultHostReadyGate(props: {
       data-testid="host-ready-gate"
       data-readiness={readiness.kind}
     >
+      <CallEndWithoutApp />
       <AppHeader variant="host-loading" />
       {cardReadiness === null ? (
         <LaunchMark testId="host-gate-launch-mark" />

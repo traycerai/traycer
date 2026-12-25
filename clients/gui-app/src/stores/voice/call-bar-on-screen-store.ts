@@ -35,6 +35,12 @@ export function useReportCallInBox(shown: CallInBox | null): void {
   }, [shown]);
 }
 
+/** Whether a box the person can see shows any of the running call. */
+export function callInBoxOnScreen(): boolean {
+  const { bar, end } = useCallBoxesOnScreen.getState();
+  return bar + end > 0;
+}
+
 export function useCallRunning(): boolean {
   return useVoiceSessionStore((state) => state.phase !== "idle");
 }

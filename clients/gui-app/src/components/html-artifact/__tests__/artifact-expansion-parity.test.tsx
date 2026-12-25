@@ -97,11 +97,19 @@ import { CanvasCommentAction } from "@/components/canvas-artifact/canvas-comment
 import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
 import { COMMENT_OPENER_ATTRIBUTE } from "@/lib/comments/comment-opener";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import { HtmlArtifactCommentSurface } from "../html-artifact-comment-surface";
 import { HtmlArtifactFrame } from "../html-artifact-frame";
 import { HtmlArtifactVersionPicker } from "../html-artifact-version-picker";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
+
+const route = vi.hoisted(() => vi.fn());
+// Where a call's Return goes; here only whether it was let through.
+vi.mock("@/lib/notifications", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/notifications")>()),
+  routeNotificationForHost: route,
+}));
 
 /**
  * Expanding an html artifact raises the instance the tile rendered. These
@@ -1102,6 +1110,82 @@ describe("a first comment whose stamp moves the artifact past the page on show",
     expect(stampTid).toHaveBeenCalledTimes(1);
     expect(pendingSaves).toHaveLength(1);
     expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]).toBeUndefined();
+  });
+});
+
+describe("a running call's controls over an expanded artifact's typed draft", () => {
+  const end = vi.fn();
+  const setMuted = vi.fn();
+
+  afterEach(() => {
+    end.mockReset();
+    setMuted.mockReset();
+    route.mockReset();
+    useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
+  });
+
+  function expandWithDraftDuringCall(): HTMLElement {
+    startDraft();
+    const dialog = expand();
+    openDraft();
+    typeIntoEditor(composerEditorAt(0), "unsent words");
+    act(() => {
+      useVoiceSessionStore
+        .getState()
+        .sessionConnecting(
+          { epicId: "epic-1", chatId: "chat-1", hostId: "host-1" },
+          "CI bot",
+        );
+      useVoiceSessionStore.setState({
+        phase: "live",
+        driver: { start: vi.fn(), end, setMuted },
+      });
+    });
+    return dialog;
+  }
+
+  function expectDraftKept(): void {
+    expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId).toBe(
+      "draft-1",
+    );
+    expect(composerEditorAt(0).getText()).toBe("unsent words");
+  }
+
+  it("ends the call on a press of End without asking about the draft", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const user = userEvent.setup();
+    const dialog = expandWithDraftDuringCall();
+
+    await user.click(within(dialog).getByTestId("header-call-end"));
+
+    expect(end).toHaveBeenCalledExactlyOnceWith("ended");
+    expect(confirm).not.toHaveBeenCalled();
+    expectDraftKept();
+  });
+
+  it("mutes on a press of Mute without asking about the draft", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const user = userEvent.setup();
+    const dialog = expandWithDraftDuringCall();
+
+    await user.click(within(dialog).getByTestId("header-call-mute"));
+
+    expect(setMuted).toHaveBeenCalledExactlyOnceWith(true);
+    expect(confirm).not.toHaveBeenCalled();
+    expectDraftKept();
+  });
+
+  it("asks before Return leaves the draft, and stays when the reader says no", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const user = userEvent.setup();
+    const dialog = expandWithDraftDuringCall();
+
+    await user.click(within(dialog).getByTestId("header-call-return"));
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(route).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Site" })).toBe(dialog);
+    expectDraftKept();
   });
 });
 

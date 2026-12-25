@@ -50,6 +50,7 @@ import { appLogger } from "@/lib/logger";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
@@ -553,6 +554,7 @@ afterEach(() => {
     reportIssueAvailable: false,
     reportIssueContext: null,
   });
+  useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
 });
 
 describe("<HostReadyGate />", () => {
@@ -775,6 +777,20 @@ describe("<HostReadyGate />", () => {
     expect(screen.getByTestId("host-ready-gate").dataset.readiness).toBe(
       "mobile-no-host",
     );
+  });
+
+  it("ends a running call as unreachable when the latched app gives way to mobile-no-host", () => {
+    const end = vi.fn();
+    useVoiceSessionStore.setState({
+      phase: "live",
+      driver: { start: vi.fn(), end, setMuted: vi.fn() },
+    });
+    const harness = renderGate({ kind: "ready" }, PRESENTATION);
+    expect(end).not.toHaveBeenCalled();
+
+    harness.setReadiness({ kind: "mobile-no-host" }, PRESENTATION);
+
+    expect(end).toHaveBeenCalledExactlyOnceWith("unreachable");
   });
 
   describe("a person with no host, whose first host can be a sandbox", () => {

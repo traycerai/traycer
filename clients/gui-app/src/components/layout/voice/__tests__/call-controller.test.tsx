@@ -389,6 +389,16 @@ describe("ending the call", () => {
     expect(order).toEqual(["mic.stop", "send", "end-route"]);
   });
 
+  it("stops the microphone at once when the app gives way to its no-computer screen", async () => {
+    await dialLive(CALL);
+
+    act(() => driver().end("unreachable"));
+
+    expect(order).toContain("mic.stop");
+    expect(phase()).toBe("idle");
+    expect(useVoiceSessionStore.getState().endReason).toBe("unreachable");
+  });
+
   it("does not send an open span that is only an end phrase", async () => {
     await dialLive(CALL);
     speak("Goodbye");

@@ -1,15 +1,13 @@
 import type { ReactNode } from "react";
-import { useNavigate } from "@tanstack/react-router";
 import { Mic, MicOff, Phone } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { SWIPE_NAV_EXCLUDE_PROPS } from "@/components/layout/shell/screen-snapshot";
 import { CallLevelDot } from "@/components/layout/voice/call-level-dot";
+import { useReturnToCall } from "@/components/layout/voice/use-return-to-call";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
-import { routeNotificationForHost } from "@/lib/notifications";
-import { yieldFullscreen } from "@/lib/sandbox/overlay-owner";
+import { KEEPS_COMMENT_DRAFT } from "@/lib/comments/comment-opener";
 import { cn } from "@/lib/utils";
 import { callStateWord } from "@/lib/voice/call-state-word";
 import {
@@ -162,6 +160,7 @@ function CallControl(props: { readonly place: CallPlace }): ReactNode {
           aria-label="Mute"
           aria-pressed={muted}
           data-testid="header-call-mute"
+          {...KEEPS_COMMENT_DRAFT}
           disabled={driver === null || phase !== "live"}
           onClick={() => driver?.setMuted(!muted)}
         >
@@ -173,8 +172,9 @@ function CallControl(props: { readonly place: CallPlace }): ReactNode {
         variant="outline"
         size={size.text}
         data-testid="header-call-end"
+        {...KEEPS_COMMENT_DRAFT}
         disabled={driver === null}
-        onClick={() => driver?.end()}
+        onClick={() => driver?.end("ended")}
       >
         End
       </Button>
@@ -191,32 +191,3 @@ const CONTROL_SIZES = {
   row: { text: "default", icon: "icon" },
   raised: { text: "sm", icon: "icon-sm" },
 } as const satisfies Record<CallPlace, object>;
-
-/**
- * Opens the chat the call was placed from, on its own computer, as a
- * notification about that chat does: a tile already showing it takes the
- * focus, and its task opens when none does.
- */
-function useReturnToCall(): () => void {
-  const navigate = useNavigate();
-  const effectiveHostId = useEffectiveHostId();
-  return () => {
-    const { placedFrom } = useVoiceSessionStore.getState();
-    if (placedFrom === null) return;
-    // A raised surface would stay over the conversation.
-    yieldFullscreen();
-    routeNotificationForHost(
-      navigate,
-      {
-        kind: "chat",
-        epicId: placedFrom.epicId,
-        chatId: placedFrom.chatId,
-        hostId: placedFrom.hostId,
-        messageId: undefined,
-        eventId: undefined,
-      },
-      Date.now(),
-      { originHostId: placedFrom.hostId, effectiveHostId },
-    );
-  };
-}

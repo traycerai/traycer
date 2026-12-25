@@ -204,7 +204,7 @@ import {
   restoreKeyboardEnvironment,
 } from "../../../../__tests__/short-keyboard-viewport-harness";
 import { KEYBOARD_FOCUS_OWNER_PROPS } from "@/hooks/ui/use-keyboard-focus-layout";
-import { useReportCallInBox } from "@/stores/voice/call-bar-on-screen-store";
+import { ComposerCallRow } from "@/components/layout/voice/composer-call";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { AppShell } from "@/components/layout/app-shell";
@@ -384,12 +384,6 @@ describe("<AppShell /> across a form change", () => {
   describe("with a call running", () => {
     const end = vi.fn<() => void>();
 
-    /** A message box on screen that shows the call's End and nothing else. */
-    function BoxShowingEnd(): null {
-      useReportCallInBox("end");
-      return null;
-    }
-
     function startCall(): void {
       act(() => {
         useVoiceSessionStore.setState({
@@ -469,7 +463,9 @@ describe("<AppShell /> across a form change", () => {
       await typeElsewhere();
       expect(screen.getByTestId("header-call-control")).not.toBeNull();
 
-      render(<BoxShowingEnd />);
+      render(<ComposerCallRow compact send={null} />);
+
+      expect(screen.getByTestId("composer-call-end")).not.toBeNull();
 
       expect(screen.queryByTestId("header-call-control")).toBeNull();
     });

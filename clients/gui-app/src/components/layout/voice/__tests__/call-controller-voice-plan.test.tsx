@@ -6,12 +6,15 @@ import {
   okMint,
   renew,
   setUpCall,
-  settle,
   tearDownCall,
   world,
 } from "./call-controller-harness";
-import { render, screen } from "@testing-library/react";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen } from "@testing-library/react";
+import {
+  defaultScheduler,
+  notifyManager,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type {
   MintedVoiceSelection,
@@ -19,6 +22,8 @@ import type {
   VoiceSessionMintFetchResult,
 } from "@traycer-clients/shared/host-client/voice-sessions";
 import { CallVoiceSettingsRow } from "@/components/settings/voice-settings-section";
+import type { VoiceAvailability } from "@/hooks/voice/use-voice-availability-query";
+import { voiceQueryKeys } from "@/lib/query-keys";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { CallVoiceNotice } from "../call-voice-notice";
@@ -38,6 +43,24 @@ function offerVoices(capability: VoiceSelectionCapability | null): void {
       voiceSelection: capability,
     }),
   );
+}
+
+/** Settles once the cache holds a catalogue of exactly `voices`. */
+function voicesOffered(voices: ReadonlyArray<string>): Promise<void> {
+  const client = world().queryClient;
+  const offered = Promise.withResolvers<void>();
+  const stop = client.getQueryCache().subscribe(() => {
+    const held = client.getQueriesData<VoiceAvailability>({
+      queryKey: voiceQueryKeys.availabilityAll(),
+    });
+    const found = held.some(
+      ([, data]) => data?.voiceSelection?.voices.join() === voices.join(),
+    );
+    if (!found) return;
+    stop();
+    offered.resolve();
+  });
+  return offered.promise;
 }
 
 /** A minted session whose answer says `selection` about its voice. */
@@ -77,6 +100,7 @@ function answered(
 
 beforeEach(setUpCall);
 afterEach(() => {
+  notifyManager.setScheduler(defaultScheduler);
   tearDownCall();
   useSettingsStore.setState({ callVoice: null });
 });
@@ -243,19 +267,23 @@ describe("the voice a call asks for", () => {
         Promise.resolve({ kind: "voice-unavailable" }),
       );
     await dialLive(CALL);
+    // The cache tells its readers on a timer turn by default, which fake
+    // timers would hold: a microtask here, so the row's update can be awaited.
+    notifyManager.setScheduler(queueMicrotask);
     render(
       <QueryClientProvider client={world().queryClient}>
         <CallVoiceSettingsRow />
       </QueryClientProvider>,
     );
-    await settle();
     const control = screen.getByRole("combobox", { name: "Voice for calls" });
     expect(control.textContent).toBe("Verse");
 
     offerVoices({ ...CHOICE, voices: ["alloy"] });
+    const reread = voicesOffered(["alloy"]);
     await renew();
-    // The cache tells its readers on the next timer turn.
-    await settle();
+    await act(async () => {
+      await reread;
+    });
 
     expect(control.textContent).toBe("Verse (unavailable)");
   });
