@@ -51,6 +51,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
   discardInterviewDraft,
+  rehydrateInterviewDraftsFromStorage,
   useInterviewDraftStore,
 } from "@/stores/composer/interview-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
@@ -756,6 +757,33 @@ describe("a question's cleared answers in the cloud", () => {
     expect(listedHeld).toEqual([[{ draftId, revision: 1 }]]);
   });
 
+  /** Answers, saves rev 1, puts rev 2 elsewhere, then hits a save conflict. */
+  async function answerAndConflict(): Promise<string> {
+    const { draftId } = await answerAndSave();
+    cloud.put(QUESTION.document(draftId, 2, "answered elsewhere"));
+    let saves = 0;
+    cloud.handlers.save = (request) => {
+      saves += 1;
+      if (saves === 1) return cloud.serve.save(request);
+      throw draftRpcError("RPC_ERROR", "drafts.saveForHost");
+    };
+    QUESTION.type(COMPUTER, "unsaved local edit");
+    await settle();
+    return draftId;
+  }
+
+  function expectKeptCloudAnswers(draftId: string): void {
+    expect(cloud.deletes).toEqual([{ draftId, expectedRevision: 1 }]);
+    const stored = cloud.document(draftId);
+    if (stored === null) throw new Error("the newer answers were removed");
+    expect(stored.revision).toBe(2);
+    expect(QUESTION.textOf(stored)).toBe("answered elsewhere");
+    expect(QUESTION.held()).toMatchObject({
+      text: "answered elsewhere",
+      hostRevision: 2,
+    });
+  }
+
   it("deletes at the stored revision when cleared before the first cloud listing finishes", async () => {
     const { draftId } = await answerAndSave();
     releaseDraftMirrorSession(COMPUTER);
@@ -779,6 +807,70 @@ describe("a question's cleared answers in the cloud", () => {
 
     expect(cloud.deletes).toEqual([{ draftId, expectedRevision: 1 }]);
     expect(cloud.document(draftId)).toBeNull();
+  });
+
+  it("keeps another device's newer answers when cleared before listing after a session restart following a save conflict", async () => {
+    const draftId = await answerAndConflict();
+    QUESTION.type(COMPUTER, "second unsaved local edit");
+    await settle();
+    expect(QUESTION.held()).toMatchObject({ hostRevision: 2 });
+
+    releaseDraftMirrorSession(COMPUTER);
+    rehydrateInterviewDraftsFromStorage();
+
+    const firstList = Promise.withResolvers<void>();
+    cloud.handlers.list = async (request) => {
+      await firstList.promise;
+      return cloud.serve.list(request);
+    };
+    acquireDraftMirrorSession({
+      hostId: COMPUTER,
+      client: cloud.client,
+      streamClient: null,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+    });
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await settle();
+    firstList.resolve();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expectKeptCloudAnswers(draftId);
+  });
+
+  it("keeps another device's newer answers when cleared after listing on a restarted session following a save conflict", async () => {
+    const draftId = await answerAndConflict();
+
+    releaseDraftMirrorSession(COMPUTER);
+    rehydrateInterviewDraftsFromStorage();
+
+    const firstListed = Promise.withResolvers<void>();
+    const listedHeld: Array<readonly { draftId: string; revision: number }[]> =
+      [];
+    cloud.handlers.list = (request) => {
+      listedHeld.push(request.held);
+      try {
+        return cloud.serve.list(request);
+      } finally {
+        firstListed.resolve();
+      }
+    };
+    const reopened = acquireDraftMirrorSession({
+      hostId: COMPUTER,
+      client: cloud.client,
+      streamClient: null,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+    });
+    await firstListed.promise;
+    await settle();
+    cloud.handlers.list = cloud.serve.list;
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await reopened.refresh();
+
+    expectKeptCloudAnswers(draftId);
+    expect(listedHeld).toEqual([[{ draftId, revision: 1 }]]);
   });
 
   it("deletes at revision 1 after a first save whose RPC answer was lost", async () => {

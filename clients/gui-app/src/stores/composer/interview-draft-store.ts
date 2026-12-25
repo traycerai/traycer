@@ -96,6 +96,12 @@ export interface InterviewDraftPayload {
 export interface StoredInterviewDraft extends InterviewDraftPayload {
   readonly draftId: string;
   readonly hostRevision: number;
+  /**
+   * The revision whose content is installed here, kept when `hostRevision` is
+   * rebased onto an unseen cloud revision for a retry. Omitted when
+   * `hostRevision` itself was installed or confirmed.
+   */
+  readonly installedHostRevision?: number | undefined;
   /** Who counts `hostRevision` ({@link DraftNumbering}). */
   readonly numberedBy?: "cloud" | undefined;
   /** The draft this one is a copy of, until its first save is acknowledged. */
@@ -188,6 +194,7 @@ function parseStoredDraft(value: unknown): ParsedStoredDraft | null {
     typeof value.draftId === "string" && value.draftId.length > 0
       ? value.draftId
       : null;
+  const hostRevision = nonNegative(value.hostRevision);
   return {
     mintedDraftId: storedId === null,
     draft: {
@@ -196,7 +203,13 @@ function parseStoredDraft(value: unknown): ParsedStoredDraft | null {
         (answer): answer is StoredInterviewDraftAnswer => answer !== null,
       ),
       draftId: storedId ?? mintDraftId(),
-      hostRevision: nonNegative(value.hostRevision),
+      hostRevision,
+      ...(typeof value.installedHostRevision === "number" &&
+      Number.isFinite(value.installedHostRevision) &&
+      value.installedHostRevision >= 0 &&
+      value.installedHostRevision < hostRevision
+        ? { installedHostRevision: value.installedHostRevision }
+        : {}),
       ...parseDraftNumbering(value.numberedBy),
       ...(typeof value.supersedes === "string" && value.supersedes.length > 0
         ? { supersedes: value.supersedes }
@@ -525,6 +538,9 @@ export const useInterviewDraftStore = create<InterviewDraftStore>()((set) => ({
         answers: draft.answers,
         draftId,
         hostRevision: current?.hostRevision ?? 0,
+        ...(current?.installedHostRevision !== undefined
+          ? { installedHostRevision: current.installedHostRevision }
+          : {}),
         numberedBy: current?.numberedBy,
         supersedes: current?.supersedes,
         supersedesRevision: current?.supersedesRevision,
@@ -721,19 +737,30 @@ export function interviewDraftRememberSynced(
   collectedGeneration: number,
   numberedBy: DraftNumbering["numberedBy"],
 ): void {
-  updateInterviewDraft(draftId, (current) => ({
-    ...current,
-    // Never backward within one numbering: a document older than this is refused.
-    hostRevision: continuesDraftNumbering(current, { numberedBy })
-      ? Math.max(current.hostRevision, hostRevision)
-      : hostRevision,
-    numberedBy,
-    supersedes: hostRevision > 0 ? undefined : current.supersedes,
-    syncedGeneration:
-      collectedGeneration >= current.generation
-        ? current.generation
-        : current.syncedGeneration,
-  }));
+  updateInterviewDraft(draftId, (current) => {
+    const sameLine = continuesDraftNumbering(current, { numberedBy });
+    const { installedHostRevision: previousInstalled, ...base } = current;
+    const keepInstalled =
+      sameLine &&
+      hostRevision < current.hostRevision &&
+      previousInstalled !== undefined;
+    return {
+      ...base,
+      ...(keepInstalled
+        ? { installedHostRevision: Math.max(previousInstalled, hostRevision) }
+        : {}),
+      // Never backward within one numbering: a document older than this is refused.
+      hostRevision: sameLine
+        ? Math.max(current.hostRevision, hostRevision)
+        : hostRevision,
+      numberedBy,
+      supersedes: hostRevision > 0 ? undefined : current.supersedes,
+      syncedGeneration:
+        collectedGeneration >= current.generation
+          ? current.generation
+          : current.syncedGeneration,
+    };
+  });
 }
 
 /** Puts the draft into a place's numbering, with this device's answers kept. */
@@ -741,11 +768,20 @@ export function renumberInterviewDraft(
   draftId: string,
   renumbering: DraftRenumbering,
 ): void {
-  updateInterviewDraft(draftId, (current) => ({
-    ...current,
-    ...renumberedDraftFields(renumbering),
-    ...unsavedDraftFields(current, renumbering),
-  }));
+  updateInterviewDraft(draftId, (current) => {
+    const installedHostRevision = sameDraftNumbering(current, renumbering)
+      ? (current.installedHostRevision ?? current.hostRevision)
+      : 0;
+    const { installedHostRevision: _previous, ...base } = current;
+    return {
+      ...base,
+      ...renumberedDraftFields(renumbering),
+      ...unsavedDraftFields(current, renumbering),
+      ...(renumbering.hostRevision > installedHostRevision
+        ? { installedHostRevision }
+        : {}),
+    };
+  });
 }
 
 /**
@@ -755,14 +791,17 @@ export function renumberInterviewDraft(
 export function copyInterviewDraft(draftId: string): string | null {
   if (findInterviewByDraftId(draftId) === null) return null;
   const nextId = mintDraftId();
-  updateInterviewDraft(draftId, (current) => ({
-    ...current,
-    draftId: nextId,
-    supersedes: draftId,
-    supersedesRevision: heldCloudRevision(current),
-    hostRevision: 0,
-    generation: current.generation + 1,
-  }));
+  updateInterviewDraft(draftId, (current) => {
+    const { installedHostRevision: _cleared, ...base } = current;
+    return {
+      ...base,
+      draftId: nextId,
+      supersedes: draftId,
+      supersedesRevision: heldCloudRevision(current),
+      hostRevision: 0,
+      generation: current.generation + 1,
+    };
+  });
   return nextId;
 }
 
@@ -833,11 +872,18 @@ function applyInterviewHostDocumentChecked(
       blockId,
     );
     if (current !== null && current.generation > current.syncedGeneration) {
+      const installedHostRevision = sameDraftNumbering(current, document)
+        ? (current.installedHostRevision ?? current.hostRevision)
+        : 0;
+      const { installedHostRevision: _previous, ...base } = current;
       const keep: StoredInterviewDraft = {
-        ...current,
+        ...base,
         draftId: document.draftId,
         hostRevision: document.revision,
         numberedBy: document.numberedBy,
+        ...(document.revision > installedHostRevision
+          ? { installedHostRevision }
+          : {}),
       };
       writeStoredDraft(address, blockId, keep);
       return {
@@ -957,9 +1003,15 @@ export function dropInterviewAbsentFromList(
 function dropInterviewLocalMirror(draftId: string): void {
   const found = findInterviewByDraftId(draftId);
   if (found === null) return;
-  if (found.draft.hostRevision === 0) return;
+  if (
+    found.draft.hostRevision === 0 &&
+    found.draft.installedHostRevision === undefined
+  ) {
+    return;
+  }
+  const { installedHostRevision: _cleared, ...base } = found.draft;
   const next: StoredInterviewDraft = {
-    ...found.draft,
+    ...base,
     hostRevision: 0,
   };
   writeStoredDraft(found.address, found.blockId, next);

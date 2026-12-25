@@ -88,6 +88,7 @@ export interface DraftDirtyWrite {
 export interface HeldMirroredDraft extends DraftNumbering {
   readonly draftId: string;
   readonly hostRevision: number;
+  readonly installedHostRevision?: number | undefined;
   readonly lastTouchedAt: number;
   /** A read-only copy from the cloud directory: it is never saved. */
   readonly replica: boolean;
@@ -760,14 +761,19 @@ export class DraftMirrorSession {
    */
   discardOnHostOutcome(
     draftId: string,
-    stored: (DraftNumbering & { readonly hostRevision: number }) | null,
+    stored:
+      | (DraftNumbering & {
+          readonly hostRevision: number;
+          readonly installedHostRevision?: number | undefined;
+        })
+      | null,
   ): Promise<DraftDeleteOutcome> {
     if (this.keptInCloud()) {
       const storedRevision =
         stored !== null &&
         sameDraftNumbering(stored, this.numbering) &&
         !this.rebasedDraftIds.has(draftId)
-          ? stored.hostRevision
+          ? (stored.installedHostRevision ?? stored.hostRevision)
           : 0;
       const knownRevision = Math.max(
         this.discardedDraftRevisions.get(draftId) ?? 0,
@@ -1407,7 +1413,7 @@ export class DraftMirrorSession {
           if (sameDraftNumbering(draft, this.numbering)) {
             revision = this.rebasedDraftIds.has(draft.draftId)
               ? (this.installedRevisions.get(draft.draftId) ?? 0)
-              : draft.hostRevision;
+              : (draft.installedHostRevision ?? draft.hostRevision);
           }
           return { draftId: draft.draftId, revision };
         });
