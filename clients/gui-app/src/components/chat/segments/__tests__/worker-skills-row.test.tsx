@@ -452,13 +452,12 @@ describe("a press on the start of the row, which is who", () => {
 
     await user.click(screen.getByRole("button", { name: "Reword steps" }));
 
-    expect(canvas.openTile).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        node: expect.objectContaining({ id: "reword", type: "chat" }),
-        target: { epicId: TASK },
-      }),
-      "user",
-    );
+    expect(canvas.openTile.mock.calls).toMatchObject([
+      [
+        { node: { id: "reword", type: "chat" }, target: { epicId: TASK } },
+        "user",
+      ],
+    ]);
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
   });
 
