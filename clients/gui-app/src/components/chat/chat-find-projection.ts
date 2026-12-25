@@ -50,6 +50,9 @@ import { canvasAnnotationCardText } from "@traycer/protocol/host/agent/gui/annot
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
+  drawnExternalEvent,
+  externalBatchLine,
+  externalEventLines,
   externalSenderName,
   omittedSlackFileNames,
   slackSenderName,
@@ -678,7 +681,7 @@ function permissionAnswer(
 /** A message drawn by `UserMessageBody`: its content, and what stands around it. */
 function personMessageSearchUnits(
   message: ChatMessageModel,
-  rendering: ChatFindRendering,
+  rendering: ChatFindReading,
 ): ReadonlyArray<ChatFindUnit> {
   // Every other user/system message renders its own words as ONE anchor
   // (message:{id}:content) via UserMessageBody - never per-segment anchors. Its
@@ -689,6 +692,47 @@ function personMessageSearchUnits(
   // is on screen only at the message it answers.
   const replyQuote = rendering.drawnReplyQuote?.(message) ?? null;
   const { externalMessage, slackMessage } = message;
+  const event = drawnExternalEvent(message);
+  if (event !== null) {
+    // Its card alone (`ExternalEventCard`), one line above the other.
+    const { title, facts } = externalEventLines(event);
+    return compactUnits([
+      chatFindUnit({
+        unitId: chatFindMessageContentUnitId(message.id),
+        text: [title, facts].join("\n"),
+        owningChain: [],
+      }),
+    ]);
+  }
+  const batchLine = externalBatchLine(message);
+  if (batchLine !== null) {
+    return [
+      ...compactUnits([
+        chatFindUnit({
+          unitId: chatFindMessageSenderUnitId(message.id),
+          text: batchLine,
+          owningChain: [],
+        }),
+      ]),
+      ...foldingCardUnits(
+        {
+          cardId: message.id,
+          texts: [
+            {
+              unitId: chatFindMessageContentUnitId(message.id),
+              text: personMessageText(
+                message,
+                message.structuredContent,
+                rendering,
+              ),
+            },
+          ],
+        },
+        rendering,
+        [],
+      ),
+    ];
+  }
   return compactUnits([
     chatFindUnit({
       unitId: chatFindMessageSenderUnitId(message.id),

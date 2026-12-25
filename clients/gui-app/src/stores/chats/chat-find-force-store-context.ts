@@ -216,6 +216,24 @@ export function useCardFind(cardId: string): CardFind | null {
   };
 }
 
+/**
+ * A card's open state, which a match inside opens as a press would: it stays
+ * open after find. Closing it lets go of the match, so the next one opens it.
+ */
+export function useOpenedByFind(
+  find: CardFind | null,
+  [open, setOpen]: readonly [boolean, (open: boolean) => void],
+): readonly [boolean, (open: boolean) => void] {
+  if (find?.forcedOpen === true && !open) setOpen(true);
+  return [
+    open,
+    (next) => {
+      if (!next) find?.release();
+      setOpen(next);
+    },
+  ];
+}
+
 export function useSetChatFindActiveTarget(): (
   target: ChatFindActiveTarget | null,
 ) => void {

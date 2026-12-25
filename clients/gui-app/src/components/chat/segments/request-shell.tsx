@@ -14,6 +14,7 @@ import { useMessageTime } from "@/lib/relative-time";
 import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
 import {
   useCardFind,
+  useOpenedByFind,
   type CardFind,
 } from "@/stores/chats/chat-find-force-store-context";
 import { cn } from "@/lib/utils";
@@ -588,24 +589,6 @@ export function OutcomeLine(props: {
       ) : null}
     </div>
   );
-}
-
-/**
- * A card's open state, which a match inside opens as a press would: it stays
- * open after find. Closing it lets go of the match, so the next one opens it.
- */
-function useOpenedByFind(
-  find: CardFind | null,
-  [open, setOpen]: readonly [boolean, (open: boolean) => void],
-): readonly [boolean, (open: boolean) => void] {
-  if (find?.forcedOpen === true && !open) setOpen(true);
-  return [
-    open,
-    (next) => {
-      if (!next) find?.release();
-      setOpen(next);
-    },
-  ];
 }
 
 function useLineOpen(initiallyOpen: boolean) {

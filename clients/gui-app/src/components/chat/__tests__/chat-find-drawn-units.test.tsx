@@ -1,8 +1,14 @@
 import "../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { findTextMatches } from "@traycer/protocol/common/find-text";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
@@ -13,12 +19,14 @@ import {
   chatFindNextStepsUnitId,
   chatFindOmittedFilesUnitId,
 } from "@/components/chat/chat-find";
+import type { ChatCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { queryMountedChatFindUnit } from "@/components/chat/chat-find-highlighter";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
+import { useSetChatFindForcedOpen } from "@/stores/chats/chat-find-force-store-context";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import { ChatExpansionTestProviders } from "./chat-expansion-test-providers";
 import { makeMessage } from "./chat-message-fixtures";
@@ -101,6 +109,29 @@ function userMessage(fields: Partial<ChatMessageModel>): ChatMessageModel {
 
 function drawUser(message: ChatMessageModel): void {
   draw(<UserMessageBody actions={null} message={message} />);
+}
+
+function batchMessage(): ChatMessageModel {
+  return userMessage({
+    content: "Payment was refused",
+    externalMessage: {
+      sender: { displayName: null, provider: "sentry" },
+      replyable: false,
+      late: false,
+      event: {
+        title: "4 issues",
+        url: null,
+        reference: null,
+        facts: [],
+        triggers: [],
+        batch: {
+          count: 4,
+          firstAt: new Date(2026, 11, 25, 9, 10).getTime(),
+          lastAt: new Date(2026, 11, 25, 11, 40).getTime(),
+        },
+      },
+    },
+  });
 }
 
 const PAGE_NOTE: BrowserAnnotationRecord = {
@@ -221,6 +252,99 @@ describe("the words around a message, counted and drawn", () => {
       chatFindMessageSenderUnitId(message.id),
       "Ada Lovelace",
     );
+  });
+
+  it.each([
+    {
+      name: "with facts",
+      facts: ["Issue created", "checkout-web"],
+      words: "TypeError in checkout\nIssue created · checkout-web",
+    },
+    { name: "with no facts", facts: [], words: "TypeError in checkout" },
+  ])("agree on an event's card $name", ({ facts, words }) => {
+    const message = userMessage({
+      externalMessage: {
+        sender: { displayName: "Ada Lovelace", provider: "sentry" },
+        replyable: false,
+        late: false,
+        event: {
+          title: "TypeError in checkout",
+          url: null,
+          reference: null,
+          facts,
+          triggers: [],
+          batch: null,
+        },
+      },
+    });
+    drawUser(message);
+
+    const unitId = chatFindMessageContentUnitId(message.id);
+    expect([...countedUnits(message).keys()]).toEqual([unitId]);
+    expectUnit(message, unitId, words);
+    expect(
+      drawnTextMatches(document.body, "why is it red?", false),
+    ).toHaveLength(0);
+  });
+
+  it("agree on a message about several events, closed and opened", () => {
+    const message = batchMessage();
+    drawUser(message);
+
+    const sender = chatFindMessageSenderUnitId(message.id);
+    const content = chatFindMessageContentUnitId(message.id);
+    const line = countedUnits(message).get(sender) ?? "";
+    expect(line).toMatch(/^4 issues · /);
+    expectUnit(message, sender, line);
+    expect(queryMountedChatFindUnit(document.body, content)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /^4 issues/ }));
+
+    expectUnit(message, sender, line);
+    expectUnit(message, content, "Payment was refused");
+  });
+
+  it("opens a message about several events for a word only its text has", () => {
+    const message = batchMessage();
+    let forceOpen = (_keys: ReadonlyArray<ChatCollapsibleKey>): void => {
+      throw new Error("The find store is not mounted");
+    };
+    function FindHandle(): null {
+      const setForcedOpen = useSetChatFindForcedOpen();
+      useEffect(() => {
+        forceOpen = (keys) => {
+          for (const key of keys) setForcedOpen(key, true);
+        };
+      }, [setForcedOpen]);
+      return null;
+    }
+    draw(
+      <>
+        <FindHandle />
+        <UserMessageBody actions={null} message={message} />
+      </>,
+    );
+    const [row] = buildChatFindRows(
+      [message],
+      TILE_INSTANCE_ID,
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    );
+    const matched = row.units.filter(
+      (unit) => findTextMatches(unit.text, "refused", false).length > 0,
+    );
+    expect(matched.map((unit) => unit.unitId)).toEqual([
+      chatFindMessageContentUnitId(message.id),
+    ]);
+
+    act(() => forceOpen(matched[0].owningChain));
+
+    expectUnit(message, matched[0].unitId, "Payment was refused");
+    expect(
+      screen
+        .getByRole("button", { name: /^4 issues/ })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
   });
 
   it("agree on the comment of a page note and the words of a canvas note", () => {
