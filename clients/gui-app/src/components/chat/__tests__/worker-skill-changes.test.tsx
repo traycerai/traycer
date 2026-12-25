@@ -232,6 +232,27 @@ describe("where a worker's skill change stands in the bot's chat", () => {
       ).toEqual(expected);
     },
   );
+
+  it("stands after the first of two messages sent with nothing between them", () => {
+    const cut = rowsOf(
+      [
+        asked("first", 1),
+        assistantRecord("one", at(2), [
+          worked("read", 3),
+          steered("steer-1", 5),
+          steered("steer-2", 9),
+          worked("grep", 12),
+        ]),
+        asked("steer-1", 5),
+        asked("steer-2", 9),
+      ],
+      [],
+    );
+
+    expect(
+      standing(laidInto(cut, [workerChange("notes", at(7))], null)),
+    ).toEqual(["first", ["read"], "steer-1", "steer-2", ["notes", "grep"]]);
+  });
 });
 
 describe("a chat of which only a part is loaded", () => {
@@ -310,5 +331,16 @@ describe("a chat of which only a part is loaded", () => {
     expect(next[0]).toBe(laid[0]);
     expect(next[1]).toBe(laid[1]);
     expect(next[2]).toBe(streamed);
+  });
+
+  it("keeps a change the segment it was while the turn that holds it goes on", () => {
+    const changes = [workerChange("notes", at(22))];
+    const running: ChatMessage = { ...rows[2], runState: "running" };
+    const laid = laidInto([running], changes, null);
+    expect(standing(laid)).toEqual([["Three.", "notes"]]);
+
+    const streamed = { ...running, content: "Three. And" };
+    const next = laidInto([streamed], changes, null);
+    expect(next[0].segments[1]).toBe(laid[0].segments[1]);
   });
 });
