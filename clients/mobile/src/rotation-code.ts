@@ -11,15 +11,18 @@ import {
  * phone's form of the desktop's spent-base marker
  * (`protocol/src/config/credentials-mutation.ts`).
  *
- * It talks to the plugin itself because Android's implementation hides
- * keystore failures, and for this item neither may pass: a `set` that stored
- * nothing still resolves, so a new code is read back before it is used, and a
- * read that could not decrypt rejects as "does not exist", so a listed item
- * that cannot be read is a failure and not an absent code. iOS can also answer
- * a keychain error as an empty key list or an empty value, which does read as
- * absent, so the code last seen in storage is held in memory too.
+ * A code that cannot be saved never holds a refresh back: it is held in memory
+ * and sent, which covers a retry while the app runs. Only a stored code that
+ * cannot be read does, for a few tries, because it may be the one a lost reply
+ * needs. It talks to the plugin itself to tell that apart from no code:
+ * Android's implementation rejects a read that could not decrypt as "does not
+ * exist". iOS can answer a keychain error as an empty key list or an empty
+ * value, which does read as no code; memory covers that too while the app runs.
  */
 const ROTATION_CODE_KEY = "traycer.rotation-code";
+
+/** How many refreshes in a row wait for an unreadable code before going on. */
+const UNREAD_REFRESHES_DEFERRED = 3;
 
 interface SavedRotationCode {
   readonly spentTokenDigest: string;
@@ -27,45 +30,47 @@ interface SavedRotationCode {
 }
 
 export class RotationCodeStore {
-  /** The record last seen in storage by this process. */
-  private confirmed: SavedRotationCode | null = null;
+  /** The code this process last read or made, saved or not. */
+  private held: SavedRotationCode | null = null;
+  private unreadInARow = 0;
 
   /**
-   * The code to send with a spend of `refreshToken`: the saved one while that
-   * token is still the one being spent, otherwise a new one, saved before this
-   * returns so that a retry after an app restart finds it. Rejects when storage
-   * cannot be read or written, and the caller must then not spend.
+   * The code to send with a spend of `refreshToken`: the one held or saved for
+   * that token, otherwise a new one, saved before this returns where storage
+   * allows so that a retry after an app restart finds it. `null` says not to
+   * spend yet: storage could not be read and may hold this token's code.
    */
-  async loadOrCreate(refreshToken: string): Promise<string> {
+  async loadOrCreate(refreshToken: string): Promise<string | null> {
     // PKCE's two primitives have the shapes needed here: 32 random bytes and a
     // SHA-256, both base64url.
     const spentTokenDigest = await deriveCodeChallenge(refreshToken);
-    if (this.confirmed?.spentTokenDigest === spentTokenDigest) {
-      return this.confirmed.rotationCode;
+    if (this.held?.spentTokenDigest === spentTokenDigest) {
+      return this.held.rotationCode;
     }
-    const saved = parseSavedRotationCode(await readRotationCodeItem());
-    if (saved?.spentTokenDigest === spentTokenDigest) {
-      this.confirmed = saved;
-      return saved.rotationCode;
+    let saved: SavedRotationCode | null = null;
+    try {
+      saved = await readSavedRotationCode();
+      this.unreadInARow = 0;
+    } catch (error) {
+      console.warn("[auth] reading the rotation code failed", error);
+      this.unreadInARow += 1;
+      if (this.unreadInARow <= UNREAD_REFRESHES_DEFERRED) return null;
     }
-    const rotationCode = generateCodeVerifier();
-    const next: SavedRotationCode = { spentTokenDigest, rotationCode };
-    const value = JSON.stringify(next);
-    await SecureStoragePlugin.set({ key: ROTATION_CODE_KEY, value });
-    if ((await readRotationCodeItem()) !== value) {
-      throw new Error("the rotation code was not saved");
-    }
-    this.confirmed = next;
-    return rotationCode;
+    const code =
+      saved?.spentTokenDigest === spentTokenDigest
+        ? saved
+        : await saveNewRotationCode(spentTokenDigest);
+    this.held = code;
+    return code.rotationCode;
   }
 
   /**
    * Drops the code at sign-out and at a new sign-in. The item is overwritten,
    * not removed: the plugin cannot remove one it can no longer decrypt, and one
-   * left behind would stop every later refresh. Best-effort.
+   * left behind would delay the next login's first refresh. Best-effort.
    */
   async forget(): Promise<void> {
-    this.confirmed = null;
+    this.held = null;
     try {
       const keys = await SecureStoragePlugin.keys();
       if (!keys.value.includes(ROTATION_CODE_KEY)) return;
@@ -76,16 +81,39 @@ export class RotationCodeStore {
   }
 }
 
-async function readRotationCodeItem(): Promise<string | null> {
+/** A new code for the token, saved where storage allows. */
+async function saveNewRotationCode(
+  spentTokenDigest: string,
+): Promise<SavedRotationCode> {
+  const next: SavedRotationCode = {
+    spentTokenDigest,
+    rotationCode: generateCodeVerifier(),
+  };
+  try {
+    await SecureStoragePlugin.set({
+      key: ROTATION_CODE_KEY,
+      value: JSON.stringify(next),
+    });
+  } catch (error) {
+    console.warn("[auth] saving the rotation code failed", error);
+    // The failed write left what was there. A code for this token, which an
+    // earlier read missed, is the one the server may be waiting for.
+    const stored = await readSavedRotationCode().catch(() => null);
+    if (stored?.spentTokenDigest === spentTokenDigest) return stored;
+  }
+  return next;
+}
+
+/** Rejects when a listed item cannot be read. */
+async function readSavedRotationCode(): Promise<SavedRotationCode | null> {
   const keys = await SecureStoragePlugin.keys();
   if (!keys.value.includes(ROTATION_CODE_KEY)) return null;
   const item = await SecureStoragePlugin.get({ key: ROTATION_CODE_KEY });
-  return item.value;
+  return parseSavedRotationCode(item.value);
 }
 
 /** Anything but a whole record reads as none: it is written before a spend. */
-function parseSavedRotationCode(raw: string | null): SavedRotationCode | null {
-  if (raw === null) return null;
+function parseSavedRotationCode(raw: string): SavedRotationCode | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);

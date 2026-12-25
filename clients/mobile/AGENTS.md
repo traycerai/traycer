@@ -115,8 +115,10 @@ WebView 119. Raise it there and nowhere else.
   that accepts `"mobile"` — a production app release must trail the production
   authn deploy (release checklist carries the probe).
 - A refresh saves its one-time rotation code (`src/rotation-code.ts`) before
-  the request leaves and does not spend without it, so a retry after a lost
-  reply replays the committed pair instead of signing the person out.
+  the request leaves, so a retry after a lost reply replays the committed pair
+  instead of signing the person out. A code that cannot be saved is sent from
+  memory; only a stored code that cannot be read holds a refresh back, and
+  only for a few tries.
 - Push tokens bind to the login session (`/api/v3/user/push-tokens`); sign-out
   unregisters via `.../remove` — plain sign-out is local-only and revokes
   nothing server-side.
