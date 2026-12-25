@@ -286,9 +286,10 @@ function proposalStanding(
 
 /**
  * Whether a later change surely took the place of one whose wait ended
- * undecided. A merge ends every wait undecided too, and History does not say of
- * a shared version whether it is one. So the first shared version after the
- * change must be none, unless its own chat had changed the skill again by then.
+ * undecided. A merge leaves every wait undecided too, and looks in History like
+ * any other shared version. So it is sure where no shared version follows, where
+ * the first that does is a settling that merged nothing, and where the change's
+ * own chat changed the skill again before it.
  */
 function wasReplaced({ entry, later }: SkillRecord): boolean {
   const firstShared = later.find(({ shared }) => shared);
