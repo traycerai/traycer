@@ -243,7 +243,7 @@ function SkillsLineWords(props: {
           </span>
           <span
             data-find-skip=""
-            className="-ml-1 min-w-0 overflow-hidden text-ellipsis whitespace-pre"
+            className="-ml-1 min-w-0 shrink-9999 overflow-hidden text-ellipsis whitespace-pre"
           >
             {rest}
           </span>
