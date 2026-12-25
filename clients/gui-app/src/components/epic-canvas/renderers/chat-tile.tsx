@@ -13,6 +13,7 @@ import {
   type ChatReadOnlyReason,
 } from "./chat-read-only-reason-context";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { TASK_MOVING_MESSAGE } from "@/lib/task-move/task-move-progress";
 import type { CreateChatResponseV17 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatAccessVerdict } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
@@ -5008,23 +5009,29 @@ function useChatTileSessionViewModel(
   );
   const readOnlyReason = closedInput.reason;
   const inputClosed = closedInput.closed;
+  // Read live: a send that waits for its files outlives the draw it began in.
+  const taskMovingNow = useCallback(
+    (): boolean =>
+      useTaskMoveDialogStore.getState().frozenTasks.has(currentEpicId),
+    [currentEpicId],
+  );
   const closedInputNow = useCallback(() => {
     const verdictNow = effectiveChatAccessVerdict(handle.store.getState());
     return {
       verdict: verdictNow,
-      decision: closedInputForTask(taskMoving, verdictNow, {
+      decision: closedInputForTask(taskMovingNow(), verdictNow, {
         hostId: chatHostId,
         onLaneHost:
           openEpic !== null &&
           chatHostId === getEpicSessionHandleHostId(openEpic),
       }),
     };
-  }, [chatHostId, handle, openEpic, taskMoving]);
+  }, [chatHostId, handle, openEpic, taskMovingNow]);
   const personWriteBlockedNow = useCallback(
     (): boolean =>
-      taskMoving ||
+      taskMovingNow() ||
       effectiveChatAccessVerdict(handle.store.getState()).kind !== "allowed",
-    [handle, taskMoving],
+    [handle, taskMovingNow],
   );
   const personWriteRefusal = useCallback((): string | null => {
     const current = closedInputNow();
@@ -7179,6 +7186,7 @@ function useChatTileSessionViewModel(
     const live = handle.store.getState();
     const liveVerdict = effectiveChatAccessVerdict(live);
     if (
+      taskMovingNow() ||
       !chatTileCanAct(
         live.connectionStatus,
         liveVerdict.kind === "allowed",
@@ -7206,7 +7214,7 @@ function useChatTileSessionViewModel(
       return "Resolve the pending approval before sending.";
     }
     return sendWaitsRefusal();
-  }, [handle.store, personWriteRefusal, sendWaitsRefusal]);
+  }, [handle.store, personWriteRefusal, sendWaitsRefusal, taskMovingNow]);
   const sendNextStep = useCallback(
     (step: NextStepSend): boolean | Promise<boolean> => {
       if (!canSendNextStep) return false;

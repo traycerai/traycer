@@ -49,6 +49,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
@@ -301,7 +302,10 @@ import { CHAT_FORK_NEEDS_UPDATE_WORD } from "@/components/chat/chat-fork-target"
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useOlderTraycerHostIds } from "@/lib/bots-in-tasks/older-computer";
 import { CHAT_EDITOR_CLASS } from "@/components/chat/composer/composer-frame";
-import { ComposerBody } from "@/components/home/composer/composer-body";
+import {
+  ComposerBody,
+  type ComposerBodyProps,
+} from "@/components/home/composer/composer-body";
 import { VisibleDraftImagePrefetch } from "@/components/home/visible-draft-image-prefetch";
 import { COMPOSER_EDITOR_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
@@ -1371,6 +1375,20 @@ function newBotEditorClass(inTile: boolean): string {
   return inTile ? CHAT_EDITOR_CLASS : COMPOSER_EDITOR_CLASSNAME;
 }
 
+/** The composer, whose Send waits while a pressed Send's files upload. */
+function SupplyingComposerBody({
+  supplyingFiles,
+  ...props
+}: ComposerBodyProps & { readonly supplyingFiles: boolean }): ReactNode {
+  return (
+    <ComposerBody
+      {...props}
+      canSubmit={supplyingFiles ? false : props.canSubmit}
+      attachmentPending={props.attachmentPending || supplyingFiles}
+    />
+  );
+}
+
 function ComputerNewConversationModalBody(
   props: NewConversationModalBodyProps & {
     readonly composerPlacement: ComposerPlacement;
@@ -1415,10 +1433,12 @@ function ComputerNewConversationModalBody(
       editorRef.current?.focusAtEnd("reveal-caret");
     if (!ownsKeyboard && owned) editorRef.current?.dismissActiveSuggestion();
   }, [inTile, ownsKeyboard]);
-  // A ref, not state: a re-render would change the send button's disabled look
-  // for a wait that no document produces today, and the guard only has to stop
-  // a second Enter from starting a second create for the same draft.
+  // A ref, not state: it has to stop a second Enter at once from starting a
+  // second create for the same draft.
   const draftImagePrepFlight = useRef(false);
+  // A press whose files are on their way to the computer. Only the Send button
+  // shows it: `canSubmit` stays as it is, as the press itself asks it again.
+  const [supplyingFiles, setSupplyingFiles] = useState(false);
   // Closing the dialog ends the upload of a Send that has not gone out.
   const supplyEndRef = useRef<AbortController | null>(null);
   useEffect(() => () => supplyEndRef.current?.abort(), []);
@@ -2842,6 +2862,7 @@ function ComputerNewConversationModalBody(
         return;
       }
       draftImagePrepFlight.current = true;
+      setSupplyingFiles(messageFiles(captured).length > 0);
       const supplyEnd = new AbortController();
       supplyEndRef.current = supplyEnd;
       const incarnation = editor.getEditorIncarnation();
@@ -2858,6 +2879,9 @@ function ComputerNewConversationModalBody(
         holderId,
         captured,
         async () => {
+          // Nothing goes out without a model, so nothing is uploaded for it.
+          if (buildChatRunSettings(toolbarStore.getState()).model.length === 0)
+            return;
           if (messageFiles(captured).length > 0 && placedHostOrTold() === null)
             return;
           // `epic.createChat@1.2` MATERIALIZES from the host's own draft-blob
@@ -3024,6 +3048,7 @@ function ComputerNewConversationModalBody(
           // is still inside the preparation, and the helper's own release would
           // land after a nested flight had claimed the latch.
           draftImagePrepFlight.current = false;
+          setSupplyingFiles(false);
           if (!submitReentryRequested.current) {
             // Only when nothing is QUEUED. The tick below is delivered on a
             // macrotask, so between it and the layout effect a second chain can
@@ -3086,6 +3111,7 @@ function ComputerNewConversationModalBody(
       // received.
       submitTarget,
       setSubmitReentryTick,
+      setSupplyingFiles,
       submitStagedSandbox,
       submitPreparedDraft,
       placedHostOrTold,
@@ -3107,8 +3133,9 @@ function ComputerNewConversationModalBody(
   // LAYOUT-timed so the re-entry lands before paint, ahead of any input the
   // macrotask window queued. Unlike the composer's copy there is no
   // intermediate visible frame to suppress here: this surface's flight flag is
-  // a ref (`draftImagePrepFlight`), so clearing it commits nothing, and
-  // `isSubmitting` tracks the create mutation rather than the preparation.
+  // a ref (`draftImagePrepFlight`), so clearing it commits nothing,
+  // `supplyingFiles` changes only the Send button, and `isSubmitting` tracks
+  // the create mutation rather than the preparation.
   useLayoutEffect(() => {
     if (submitReentryTick === handledSubmitReentryTick.current) return;
     handledSubmitReentryTick.current = submitReentryTick;
@@ -3158,7 +3185,8 @@ function ComputerNewConversationModalBody(
       sandboxPicker={sandboxPicker}
     >
       {prestart.connection}
-      <ComposerBody
+      <SupplyingComposerBody
+        supplyingFiles={supplyingFiles}
         pickerStore={pickerStore}
         editorRef={editorRef}
         toolbarStore={toolbarStore}
