@@ -2640,6 +2640,23 @@ describe("unified connector return broker", () => {
       test.requests.filter(({ path }) => path.endsWith("/start")),
     ).toHaveLength(1);
   });
+
+  it("resolves cancelAndWait false when Cancel fails, and true once the attempt is cancelled", async () => {
+    const options = { cancelFails: true };
+    const test = harness(options);
+    await beginConnector(test.press, test.runtime);
+    const first = returnView(key);
+    if (first === null) throw new Error("attempt was not started");
+
+    expect(await returnActions(first).cancelAndWait()).toBe(false);
+    expect(returnView(key)?.state).toEqual({ kind: "cancel-retry" });
+
+    options.cancelFails = false;
+    const retry = returnView(key);
+    if (retry === null) throw new Error("attempt disappeared");
+    expect(await returnActions(retry).cancelAndWait()).toBe(true);
+    expect(returnView(key)).toBeNull();
+  });
 });
 
 describe("a claim the server has yet to decide", () => {
@@ -4005,6 +4022,27 @@ async function startedSlack(options: Partial<HarnessOptions>) {
   };
   return { test, wire, attemptId, view, startedOnce };
 }
+
+describe("a trip that a waiting bot started", () => {
+  it("names the bot to the server and leaves it out of the saved attempt", async () => {
+    const test = harness({});
+    await beginConnector(
+      {
+        ...test.press,
+        target: { kind: "service", row, waitingBot: "bot-chat" },
+      },
+      test.runtime,
+    );
+
+    expect(sentTo(test, "/prepare")[0].body).toHaveProperty(
+      "selection.botChatId",
+      "bot-chat",
+    );
+    // An older app must still read its saved list after a rollback.
+    const [saved] = test.store.records.values();
+    expect(saved.selection).not.toHaveProperty("botChatId");
+  });
+});
 
 describe("Not an admin? and Start again", () => {
   it("cancels this attempt and starts exactly one new one", async () => {
