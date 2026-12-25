@@ -9,7 +9,7 @@ import {
 import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import {
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV114,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV115,
   type HostNotificationsCloudFeedRowV115,
   type HostNotificationsCloudFeedSummary,
   type HostNotificationsEntityRef,
@@ -2260,7 +2260,7 @@ export function openCloudNotificationsStream(
         return;
       }
       const parsed =
-        hostNotificationsCloudFeedSubscribeServerFrameSchemaV114.safeParse(
+        hostNotificationsCloudFeedSubscribeServerFrameSchemaV115.safeParse(
           envelope,
         );
       if (!parsed.success) {

@@ -15,7 +15,7 @@ import { connectorProviderIdSchema } from "./connector-bindings";
  * the list alone.
  */
 
-const label = lazySchema(() => z.string().min(1).max(255));
+const label = lazySchema(() => z.string().min(1).max(512));
 const httpsUrl = lazySchema(() => z.url({ protocol: /^https$/ }).max(2_048));
 const count = lazySchema(() => z.number().int().nonnegative());
 
@@ -40,14 +40,17 @@ const chatServiceWaitingSchema = lazySchema(() =>
 /**
  * One chat service, whether the bot is in it or not. Every fact is this
  * bot's, except those of the connection to the service: `account`,
- * `reconnect`, `whoCanConnect` and `organisationWide`.
+ * `whoCanConnect`, `organisationWide`, and mostly `reconnect`.
  */
 export const chatServiceSchema = lazySchema(() =>
   z.strictObject({
     provider: connectorProviderIdSchema,
     /** The workspace's or organization's name. Null when none is connected. */
     account: label.nullable(),
-    /** Who connected it left the team: "Connect Slack again". */
+    /**
+     * "Connect Slack again": who connected it left the team, or a person has to
+     * connect it again before this bot can be added.
+     */
     reconnect: z.boolean(),
     /**
      * Someone who can connect it, when the asking person can't: "Dana Reed can
@@ -71,8 +74,11 @@ export const chatServiceSchema = lazySchema(() =>
     /** The places the bot is in and the threads it follows. */
     channels: count,
     threads: count,
-    /** The names of the places where it hears everything, as shown ("#eng"). */
-    everything: z.array(label).max(1_000),
+    /**
+     * The names of the places where it hears everything, as shown ("#eng").
+     * Empty for one the service gave no name.
+     */
+    everything: z.array(z.string().max(512)).max(1_000),
   }),
 );
 export type ChatService = z.infer<typeof chatServiceSchema>;
@@ -92,6 +98,8 @@ export const chatServicesResponseSchema = lazySchema(() =>
 const chatServiceReaderSchema = lazySchema(() =>
   chatServiceSchema.strip().extend({
     waiting: chatServiceWaitingSchema.strip().nullable(),
+    // A name this app cannot read costs only itself.
+    everything: z.array(z.string().catch("")),
   }),
 );
 /**
