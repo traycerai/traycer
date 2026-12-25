@@ -486,7 +486,7 @@ describe("what a bot received from PagerDuty", () => {
     ]);
   });
 
-  it("says of missed incidents how many are still open, and of one alone what it was", async () => {
+  it("says of missed incidents how many were still open when the bot was told, and of one alone what it was", async () => {
     const several = { title: "2 incidents", level: null, place: null };
     const { list } = await openReceived({
       "": {
@@ -502,6 +502,11 @@ describe("what a bot received from PagerDuty", () => {
             deliveryId: "delivery-3",
             missed: { count: 2, open: 0 },
           }),
+          event({
+            ...several,
+            deliveryId: "delivery-4",
+            missed: { count: 2, open: 2 },
+          }),
         ],
         next: null,
       },
@@ -513,8 +518,9 @@ describe("what a bot received from PagerDuty", () => {
         .map((line) => line.textContent),
     ).toEqual([
       "Missed · High · checkout-api",
-      "Missed · 1 still open",
+      "Missed · 1 was still open",
       "Missed · all resolved",
+      "Missed · 2 were still open",
     ]);
   });
 
