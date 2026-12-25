@@ -43,7 +43,7 @@ const FAILURE_MESSAGES = {
   CHAT: "One of this task's conversations couldn't be moved. Try again.",
   PUBLISH: "The updated task couldn't be saved. Try again.",
   [TOO_LARGE]:
-    "This task is too large to update. It can still be opened in the previous version.",
+    "This task is too large to update right now. Nothing is lost, and it still opens in older versions.",
 };
 const BODY_ERROR =
   "Something interrupted the migration. Your data is safe - you can retry now.";

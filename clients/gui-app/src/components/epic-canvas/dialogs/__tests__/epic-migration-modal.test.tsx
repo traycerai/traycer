@@ -155,7 +155,7 @@ describe("<EpicMigrationModal />", () => {
     ],
     [
       "TOO_LARGE",
-      "This task is too large to update. It can still be opened in the previous version.",
+      "This task is too large to update right now. Nothing is lost, and it still opens in older versions.",
       false,
     ],
   ])("uses only app copy for failure %s", (failureCode, message, canRetry) => {
