@@ -290,6 +290,7 @@ function surfaceProps(
     },
     composer: {
       sessionSettingsSeed: null,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: PARENT,
       isActive: true,

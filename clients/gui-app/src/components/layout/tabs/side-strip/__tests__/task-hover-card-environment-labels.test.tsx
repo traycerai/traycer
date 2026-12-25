@@ -56,6 +56,13 @@ const queryClient = new QueryClient({
 /** The computer the list is read from; `null` until the listing has loaded. */
 const listing = vi.hoisted(() => ({ hostId: null as string | null }));
 
+// The list asks which computer a new task starts on; the real hook needs the
+// runner host and readiness providers.
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newBotHostModule(),
+);
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   useCloudEpicTasksQuery: () => ({
     tasks: world.tasks,

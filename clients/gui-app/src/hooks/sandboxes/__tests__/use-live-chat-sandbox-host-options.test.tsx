@@ -487,6 +487,7 @@ it.each(["forward", "reverse"])(
           onBindingCommitted: null,
           onMoveToHost: () => undefined,
           readOnly: false,
+          folderless: false,
         }}
       />
     );

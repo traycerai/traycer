@@ -3,6 +3,7 @@ import {
   taskAppearanceSchema,
   taskKindSchema,
 } from "@traycer/protocol/host/epic/task-kind";
+import { toolCallSkillChangeSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import { savedBotAppearanceSchema } from "./skills-pick";
 
 /**
@@ -171,7 +172,7 @@ const authorSchema = z.object({
 });
 export type Author = z.infer<typeof authorSchema>;
 
-/** Whether a task is a factory. A kind this build cannot read, and a server from before it was sent, read as a task. */
+/** What a task is. A kind this build cannot read, and a server from before it was sent, read as a task. */
 const placeTaskKindSchema = taskKindSchema.default("task").catch("task");
 /** A task's saved look, null for none, which a factory's badge is drawn in. */
 const placeTaskAppearanceSchema = taskAppearanceSchema
@@ -245,11 +246,13 @@ const waitingChangeSchema = z.object({
 });
 export type WaitingChange = z.infer<typeof waitingChangeSchema>;
 
-/** A pull request still open in a followed skill's repository: who proposed the change, and when. */
+/** A pull request still open in a followed skill's repository: who raised it, and when. */
 const skillPullRequestSchema = z.object({
   number: z.number(),
   url: z.string(),
   by: authorSchema,
+  /** The others whose changes are on it. A server from before agents shared one leaves them out. */
+  alsoBy: z.array(authorSchema).default([]),
   at: z.number(),
 });
 export type SkillPullRequest = z.infer<typeof skillPullRequestSchema>;
@@ -566,9 +569,12 @@ const notRaisedProblemSchema = z.discriminatedUnion("kind", [
     in: z.enum(["environment", "repository"]),
   }),
   z.object({
-    kind: z.enum(["already_proposed", "already_merged"]),
+    kind: z.literal("already_proposed"),
     number: z.number(),
+    /** The person raised it. */
+    mine: z.boolean().default(true),
   }),
+  z.object({ kind: z.literal("already_merged"), number: z.number() }),
   z.object({ kind: z.literal("busy") }),
 ]);
 
@@ -689,6 +695,13 @@ const pullRequestEventSchema = z.object({
 });
 export type PullRequestEvent = z.infer<typeof pullRequestEventSchema>;
 
+/** A change another agent put on such a pull request after it was raised. */
+const pullRequestSaveSchema = pullRequestEventSchema.omit({
+  kind: true,
+  mine: true,
+});
+export type PullRequestSave = z.infer<typeof pullRequestSaveSchema>;
+
 /**
  * An admin's decision on a change that waited. One press can settle several,
  * each a decision of its own at the same moment. An accepted one that changed
@@ -728,6 +741,8 @@ export const skillActivitySchema = z.object({
   seenUpTo: z.number().nullable(),
   skills: z.array(activitySkillSchema),
   pullRequests: z.array(pullRequestEventSchema).default([]),
+  /** Newest first. */
+  laterSaves: z.array(pullRequestSaveSchema).default([]),
   decisions: z.array(skillDecisionSchema).default([]),
 });
 export type SkillActivity = z.infer<typeof skillActivitySchema>;
@@ -922,3 +937,26 @@ export const skillRepositoryFollowAnswerSchema = z.object({
 export type SkillRepositoryFollowAnswer = z.infer<
   typeof skillRepositoryFollowAnswerSchema
 >;
+
+/**
+ * What the workers of a bot, or of its thread, changed, oldest first: each
+ * change as the card in that worker's own chat tells it. `settles`: it decided
+ * what waited on the skill, by an accept, a decline or a merge.
+ */
+export const workerSkillChangesSchema = z.object({
+  changes: z.array(
+    z.object({
+      at: z.number(),
+      change: toolCallSkillChangeSchema,
+      settles: z.boolean(),
+      worker: z.object({
+        chatId: z.string(),
+        name: z.string(),
+        deleted: z.boolean(),
+      }),
+    }),
+  ),
+});
+export type WorkerSkillChange = z.infer<
+  typeof workerSkillChangesSchema
+>["changes"][number];

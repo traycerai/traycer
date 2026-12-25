@@ -45,7 +45,7 @@ function withArrangement(
   };
 }
 
-// Home tab carries no Position row and topBar owns no order group
+// No topBar region carries a Position row and topBar owns no order group
 // (`SURFACE_ORDER_GROUPS.topBar` is empty), so topBar has no region-level
 // "Position move" distinct from its surface-only fields. Chat has one
 // order-less region with a Position row (Minimap) and it reads the very field
@@ -55,7 +55,7 @@ function withArrangement(
 // or an order moved.
 const LIT_CASES: ReadonlyArray<LitCase> = [
   {
-    name: "topBar: a value change on its one region (Home tab)",
+    name: "topBar: a value change on a region (Home tab)",
     surface: "topBar",
     snapshot: withOverrides({ homeTab: { shown: "shown" } }),
   },
@@ -79,7 +79,7 @@ const LIT_CASES: ReadonlyArray<LitCase> = [
   {
     name: "sidebar: the Side field",
     surface: "sidebar",
-    snapshot: withArrangement({ sidebarSide: "right" }),
+    snapshot: withArrangement({ sidebarSide: "left" }),
   },
   {
     name: "sidebar: a button chosen by the task title",
@@ -123,7 +123,7 @@ const LIT_CASES: ReadonlyArray<LitCase> = [
   {
     name: "composer: a value change on Todo's size",
     surface: "composer",
-    snapshot: withOverrides({ todo: { size: "chip" } }),
+    snapshot: withOverrides({ todo: { size: "full" } }),
   },
   {
     name: "composer: reordering the dock (a Position move)",

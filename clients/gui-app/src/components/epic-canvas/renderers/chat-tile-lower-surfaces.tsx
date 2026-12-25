@@ -2,9 +2,10 @@ import { dropStartupKeysFor } from "@/lib/composer/startup-keys";
 import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
+import { releaseHeldNewBotHost } from "@/lib/composer/new-bot-pick";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
-  newConversationSurfaceKey,
+  newBotSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
@@ -113,6 +114,7 @@ import {
   type AgentRow,
 } from "@/hooks/agent/use-agent-stop-controls";
 import { useAgentStop } from "@/hooks/agent/use-stop-agent-mutation";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { StopChildrenDialog } from "@/components/chat/chat-stop-children-dialog";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -189,6 +191,7 @@ import {
   type LowerSurfaceFrameInput,
 } from "@/lib/chat/chat-lower-scroll-budget";
 import type { WorkspaceComposerAvailability } from "@/lib/composer/workspace-composer-availability";
+import type { ComposerFilesSupply } from "@/components/chat/composer/use-chat-composer-submit";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { usePortForwardsForChat } from "@/stores/port-forwards/port-forwards-for-chat";
 import { useChatAgentSandboxes } from "@/hooks/sandboxes/use-chat-agent-sandboxes";
@@ -496,6 +499,7 @@ export interface ChatLowerComposerState {
   readonly onSubmitMessage: (
     input: ChatComposerSubmitInput,
   ) => boolean | Promise<boolean>;
+  readonly supplyFiles: ComposerFilesSupply;
   /** `/btw` / `/side`: ask aside (`startSideChat`); see the composer's `onSideChat`. */
   readonly onSideChat: (
     input: ChatComposerSideChatInput,
@@ -2291,6 +2295,10 @@ function PoolChatActions(props: {
       surfaceKey={JSON.stringify([currentEpicId, ownerHostId, nodeId])}
       watchPlacement={null}
       originatingChatHostId={ownerHostId}
+      releaseNamedHost={() => {
+        releaseHeldNewBotHost(currentEpicId);
+        return true;
+      }}
       releaseNamedHostOnConnect={null}
       afterSandboxReady={null}
       place={(hostId) => {
@@ -2301,7 +2309,7 @@ function PoolChatActions(props: {
         ) {
           useSurfaceHostSelectionStore
             .getState()
-            .setSelection(newConversationSurfaceKey(currentEpicId), hostId);
+            .setSelection(newBotSurfaceKey(currentEpicId), hostId);
         }
       }}
     />
@@ -2314,6 +2322,7 @@ function ViewerComposerSurface(props: {
   readonly layout: ComposerSurfaceLayout;
 }): ReactNode {
   const { model, layout } = props;
+  const assistantTask = useIsAssistantTask(model.composer.currentEpicId);
   // An agent's chat has no message box for anyone, its owner included: a
   // viewer gets the same notice, not the viewer's.
   if (!model.access.messageInput) {
@@ -2340,14 +2349,16 @@ function ViewerComposerSurface(props: {
         <ReadOnlyComposerNotice
           notice={model.access.readOnlyNotice}
           actions={
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={model.composer.onClone}
-            >
-              Clone
-            </Button>
+            assistantTask ? null : (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={model.composer.onClone}
+              >
+                Clone
+              </Button>
+            )
           }
         />
         {model.composer.workspaceControls === null ? null : (
@@ -2748,6 +2759,7 @@ function LiveChatComposer(props: {
       fallbackSettingsSeed={model.composer.fallbackSettingsSeed}
       defaultsSignedOutAccount={model.composer.defaultsSignedOutAccount}
       onSubmitMessage={sendState.locked ? null : onSubmitMessage}
+      supplyFiles={model.composer.supplyFiles}
       onSideChat={sendState.locked ? null : model.composer.onSideChat}
       onSettingsChange={
         sendState.locked ? null : model.composer.onSettingsChange

@@ -7,7 +7,15 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
@@ -32,7 +40,7 @@ import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { tileIntent, type TileOpenIntent } from "@/lib/canvas/tile-open/intent";
-import { setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useKeyboardFocusOwner } from "@/hooks/ui/use-keyboard-focus-layout";
 import {
   commitWithoutNavigation,
@@ -57,6 +65,7 @@ import {
   lowerNativeKeyboard,
   raiseNativeKeyboard,
   restoreKeyboardEnvironment,
+  setLayoutViewportHeight,
 } from "../../../../__tests__/short-keyboard-viewport-harness";
 import type { ReactNode } from "react";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -1240,6 +1249,38 @@ describe("<MobileEpicTileView />", () => {
       expect(screen.queryByTestId("tile-spec-1")).toBeNull();
       expect(renderedTileCount()).toBe(1);
     });
+
+    it("lifts what a tile's dock holds over a browser's keyboard, and pads nothing while the dock is empty", async () => {
+      // A keyboard over the lower 300px of the page.
+      setLayoutViewportHeight(800);
+      Object.defineProperty(window, "visualViewport", {
+        configurable: true,
+        value: Object.assign(new EventTarget(), {
+          height: 500,
+          offsetTop: 0,
+          scale: 1,
+        }),
+      });
+      onTestFinished(() => {
+        Reflect.deleteProperty(window, "visualViewport");
+        restoreKeyboardEnvironment();
+      });
+      seed(twoPaneCanvas("pane-A"));
+      renderView();
+      const tile = screen.getByTestId("mobile-epic-tile-view");
+      expect(tile.style.paddingBottom).toBe("");
+
+      // A tile's body fills the dock through a portal, so as a child of it.
+      const dock = tile.querySelector(
+        ":scope > [data-mobile-shell-touch-scope]",
+      );
+      await act(async () => {
+        dock?.append(document.createElement("div"));
+        await Promise.resolve();
+      });
+
+      expect(tile.style.paddingBottom).toBe("300px");
+    });
   });
 });
 
@@ -1480,6 +1521,10 @@ describe("<MobileEpicTileView /> with two tiles and chats painted by the stable 
     });
 
     it("engages the second chat when two tiles return with focus held in its retained input", () => {
+      // The installed app, which alone shows two chats beside each other. A hidden
+      // chat elsewhere hands the focus back.
+      setMobileApp(true);
+      onTestFinished(() => setMobileApp(false));
       mountTwoChats();
       shell.set({ width: SHELL_WIDTH_COLUMN_256, portrait: false });
       act(() => screen.getByTestId("input-chat-2").focus());
