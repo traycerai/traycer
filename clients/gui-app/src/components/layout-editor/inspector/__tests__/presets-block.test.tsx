@@ -246,13 +246,13 @@ describe("Reset layout and what is not layout", () => {
     act(() => {
       useLayoutStore.getState().setArrangement({
         ...DEFAULT_ARRANGEMENT,
-        sidebarSide: "right",
+        sidebarSide: "left",
       });
     });
     render(<ResetLayoutButton />);
     fireEvent.click(screen.getByRole("button", { name: "Reset layout…" }));
     fireEvent.click(screen.getByTestId("confirm-action"));
-    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
+    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("right");
     expect(useSettingsStore.getState()).toBe(settings);
     expect(useThemeLibraryStore.getState()).toBe(library);
   });
@@ -429,21 +429,21 @@ describe("keyboard applies a preset exactly like a click, as one undo step (R2-B
 });
 
 describe("a preset's miniature draws that PRESET's density, not the current one (R2-B)", () => {
-  it("Compact's miniature folds the dock to chips while Default's still shows full rows", () => {
+  it("Default's miniature folds the dock to chips while Detailed's shows full rows", () => {
     render(<PresetsBlock reveal={vi.fn()} />);
 
     const defaultMiniature = within(cardOf("Default")).getByTestId(
       "app-miniature",
     );
-    const compactMiniature = within(cardOf("Compact")).getByTestId(
+    const detailedMiniature = within(cardOf("Detailed")).getByTestId(
       "app-miniature",
     );
 
     expect(
-      within(defaultMiniature).queryByTestId("app-frame-dock-chips"),
+      within(detailedMiniature).queryByTestId("app-frame-dock-chips"),
     ).toBeNull();
     expect(
-      within(compactMiniature).getByTestId("app-frame-dock-chips"),
+      within(defaultMiniature).getByTestId("app-frame-dock-chips"),
     ).not.toBeNull();
   });
 });

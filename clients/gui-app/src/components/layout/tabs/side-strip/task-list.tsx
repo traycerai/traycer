@@ -228,8 +228,13 @@ export function TaskList(props: {
   );
   const items = useHeaderStripItems();
   const stripRows = useMemo(
-    () => stripRowsOf(controller.headerItemIds, controller.layoutItems),
-    [controller.headerItemIds, controller.layoutItems],
+    () =>
+      stripRowsOf(
+        controller.headerItemIds,
+        controller.layoutItems,
+        controller.tracyItemIds,
+      ),
+    [controller.headerItemIds, controller.layoutItems, controller.tracyItemIds],
   );
   const introDrafts = useOpenIntroDrafts();
   const newTaskTeamId = useNewTaskTeamId();

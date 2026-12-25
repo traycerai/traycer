@@ -190,6 +190,35 @@ describe("<CommentComposer /> single-flight submit", () => {
   });
 });
 
+describe("<CommentComposer /> hint", () => {
+  it("shows only while the whole box is empty, also after deleting back to empty", async () => {
+    await renderComposer({
+      onSubmit: () => Promise.resolve(),
+      isPending: false,
+      initialContent: null,
+      handleRef: undefined,
+      focusOnMount: false,
+    });
+    const editor = composerEditorAt(0);
+    // The words the box paints as its hint, wherever it paints them.
+    const hinted = () =>
+      editor.view.dom.querySelectorAll('[data-placeholder="Write a comment"]')
+        .length;
+    expect(hinted()).toBe(1);
+
+    typeIntoEditor(editor, "first line");
+    act(() => {
+      editor.commands.splitBlock();
+    });
+    expect(hinted()).toBe(0);
+
+    act(() => {
+      editor.chain().selectAll().deleteSelection().run();
+    });
+    expect(hinted()).toBe(1);
+  });
+});
+
 describe("<CommentComposer /> pending state", () => {
   it("disables the button and ignores Ctrl+Enter while isPending, and re-enables after", async () => {
     const onSubmit = vi.fn<SubmitHandler>(() => Promise.resolve());

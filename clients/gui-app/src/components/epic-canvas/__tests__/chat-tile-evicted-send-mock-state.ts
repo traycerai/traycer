@@ -3,6 +3,7 @@ import type {
   RequestContextListener,
 } from "@traycer-clients/shared/auth/request-context-provider";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   personalSandboxEntry,
   poolEntry,
@@ -57,9 +58,12 @@ export const hostDirectoryTestState: {
   teamSandboxForCurrentChat: boolean;
   /** The chat's host as a sandbox with a ready session; `null` is a computer. */
   runningSandbox: RunningSandbox | null;
+  /** Whether the directory's list answers, which names the chat's host. */
+  listAnswers: boolean;
 } = {
   teamSandboxForCurrentChat: false,
   runningSandbox: null,
+  listAnswers: false,
 };
 
 function requestContextFor(userId: string | null) {
@@ -123,6 +127,8 @@ const MOCK_HOST_ENTRY = {
   kind: "local" as const,
   websocketUrl: "ws://127.0.0.1:1/rpc",
   streamUrl: "ws://127.0.0.1:1/stream",
+  version: null,
+  transportDialability: "dialable" as const,
 };
 const MOCK_TEAM_SANDBOX_ENTRY = {
   ...teamSandboxEntry,
@@ -133,6 +139,13 @@ const RUNNING_SANDBOX_ENTRIES = {
   team: MOCK_TEAM_SANDBOX_ENTRY,
 };
 export const MOCK_HOST_DIRECTORY = {
+  list: () => {
+    if (!hostDirectoryTestState.listAnswers) {
+      return Promise.reject(new Error("No host list fixture is active"));
+    }
+    const entry = MOCK_HOST_DIRECTORY.findById(HOST_ID);
+    return Promise.resolve(entry === null ? [] : [entry]);
+  },
   hasConcludedDiscovery: () => true,
   hasFailedDiscovery: () => false,
   onChange: () => ({ dispose() {} }),
@@ -143,7 +156,7 @@ export const MOCK_HOST_DIRECTORY = {
     hostDirectoryTestState.teamSandboxForCurrentChat
       ? null
       : MOCK_HOST_ENTRY.hostId,
-  findById: (hostId: string) => {
+  findById: (hostId: string): HostDirectoryEntry | null => {
     if (hostId === MOCK_HOST_ENTRY.hostId) {
       const { runningSandbox } = hostDirectoryTestState;
       if (runningSandbox !== null) {

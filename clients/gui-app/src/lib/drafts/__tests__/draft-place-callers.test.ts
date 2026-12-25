@@ -37,7 +37,8 @@ const ALLOWED_REQUESTS = {
   // Image and file bytes, stored and read by hash.
   "lib/drafts/draft-blob-transport.ts": ["drafts.putBlob", "drafts.readBlob"], // Draft images.
   "hooks/drafts/use-drafts-put-file-blob-mutation.ts": ["drafts.putBlob"], // An attached file.
-  "lib/composer/message-files.ts": ["drafts.findFiles"], // Which files a computer lacks.
+  // Which files a computer lacks, and a file of the person's cloud drafts.
+  "lib/composer/message-files.ts": ["drafts.findFiles", "drafts.readFile"],
   "lib/drafts/saved-draft-files.ts": ["drafts.putBlob"], // A saved draft's files.
   // The live stream of a computer's own drafts.
   "lib/drafts/draft-mirror-session.ts": ["drafts.subscribe"],

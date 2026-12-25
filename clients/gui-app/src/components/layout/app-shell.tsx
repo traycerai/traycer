@@ -18,6 +18,7 @@ import { TabStripKeybindingBridge } from "@/components/layout/tabs/tab-strip-key
 import { PhoneTabCommands } from "@/components/layout/shell/phone-shell";
 import { MobileDrawerHistoryGateProvider } from "@/components/layout/shell/mobile-drawer-history-gate";
 import { DesktopHistorySwipes } from "@/components/layout/shell/desktop-history-swipes";
+import { useScreenFilledByTile } from "@/stores/layout/screen-filling-tile-store";
 import { useDragToDismissKeyboard } from "@/components/layout/shell/use-drag-to-dismiss-keyboard";
 import { SessionConnectivityStrip } from "@/components/layout/session-connectivity-strip";
 import { useHostSessionConnectivity } from "@/lib/host/session-connectivity";
@@ -110,6 +111,7 @@ function AppShellBody(props: AppShellProps) {
   const mobileStripForm = useMobileStripForm();
   const mobileHeaderActive = useMobileHeaderActive();
   const phonePortrait = mobileHeaderActive && mobileStripForm === null;
+  const screenFilledByTile = useScreenFilledByTile();
 
   return (
     <PrimaryFocusCoordinatorProvider>
@@ -123,7 +125,7 @@ function AppShellBody(props: AppShellProps) {
           <AppColumnFrame
             columnRef={setAppColumn}
             {...shellStrip.chrome}
-            header={<AppHeader variant="app" />}
+            header={screenFilledByTile ? null : <AppHeader variant="app" />}
             strip={shellStrip.strip}
             banners={
               <>
