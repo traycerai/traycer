@@ -13,8 +13,6 @@ const APP_SOURCE =
   /[/\\]clients[/\\]gui-app[/\\]src[/\\](?!.*(?:__tests__|test-support)[/\\]).*\.tsx?$/;
 const COMPILER_PROBE = /react-compiler-harness-probe\.tsx$/;
 
-const base = baseConfig.test;
-
 export default defineConfig({
   plugins: [
     vitestRunTemp(),
@@ -23,12 +21,15 @@ export default defineConfig({
   ],
   resolve: baseConfig.resolve,
   test: {
-    ...base,
+    ...baseConfig.test,
     include: ["src/__tests__/hidden-screens/*.compiled.tsx"],
-    // The commit hook must be in place before React is first evaluated.
+    // The commit hook must be in place before React is first evaluated. Only
+    // the environment guard, which loads no React, runs ahead of it: every
+    // config's setup list starts with the guard, the base list included.
     setupFiles: [
+      path.resolve(__dirname, "../../scripts/test-worker-environment.ts"),
       path.resolve(__dirname, "src/__tests__/hidden-screens/commit-census.ts"),
-      ...[base?.setupFiles ?? []].flat(),
+      ...[baseConfig.test?.setupFiles ?? []].flat().slice(1),
     ],
     testTimeout: 90_000,
   },
