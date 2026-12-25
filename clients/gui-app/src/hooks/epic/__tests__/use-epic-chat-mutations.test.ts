@@ -273,6 +273,7 @@ import {
   BRANCH_COMPUTER_METHODS,
 } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { chatCreatedHere } from "@/lib/bots-in-tasks/created-here";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 function makeError(code: RpcErrorCode): HostRpcError {
   return new HostRpcError({
@@ -659,7 +660,7 @@ describe("useEpicCreateChatForHostClient", () => {
         initialMessage: {
           messageId: "message-1",
           clientActionId: "action-1",
-          content: { type: "doc", content: [] },
+          content: sendable({ type: "doc", content: [] }),
           sender: { type: "user", userId: "user-at-submit" },
           settings: { ...PRESTART_SETTINGS, harnessId: "claude" },
           accountContext: { type: "PERSONAL" },
@@ -915,7 +916,7 @@ function pendingCreateVariables(): PendingChatMutationInput {
       initialMessage: {
         messageId: "message-2",
         clientActionId: "action-2",
-        content: hashOnlyAttachmentDoc("a".repeat(64)),
+        content: sendable(hashOnlyAttachmentDoc("a".repeat(64))),
         sender: { type: "user", userId: pendingOwner },
         settings: {
           ultracode: false,
