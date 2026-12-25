@@ -370,9 +370,9 @@ describe("how new skills start", () => {
   );
 
   const RAISED_START =
-    "A new skill raised from here as a pull request starts with agents proposing.";
+    "A new skill raised from here as a pull request starts on Auto-update, agents propose.";
 
-  it("says under From a followed repository that a skill raised from here starts with agents proposing, only while new skills become pull requests", async () => {
+  it("says under From a followed repository how a skill raised from here starts, only while new skills become pull requests", async () => {
     const shell = new SkillStoreShell();
     shell.repositories = [writableRepository()];
     await openSettings(shell, "admin");
