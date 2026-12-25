@@ -3594,10 +3594,9 @@ describe("a finger on a tab whose next page is loading", () => {
   const PLACE: GuestEmbedPlace = {
     index: 0,
     count: 2,
-    left: 40,
-    top: 100,
-    scaleX: 2,
-    scaleY: 4,
+    origin: { x: -20, y: -25 },
+    perX: { x: 0.5, y: 0 },
+    perY: { x: 0, y: 0.25 },
     pageScale: 2,
   };
 
@@ -3681,6 +3680,43 @@ describe("a finger on a tab whose next page is loading", () => {
     },
   );
 
+  it.each([
+    {
+      how: "turned",
+      origin: { x: -25, y: 185 },
+      perX: { x: 0, y: -1 },
+      perY: { x: 1, y: 0 },
+      sent: { x: 117.5, y: 42.5 },
+    },
+    {
+      how: "mirrored",
+      origin: { x: 285, y: -25 },
+      perX: { x: -1, y: 0 },
+      perY: { x: 0, y: 1 },
+      sent: { x: 92.5, y: 117.5 },
+    },
+    {
+      how: "slanted",
+      origin: { x: -10, y: -25 },
+      perX: { x: 1, y: 0 },
+      perY: { x: -0.5, y: 1 },
+      sent: { x: -20, y: 117.5 },
+    },
+  ])(
+    "sends a finger on a $how embedded page to its point in that page",
+    async ({ origin, perX, perY, sent }) => {
+      const tab = await twoEmbedScene();
+      tab.harness.startNavigation();
+      tab.harness.tellPlace({ ...PLACE, origin, perX, perY });
+
+      await expect(tab.step("touchStart", [EMBEDDED])).resolves.toEqual(OK);
+
+      expect(tab.touches()).toMatchObject([
+        { type: "touchStart", touchPoints: [{ id: 0, ...sent }] },
+      ]);
+    },
+  );
+
   it("sends a finger to the one of two embedded pages at one address that the preload's index names", async () => {
     const tab = await scene();
     const address = "https://frame.test/same";
@@ -3749,14 +3785,20 @@ describe("a finger on a tab whose next page is loading", () => {
       own: [],
     },
     {
-      when: "a number is not finite",
-      place: { ...PLACE, left: Number.NaN },
+      when: "a number is NaN",
+      place: { ...PLACE, origin: { x: Number.NaN, y: -25 } },
       spoil: () => undefined,
       own: [],
     },
     {
-      when: "a scale is 0",
-      place: { ...PLACE, scaleX: 0 },
+      when: "a number across is infinite",
+      place: { ...PLACE, perX: { x: Number.POSITIVE_INFINITY, y: 0 } },
+      spoil: () => undefined,
+      own: [],
+    },
+    {
+      when: "a number down is infinite",
+      place: { ...PLACE, perY: { x: 0, y: Number.NEGATIVE_INFINITY } },
       spoil: () => undefined,
       own: [],
     },
@@ -3808,7 +3850,7 @@ describe("a finger on a tab whose next page is loading", () => {
     await tab.step("touchStart", [EMBEDDED]);
     const first = tab.harness.asked[0]?.id;
 
-    tab.harness.tellPlace({ ...PLACE, left: 20, top: 60 });
+    tab.harness.tellPlace({ ...PLACE, origin: { x: -10, y: -15 } });
     await expect(tab.step("touchMove", [EMBEDDED])).resolves.toEqual(OK);
     tab.harness.tellPlace(null);
     await expect(
@@ -3831,13 +3873,15 @@ describe("a finger on a tab whose next page is loading", () => {
   /** Where the left embedded page is as the finger lands, and 40 px higher. */
   const LANDED: GuestEmbedPlace = {
     ...PLACE,
-    left: 30,
-    top: 210,
-    scaleX: 1,
-    scaleY: 1,
+    origin: { x: -30, y: -210 },
+    perX: { x: 1, y: 0 },
+    perY: { x: 0, y: 1 },
     pageScale: 1,
   };
-  const MOVED_UP: GuestEmbedPlace = { ...LANDED, top: 170 };
+  const MOVED_UP: GuestEmbedPlace = {
+    ...LANDED,
+    origin: { x: -30, y: -170 },
+  };
 
   /** A load that begins with a finger on the left embedded page. */
   async function loadUnderFinger() {
