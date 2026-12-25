@@ -509,17 +509,6 @@ for (const form of FORMS) {
       });
     });
 
-    test.describe("chat", () => {
-      test("c-done", async ({ page }, testInfo) => {
-        await page.goto(`${fixture("trigger-proposal-card")}?gitlab-connected`);
-        const card = page.getByText("GitLab connected");
-        await expect(card).toBeInViewport({ ratio: 1 });
-        await picture(page, form, "c-done", (name) =>
-          testInfo.outputPath(name),
-        );
-      });
-    });
-
     test.describe("panel", () => {
       for (const { board, scene, says, shows } of PANELS) {
         test(board, async ({ page }, testInfo) => {

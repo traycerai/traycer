@@ -106,8 +106,8 @@ export function ConnectorProposalCard(
     return props.renderRequest({
       kind: "Connector",
       readOnly,
-      subject: connected ? "" : props.name,
-      verdict: connected ? `${props.name} connected` : null,
+      subject: props.name,
+      verdict: connected ? COPY.connected : null,
       body: <div className="flex min-w-0 flex-col gap-3.5">{content}</div>,
       footer: actions,
     });

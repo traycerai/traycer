@@ -670,11 +670,19 @@ function GithubProposal(props: ProposalProps) {
   return <LiveCard {...props} restrictPersonal={ownership !== "not-team"} />;
 }
 
-/** The chat's bot goes on GitLab once the card's Connect ends. */
-function useCardForBot(catalogueId: string): ConnectorForBot | null {
+/**
+ * The chat's bot goes on GitLab once the card's Connect ends. A teammate's
+ * Connect leaves that to the bot's owner, the only one the server lets add it.
+ */
+function useCardForBot(
+  catalogueId: string,
+  reader: ProposalReader,
+): ConnectorForBot | null {
   const session = useContext(TriggerProposalContext);
   return useGitlabForBot(
-    catalogueId === "gitlab" ? (session?.bot ?? null) : null,
+    catalogueId === "gitlab" && reader === "answer"
+      ? (session?.bot ?? null)
+      : null,
   );
 }
 
@@ -689,7 +697,7 @@ function LiveCard(
     authorizesCloudCapability(state.status),
   );
   const registeredConnect = useUnifiedConnectorConnect();
-  const forBot = useCardForBot(props.catalogueId);
+  const forBot = useCardForBot(props.catalogueId, reader);
   const [connecting, setConnecting] = useState(false);
   const connectingRef = useRef(false);
   const connect =

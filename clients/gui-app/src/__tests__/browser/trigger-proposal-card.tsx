@@ -17,7 +17,6 @@ import {
 import { TriggerProposalCard } from "@/components/chat/segments/trigger-proposal-card";
 import { Button } from "@/components/ui/button";
 import { DeferredTriggerScene } from "./deferred-trigger-scene";
-import "@/lib/theme-applier";
 import "@/index.css";
 
 const PROPOSAL: TriggerProposalStamp = {
@@ -227,28 +226,6 @@ function PendingRequestsFixture() {
   );
 }
 
-/** GitLab's Connect card once it has ended, as the chat keeps it. */
-function GitlabConnectedFixture() {
-  const askedAt = new Date().setHours(0, 1, 0, 0);
-  return (
-    <main className="mx-auto flex w-full max-w-3xl flex-col p-6">
-      <ConnectorProposalCard
-        blockId="proposal-block"
-        {...CONNECTOR}
-        name="GitLab"
-        connected
-        renderRequest={(request) => (
-          <ProposalRequestShell
-            blockId="proposal-block"
-            request={request}
-            askedAt={askedAt}
-          />
-        )}
-      />
-    </main>
-  );
-}
-
 const SETTLED: readonly {
   readonly key: string;
   readonly verdict: string;
@@ -307,7 +284,6 @@ function Fixture() {
   if (scene.has("trigger-statuses")) return <TriggerStatusesFixture />;
   if (scene.has("settled")) return <SettledRowsFixture />;
   if (scene.has("pending-requests")) return <PendingRequestsFixture />;
-  if (scene.has("gitlab-connected")) return <GitlabConnectedFixture />;
   if (scene.has("deferred"))
     return <DeferredTriggerScene column={TRANSCRIPT} />;
   if (scene.has("resume"))

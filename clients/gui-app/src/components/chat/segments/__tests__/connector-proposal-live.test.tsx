@@ -437,18 +437,19 @@ describe("ConnectorProposalLive", () => {
       catalogueId: CATALOGUE_ID,
     });
 
-    const connector = await screen.findByText("Slack connected");
+    // The settled row and the body both say Connected.
+    const [connector, ...rest] = await screen.findAllByText("Connected");
+    expect(rest).toHaveLength(1);
     const card = connector.closest<HTMLElement>("[data-request-card]");
     if (card === null) {
       throw new Error("Focused connector request was not mounted.");
     }
     expect(card.hasAttribute("data-settled")).toBe(true);
-    const header = within(card).getByRole("button", {
-      name: /Slack connected/,
-    });
-    expect(header.getAttribute("aria-expanded")).toBe("false");
-    // One line says it: the service is not named again beside the verdict.
-    expect(header.textContent).toBe("Slack connected");
+    expect(
+      within(card)
+        .getByRole("button", { name: /Connected/ })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
     expect(within(card).queryByRole("button", { name: "Connect" })).toBeNull();
     expect(within(card).queryByRole("button", { name: "Not now" })).toBeNull();
   });
