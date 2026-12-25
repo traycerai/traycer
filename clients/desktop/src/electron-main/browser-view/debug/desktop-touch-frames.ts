@@ -422,6 +422,7 @@ export class DesktopTouchFrames {
     numbers: DesktopTouchPlan["numbers"],
     seconds: number | null,
     density: number,
+    drawnAt: number,
   ): readonly DesktopTouchStep[] {
     const numbered = points.map((point) => ({
       ...point,
@@ -434,6 +435,7 @@ export class DesktopTouchFrames {
       this.embedScroll.hasTaken();
     if (isAnew) this.embedScroll.landAnew();
     const told = this.embedScroll.tell(type, numbered, seconds, density);
+    this.fingers.drawnAt(drawnAt);
     const steps = isAnew
       ? this.fingers.landAnew(told.points)
       : this.fingers.take(type, told.points);
@@ -568,7 +570,7 @@ export class DesktopTouchFrames {
         id,
         numbers.size === 0
           ? this.fingers.first(hops.at(-1)?.frameId)
-          : lowestFree(new Set(numbers.values())),
+          : freeNumber(new Set(numbers.values()), recipient.kind === "top"),
       );
     }
     const next = fingersAfter(numbers, input);
@@ -1054,8 +1056,13 @@ function fingersAfter(
   return new Map([...fingers].filter(([id]) => !lifted.has(id)));
 }
 
-function lowestFree(taken: ReadonlySet<number>): number {
-  let number = 0;
+/**
+ * Above those `taken` where the others are told by the lowest number that
+ * changes, or a landing would misplace them. Chromium has none above 31.
+ */
+function freeNumber(taken: ReadonlySet<number>, isAbove: boolean): number {
+  const above = Math.max(...taken) + 1;
+  let number = isAbove && above < UNUSED_TOUCH_ID ? above : 0;
   while (taken.has(number)) number += 1;
   return number;
 }

@@ -1253,6 +1253,9 @@ export class BrowserDebugSession {
                 plan.numbers,
                 command.timestamp,
                 this.viewportDensityOverride?.scale ?? 1,
+                // Until the app takes their pinch, two fingers scroll an
+                // embedded page, and by their true places farther.
+                plan.sessionId === undefined ? guestScale : 1,
               )
               .map((step) =>
                 this.webContents.debugger.sendCommand(
