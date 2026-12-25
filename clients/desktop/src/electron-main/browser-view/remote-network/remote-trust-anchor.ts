@@ -8,7 +8,7 @@ const READ_TIMEOUT_MS = 10_000;
 /** The least time between two reads while there is no certificate. */
 const REREAD_AFTER_MS = 60_000;
 /** How long a certificate check waits for a read that is under way. */
-const CHECK_WAIT_MS = 5_000;
+const CHECK_WAIT_MS = READ_TIMEOUT_MS;
 
 /** Chromium's `net::ERR_CERT_AUTHORITY_INVALID`. */
 const CERT_AUTHORITY_INVALID = -202;
@@ -96,8 +96,11 @@ export class RemoteTrustAnchor {
     this.lastReadAt = null;
   }
 
-  isMissing(): boolean {
-    return this.certificate === null;
+  /** Whether it signed `certificatePem`, or is not read and may have. */
+  mayHaveSigned(certificatePem: string): boolean {
+    if (this.certificate === null) return true;
+    const signed = parseCertificate(certificatePem);
+    return signed !== null && isSignedBy(signed, this.certificate);
   }
 
   /** The certificate, waiting a while for a read that is under way. */
@@ -163,19 +166,32 @@ function isValidUnder(
   authority: X509Certificate,
   check: CertificateCheck,
 ): boolean {
-  let certificate: X509Certificate;
-  try {
-    certificate = new X509Certificate(check.certificate.data);
-  } catch {
-    return false;
-  }
+  const certificate = parseCertificate(check.certificate.data);
+  if (certificate === null) return false;
   const now = Date.now();
   return (
-    certificate.checkIssued(authority) &&
-    certificate.verify(authority.publicKey) &&
+    isSignedBy(certificate, authority) &&
     namesSite(certificate, check.hostname) &&
     Date.parse(certificate.validFrom) <= now &&
     now <= Date.parse(certificate.validTo)
+  );
+}
+
+function parseCertificate(pem: string): X509Certificate | null {
+  try {
+    return new X509Certificate(pem);
+  } catch {
+    return null;
+  }
+}
+
+function isSignedBy(
+  certificate: X509Certificate,
+  authority: X509Certificate,
+): boolean {
+  return (
+    certificate.checkIssued(authority) &&
+    certificate.verify(authority.publicKey)
   );
 }
 

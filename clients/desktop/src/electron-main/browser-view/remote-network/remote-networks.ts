@@ -741,8 +741,11 @@ export class RemoteNetworks {
     return this.viaHomeSessions.has(candidate);
   }
 
-  lacksTrustAnchor(candidate: object): boolean {
-    return this.viaHomeSessions.get(candidate)?.isMissing() ?? false;
+  mayBeSignedByHome(candidate: object, certificatePem: string): boolean {
+    return (
+      this.viaHomeSessions.get(candidate)?.mayHaveSigned(certificatePem) ??
+      false
+    );
   }
 
   isObservedSession(candidate: object): boolean {
@@ -1557,9 +1560,13 @@ export function isViaHomePartitionSession(candidate: object): boolean {
 }
 
 /**
- * Whether main has not read the certificate of this partition's machine, so
- * that its covered sites are refused as signed by an unknown authority.
+ * Whether a certificate Chromium refused as signed by an unknown authority is
+ * signed by this partition's machine, or may be: main has not read that
+ * machine's certificate, or read it only after the refusal.
  */
-export function partitionSessionLacksTrustAnchor(candidate: object): boolean {
-  return active?.lacksTrustAnchor(candidate) ?? false;
+export function mayBeSignedByPartitionsMachine(
+  candidate: object,
+  certificatePem: string,
+): boolean {
+  return active?.mayBeSignedByHome(candidate, certificatePem) ?? false;
 }

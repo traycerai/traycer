@@ -116,7 +116,7 @@ import { BrowserViewPagePrompts } from "./manager/browser-view-page-prompts";
 import { BrowserViewPasskeyPickers } from "./manager/browser-view-passkey-pickers";
 import {
   isRemotePartitionSession,
-  partitionSessionLacksTrustAnchor,
+  mayBeSignedByPartitionsMachine,
 } from "./remote-network/remote-networks";
 import {
   BrowserViewNativeCapture,
@@ -1902,7 +1902,10 @@ export class BrowserViewManager {
     // trust it in every tab here, and in other apps, not for this machine only.
     if (
       change.error === "net::ERR_CERT_AUTHORITY_INVALID" &&
-      partitionSessionLacksTrustAnchor(entry.webContents.session)
+      mayBeSignedByPartitionsMachine(
+        entry.webContents.session,
+        change.certificatePem,
+      )
     ) {
       return;
     }

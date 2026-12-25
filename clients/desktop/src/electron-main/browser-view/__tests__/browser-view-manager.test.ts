@@ -119,8 +119,8 @@ const confirmAndLaunchExternalSchemeMock = vi.hoisted(() =>
  * partition being cleared.
  */
 const remoteSessions = vi.hoisted(() => new Set<object>());
-/** Sessions of a via-home partition whose certificate main has not read. */
-const sessionsWithoutTrustAnchor = vi.hoisted(() => new Set<object>());
+/** Per via-home partition, the refused certificate its machine may have signed. */
+const signedByMachine = vi.hoisted(() => new Map<object, string>());
 vi.mock("../remote-network/remote-networks", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../remote-network/remote-networks")>();
@@ -129,8 +129,10 @@ vi.mock("../remote-network/remote-networks", async (importOriginal) => {
     isRemotePartitionSession: (candidate: object): boolean =>
       remoteSessions.has(candidate) ||
       actual.isRemotePartitionSession(candidate),
-    partitionSessionLacksTrustAnchor: (candidate: object): boolean =>
-      sessionsWithoutTrustAnchor.has(candidate),
+    mayBeSignedByPartitionsMachine: (
+      candidate: object,
+      certificatePem: string,
+    ): boolean => signedByMachine.get(candidate) === certificatePem,
   };
 });
 const partitionReleaseGates = vi.hoisted(
@@ -6937,6 +6939,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       fingerprint: "fingerprint",
       subject: "subject",
       issuer: "issuer",
+      certificatePem: "refused",
     });
     view.emit(
       "did-fail-provisional-load",
@@ -6965,7 +6968,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
 
   it.each<[string, boolean, string, boolean]>([
     [
-      "an unknown authority in a partition whose certificate is unread",
+      "an unknown authority that may be the partition's machine",
       true,
       "net::ERR_CERT_AUTHORITY_INVALID",
       false,
@@ -6977,14 +6980,14 @@ describe("BrowserViewManager native tab lifecycle", () => {
       true,
     ],
     [
-      "an unknown authority once the certificate was read",
+      "an unknown authority that is not the partition's machine",
       false,
       "net::ERR_CERT_AUTHORITY_INVALID",
       true,
     ],
   ])(
     "offers to trust a certificate, or not, for %s",
-    async (_label, unread, error, offered) => {
+    async (_label, isMachines, error, offered) => {
       const harness = createHarness();
       const { capability, view } = await attachNativeTab(
         harness,
@@ -6992,7 +6995,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         BASE_KEY,
         "https://example.com/",
       );
-      if (unread) sessionsWithoutTrustAnchor.add(view.session);
+      signedByMachine.set(view.session, isMachines ? "refused" : "another");
       const load = Promise.withResolvers<void>();
       view.nextLoadURLDeferred = load;
       await harness.manager.controlElectronTab("window-1", {
@@ -7010,6 +7013,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         fingerprint: "fingerprint",
         subject: "subject",
         issuer: "issuer",
+        certificatePem: "refused",
       });
       view.emit(
         "did-fail-provisional-load",
@@ -11996,6 +12000,7 @@ describe("BrowserViewManager reload", () => {
           fingerprint: "fingerprint",
           subject: "subject",
           issuer: "issuer",
+          certificatePem: "refused",
         });
         harness.manager.clearCertificateError("window-1", {
           ...BASE_TILE_KEY,

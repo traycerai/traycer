@@ -238,7 +238,7 @@ describe("verifyAgainstTrustAnchor", () => {
     expect(answered).toHaveBeenCalledWith(ACCEPT);
   });
 
-  it("waits no more than 5 seconds for a read", async () => {
+  it("waits no more than 10 seconds for a read", async () => {
     vi.useFakeTimers();
     const anchor = new RemoteTrustAnchor(
       () => new Promise<string | null>(() => {}),
@@ -251,7 +251,7 @@ describe("verifyAgainstTrustAnchor", () => {
       certificates.leaf,
       AUTHORITY_INVALID,
     ).then(answered);
-    await vi.advanceTimersByTimeAsync(4_999);
+    await vi.advanceTimersByTimeAsync(9_999);
     expect(answered).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
 
@@ -292,6 +292,19 @@ describe("verifyAgainstTrustAnchor", () => {
   );
 });
 
+describe("RemoteTrustAnchor.mayHaveSigned", () => {
+  it("says so of any certificate while the machine's own is unread, and of its own after", async () => {
+    const anchor = new RemoteTrustAnchor(async () => certificates.anchor);
+    expect(anchor.mayHaveSigned(certificates.foreignLeaf)).toBe(true);
+
+    await anchor.current();
+
+    expect(anchor.mayHaveSigned(certificates.leaf)).toBe(true);
+    expect(anchor.mayHaveSigned(certificates.foreignLeaf)).toBe(false);
+    expect(anchor.mayHaveSigned(certificates.impostorLeaf)).toBe(false);
+  });
+});
+
 describe("RemoteTrustAnchor.forget", () => {
   it("refuses a certificate that was accepted before, and asks the account service again at once", async () => {
     vi.useFakeTimers({ toFake: ["performance", "setTimeout"] });
@@ -306,7 +319,6 @@ describe("RemoteTrustAnchor.forget", () => {
 
     anchor.forget();
 
-    expect(anchor.isMissing()).toBe(true);
     await expect(ask()).resolves.toBe(USE_CHROMIUM_RESULT);
     expect(fetchPem).toHaveBeenCalledTimes(2);
   });
