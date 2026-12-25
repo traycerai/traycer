@@ -9,6 +9,7 @@ import {
   type GithubChoice,
 } from "@/components/settings/environment/connector-selection";
 import {
+  useCanDismissConnect,
   useCanEditProposals,
   useCanWriteBesideProposals,
 } from "./trigger-proposal-context";
@@ -80,6 +81,7 @@ import {
 import { proposalFindUnitId } from "./proposal-card-text";
 import type { RenderProposalRequest } from "./request-shell";
 import { ConnectorProposalApproval } from "./connector-proposal-approval";
+import type { Offer } from "./answer-offer";
 import {
   connectedAgainDetail,
   endedByWebhook,
@@ -221,6 +223,15 @@ function useTranscriptPlacement(
     live && !dismissed && catalogueKnown && hostId !== null && client !== null;
   const placement = useHostOwnEnvironment(client, hostId, asked);
   return proposalPlacementRead(asked, placement);
+}
+
+/** Beside somebody else's request, a "Not now" that can't be sent is left out. */
+function offersDismiss(
+  reader: ProposalReader,
+  mayDismiss: boolean,
+  canSend: boolean,
+): boolean {
+  return mayDismiss && (reader === "answer" || canSend);
 }
 
 /** `hostCanDismiss`: the session's host is reachable and has the method. */
@@ -563,6 +574,18 @@ function proposalWaiting(input: ProposalWait): boolean {
   return input.active || input.refused || proposalWaitsFor(input) !== null;
 }
 
+/** Whether the card has a Connect: until its reads are in, it may. */
+function connectOffer(
+  view: ProposalCardView,
+  environment: ProposalEnvironmentRead,
+  services: ProposalServicesRead,
+): Offer {
+  if (view.kind === "connect") return "ready";
+  return environment.kind === "pending" || services.kind === "pending"
+    ? "waiting"
+    : "gone";
+}
+
 type ProposalStandingProps = ProposalWait &
   ProposalReturn & {
     readonly connectDisabled: boolean;
@@ -652,7 +675,7 @@ function listDenied(error: unknown): boolean {
 }
 
 function proposalActions(input: {
-  readonly reader: ProposalReader;
+  readonly mayDismiss: boolean;
   readonly locked: boolean;
   readonly dismissPending: boolean;
   readonly connecting: boolean;
@@ -668,7 +691,7 @@ function proposalActions(input: {
   const busy = input.locked || input.dismissPending || input.connecting;
   return {
     dismissDisabled:
-      input.reader !== "answer" ||
+      !input.mayDismiss ||
       proposalDismissDisabled(
         busy,
         input.session,
@@ -715,6 +738,7 @@ function LiveCard(
 ) {
   const session = useChatTileSession();
   const reader = useProposalReader(session);
+  const mayDismiss = useCanDismissConnect();
   const binding = useHostBinding();
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
@@ -837,7 +861,7 @@ function LiveCard(
     props.ended !== undefined,
   );
   const { dismissDisabled, connectDisabled } = proposalActions({
-    reader,
+    mayDismiss,
     locked,
     dismissPending: dismissMutation.isPending,
     connecting,
@@ -955,7 +979,12 @@ function LiveCard(
       connected={presentation.connected}
       connectedBy={connectedBy}
       workspace={proposalWorkspace(service, github)}
-      showDismiss={reader === "answer"}
+      connectOffer={connectOffer(view, environment, services)}
+      showDismiss={offersDismiss(
+        reader,
+        mayDismiss,
+        props.dismiss !== undefined || hostCanDismiss,
+      )}
       connectDisabled={connectDisabled}
       dismissDisabled={dismissDisabled}
       onConnect={onConnect}
@@ -971,6 +1000,7 @@ type LiveCardFaceProps = ProposalStandingProps & {
   readonly connected: boolean;
   readonly connectedBy: string | null;
   readonly workspace: string | null | undefined;
+  readonly connectOffer: Offer;
   readonly showDismiss: boolean;
   readonly dismissDisabled: boolean;
   readonly onDismiss: () => void;
@@ -1029,7 +1059,6 @@ function LiveCardFace(props: LiveCardFaceProps): ReactNode {
   const { card, access, view, ended, onConnect } = props;
   if (ended !== undefined) return <EndedCardFace {...props} ended={ended} />;
   const waiting = proposalWaiting(props);
-  const connects = view.kind === "connect";
   const standing = <ProposalStanding {...props} />;
   return (
     <ConnectorProposalCard
@@ -1046,9 +1075,9 @@ function LiveCardFace(props: LiveCardFaceProps): ReactNode {
       waiting={waiting}
       connected={props.connected}
       dismissed={false}
-      showConnect={connects}
+      connectOffer={props.connectOffer}
       showDismiss={props.showDismiss}
-      reconnect={connects ? view.reconnect : false}
+      reconnect={view.kind === "connect" ? view.reconnect : false}
       connectDisabled={props.connectDisabled}
       dismissDisabled={props.dismissDisabled}
       onConnect={onConnect}

@@ -749,6 +749,7 @@ import {
   composerTurnStatus,
   resolvedTurnStatus,
   chatProposalRights,
+  sessionLetsAct,
   chatTileCanAct,
   findPendingInterview,
   findUnanswerableInterviews,
@@ -1284,7 +1285,14 @@ function useChatTileStreamEvidence(handle: ChatSessionStoreHandle | null) {
     subscribe,
     () => handle?.store.getState().fatalClose ?? null,
   );
+  const hostLetsAct = useSyncExternalStore(
+    subscribe,
+    () =>
+      handle !== null &&
+      sessionLetsAct(handle.store.getState(), handle.servingHostId),
+  );
   return {
+    hostLetsAct,
     identityMismatch,
     snapshotOwnerUserId,
     connectionStatus,
@@ -1578,6 +1586,7 @@ function useTriggerSession({
   session,
   handle,
   chatKind,
+  hostLetsAct,
   canEditTask,
   readOnlyNotice,
 }: {
@@ -1587,6 +1596,7 @@ function useTriggerSession({
   session: ChatTileSessionValue | null;
   handle: ChatSessionStoreHandle | null;
   chatKind: ChatTitleKind;
+  hostLetsAct: boolean;
   canEditTask: boolean;
   readOnlyNotice: string | null;
 }) {
@@ -1597,8 +1607,9 @@ function useTriggerSession({
           id: chatId,
           userId: chat?.userId ?? ownerUserId ?? null,
         });
-  const { canWrite, canEdit } = chatProposalRights({
+  const { canWrite, canEdit, canDismissConnect } = chatProposalRights({
     chat,
+    hostLetsAct,
     canEditTask,
     readOnlyNotice,
   });
@@ -1610,6 +1621,7 @@ function useTriggerSession({
     bot,
     canEdit,
     canWrite,
+    canDismissConnect,
     waitingTriggers: eligible ? handle?.waitingTriggers : undefined,
   };
 }
@@ -1951,6 +1963,7 @@ function LiveChatTile(props: ChatTileProps) {
     eviction,
     hostCannotOpen,
     identityMismatch,
+    hostLetsAct,
     snapshotOwnerUserId,
     connectionStatus,
     fatalClose,
@@ -2006,6 +2019,7 @@ function LiveChatTile(props: ChatTileProps) {
     session: tileSession,
     handle,
     chatKind,
+    hostLetsAct,
     canEditTask,
     readOnlyNotice,
   });

@@ -817,6 +817,22 @@ function EditableCard(props: EditableProps) {
       disconnected={disconnected}
       status={status}
       verdict={proposalVerdict(view)}
+      retry={
+        retry ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!canPress}
+            onClick={() => {
+              if (placement.failed) placement.retry();
+              void refresh();
+            }}
+          >
+            Retry
+          </Button>
+        ) : null
+      }
       actions={
         <ProposalActions
           focused={props.renderRequest !== undefined}
@@ -849,14 +865,7 @@ function EditableCard(props: EditableProps) {
                   press: () => approve(allowLater.allow),
                 }
           }
-          retry={
-            retry
-              ? () => {
-                  if (placement.failed) placement.retry();
-                  void refresh();
-                }
-              : null
-          }
+          retrying={retry}
         />
       }
     />
@@ -931,7 +940,7 @@ function ProposalActions({
   allowLabel,
   approve,
   always,
-  retry,
+  retrying,
 }: {
   readonly focused: boolean;
   readonly view: ProposalView;
@@ -948,18 +957,18 @@ function ProposalActions({
   readonly allowLabel: "Allow" | "Resume";
   readonly approve: (() => void) | null;
   readonly always: AlwaysAnswer | null;
-  readonly retry: (() => void) | null;
+  readonly retrying: boolean;
 }) {
   const target = focused ? REQUEST_PROPOSAL_TARGET : undefined;
   const askAdmin = offer === "gone" && adds(view);
-  const canChoose = canPress && offer === "ready";
   return (
     <>
       <ProposalAccount
         view={view}
+        offer={offer}
         chosen={chosen}
         select={select}
-        canPress={canChoose}
+        canPress={canPress}
       />
       {view.action === "manage" ? (
         <Button
@@ -988,9 +997,9 @@ function ProposalActions({
               decline={decline}
             />
           )}
-          {view.action === "connect" && retry === null ? (
+          {view.action === "connect" ? (
             <OfferedButton
-              offer={offer}
+              offer={retrying ? "gone" : offer}
               size="sm"
               className={target}
               disabled={!canPress || connect === null}
@@ -1010,17 +1019,6 @@ function ProposalActions({
               always={always}
             />
           ) : null}
-          {retry !== null ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={!canPress}
-              onClick={retry}
-            >
-              Retry
-            </Button>
-          ) : null}
         </div>
         <AskAdminLine shown={askAdmin} className="mr-auto" />
       </div>
@@ -1028,21 +1026,34 @@ function ProposalActions({
   );
 }
 
+/** The choice among accounts. Like the answers, it goes without moving them. */
 function ProposalAccount({
   view,
+  offer,
   chosen,
   select,
   canPress,
 }: {
   readonly view: ProposalView;
+  readonly offer: Offer;
   readonly chosen: string | undefined;
   readonly select: (key: string) => void;
   readonly canPress: boolean;
 }) {
   if (view.action !== "allow" || !view.requireChoice) return null;
+  const gone = offer === "gone";
   return (
-    <Select value={chosen ?? ""} onValueChange={select} disabled={!canPress}>
-      <SelectTrigger size="sm" className="w-full min-w-0" aria-label="Account">
+    <Select
+      value={chosen ?? ""}
+      onValueChange={select}
+      disabled={!canPress || offer !== "ready"}
+    >
+      <SelectTrigger
+        size="sm"
+        className={cn("w-full min-w-0", gone && "invisible")}
+        aria-label="Account"
+        aria-hidden={gone ? true : undefined}
+      >
         <SelectValue placeholder="Choose account" />
       </SelectTrigger>
       <SelectContent>

@@ -95,6 +95,8 @@ interface Setup {
   /** Last week by urgency; "never" leaves the read unanswered. */
   readonly byLevel: Readonly<Record<string, number>> | null | "never";
   readonly bindings: ConnectorBindingDetails[];
+  /** Whether the card's read of the triggers gets an answer now. */
+  readonly readable: () => boolean;
   /** The connector right; "never" leaves the read of it unanswered. */
   readonly mayChange: boolean | "never";
 }
@@ -104,6 +106,7 @@ const UNSEEN: Setup = {
   standing: [],
   byLevel: null,
   bindings: [],
+  readable: () => true,
   mayChange: true,
 };
 
@@ -151,6 +154,8 @@ function pagerdutyServer(setup: Setup): Server {
       switch (request.op) {
         case "bindings.list":
           if (!("proposalRef" in request.bot)) return null;
+          if (!setup.readable())
+            return Promise.resolve({ kind: "unavailable" });
           return ok({
             op: "bindings.list",
             bindings: [...server.state.bindings],
@@ -267,6 +272,7 @@ function drawIn(
             hostId="host-1"
             canEdit={canEdit}
             canWrite={canEdit}
+            canDismissConnect={canEdit}
           >
             {cards}
           </TriggerProposalProvider>
@@ -388,6 +394,26 @@ describe("a proposed PagerDuty trigger", () => {
 
     screen.getByText("All services · Incident resolved · Low urgency");
     expect(buttons()).toEqual(["Edit", "Pause"]);
+  });
+
+  it("has Retry at the row's end, where no answer comes after it", async () => {
+    let readable = false;
+    mount(
+      pagerdutyServer({ ...UNSEEN, readable: () => readable }),
+      PROPOSAL,
+      true,
+    );
+
+    const retry = await pressable("Retry");
+    expect(buttons()).toEqual(["Retry"]);
+    expect(
+      retry.closest("[data-find-skip]")?.previousElementSibling?.textContent,
+    ).toBe(`PagerDuty${WORDS}`);
+
+    readable = true;
+    fireEvent.click(retry);
+    await pressable("Allow");
+    expect(buttons()).toEqual(["Not now", "Edit", "Allow"]);
   });
 
   it("offers neither Edit nor Allow without the connector right, and says who can", async () => {
