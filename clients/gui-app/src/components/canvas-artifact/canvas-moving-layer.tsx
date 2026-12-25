@@ -17,6 +17,7 @@ import {
   type ScreenArea,
 } from "@/lib/canvas-page";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
+import { inHiddenChatRecord } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { cn } from "@/lib/utils";
 import "./canvas-moving-layer.css";
 
@@ -511,9 +512,13 @@ function appTouchAreas(hole: HTMLElement, box: DOMRect): ScreenArea[] {
     const style = window.getComputedStyle(element);
     const holdsCanvas = element.contains(hole);
     // Nothing in a box that is not drawn is on screen: a tab kept alive
-    // behind the one in front is hidden one way or the other, and not walked.
+    // behind the one in front is hidden one way or another, and not walked.
     if (style.display === "none") return;
-    if (!holdsCanvas && style.visibility === "hidden") return;
+    if (
+      !holdsCanvas &&
+      (style.visibility === "hidden" || inHiddenChatRecord(element))
+    )
+      return;
     const lifted = inTopLayer(element);
     const clip = lifted ? WHOLE_SCREEN : clipFor(style.position, clips);
     const rect = element.getBoundingClientRect();

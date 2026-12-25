@@ -112,6 +112,8 @@ import {
   settledFieldValue,
 } from "@/components/chat/segments/request-question-values";
 import { skillsLineNames } from "@/components/chat/segments/skills-line-find";
+import type { AgentSkillChange } from "@/components/chat/segments/skill-change-standing";
+import { workerSkillChanges } from "@/components/chat/segments/worker-skills";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import type {
   ChatRequestInput,
@@ -599,16 +601,26 @@ function courierLineUnits(
     ];
   }
   const skillChanges = courierSkillChangesOf(item);
-  if (skillChanges === null) return [];
-  const names = skillsLineNames(skillChanges).map(searchableLine);
+  return skillChanges === null
+    ? []
+    : skillsLineUnits(item.id, skillChanges, reading);
+}
+
+/** The names on a line about changed skills. */
+function skillsLineUnits(
+  lineId: string,
+  changes: readonly AgentSkillChange[],
+  reading: ChatFindUnitReading,
+): ReadonlyArray<ChatFindUnit> {
+  const { names, counts } = skillsLineNames(changes);
   const line = {
-    unitId: chatFindSegmentUnitId(item.id),
-    text: names.join("\n"),
+    unitId: chatFindSegmentUnitId(lineId),
+    text: names.map(searchableLine).join("\n"),
   };
-  // A match on skills the line only counts shows their names under it.
-  return names.length === 1
-    ? compactUnits([chatFindUnit({ ...line, owningChain: [] })])
-    : foldingCardUnits({ cardId: item.id, texts: [line] }, reading, []);
+  // A match on names the line only counts shows them under it.
+  return counts
+    ? foldingCardUnits({ cardId: lineId, texts: [line] }, reading, [])
+    : compactUnits([chatFindUnit({ ...line, owningChain: [] })]);
 }
 
 /** The chips of the threads started from a message or bubble, under it. */
@@ -716,7 +728,13 @@ function textCard(
       managedCommand.event === "restarted"
         ? managedCommand.effectiveCommand
         : asked;
-    return { cardId: commandUnitId, texts: [{ unitId: commandUnitId, text }] };
+    return {
+      cardId: commandUnitId,
+      texts: [
+        { unitId, text: searchableLine(managedCommand.description) },
+        { unitId: commandUnitId, text },
+      ],
+    };
   }
   return null;
 }
@@ -978,6 +996,8 @@ function timelineItemSearchUnits(
   }
   // The sandbox card paints live state and is `data-find-skip`.
   if (item.kind === "sandbox_group") return [];
+  if (item.kind === "worker_skills")
+    return skillsLineUnits(item.id, workerSkillChanges(item.segments), reading);
   if (item.kind === "promoted_subagent") {
     const renderId = derivePromotedSubagentRenderId(item.segment.id);
     return subagentSegmentSearchUnits({
@@ -1360,7 +1380,7 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
     return [searchableLine(segment.skillChange.name)];
   // The same for an app row: the app is a sandboxed document too.
   if (isMcpAppToolCall(segment)) return [];
-  // Its line names it by a description; the command is a unit of its own.
+  // Its name and its command are units of its card (`textCard`).
   if (segment.managedCommand !== null) return [];
   // Its card shows the picture, and what was asked for in a fold.
   if (segment.toolName === "image_generation") return [];
@@ -1512,7 +1532,8 @@ function subagentConversationSearchUnits(
     if (item.kind === "activity_group") {
       return activityGroupSearchUnits(item.group, reading, bodyChain);
     }
-    if (item.kind === "sandbox_group") return [];
+    if (item.kind === "sandbox_group" || item.kind === "worker_skills")
+      return [];
     if (item.kind === "promoted_subagent") {
       return subagentSegmentSearchUnits({
         segment: item.segment,

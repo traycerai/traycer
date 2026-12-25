@@ -717,7 +717,7 @@ describe("the computer of a thread draft", () => {
       pick,
     );
 
-    await r.store.setChatDraftHost(draft, "other-host");
+    await r.store.setChatDraftHost(draft, "other-host", "person");
 
     const moved = await stored(r, draft);
     expect(moved).toMatchObject({
@@ -738,7 +738,7 @@ describe("the computer of a thread draft", () => {
       null,
     );
 
-    await r.store.setChatDraftHost(draft, "other-host");
+    await r.store.setChatDraftHost(draft, "other-host", "person");
 
     expect((await stored(r, draft)).hostId).toBe(HOST);
   });
@@ -764,7 +764,7 @@ describe("the computer of a thread draft", () => {
       null,
     );
 
-    await r.store.setChatDraftHost(draft, "other-host");
+    await r.store.setChatDraftHost(draft, "other-host", "person");
 
     expect((await stored(r, draft)).hostId).toBe(HOST);
   });

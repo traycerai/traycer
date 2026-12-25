@@ -108,6 +108,7 @@ import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { blobClientOnPress, writePressEnded } from "@/hooks/use-write-press";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { markSentToSandbox } from "@/stores/host/in-use-sandboxes";
 
 /**
  * Whether a draft's thread names its own computer or folders. One on its bot's
@@ -582,12 +583,16 @@ function useCreateChatForClient<TVariables>(
     },
     options: {
       mutationKey: epicMutationKeys.createChat(),
-      onMutate: (variables) => ({
-        hostId: client?.getActiveHostId() ?? null,
-        ownerUserId:
-          dispatchInput(variables).expectedOwnerUserId ??
-          currentProfileUserId(),
-      }),
+      onMutate: (variables) => {
+        const hostId = client?.getActiveHostId() ?? null;
+        markSentToSandbox(hostId);
+        return {
+          hostId,
+          ownerUserId:
+            dispatchInput(variables).expectedOwnerUserId ??
+            currentProfileUserId(),
+        };
+      },
       onSuccess: (data, variables, ctx) => {
         const { request: params, expectedOwnerUserId } =
           dispatchInput(variables);

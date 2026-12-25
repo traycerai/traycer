@@ -341,6 +341,20 @@ describe("a segment's words, counted and drawn", () => {
     },
   );
 
+  it.each([
+    { name: "a started background command", segment: STARTED_COMMAND },
+    { name: "a restarted background command", segment: RESTARTED_COMMAND },
+  ])("agree on the name of $name, without the app's words", ({ segment }) => {
+    const message = assistant(segment);
+    drawAssistant(message);
+
+    const unitId = chatFindSegmentUnitId(segment.id);
+    expectUnit(message, unitId, "deploy watcher");
+    for (const fixed of ["Monitor", "Restarted"]) {
+      expect(drawnTextMatches(drawnUnit(unitId), fixed, false)).toHaveLength(0);
+    }
+  });
+
   it("agree on a skill card's name", () => {
     const message = assistant({
       ...sendTool("skill-1", ""),

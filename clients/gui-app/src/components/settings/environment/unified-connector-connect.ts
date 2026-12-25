@@ -51,7 +51,6 @@ export async function connectUnifiedConnectorService(
           ? {
               kind: "github",
               row: input.row,
-              purpose: "install",
               account: null,
               connected: input.githubConnected ?? null,
             }
