@@ -2128,7 +2128,9 @@ test.describe("the outline of the element a comment box is about", () => {
     // The picked element's own toolbar, with Comments still off.
     await page.getByRole("button", { name: "Comment", exact: true }).click();
     const box = page.getByRole("dialog", { name: "New comment" });
-    await expect(box).toBeVisible();
+    // The box takes the keyboard just after it shows. A key pressed on
+    // Comments before that can end up in the box.
+    await expect(box.locator('[contenteditable="true"]')).toBeFocused();
 
     // By keyboard: a pointer's press on Comments is a press outside the box,
     // which closes it before the mode is on.
