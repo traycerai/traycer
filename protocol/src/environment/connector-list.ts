@@ -115,9 +115,14 @@ function withPlace(line: string, place: string | null): string {
 }
 
 /** A connected service's line where the row names its bots' number too. */
-export function connectedWithBots(account: string | null, bots: number): string {
+export function connectedWithBots(
+  account: string | null,
+  bots: number,
+): string {
   const line = CONNECTOR_LIST_COPY.connected(account);
-  return bots === 0 ? line : `${line} · ${bots === 1 ? "1 bot" : `${bots} bots`}`;
+  return bots === 0
+    ? line
+    : `${line} · ${bots === 1 ? "1 bot" : `${bots} bots`}`;
 }
 
 /**
