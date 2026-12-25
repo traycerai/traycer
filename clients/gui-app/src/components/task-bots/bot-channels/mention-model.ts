@@ -36,6 +36,8 @@ export interface MentionListing {
   readonly chatMentions: readonly ConnectorChatMention[] | null;
   /** Every connected GitLab project. Null when the server cannot list them. */
   readonly gitlabConnected: readonly ConnectorGitlabConnected[] | null;
+  /** The services where the bot's name is still being registered. */
+  readonly waitingNames: readonly string[];
 }
 type Install = Pick<
   ConnectorTriggerDescriptors["providers"][number]["installs"][number],
@@ -55,6 +57,8 @@ export interface MentionService {
   /** Whether the bot answers here as saved, whatever is being edited. */
   readonly answers: boolean;
   readonly workspaces: readonly MentionWorkspace[];
+  /** Whether the bot's name here is still to come. */
+  readonly naming: boolean;
   /** The connected GitLab projects. */
   readonly projects: readonly ConnectorGitlabConnected[];
   /** Whether `projects` is all of them, so that a missing one is off. */
@@ -193,6 +197,7 @@ export function mentionServices(
       choice,
       answers: isOn(choice),
       workspaces,
+      naming: listing.waitingNames.includes(provider),
       where: { allLabel: scope.label, optionsKind },
       projects: provider === "gitlab" ? connectedProjects(listing) : [],
       listsProjects: provider === "gitlab" && listing.gitlabConnected !== null,
@@ -219,6 +224,7 @@ function withChats(
       choice,
       answers: isOn(choice),
       workspaces,
+      naming: false,
       where: null,
       projects: [],
       listsProjects: false,

@@ -2,7 +2,7 @@
  * What a press on Linear's row, tile or team list sends from the bot's
  * settings window. Over the fake connector server.
  */
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -12,6 +12,7 @@ import {
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   ADDED,
+  EVERYWHERE,
   HANDLE,
   INSTALL,
   IN_ENGINEERING,
@@ -20,6 +21,13 @@ import {
   type Linear,
 } from "@/components/task-bots/bot-channels/__tests__/linear-test-fixtures";
 import {
+  closeBotSettings,
+  openBotSettings,
+} from "@/components/task-bots/bot-settings-dialog-store";
+import {
+  BOT_ID,
+  dialogState,
+  EPIC_ID,
   KEY,
   OWNER_ID,
   openDialog,
@@ -144,5 +152,24 @@ describe("Linear's changes in the bot's settings window", () => {
     await pickTeam(user, list, "All teams");
 
     await waitFor(() => expect(sent(server)).toEqual([write(["all"])]));
+  });
+
+  it("reads an unavailable name again when the window is reopened", async () => {
+    const user = userEvent.setup();
+    const server = open({ ...ADDED, choice: { ...EVERYWHERE, names: [] } });
+    dialogState.queryClient.setDefaultOptions({
+      queries: {
+        ...dialogState.queryClient.getDefaultOptions().queries,
+        staleTime: 60_000,
+      },
+    });
+    await screen.findByText("Name unavailable");
+
+    server.state.mentions = [EVERYWHERE];
+    act(() => closeBotSettings());
+    act(() => openBotSettings(EPIC_ID, BOT_ID, null, null));
+    await user.click(await screen.findByRole("tab", { name: /^Channels/ }));
+
+    expect(await screen.findByText(HANDLE)).not.toBeNull();
   });
 });

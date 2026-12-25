@@ -1,4 +1,9 @@
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { connectorMentionProviderSchema } from "@traycer/protocol/environment/connector-mentions";
@@ -78,21 +83,38 @@ function empty(stamp: string): Draft {
   return { stamp, changes: new Map(), labels: new Map(), open: null };
 }
 
-/** Hides the automatic names a rename has retired. Custom names outlive it. */
+/** Hides the automatic names a rename has retired, whose new ones are still to
+ * come. Custom names outlive it. */
 function withoutRetiredNames(
   services: readonly MentionService[],
-  rename: BotRename,
+  rename: BotRename | null,
   readAt: number,
 ): readonly MentionService[] {
-  return services.map((service) => ({
-    ...service,
-    workspaces: service.workspaces.filter(
+  if (rename === null) return services;
+  return services.map((service) => {
+    const workspaces = service.workspaces.filter(
       (workspace) =>
         workspace.followsDisplayName !== true ||
         (readAt >= rename.at &&
           nameFollowsTitle(workspace.mentionName, rename.title)),
-    ),
-  }));
+    );
+    return {
+      ...service,
+      workspaces,
+      naming: service.naming || workspaces.length < service.workspaces.length,
+    };
+  });
+}
+
+function missingMentionName(listing: MentionListing | undefined): boolean {
+  return [...(listing?.mentions ?? []), ...(listing?.chatMentions ?? [])].some(
+    (choice) => !choice.names?.length,
+  );
+}
+
+function configuredStaleTime(client: QueryClient): number {
+  const configured = client.getDefaultOptions().queries?.staleTime;
+  return typeof configured === "number" ? configured : 0;
 }
 
 function useMentionReads(bot: ConnectorBotKey) {
@@ -114,11 +136,10 @@ function useMentionReads(bot: ConnectorBotKey) {
       meta: signInReadMeta(viewer.userId, null),
       enabled: viewer.ready && supported,
       retry: retryBotConnectorRead,
-      queryFn: async (): Promise<MentionListing> => {
-        const { mentions, gitlabProjects, chatMentions, gitlabConnected } =
-          await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
-        return { mentions, gitlabProjects, chatMentions, gitlabConnected };
-      },
+      staleTime: (query) =>
+        missingMentionName(query.state.data) ? 0 : configuredStaleTime(client),
+      queryFn: (): Promise<MentionListing> =>
+        sendBotConnectorRead(viewer, { op: "mentions.list", bot }),
     }),
   );
   const rows =
@@ -126,12 +147,14 @@ function useMentionReads(bot: ConnectorBotKey) {
       ? mentionServices(descriptors.data.providers, mentions.data)
       : [];
   const rename = useRecentBotRename(bot.taskId, bot.botChatId);
-  const live = rows ?? [];
-  const failed =
-    descriptors.isError || (supported && mentions.isError) || rows === null;
   const pending =
     descriptors.isFetching ||
     (supported && (mentions.isPending || mentions.isFetching));
+  // One read can know of a service just connected before the other does.
+  const failed =
+    descriptors.isError ||
+    (supported && mentions.isError) ||
+    (rows === null && !pending);
   return {
     viewer,
     client,
@@ -142,10 +165,7 @@ function useMentionReads(bot: ConnectorBotKey) {
     answersChats: Boolean(mentions.data?.chatMentions),
     notFound: isBotConnectorNotFound(descriptors.error ?? mentions.error),
     pending,
-    live:
-      rename === null
-        ? live
-        : withoutRetiredNames(live, rename, mentions.dataUpdatedAt),
+    live: withoutRetiredNames(rows ?? [], rename, mentions.dataUpdatedAt),
   };
 }
 
