@@ -52,7 +52,8 @@ import {
 import { useHostBinding } from "@/lib/host";
 import {
   recordOwnerHostLabel,
-  toastRequestedRecordWrite,
+  toastRequestedArchive,
+  toastRequestedRemoval,
 } from "@/lib/epics/record-write-outcome-toast";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useBotRenameStore } from "@/stores/task-bots/bot-rename-store";
@@ -1056,6 +1057,21 @@ function useEpicArchiveChatMutation(
   const sessionClient = useEpicSessionHostClient();
   const binding = useHostBinding();
   const queryClient = useQueryClient();
+  // An archive batch leaves the notice to its caller, which gives one for the
+  // whole gesture.
+  const noticeRequested = (
+    archived: boolean,
+    ownerHostId: string | null,
+  ): void => {
+    if (ownerHostId === null) return;
+    if (failurePresentation === "aggregate" && archived) return;
+    toastRequestedArchive({
+      write: archived ? "archive" : "unarchive",
+      name: null,
+      ownerHostIds: [ownerHostId],
+      binding,
+    });
+  };
   // A post-write read of the archive bit the owner actually committed.
   const readOwnerRecords = useHostMutation<
     HostRpcRegistry,
@@ -1115,13 +1131,7 @@ function useEpicArchiveChatMutation(
         if (data.outcome === "requested") {
           // The owner did not enact it: there is no owner record to read back,
           // and viewers already see the cloud's value.
-          if (ownerHostId !== null) {
-            toastRequestedRecordWrite({
-              write: variables.archived ? "archive" : "unarchive",
-              ownerHostId,
-              hostLabel: recordOwnerHostLabel(binding, ownerHostId),
-            });
-          }
+          noticeRequested(variables.archived, ownerHostId);
           return;
         }
         if (
@@ -1256,7 +1266,9 @@ export type ArchiveChatsMutationResult =
  * Each record still travels through the archive host mutation, preserving the
  * RPC gate. This aggregate mutation owns pending state and failure
  * presentation, and returns every outcome so the caller can reconcile
- * successful selections without discarding failures.
+ * successful selections without discarding failures. The caller also gives the
+ * notice for archives that ended as a request (`toastRequestedArchive`), since
+ * one gesture can take several batches.
  */
 export function useEpicArchiveChats(): UseMutationResult<
   ArchiveChatsMutationResult,
@@ -1591,8 +1603,7 @@ function useEpicDeleteChatMutation(
           ownerHostId,
         );
         if (data.outcome === "requested" && ownerHostId !== null) {
-          toastRequestedRecordWrite({
-            write: "remove",
+          toastRequestedRemoval({
             ownerHostId,
             hostLabel: recordOwnerHostLabel(binding, ownerHostId),
           });

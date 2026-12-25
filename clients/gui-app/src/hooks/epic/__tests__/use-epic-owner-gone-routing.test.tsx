@@ -420,6 +420,22 @@ describe("owner session down -> a live host takes the write", () => {
     ]);
   });
 
+  it("names no computer when the owner has left the directory", async () => {
+    fixture.requestedFor = "deleted-sandbox";
+    await archive(true);
+    await archive(false);
+
+    expect(successToasts()).toEqual(["Archived", "Unarchived"]);
+  });
+
+  it("names no computer when the owner is up again", async () => {
+    // OTHER is live here, so there is nothing to wait for.
+    fixture.requestedFor = OTHER.hostId;
+    await archive(true);
+
+    expect(successToasts()).toEqual(["Archived"]);
+  });
+
   it("deletes a chat through the session host and says the owner's files are untouched", async () => {
     await deleteChat();
 
@@ -705,6 +721,11 @@ describe("a `requested` answer that names its owner", () => {
   it("keys every cleanup to the owner the stand-in reports, not the row's", async () => {
     // The chat moved to OTHER after this client read the row naming OWNER;
     // the stand-in wrote OTHER's cloud row and says so.
+    publishLeases(
+      lease(SESSION.hostId, "ready"),
+      lease(OWNER.hostId, "dead"),
+      lease(OTHER.hostId, "dead"),
+    );
     fixture.requestedFor = OTHER.hostId;
     seedList(chatListKey(OTHER.hostId));
     const closeTiles = vi.fn();

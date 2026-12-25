@@ -17,8 +17,10 @@ import type { BotGroupMember } from "@/components/task-bots/task-panel/task-bots
 import { useActiveBotGroup } from "@/components/task-bots/task-panel/use-task-bots";
 import { useEpicArchiveChats } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicRecordMutationClient } from "@/hooks/epic/use-epic-record-mutation-client";
+import { useHostBinding } from "@/lib/host";
 import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import { displayTitle } from "@/lib/display-title";
+import { toastRequestedArchive } from "@/lib/epics/record-write-outcome-toast";
 import { epicMutationKeys } from "@/lib/query-keys";
 import {
   getEpicAgentActivity,
@@ -42,7 +44,11 @@ interface GroupEntry extends BotGroupMember {
 }
 
 type ArchiveBotResult =
-  | { readonly kind: "archived" }
+  | {
+      readonly kind: "archived";
+      /** The owners of what another host archived for them. */
+      readonly requestedOwnerHostIds: ReadonlyArray<string>;
+    }
   | { readonly kind: "failed"; readonly reason: string };
 
 /**
@@ -92,6 +98,7 @@ export function ArchiveBotDialog(props: {
   const handle = useOpenEpicHandle();
   const recordClient = useEpicRecordMutationClient();
   const archiveChats = useEpicArchiveChats();
+  const binding = useHostBinding();
   const hostOf = (entry: BotGroupMember): string => entry.hostId ?? hostId;
   // Stops what is working, then archives the workers, the threads and the
   // bot, each step only once the one before it succeeded.
@@ -121,6 +128,7 @@ export function ArchiveBotDialog(props: {
       [self, ...threads, ...agents].map((entry) => entry.id),
     );
     const archived = new Set<GroupEntry>();
+    const requestedOwnerHostIds: string[] = [];
     const archiveStep = async (
       entries: ReadonlyArray<GroupEntry>,
     ): Promise<number> => {
@@ -137,8 +145,15 @@ export function ArchiveBotDialog(props: {
       });
       let failures = 0;
       for (const [index, entry] of entries.entries()) {
-        if (results[index].status === "fulfilled") archived.add(entry);
-        else failures += 1;
+        const result = results[index];
+        if (result.status === "rejected") {
+          failures += 1;
+          continue;
+        }
+        archived.add(entry);
+        if (result.value.outcome === "requested") {
+          requestedOwnerHostIds.push(result.value.ownerHostId ?? hostOf(entry));
+        }
       }
       return failures;
     };
@@ -160,7 +175,7 @@ export function ArchiveBotDialog(props: {
       if ((await archiveStep([self])) > 0) {
         return failed(`Couldn't archive ${botName}.`, botName);
       }
-      return { kind: "archived" };
+      return { kind: "archived", requestedOwnerHostIds };
     } finally {
       closeChatTiles(
         epicId,
@@ -209,7 +224,14 @@ export function ArchiveBotDialog(props: {
       }
     },
     onSuccess: (result) => {
-      if (result.kind === "archived") props.onArchived();
+      if (result.kind !== "archived") return;
+      toastRequestedArchive({
+        write: "archive",
+        name: botName,
+        ownerHostIds: result.requestedOwnerHostIds,
+        binding,
+      });
+      props.onArchived();
     },
   });
   const outcome = archive.data;

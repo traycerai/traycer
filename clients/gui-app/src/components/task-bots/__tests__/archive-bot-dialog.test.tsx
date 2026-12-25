@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { toast } from "sonner";
 import {
   act,
   cleanup,
@@ -10,7 +11,11 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  mockInProcessHostEntry,
+  mockLocalHostEntry,
+  mockRemoteHostEntry,
+} from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
@@ -96,12 +101,25 @@ const CHATS: ReadonlyArray<ChatProjection> = [
   }),
 ];
 
+const DIRECTORY = [
+  mockLocalHostEntry,
+  mockRemoteHostEntry,
+  mockInProcessHostEntry,
+];
+
+/**
+ * The owner another host archived each chat for; a chat not named here is
+ * archived by its own host.
+ */
+const requestedOwners = new Map<string, string>();
+
 const onArchived = vi.fn<() => void>();
 
 afterEach(() => {
   cleanup();
   __setAgentActivityStateForTests({}, "local", null);
   onArchived.mockClear();
+  requestedOwners.clear();
   useAnchoredDraftStore.getState().clearDrafts();
   // A bot stays leaving until the task shows it archived, which this one never does.
   useBotLeavingStore.setState(useBotLeavingStore.getInitialState(), true);
@@ -116,12 +134,18 @@ function mountDialog(working: ReadonlyArray<string>): string {
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (id) => (id === HOST_ID ? mockLocalHostEntry : null),
+    findHostById: (id) =>
+      DIRECTORY.find((entry) => entry.hostId === id) ?? null,
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => "archive-bot-req",
       handlers: {
-        "epic.setChatArchived": () => ({ updated: true, outcome: "applied" }),
+        "epic.setChatArchived": ({ chatId }) => {
+          const ownerHostId = requestedOwners.get(chatId);
+          return ownerHostId === undefined
+            ? { updated: true, outcome: "applied" }
+            : { updated: true, outcome: "requested", ownerHostId };
+        },
       },
     }),
   });
@@ -272,4 +296,69 @@ describe("<ArchiveBotDialog /> over a chat with a comment half written on one of
         ).toEqual(WORDS);
     },
   );
+});
+
+describe("<ArchiveBotDialog /> toast for what another host archived", () => {
+  const OFFLINE = mockRemoteHostEntry;
+  const OTHER_OFFLINE = mockInProcessHostEntry;
+
+  it.each([
+    {
+      name: "says nothing when every computer archived its own",
+      owners: [],
+      toasts: [],
+    },
+    {
+      name: "gives one line, naming no computer, when they are all gone",
+      owners: [
+        [WORKER_ID, "deleted-sandbox-1"],
+        [THREAD_ID, "deleted-sandbox-2"],
+        [BOT_ID, "deleted-sandbox-3"],
+      ],
+      toasts: ["Archived Release helper"],
+    },
+    {
+      name: "names only the one that is offline and still exists",
+      owners: [
+        [WORKER_ID, "deleted-sandbox-1"],
+        [THREAD_ID, OFFLINE.hostId],
+        [BOT_ID, OFFLINE.hostId],
+      ],
+      toasts: [
+        "Archived Release helper. Mock Remote Host will finish when it is back",
+      ],
+    },
+    {
+      name: "names two offline computers in the same line",
+      owners: [
+        [WORKER_ID, OFFLINE.hostId],
+        [THREAD_ID, OTHER_OFFLINE.hostId],
+      ],
+      toasts: [
+        "Archived Release helper. Mock Remote Host and Mock In-Process Host will finish when they are back",
+      ],
+    },
+    {
+      name: "counts more than two",
+      owners: [
+        [WORKER_ID, OFFLINE.hostId],
+        [THREAD_ID, OTHER_OFFLINE.hostId],
+        [BOT_ID, HOST_ID],
+      ],
+      toasts: [
+        "Archived Release helper. 3 computers will finish when they are back",
+      ],
+    },
+  ])("$name", async ({ owners, toasts }) => {
+    const success = vi.spyOn(toast, "success");
+    onTestFinished(() => success.mockRestore());
+    for (const [chatId, ownerHostId] of owners)
+      requestedOwners.set(chatId, ownerHostId);
+    mountDialog([]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(onArchived).toHaveBeenCalledOnce());
+
+    expect(success.mock.calls.map(([message]) => message)).toEqual(toasts);
+  });
 });
