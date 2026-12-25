@@ -690,46 +690,6 @@ describe("a Connect that needs Slack's own page", () => {
     expect(opsOf(server, "chat-services.update")).toEqual([DISMISS]);
   });
 
-  it("opens no page and ends the wait on a Cancel before the page is open", async () => {
-    const refresh = Promise.withResolvers<void>();
-    const beforePage = Promise.withResolvers<void>();
-    const server = createServer({
-      channels: [NOT_CONNECTED_SLACK],
-      slackApp: SIGN_IN,
-      chatServices: [slackService({})],
-      onSlackAppConnect: () => {
-        server.state.chatServicesGate = refresh.promise;
-        return SIGN_IN;
-      },
-      onChatServiceUpdate: () => {
-        server.state.chatServices = [slackService({})];
-        return null;
-      },
-    });
-    const user = userEvent.setup();
-    mount(server, EDITABLE);
-    const add = await findTile();
-    const before = opsOf(server, "chat-services.list").length;
-    await user.click(add);
-    await waitFor(() => {
-      expect(opsOf(server, "chat-services.list")).toHaveLength(before + 1);
-    });
-    server.state.chatServicesGate = beforePage.promise;
-    act(() => refresh.resolve());
-    await waitFor(() => {
-      expect(opsOf(server, "chat-services.list")).toHaveLength(before + 2);
-    });
-    // The wait that the row has not read yet.
-    server.state.chatServices = [WORKSPACE_WAIT];
-
-    await user.click(buttonNamed("Cancel"));
-    act(() => beforePage.resolve());
-
-    expect(await findTile()).not.toBeNull();
-    expect(slackPage.trips).toEqual([]);
-    expect(opsOf(server, "chat-services.update")).toEqual([DISMISS]);
-  });
-
   it("keeps the wait when another row canceled the trip", async () => {
     const server = waitingServer([slackService({})]);
     const view = await addUntilTheTrip(server);

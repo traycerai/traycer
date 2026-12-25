@@ -134,7 +134,6 @@ export function useSlackRow(args: {
   const [trip, setTrip] = useState<"add" | "finish" | null>(null);
   const [noPage, setNoPage] = useState(false);
   const [ending, setEnding] = useState(false);
-  const adding = useRef(0);
   /** The row's presses can share one trip. How it ends is the last one's to settle. */
   const lastTrip = useRef(0);
   /** Whether the ✕ pressed on the open trip ends the server's wait as well. */
@@ -275,20 +274,6 @@ export function useSlackRow(args: {
     if (attempt.copyLimit) restart();
     else openAgain();
   };
-  /**
-   * Slack's page for an Add. Reads first the wait that the server has just
-   * begun, so ✕ can end it also where the page never opens.
-   */
-  const openPageForAdd = async (
-    onSignedIn: () => void,
-    onEnded: () => void,
-  ): Promise<void> => {
-    const press = adding.current;
-    await services.refetch();
-    // ✕ ended it before the page was open.
-    if (press !== adding.current) return;
-    openPage("add", service !== null, onSignedIn, onEnded);
-  };
   /** Clears the line that the last press left, before the next one. */
   const startOver = (): void => {
     slackApp.endTrip();
@@ -303,7 +288,7 @@ export function useSlackRow(args: {
     else
       slackApp.connect({
         signIn: (onSignedIn, onEnded) =>
-          void openPageForAdd(onSignedIn, onEnded),
+          openPage("add", service !== null, onSignedIn, onEnded),
         onHandle: args.onHandle,
       });
   };
@@ -372,7 +357,6 @@ export function useSlackRow(args: {
     busy: ending || chat.isPending || slackApp.holder === "disconnect",
     press,
     leave: () => {
-      adding.current += 1;
       slackApp.endTrip();
       if (attempt !== null && attemptPhase(attempt) === "failed")
         dismissFailedReturn(attempt);
@@ -390,7 +374,6 @@ export function useSlackRow(args: {
       void clearAfterAttempt(false);
     },
     leaveAll: async () => {
-      adding.current += 1;
       slackApp.endTrip();
       const hadOpenAttempt =
         attempt !== null && attemptPhase(attempt) !== "failed";
