@@ -1577,6 +1577,7 @@ function userMessageCourierLineActions(
               sentByStartedAgent: false,
               turn: null,
               openInDetailedView: null,
+              detailedRowId: null,
             }}
           />
         ) : null

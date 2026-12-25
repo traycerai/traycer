@@ -263,6 +263,8 @@ export function scene(
     epicId: EPIC_ID,
     chatId: BOT,
     hostId: HOST,
+    windowedHostId: null,
+    onFindReadOrdinalChange: () => undefined,
     oldHistory,
     messages,
     scrollRequest: null,

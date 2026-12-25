@@ -8877,6 +8877,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     setIndexAnswer: setChatFindIndexAnswer,
     onTranscriptLandingSettled: onChatFindTranscriptLandingSettled,
     onIndexReadFailed: onChatFindIndexReadFailed,
+    onIndexReadHidden: onChatFindIndexReadHidden,
   } = useChatFindController({
     instanceId,
     messages: renderedMessages,
@@ -9589,9 +9590,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                 epicId={epicId}
                 chatId={taskId}
                 transcriptWindow={transcriptWindow}
+                baselineEpoch={baselineEpoch}
                 read={findIndexRead}
                 requestFindReadOrdinal={onFindReadOrdinalChange}
                 onReadFailed={onChatFindIndexReadFailed}
+                onReadHidden={onChatFindIndexReadHidden}
               />
             </>
           ) : null}

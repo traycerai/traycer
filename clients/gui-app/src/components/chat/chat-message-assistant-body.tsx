@@ -1030,6 +1030,7 @@ function CourierTextItem({
                       if (liftedFrom === null) scrollToBlock(id, "plan");
                       else scrollToBlock(liftedFrom, "subagent");
                     },
+              detailedRowId: messageId,
             }}
           />
         }

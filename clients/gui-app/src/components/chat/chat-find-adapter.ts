@@ -56,6 +56,11 @@ export interface ChatFindAdapter extends TileFindAdapter {
    * match", and the step moves on.
    */
   notifyIndexReadFailed(messageId: string): void;
+  /**
+   * Focused draws no row of the record being read, so the match in it is
+   * dropped, as one the client scan does not find in rows it holds.
+   */
+  notifyIndexReadHidden(messageId: string): void;
   dispose(): void;
 }
 
@@ -843,9 +848,20 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   }
 
   notifyIndexReadFailed(messageId: string): void {
+    this.endReadWithoutRow(messageId, "unreadable");
+  }
+
+  notifyIndexReadHidden(messageId: string): void {
+    this.endReadWithoutRow(messageId, "dropped");
+  }
+
+  private endReadWithoutRow(
+    messageId: string,
+    verdict: "unreadable" | "dropped",
+  ): void {
     const read = this.pendingRead;
     if (read === null || read.hit.messageId !== messageId) return;
-    this.verdicts.set(messageId, "unreadable");
+    this.verdicts.set(messageId, verdict);
     this.finishRead();
     this.applyScan({
       query: this.snapshot.query,
