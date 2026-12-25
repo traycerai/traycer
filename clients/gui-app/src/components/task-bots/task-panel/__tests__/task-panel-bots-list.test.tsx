@@ -23,6 +23,11 @@ import {
 } from "@/stores/epics/canvas/types";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import {
+  setGivenPlaces,
+  useListeningAgentsStore,
+} from "@/stores/task-bots/listening-agents-store";
+import { givenPlace } from "@/stores/task-bots/__tests__/given-place-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { PanelRowRef } from "../../chat-rows";
 import { BotsRailFilter } from "../task-panel-bots-filter";
@@ -301,6 +306,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanupBotsListAfterEach();
+  useListeningAgentsStore.setState({ given: new Map() });
 });
 
 /** Every stored state of the filter the Bots panel ever had, and what each shows. */
@@ -857,6 +863,49 @@ describe("the Bots panel lists bots and threads only", () => {
 
     const row = screen.getByTestId("task-panel-thread-row");
     expect(within(row).getByRole("img", { name: "Slack" })).toBeTruthy();
+  });
+
+  it("marks a thread that listens, once when it also came from that service", () => {
+    botsListState.starters = { "th-ext": OWNER, "th-given": OWNER };
+    setGivenPlaces("botA", "slack", [
+      givenPlace("th-ext", {
+        name: "#eng",
+        level: "mentions",
+        posts: null,
+      }),
+      givenPlace("th-given", {
+        name: "#sentry-alerts",
+        level: "everything",
+        posts: null,
+      }),
+    ]);
+    mountBotsList([
+      bot("botA", 900),
+      chatProjection("th-ext", {
+        title: "Thread th-ext",
+        userId: OWNER,
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "botA",
+        parentId: "botA",
+        updatedAt: 800,
+        createdAt: 1,
+        external: {
+          provider: "slack",
+          conversationId: "C1",
+          title: "Release channel",
+          url: null,
+        },
+      }),
+      thread("th-given", "botA", 700),
+    ]);
+
+    const rows = screen.getAllByTestId("task-panel-thread-row");
+    expect(
+      rows.map(
+        (row) => within(row).queryAllByRole("img", { name: "Slack" }).length,
+      ),
+    ).toEqual([1, 1]);
   });
 
   it("omits a thread whose parent bot has a different known owner under All threads, while keeping one on another host and a legacy null-authority thread", () => {
