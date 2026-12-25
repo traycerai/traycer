@@ -90,6 +90,7 @@ export function TelegramListRow(props: TelegramEntryProps): ReactNode {
     <TelegramSetupRow
       key={telegramBotKey(setup.bot)}
       setup={setup}
+      begin={telegram.begin}
       onConnected={telegram.onConnected}
       onOver={telegram.onOver}
     />
@@ -292,6 +293,7 @@ function editableBots(
 /** One bot on its way into Telegram. */
 function TelegramSetupRow(props: {
   readonly setup: TelegramSetupBot;
+  readonly begin: () => boolean;
   readonly onConnected: () => void;
   readonly onOver: () => void;
 }): ReactNode {
@@ -306,7 +308,6 @@ function TelegramSetupRow(props: {
   const { isFetchedAfterMount, unreadSinceMount: unread } = telegram;
   const standing = isFetchedAfterMount ? telegram.standing : null;
   const out = telegram.claiming || telegram.busy;
-  const opened = useRef(false);
   const connected = useRef(false);
   const follow = useEffectEvent(
     (kind: TelegramStanding["kind"], stillOut: boolean): void => {
@@ -317,14 +318,10 @@ function TelegramSetupRow(props: {
         }
         return;
       }
-      if (!opened.current) {
-        opened.current = true;
-        // A bot that was made already is finished, not made again.
-        if (telegram.canEdit && kind !== "unfinished") press.press(false);
-        else if (kind === "none" && !stillOut) onOver();
-        return;
-      }
-      if (kind === "none" && !stillOut) onOver();
+      // A bot that was made already is finished, not made again.
+      if (props.begin() && telegram.canEdit && kind !== "unfinished")
+        press.press(false);
+      else if (kind === "none" && !stillOut) onOver();
     },
   );
   const kind = standing?.kind ?? null;

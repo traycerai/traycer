@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
@@ -24,6 +24,11 @@ export interface TelegramListing {
   readonly setup: TelegramSetupBot | null;
   readonly read: UseQueryResult<TelegramBotsResponse>;
   readonly pick: (bot: PickableBot) => void;
+  /**
+   * True the first time for the setup in the row, which asks for its code by
+   * itself just once, however often a search takes the row away.
+   */
+  readonly begin: () => boolean;
   /** The setup in the row brought its bot into Telegram. */
   readonly onConnected: () => void;
   /** Nothing is left to do for the setup in the row. */
@@ -44,6 +49,7 @@ export function useTelegramListing(
   >(null);
   const setup =
     picked !== null && picked.environmentId === environmentId ? picked : null;
+  const begun = useRef<TelegramSetupBot | null>(null);
   const clearSetup = (): void =>
     setPicked((now) => (now === setup ? null : now));
   return {
@@ -60,6 +66,11 @@ export function useTelegramListing(
         botName: title,
         listedLook: appearance ?? null,
       });
+    },
+    begin: () => {
+      if (begun.current === setup) return false;
+      begun.current = setup;
+      return true;
     },
     // The row stays until the list counts the bot, or it would be a tile for
     // the moment between.

@@ -533,7 +533,7 @@ describe("Telegram in the list of connectors", () => {
     await waitFor(() => expect(document.activeElement).toBe(telegramTile()));
   });
 
-  it("asks for no code while a search hides a setup that waits", async () => {
+  it("asks for no code while a search hides a setup that waits, nor once the search is cleared", async () => {
     const server = telegramServer();
     const page = await openPage(server, "editor");
     await pickFrom(telegramTile(), /Build bot/u);
@@ -547,6 +547,12 @@ describe("Telegram in the list of connectors", () => {
     await settled(page.harness);
 
     expect(listedConnectors()).toEqual({ rows: [], tiles: ["Slack"] });
+    expect(screen.queryByText(SCAN)).toBeNull();
+
+    await userEvent.clear(screen.getByRole("searchbox"));
+    await settled(page.harness);
+
+    expect(telegramLine()).toBe("Waiting for Telegram · Build bot");
     expect(server.sent("telegram.claim")).toHaveLength(1);
     expect(screen.queryByText(SCAN)).toBeNull();
   });
