@@ -10,24 +10,22 @@ import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
 /**
  * The cloud list's row of another person's chat, which says what the chat is
  * and its history: the task keeps records of the viewer's own chats only.
- *
- * The row is kept once known. The list starts over when another computer
- * serves the task, and a bot's conversation must not turn into the full
- * transcript until it has answered again.
  */
 export function useColleaguesChatRow(chat: {
   readonly epicId: string;
   readonly chatId: string;
   readonly hostId: string;
-  /** The owner the chat's tab names, if it names one. */
   readonly ownerUserId: string | undefined;
   readonly recorded: boolean;
+  readonly snapshotLoaded: boolean;
 }): {
   readonly row: CloudChatSummaryV16 | undefined;
-  /** Another person's chat whose row the list's first answer may still bring. */
+  /** The list's first answer is on its way, and may say how to draw the chat. */
   readonly awaited: boolean;
+  /** The transcript was drawn before a row was known: the list failed or was late. */
+  readonly drawnBefore: boolean;
 } {
-  const { chatId, hostId, ownerUserId, recorded } = chat;
+  const { chatId, hostId, ownerUserId, recorded, snapshotLoaded } = chat;
   const viewerUserId = useCloudChatViewerId();
   const list = useCloudChatList({
     client: useEpicSessionHostClient(),
@@ -40,16 +38,25 @@ export function useColleaguesChatRow(chat: {
       row.ownerHostId === hostId &&
       !cloudRowIsViewersOwn(row),
   );
-  const [known, setKnown] = useState(listed);
-  if (listed !== undefined && listed !== known) setKnown(listed);
-  const row = recorded ? undefined : (listed ?? known);
-  return {
-    row,
-    awaited:
-      row === undefined &&
-      ownerUserId !== undefined &&
-      ownerUserId !== viewerUserId &&
-      list.isLoading &&
-      list.failureCount === 0,
-  };
+  // Stands in while the list has no answer: it starts over when another
+  // computer serves the task, and the chat must not change its view meanwhile.
+  const [firstSeen, setFirstSeen] = useState(listed);
+  if (firstSeen === undefined && listed !== undefined) setFirstSeen(listed);
+  const row = recorded ? undefined : (listed ?? firstSeen);
+  const awaited =
+    row === undefined &&
+    ownerUserId !== undefined &&
+    ownerUserId !== viewerUserId &&
+    list.isLoading &&
+    list.failureCount === 0;
+  const [drawnBefore, setDrawnBefore] = useState(false);
+  if (
+    !drawnBefore &&
+    !recorded &&
+    snapshotLoaded &&
+    row === undefined &&
+    !awaited
+  )
+    setDrawnBefore(true);
+  return { row, awaited: awaited && !drawnBefore, drawnBefore };
 }

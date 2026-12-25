@@ -52,6 +52,8 @@ export interface PublishedCloudChatHistoryInfo {
   readonly chatKind?: ChatKind | undefined;
   readonly threadOf?: string | undefined;
   readonly oldHistory?: ChatOldHistory | undefined;
+  /** The full transcript was on screen before the cloud stated any of this. */
+  readonly drawnBefore?: boolean | undefined;
   readonly restartRead?: (() => void) | undefined;
 }
 

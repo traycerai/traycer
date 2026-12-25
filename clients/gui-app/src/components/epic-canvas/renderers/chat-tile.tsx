@@ -883,6 +883,8 @@ interface ChatTileSessionViewProps {
   readonly cloudChat?: CloudChatSummaryV13;
   /** {@link cloudChat} is on its way: which view to draw is not known yet. */
   readonly cloudChatAwaited?: boolean;
+  /** The transcript was on screen before {@link cloudChat} was known. */
+  readonly drawnBeforeCloudChat?: boolean;
   readonly onRetryPublishedRead?: () => void;
   readonly ownerHostId?: string;
   /** The person whose chat a published copy is, as its tile names them. */
@@ -1895,13 +1897,6 @@ function LiveChatTile(props: ChatTileProps) {
   const chatRecord = useChatById(node.id);
   const canEditTask = isEditableRole(useEpicPermissionRole());
   const tabHostId = useTabHostId();
-  const colleagues = useColleaguesChatRow({
-    epicId,
-    chatId: node.id,
-    hostId: tabHostId,
-    ownerUserId: node.type === "chat" ? node.ownerUserId : undefined,
-    recorded: chatRecord !== null,
-  });
   const servingKey = { hostId: tabHostId, epicId, chatId: node.id };
   const {
     liveMove,
@@ -1952,6 +1947,14 @@ function LiveChatTile(props: ChatTileProps) {
     parked,
     composing: useComposedWordHolds(composition.composing),
     arrival,
+  });
+  const colleagues = useColleaguesChatRow({
+    epicId,
+    chatId: node.id,
+    hostId: tabHostId,
+    ownerUserId: routingOwnerUserId,
+    recorded: chatRecord !== null,
+    snapshotLoaded,
   });
   const onSandbox = useSandboxHostListed(tabHostId);
   // The session this tile acquired, for the transcript's own readers of it.
@@ -2229,6 +2232,7 @@ function LiveChatTile(props: ChatTileProps) {
                           titleOwner={titleOwner}
                           cloudChat={colleagues.row}
                           cloudChatAwaited={colleagues.awaited}
+                          drawnBeforeCloudChat={colleagues.drawnBefore}
                           handle={handle}
                           node={node}
                           viewTabId={viewTabId}
@@ -2913,9 +2917,15 @@ export function ChatTileSessionView(props: ChatTileSessionViewProps) {
         chatKind: props.cloudChat?.chatKind,
         threadOf: props.cloudChat?.threadOf,
         oldHistory: props.cloudChat?.oldHistory,
+        drawnBefore: props.drawnBeforeCloudChat,
         restartRead: props.onRetryPublishedRead,
       };
-    }, [props.cloudChat, props.node.id, props.onRetryPublishedRead]);
+    }, [
+      props.cloudChat,
+      props.drawnBeforeCloudChat,
+      props.node.id,
+      props.onRetryPublishedRead,
+    ]);
   return (
     <ChatSessionHandleContext value={props.handle}>
       <PublishedCloudChatHistoryContext value={cloudHistoryContext}>
