@@ -11,6 +11,7 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-people";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
+  isBotConnectorStale,
   refreshBotConnectorReads,
   retryBotConnectorRead,
   sendBotConnectorRead,
@@ -52,7 +53,11 @@ export function useBotPeopleQuery(
   );
 }
 
-/** `DELETE /api/connector-bindings/people`: back to nobody having said. */
+/**
+ * `DELETE /api/connector-bindings/people`: back to nobody having said. It takes
+ * back only the answer that was shown: one given since stays, and the list is
+ * read again to show it.
+ */
 export function useBotPersonRemove(
   bot: ConnectorBotKey,
   provider: Provider,
@@ -69,17 +74,22 @@ export function useBotPersonRemove(
     () => ({
       remove: async () => {
         const queryKey = botConnectorQueryKeys.people(viewer, bot, provider);
+        const refresh = () =>
+          refreshBotConnectorReads(queryClient, { queryKey });
         try {
           await sendBotConnectorRead(viewer, {
             op: "people.remove",
             query: { ...bot, provider, person, version },
           });
-          queryClient.setQueryData<BotPeople>(queryKey, (people) =>
-            people?.filter((entry) => entry.person !== person),
-          );
-        } finally {
-          void refreshBotConnectorReads(queryClient, { queryKey });
+        } catch (error: unknown) {
+          if (isBotConnectorStale(error)) return refresh();
+          void refresh();
+          throw error;
         }
+        queryClient.setQueryData<BotPeople>(queryKey, (people) =>
+          people?.filter((entry) => entry.person !== person),
+        );
+        void refresh();
       },
     }),
     {

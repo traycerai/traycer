@@ -297,6 +297,30 @@ describe("the people the bot's team answered about", () => {
     });
   });
 
+  it("shows an answer given since the list was read, instead of removing it", async () => {
+    const server = createServer({ people: [DAN] });
+    const user = userEvent.setup();
+    mountPeople(server);
+    await rows();
+    const newer = { ...DAN, answer: "no", version: "version-newer" } as const;
+    server.state.people = [newer];
+
+    await user.click(screen.getByRole("button", { name: "Remove Dan Kim" }));
+
+    await waitFor(async () => {
+      expect((await rows())[0]?.textContent).toMatch(/· No, /u);
+    });
+    expect(server.state.people).toEqual([newer]);
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Remove Dan Kim" }));
+
+    await waitFor(() => {
+      expect(screen.queryByText("People you answered about")).toBeNull();
+    });
+    expect(server.state.people).toEqual([]);
+  });
+
   it("keeps a person whose Remove failed, and says so", async () => {
     const server = createServer({
       people: [DAN],
