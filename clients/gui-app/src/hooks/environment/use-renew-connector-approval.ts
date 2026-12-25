@@ -12,6 +12,7 @@ import {
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { environmentMutationKeys } from "@/lib/query-keys";
 
 export const RENEW_APPROVAL_FAILED = "Couldn't make a new link. Try again.";
 
@@ -34,6 +35,7 @@ export function useRenewConnectorApproval(
     void,
     PressedCloudSave
   >(() => press(null), {
+    mutationKey: environmentMutationKeys.connectorServiceWrite(),
     mutationFn: (_, pressed) =>
       onPressedSignIn(
         pressed,
