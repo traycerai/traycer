@@ -1087,3 +1087,82 @@ describe("connector return organization label", () => {
     }
   });
 });
+
+describe("approval link with a token in its fragment", () => {
+  const tokenLink = "https://traycer.ai/sentry/approve#tok_abc123";
+
+  it("is kept on refusal envelopes and browser answers, while authorize stays fragment-free", () => {
+    const refusalEnvelope = envelope({
+      kind: "refused",
+      code: "sentry_admin_required",
+      reason: null,
+      approvalUrl: tokenLink,
+    });
+    expect(connectorReturnEnvelopeSchema.parse(refusalEnvelope)).toEqual(
+      refusalEnvelope,
+    );
+    expect(connectorReturnEnvelopeReaderSchema.parse(refusalEnvelope)).toEqual(
+      refusalEnvelope,
+    );
+
+    const refusalAnswer = {
+      kind: "refused",
+      code: "sentry_admin_required",
+      approvalUrl: tokenLink,
+    };
+    for (const schema of [
+      connectorReturnReceiveAnswerSchema,
+      connectorReturnReceiveAnswerReaderSchema,
+      connectorReturnOutcomeAnswerSchema,
+      connectorReturnOutcomeAnswerReaderSchema,
+    ]) {
+      expect(schema.parse(refusalAnswer)).toEqual(refusalAnswer);
+    }
+
+    expect(
+      connectorReturnEnvelopeSchema.safeParse(
+        envelope({
+          kind: "authorize",
+          url: "https://sentry.io/oauth/authorize/#frag",
+        }),
+      ).success,
+    ).toBe(false);
+  });
+
+  it.each([
+    "http://traycer.ai/sentry/approve#tok_abc123",
+    "https://user@traycer.ai/sentry/approve#tok_abc123",
+    "https://traycer.ai/sentry/approve#tok bad",
+    "https://traycer.ai/sentry/approve#tok\\bad",
+  ])("refuses and drops an unsafe approval link %s", (badUrl) => {
+    const refusal = {
+      kind: "refused",
+      code: "sentry_admin_required",
+      reason: null,
+    };
+    expect(
+      connectorReturnEnvelopeSchema.safeParse(
+        envelope({ ...refusal, approvalUrl: badUrl }),
+      ).success,
+    ).toBe(false);
+    expect(
+      connectorReturnEnvelopeReaderSchema.parse(
+        envelope({ ...refusal, approvalUrl: badUrl }),
+      ),
+    ).toEqual(envelope(refusal));
+
+    const answer = { kind: "refused", code: "sentry_admin_required" };
+    expect(
+      connectorReturnReceiveAnswerSchema.safeParse({
+        ...answer,
+        approvalUrl: badUrl,
+      }).success,
+    ).toBe(false);
+    expect(
+      connectorReturnReceiveAnswerReaderSchema.parse({
+        ...answer,
+        approvalUrl: badUrl,
+      }),
+    ).toStrictEqual({ ...answer, approvalUrl: undefined });
+  });
+});
