@@ -15,8 +15,9 @@ import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/c
  * events with lists of their own), `pagerduty-unread` (a priority filter whose
  * names can't be read), `pagerduty-gone` (one of its services was deleted),
  * `pagerduty-loading`, `pagerduty-load-failed`, `pagerduty-saving` (a save
- * stays under way), `pagerduty-save-failed` and `pagerduty-full` (64 of 70
- * services chosen).
+ * stays under way), `pagerduty-save-failed`, `pagerduty-full` (64 of 70
+ * services chosen) and `pagerduty-longest` (all that makes the form tall: a
+ * count on two lines, `pagerduty-unread`'s filter and a save that fails).
  */
 
 const INSTALL_KEY = "99999999-9999-4999-8999-999999999999";
@@ -38,6 +39,13 @@ const DESCRIPTOR: ConnectorTriggerDescriptor = {
     scopeKinds: ["service", "all"],
   },
   installs: [{ installKey: INSTALL_KEY, accountDisplayName: "acme" }],
+};
+
+const LONG_ACCOUNT: ConnectorTriggerDescriptor = {
+  ...DESCRIPTOR,
+  installs: [
+    { installKey: INSTALL_KEY, accountDisplayName: "acme-production-emea" },
+  ],
 };
 
 function event(kind: string, label: string) {
@@ -82,6 +90,7 @@ const STORED: Readonly<Record<string, Triggers>> = {
   "pagerduty-save-failed": TWO_SERVICES,
   "pagerduty-priorities": triggered({ priorityIds: ["PRIO1", "PRIO2"] }),
   "pagerduty-unread": triggered({ priorityIds: ["PRIO1", "PRIO2"] }),
+  "pagerduty-longest": triggered({ priorityIds: ["PRIO1", "PRIO2"] }),
   "pagerduty-gone": triggered({ serviceIds: ["PSVC1", "PGONE"] }),
   "pagerduty-differ": [
     { kind: "incident.triggered", parameters: { urgencies: ["high"] } },
@@ -113,6 +122,7 @@ export function pagerDutyTriggerAnswers(input: {
   readonly workerId: string;
 }) {
   const { scene } = input;
+  const longest = scene === "pagerduty-longest";
   const used = [
     "pagerduty-incident",
     "pagerduty-worker",
@@ -164,7 +174,7 @@ export function pagerDutyTriggerAnswers(input: {
       return PENDING;
     if (scene === "pagerduty-load-failed" && scopeKind === "service")
       return Promise.resolve({ kind: "unavailable" });
-    if (scene === "pagerduty-unread" && scopeKind === "priority")
+    if ((scene === "pagerduty-unread" || longest) && scopeKind === "priority")
       return Promise.resolve({ kind: "not_found" });
     const all = scopeKind === "priority" ? PRIORITIES : services;
     const start = cursor === undefined ? 0 : Number(cursor);
@@ -189,7 +199,10 @@ export function pagerDutyTriggerAnswers(input: {
       case "descriptors.list":
         return Promise.resolve({
           kind: "ok",
-          answer: { op: request.op, descriptors: { providers: [DESCRIPTOR] } },
+          answer: {
+            op: request.op,
+            descriptors: { providers: [longest ? LONG_ACCOUNT : DESCRIPTOR] },
+          },
         });
       case "bindings.list":
         return Promise.resolve({
@@ -237,6 +250,8 @@ export function pagerDutyTriggerAnswers(input: {
         return options(request.query.scopeKind, request.query.cursor);
       case "counts.list": {
         const { scopeKeys, serviceIds } = request.query;
+        const some =
+          serviceIds === undefined ? { high: 4, low: 27 } : { high: 3, low: 6 };
         return Promise.resolve({
           kind: "ok",
           answer: {
@@ -244,11 +259,9 @@ export function pagerDutyTriggerAnswers(input: {
             counts: scopeKeys.map((scopeKey) => ({
               scopeKey,
               week: null,
-              byLevel:
-                serviceIds === undefined
-                  ? { high: 4, low: 27 }
-                  : { high: 3, low: 6 },
+              byLevel: longest ? { high: 1_000, low: 1_000 } : some,
               open: null,
+              ...(longest && { orMore: ["byLevel" as const] }),
             })),
           },
         });
@@ -257,7 +270,7 @@ export function pagerDutyTriggerAnswers(input: {
       case "bindings.update": {
         if (scene === "pagerduty-saving" || scene === "pagerduty-adding")
           return PENDING;
-        if (scene === "pagerduty-save-failed")
+        if (scene === "pagerduty-save-failed" || longest)
           return Promise.resolve({ kind: "unavailable" });
         const binding = { ...request.binding, ...details };
         bindings = [...bindings.filter(({ id }) => id !== binding.id), binding];
