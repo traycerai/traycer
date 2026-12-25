@@ -145,6 +145,7 @@ import {
   useEpicChatRecordListAuthoritative,
   useEpicChatRecordListFailed,
   useEpicLastFocusedArtifactId,
+  useEpicShown,
   useEpicSnapshotLoaded,
 } from "@/lib/epic-selectors";
 import {
@@ -259,6 +260,8 @@ export function useEpicRouteSynchronization(
   const navigate = useNavigate();
   const handle = useOpenEpicHandle();
   const snapshotLoaded = useEpicSnapshotLoaded();
+  // For back and forward, which need the canvas and no current records.
+  const taskShown = useEpicShown();
   const focusArtifactId = restoredFocus(epicId, routeFocus);
   const persistedFocus = restoredFocus(epicId, useEpicLastFocusedArtifactId());
   const records = useEpicArtifactRecords();
@@ -681,7 +684,7 @@ export function useEpicRouteSynchronization(
   }, [epicId, tabId]);
 
   useEffect(() => {
-    if (!snapshotLoaded) {
+    if (!taskShown) {
       return;
     }
     if (!nestedFocusEnabled) {
@@ -733,7 +736,7 @@ export function useEpicRouteSynchronization(
       return;
     }
   }, [
-    snapshotLoaded,
+    taskShown,
     nestedFocusEnabled,
     hasRestoredCanvas,
     nestedRouteTarget,
@@ -759,7 +762,7 @@ export function useEpicRouteSynchronization(
   // tab-strip rename.
   const lastRestoredNestedTargetRef = useRef<NestedFocusTarget | null>(null);
   useEffect(() => {
-    if (!snapshotLoaded) return;
+    if (!taskShown) return;
     if (!nestedFocusEnabled) return;
     if (!hasRestoredCanvas) return;
     if (nestedRouteTarget === null) return;
@@ -789,7 +792,7 @@ export function useEpicRouteSynchronization(
       window.cancelAnimationFrame(frame);
     };
   }, [
-    snapshotLoaded,
+    taskShown,
     nestedFocusEnabled,
     hasRestoredCanvas,
     nestedRouteTarget,

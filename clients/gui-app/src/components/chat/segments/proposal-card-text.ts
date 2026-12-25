@@ -5,11 +5,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { triggerParameterLabel } from "@/hooks/bot-triggers/bot-trigger-model";
 import type { ToolSegment } from "@/stores/composer/chat-store";
-
-/** The words a trigger's card shows for its event. */
-export type ProposedEventLabelReader = (
-  proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
-) => string;
+import { proposedEventLabel } from "./trigger-proposal-policy";
 
 /** Find's unit in the card of a connector or a trigger a bot proposed. */
 export function proposalFindUnitId(blockId: string): string {
@@ -37,6 +33,16 @@ export function triggerProposalText(
 }
 
 /**
+ * Whether find reads the event on a trigger's card. A card the person can act
+ * on shows it in the provider's words, which only a signed-in read gives.
+ */
+export function isEventFound(
+  proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
+): boolean {
+  return "state" in proposal || proposal.dismissed;
+}
+
+/**
  * The words find counts in a proposal's card, `null` where the block has none.
  * Only a bot's conversation still draws a card the person dismissed.
  */
@@ -46,7 +52,6 @@ export function proposalFindText(
     "connectorProposal" | "deferredTriggerProposal" | "triggerProposal"
   >,
   isBotConversation: boolean,
-  eventLabel: ProposedEventLabelReader,
 ): string | null {
   const { connectorProposal } = segment;
   if (connectorProposal !== undefined) {
@@ -60,5 +65,8 @@ export function proposalFindText(
     "state" in trigger ? trigger.state === "dismissed" : trigger.dismissed;
   if (dismissed && !isBotConversation) return null;
   const { filters, name, scope } = triggerProposalText(trigger);
-  return [name, scope, eventLabel(trigger), ...filters].join("\n");
+  const event = isEventFound(trigger)
+    ? [proposedEventLabel(trigger, undefined)]
+    : [];
+  return [name, scope, ...event, ...filters].join("\n");
 }

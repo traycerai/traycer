@@ -562,7 +562,7 @@ describe("Add a profile around one sign-in", () => {
     const auth = await createAddProfileNameAuthFixture("accepted");
     const saveInEnvironment = vi
       .spyOn(auth.service, "setProfileRecordColor")
-      .mockResolvedValue({ kind: "failed" });
+      .mockResolvedValue({ kind: "failed", mayHaveLanded: false });
     const harness = renderAddFlow({
       ...ADD_FLOW_DEFAULTS,
       offers: true,

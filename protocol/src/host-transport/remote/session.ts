@@ -9015,14 +9015,17 @@ export class RemoteSession<
       this.isLegCurrent(connection, leg) &&
       !connection.channelRetired &&
       (exchange === null || connection.resumeExchange === exchange);
-    let sealed: Uint8Array;
-    try {
-      sealed = await connection.channel.encrypt(muxFrame);
-    } catch (cause) {
-      if (!current()) {
-        return;
+    const inSendersStep = this.writesInSendersStep(connection, muxFrame);
+    let sealed = muxFrame;
+    if (!inSendersStep) {
+      try {
+        sealed = await connection.channel.encrypt(muxFrame);
+      } catch (cause) {
+        if (!current()) {
+          return;
+        }
+        throw cause;
       }
-      throw cause;
     }
     if (!current()) {
       return;
@@ -9130,10 +9133,35 @@ export class RemoteSession<
       this.noteInboundCreditSent();
     }
     if (!connection.socket.sendData(sealed)) {
+      if (inSendersStep) {
+        // Losing the leg ends streams, and their listeners may not run inside
+        // the call that is still sending on one of them.
+        await Promise.resolve();
+        if (!current()) return;
+      }
       this.handleLegLost(generation, "write-failed", "host-transport-plane");
       return;
     }
     provision?.done(true);
+  }
+
+  /**
+   * Whether `muxFrame` reaches the socket before its sender's call returns.
+   * Nothing is sealed on the way to this computer, and awaiting a seal that
+   * does nothing would put a person's message behind every drawing the same
+   * key press has queued. Only for a frame of an open stream on a connection
+   * that may still write: any other outcome ends or drains the connection,
+   * which must not happen inside the sender's call.
+   */
+  private writesInSendersStep(
+    connection: ActiveConnection,
+    muxFrame: Uint8Array,
+  ): boolean {
+    return (
+      this.dial.kind === "local" &&
+      muxFrame[1] === MuxFrameType.STREAM_FRAME &&
+      this.localWriteGuards.get(connection)?.mayContinue() === true
+    );
   }
 
   private nextSeq(streamId: number): number {
