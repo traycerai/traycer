@@ -155,6 +155,22 @@ describe("EmbedScroll", () => {
   );
 
   it.each([
+    { reported: ["landed", "joined", "kept"], isKept: true },
+    { reported: ["landed", "kept"], isKept: false },
+    { reported: ["landed", "joined", "kept", "landed"], isKept: false },
+  ])(
+    "takes $reported for a pinch the page keeps: $isKept",
+    ({ reported, isKept }) => {
+      const scroll = embedScroll("linux");
+      scroll.begin(PAGE);
+
+      report(scroll, reported);
+
+      expect(scroll.hasKept()).toBe(isKept);
+    },
+  );
+
+  it.each([
     {
       what: "the next gesture",
       forget: (scroll: EmbedScroll) => scroll.begin(PAGE),
@@ -166,11 +182,12 @@ describe("EmbedScroll", () => {
   ])("forgets the pair, and its fingers, at $what", ({ forget }) => {
     const scroll = embedScroll("linux");
     scroll.begin(PAGE);
-    report(scroll, ["landed", "joined", "taken"]);
+    report(scroll, ["landed", "joined", "taken", "kept"]);
 
     forget(scroll);
 
     expect(scroll.hasTakenPair()).toBe(false);
+    expect(scroll.hasKept()).toBe(false);
     report(scroll, ["landed", "taken"]);
     expect(scroll.hasTakenPair()).toBe(false);
     // The same page is still heard.
@@ -310,6 +327,7 @@ interface PageEvent {
   }>;
   readonly target: unknown;
   readonly composedPath: () => readonly unknown[];
+  readonly defaultPrevented: boolean;
 }
 
 const EVENT: PageEvent = {
@@ -318,6 +336,7 @@ const EVENT: PageEvent = {
   touches: [],
   target: null,
   composedPath: () => [],
+  defaultPrevented: false,
 };
 
 class Listeners {
@@ -345,6 +364,7 @@ class FakeElement {
   scrollTop = 100;
   overflowX = "auto";
   overflowY = "auto";
+  touchAction = "auto";
 
   constructor(private readonly holdsFrame: boolean) {}
 
@@ -355,12 +375,31 @@ class FakeElement {
 
 const box = () => new FakeElement(false);
 
+function boxWithTouchAction(touchAction: string): FakeElement {
+  const element = box();
+  element.touchAction = touchAction;
+  return element;
+}
+
 /** A document with `frames` frames in it, which ran the script `runs` times. */
 function embeddedPage(frames: number, runs: number) {
   const reports: string[] = [];
   const window = new Listeners();
   const document = {};
+  const turns: Array<() => void> = [];
+  class FakeMessageChannel {
+    readonly port1 = { onmessage: (): void => undefined };
+    readonly port2 = {
+      postMessage: (): void => {
+        turns.push(() => this.port1.onmessage());
+      },
+    };
+  }
+  const tabPage = {};
   const context = {
+    MessageChannel: FakeMessageChannel,
+    parent: tabPage,
+    top: tabPage,
     [BINDING]: (payload: string) => reports.push(payload),
     addEventListener: window.addEventListener,
     Element: FakeElement,
@@ -375,6 +414,10 @@ function embeddedPage(frames: number, runs: number) {
   for (let run = 0; run < runs; run += 1) runInNewContext(source, context);
   const emit = (type: string, event: Partial<PageEvent>): void =>
     window.emit(type, { ...EVENT, ...event });
+  /** The turn after an event, in which the script reads what became of it. */
+  const turn = (): void => {
+    for (const run of turns.splice(0)) run();
+  };
   const finger = ({ x, y }: Place) => [{ clientX: 200 + x, clientY: 200 + y }];
   /** A finger lands on `path` and goes `way`. */
   const swipe = (path: readonly unknown[], way: Place): void => {
@@ -384,6 +427,13 @@ function embeddedPage(frames: number, runs: number) {
     });
     emit("touchmove", { touches: finger(way) });
   };
+  /** A second finger lands on `path`, and the page may refuse it. */
+  const join = (path: readonly unknown[], defaultPrevented: boolean): void =>
+    emit("touchstart", {
+      touches: [...finger(UP), ...finger(ON)],
+      composedPath: () => path,
+      defaultPrevented,
+    });
   /** `node` scrolls by `by`, and says so. */
   const scroll = (node: unknown, by: Place): void => {
     if (node instanceof FakeElement) {
@@ -395,7 +445,11 @@ function embeddedPage(frames: number, runs: number) {
     }
     emit("scroll", { target: node });
   };
-  return { reports, document, emit, finger, swipe, scroll };
+  /** From now on the page is a frame inside the embedded page. */
+  const nest = (): void => {
+    context.parent = {};
+  };
+  return { reports, document, emit, turn, finger, swipe, join, scroll, nest };
 }
 
 const UP = { x: 0, y: -50 };
@@ -510,6 +564,121 @@ describe("the script of an embedded page", () => {
     page.scroll(scroller, ON);
 
     expect(page.reports).toEqual(["landed", "joined", "scroll"]);
+  });
+
+  it.each([
+    { touchAction: "none", isKept: true },
+    { touchAction: "pan-x", isKept: true },
+    { touchAction: "pan-y", isKept: true },
+    { touchAction: "pan-x pan-y", isKept: true },
+    { touchAction: "auto", isKept: false },
+    { touchAction: "manipulation", isKept: false },
+    { touchAction: "pinch-zoom", isKept: false },
+    { touchAction: "pan-y pinch-zoom", isKept: false },
+  ])(
+    "says at a second finger whether touch-action: $touchAction keeps the pinch from Chromium: $isKept",
+    ({ touchAction, isKept }) => {
+      const page = embeddedPage(0, 1);
+      page.swipe([box()], UP);
+
+      page.join([box(), boxWithTouchAction(touchAction)], false);
+      page.turn();
+
+      expect(page.reports).toEqual(
+        isKept ? ["landed", "joined", "kept"] : ["landed", "joined"],
+      );
+    },
+  );
+
+  it("says that the pinch is kept when only the first finger's element refuses it", () => {
+    const page = embeddedPage(0, 1);
+    page.swipe([boxWithTouchAction("none")], UP);
+
+    page.join([box()], false);
+
+    expect(page.reports).toEqual(["landed", "joined", "kept"]);
+  });
+
+  it("says that the pinch is kept in a frame inside the embedded page, which can't see the style around it", () => {
+    const page = embeddedPage(0, 1);
+    page.nest();
+    page.swipe([box()], UP);
+
+    page.join([box()], false);
+
+    expect(page.reports).toEqual(["landed", "joined", "kept"]);
+  });
+
+  it("says that the pinch is kept once the page has refused the second finger", () => {
+    const page = embeddedPage(0, 1);
+    page.swipe([box()], UP);
+
+    page.join([box()], true);
+    expect(page.reports).toEqual(["landed", "joined"]);
+    page.turn();
+
+    expect(page.reports).toEqual(["landed", "joined", "kept"]);
+  });
+
+  it("says that the pinch is kept when the page refused only the first finger, and not in the next touch", () => {
+    const page = embeddedPage(0, 1);
+    const pinch = (defaultPrevented: boolean): void => {
+      page.emit("touchstart", {
+        touches: page.finger(ON),
+        composedPath: () => [box()],
+        defaultPrevented,
+      });
+      page.join([box()], false);
+      page.turn();
+      page.emit("touchend", {});
+    };
+
+    pinch(true);
+    expect(page.reports).toEqual(["landed", "joined", "kept"]);
+    pinch(false);
+
+    expect(page.reports.slice(3)).toEqual(["landed", "joined"]);
+  });
+
+  it("says again at a third finger that the page refused the second", () => {
+    const page = embeddedPage(0, 1);
+    page.swipe([box()], UP);
+
+    page.join([box()], true);
+    page.turn();
+    page.join([box()], false);
+    page.turn();
+
+    expect(page.reports).toEqual([
+      "landed",
+      "joined",
+      "kept",
+      "joined",
+      "kept",
+    ]);
+  });
+
+  it("says once for each landing that the page refused a move of two fingers, and never of one", () => {
+    const page = embeddedPage(0, 1);
+    const move = (count: number): void => {
+      page.emit("touchmove", {
+        touches: [...page.finger(UP), ...page.finger(ON)].slice(0, count),
+        defaultPrevented: true,
+      });
+      page.turn();
+    };
+    page.swipe([box()], UP);
+    move(1);
+    expect(page.reports).toEqual(["landed"]);
+
+    for (let landing = 0; landing < 2; landing += 1) {
+      page.join([box()], false);
+      move(2);
+      move(2);
+    }
+
+    const once = ["joined", "kept"];
+    expect(page.reports).toEqual(["landed", ...once, ...once]);
   });
 
   it.each(["touchend", "touchcancel"])(

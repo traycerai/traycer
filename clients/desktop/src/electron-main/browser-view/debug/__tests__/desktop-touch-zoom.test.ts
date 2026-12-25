@@ -561,6 +561,8 @@ function makeZoomPort(): {
   readonly commands: RecordedCommand[];
   readonly port: DesktopTouchZoomPort;
   readonly reportReady: (executionContextId: number) => void;
+  /** The embedded page under the fingers reports something. */
+  readonly reportEmbed: () => void;
 } {
   const commands: RecordedCommand[] = [];
   const bindingListeners = new Set<(params: Record<string, unknown>) => void>();
@@ -629,12 +631,17 @@ function makeZoomPort(): {
       );
     },
     isEmbedPinchFree: () => true,
+    hasEmbedKept: () => false,
     onRenewed: () => () => undefined,
     now: () => 1000,
   };
   return {
     commands,
     port,
+    reportEmbed: () => {
+      for (const listener of bindingListeners)
+        listener({ name: "traycerEmbedScrollReport", payload: "taken" });
+    },
     reportReady: (executionContextId) => {
       for (const listener of bindingListeners) {
         listener({
@@ -647,12 +654,14 @@ function makeZoomPort(): {
   };
 }
 
-/** Keeps a finished call's answer from its caller until released. */
-function makeAnswerHold(): {
+interface AnswerHold {
   readonly reached: Promise<void>;
   readonly release: () => void;
   readonly hold: <T>(answer: Promise<T>) => Promise<T>;
-} {
+}
+
+/** Keeps a finished call's answer from its caller until released. */
+function makeAnswerHold(): AnswerHold {
   const reached = Promise.withResolvers<void>();
   const released = Promise.withResolvers<void>();
   return {
@@ -683,6 +692,7 @@ async function doubleTap(
       1,
       1,
       false,
+      () => undefined,
     );
     return zoom.afterTouchDispatched(
       { type: "touchEnd", touchPoints: [] },
@@ -691,6 +701,7 @@ async function doubleTap(
       1,
       1,
       false,
+      () => undefined,
     );
   };
   await tap(1);
@@ -715,6 +726,7 @@ function pinchDown(
     1,
     1,
     false,
+    () => undefined,
   );
 }
 
@@ -735,6 +747,7 @@ function pinchSpread(
     1,
     1,
     false,
+    () => undefined,
   );
 }
 
@@ -1446,6 +1459,7 @@ describe("DesktopTouchZoom", () => {
       0.4,
       2.5,
       true,
+      () => undefined,
     );
 
     for (let step = 1; step <= 10; step += 1) {
@@ -1467,6 +1481,7 @@ describe("DesktopTouchZoom", () => {
         0.4,
         2.5,
         true,
+        () => undefined,
       );
     }
 
@@ -2292,6 +2307,7 @@ describe("DesktopTouchZoom", () => {
       1,
       1,
       false,
+      () => undefined,
     );
     await reached;
     zoom.reset();
@@ -2435,6 +2451,10 @@ describe("a gesture on a tab that meets a page load", () => {
 });
 
 describe("DesktopTouchZoom on an embedded page", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   const SESSION = "session-embed";
   const ON_EMBED: DesktopTouchPlan = {
     ...SECOND_FINGER_PLAN,
@@ -2477,6 +2497,7 @@ describe("DesktopTouchZoom on an embedded page", () => {
       0.4,
       1,
       false,
+      () => undefined,
     );
     return { suppressRawTouch, outcome };
   }
@@ -2517,7 +2538,8 @@ describe("DesktopTouchZoom on an embedded page", () => {
     expect(
       commands
         .map(({ params }) => String(params["expression"]))
-        .find((expression) => expression.includes("?.pinchPolicy(")),
+        .filter((expression) => expression.includes("?.pinchPolicy("))
+        .at(-1),
     ).toContain(", true) ?? null");
     await expect(spread()).resolves.toMatchObject({ suppressRawTouch: true });
     await expect(
@@ -2526,13 +2548,49 @@ describe("DesktopTouchZoom on an embedded page", () => {
     zoom.dispose();
   });
 
+  it("zooms moves that come together in their order, and ends at the last one's scale, though the first has the page to read", async () => {
+    const { commands, port } = makeZoomPort();
+    const read = makeAnswerHold();
+    let holdsNextRead = false;
+    const zoom = new DesktopTouchZoom({
+      ...port,
+      readViewportMetrics: () => {
+        const answer = port.readViewportMetrics();
+        if (!holdsNextRead) return answer;
+        holdsNextRead = false;
+        return read.hold(answer);
+      },
+    });
+    await step(zoom, ON_EMBED, "touchStart", [150, 250], [0, 2], 1);
+    holdsNextRead = true;
+
+    const moves = [
+      [100, 300],
+      [75, 325],
+      [50, 350],
+    ].map((xs, index) =>
+      step(zoom, ON_EMBED, "touchMove", xs, [2, 2], 1.01 + index / 100),
+    );
+    await read.reached;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(appliedScales(commands)).toEqual([]);
+    read.release();
+    await Promise.all(moves);
+
+    expect(appliedScales(commands)).toEqual([2, 2.5, 3]);
+    zoom.dispose();
+  });
+
   it("does not zoom when the tab's own page refuses", async () => {
     const { commands, port } = makeZoomPort();
+    let questions = 0;
     const zoom = new DesktopTouchZoom({
       ...port,
       sendCommand: async (method, params, sessionId) => {
         const sent = await port.sendCommand(method, params, sessionId);
-        return String(params["expression"]).includes("?.pinchPolicy(")
+        // The first one, at the landing, is allowed.
+        return String(params["expression"]).includes("?.pinchPolicy(") &&
+          (questions += 1) > 1
           ? { result: { value: { allowed: false, minScale: 1, maxScale: 5 } } }
           : sent;
       },
@@ -2648,7 +2706,6 @@ describe("DesktopTouchZoom on an embedded page", () => {
     expect(lift.outcome).toEqual({});
     expect(settled).toBe(0);
     zoom.dispose();
-    vi.useRealTimers();
   });
 
   it.each([
@@ -2673,6 +2730,408 @@ describe("DesktopTouchZoom on an embedded page", () => {
     ).toEqual([]);
     expect(appliedScales(commands)).toEqual([]);
     zoom.dispose();
+  });
+
+  interface BusyPinch {
+    readonly commands: readonly RecordedCommand[];
+    readonly zoom: DesktopTouchZoom;
+    readonly reports: ReadonlyArray<readonly [number, boolean]>;
+    readonly page: { isFree: boolean; isKept: boolean };
+    readonly hold: AnswerHold;
+    readonly held: { scale: boolean };
+    readonly move: (
+      xs: readonly [number, number],
+      ensureSendable: () => void,
+    ) => Promise<DesktopTouchDispatchOutcome>;
+    /** The page says that the pinch is the tab's. */
+    readonly takes: () => void;
+    /** The page says that it handles the fingers itself. */
+    readonly keeps: () => void;
+    readonly report: () => void;
+    readonly land: () => Promise<unknown>;
+    readonly lift: () => Promise<unknown>;
+    /** Keeps the tab page's answer to the next question about a pinch. */
+    readonly holdQuestion: () => HeldQuestion;
+  }
+
+  interface PinchPolicyAnswer {
+    readonly allowed: boolean;
+    readonly minScale: number;
+    readonly maxScale: number;
+  }
+
+  interface HeldQuestion {
+    readonly asked: Promise<void>;
+    readonly answer: (value: PinchPolicyAnswer | null) => void;
+  }
+
+  const REFUSES = { allowed: false, minScale: 1, maxScale: 5 };
+
+  /** A busy embedded page that no finger is on yet. */
+  function busyPage(now: () => number): BusyPinch {
+    const { commands, port, reportEmbed } = makeZoomPort();
+    const page = { isFree: false, isKept: false };
+    const hold = makeAnswerHold();
+    const held = { scale: false };
+    const heldQuestions: Array<() => Promise<unknown>> = [];
+    const zoom = new DesktopTouchZoom({
+      ...port,
+      now,
+      isEmbedPinchFree: () => page.isFree,
+      hasEmbedKept: () => page.isKept,
+      sendCommand: (method, params, sessionId) => {
+        const answer = port.sendCommand(method, params, sessionId);
+        if (String(params["expression"]).includes("?.pinchPolicy(")) {
+          const heldQuestion = heldQuestions.shift();
+          if (heldQuestion !== undefined) return heldQuestion();
+        }
+        return held.scale && method === "Emulation.setPageScaleFactor"
+          ? hold.hold(answer)
+          : answer;
+      },
+    });
+    const reports: Array<readonly [number, boolean]> = [];
+    zoom.subscribe({
+      pageScale: (pageScaleFactor, ended) =>
+        reports.push([pageScaleFactor, ended]),
+      tapSettled: () => undefined,
+    });
+    return {
+      land: () => step(zoom, ON_EMBED, "touchStart", [150, 250], [0, 2], 1),
+      lift: () => step(zoom, ON_EMBED, "touchEnd", [], [2, 0], 1.005),
+      holdQuestion: () => {
+        const asked = Promise.withResolvers<void>();
+        const answered = Promise.withResolvers<PinchPolicyAnswer | null>();
+        heldQuestions.push(async () => {
+          asked.resolve();
+          return { result: { value: await answered.promise } };
+        });
+        return { asked: asked.promise, answer: answered.resolve };
+      },
+      commands,
+      zoom,
+      reports,
+      page,
+      hold,
+      held,
+      move: (xs: readonly [number, number], ensureSendable: () => void) =>
+        zoom.afterTouchDispatched(
+          {
+            type: "touchMove",
+            touchPoints: xs.map((x, index) => ({ id: index + 1, x, y: 400 })),
+          },
+          { ...ON_EMBED, previousContactCount: 2 },
+          1.01,
+          0.4,
+          1,
+          false,
+          ensureSendable,
+        ),
+      takes: () => {
+        page.isFree = true;
+        reportEmbed();
+      },
+      keeps: () => {
+        page.isKept = true;
+        reportEmbed();
+      },
+      report: reportEmbed,
+    };
+  }
+
+  /**
+   * A pinch on an embedded page that is busy: two fingers 100 apart have
+   * landed, and the page has not said yet whose they are.
+   */
+  async function busyPinch(now: () => number): Promise<BusyPinch> {
+    const tab = busyPage(now);
+    await tab.land();
+    return tab;
+  }
+
+  /** Lets all that an answer sets off run. */
+  const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+  const SPREAD = [100, 300] as const;
+  const sendable = () => undefined;
+  const at = () => 1000;
+
+  /** What a step after the last move waits for, as the debug session does. */
+  async function waitLateSteps(
+    zoom: DesktopTouchZoom,
+    type: "touchMove" | "touchEnd",
+  ): Promise<void> {
+    let late = zoom.whenLateStepDone(type);
+    while (late !== null) {
+      await late;
+      late = zoom.whenLateStepDone(type);
+    }
+  }
+
+  it("zooms to the last move's scale when the page leaves the pinch after it was answered, and tells the phone as an ordinary step does", async () => {
+    const pinch = async (isLate: boolean) => {
+      const tab = await busyPinch(at);
+      if (!isLate) tab.page.isFree = true;
+      await tab.move(SPREAD, sendable);
+      if (isLate) {
+        expect(appliedScales(tab.commands)).toEqual([]);
+        tab.takes();
+        await waitLateSteps(tab.zoom, "touchMove");
+      }
+      await step(tab.zoom, ON_EMBED, "touchEnd", [], [2, 0], 1.05);
+      tab.zoom.dispose();
+      return tab;
+    };
+    const ordinary = await pinch(false);
+
+    const late = await pinch(true);
+
+    expect(appliedScales(late.commands)).toEqual([2]);
+    expect(cancelSessions(late.commands)).toEqual([SESSION]);
+    expect(late.reports).toEqual(ordinary.reports);
+    expect(late.reports.map(([, ended]) => ended)).toEqual([false, true]);
+  });
+
+  it.each([
+    {
+      when: "the fingers went only 16 px apart",
+      run: async (tab: BusyPinch) => {
+        await tab.move([142, 258], sendable);
+        tab.takes();
+      },
+    },
+    {
+      when: "the page had kept the fingers by the move",
+      run: async (tab: BusyPinch) => {
+        tab.page.isKept = true;
+        await tab.move(SPREAD, sendable);
+        tab.takes();
+      },
+    },
+    {
+      when: "the page kept the fingers after the move",
+      run: async (tab: BusyPinch) => {
+        await tab.move(SPREAD, sendable);
+        tab.keeps();
+        tab.takes();
+      },
+    },
+  ])("does not zoom late when $when", async ({ run }) => {
+    const tab = await busyPinch(at);
+
+    await run(tab);
+    await waitLateSteps(tab.zoom, "touchMove");
+
+    expect(appliedScales(tab.commands)).toEqual([]);
+    tab.zoom.dispose();
+  });
+
+  it("does not zoom late for touch input that was given back, and holds up no later step", async () => {
+    const tab = await busyPinch(at);
+    await tab.move(SPREAD, () => {
+      throw new Error("given back");
+    });
+
+    tab.takes();
+    await waitLateSteps(tab.zoom, "touchMove");
+
+    expect(appliedScales(tab.commands)).toEqual([]);
+    expect(tab.zoom.whenLateStepDone("touchMove")).toBeNull();
+    tab.zoom.dispose();
+  });
+
+  it("lets a waiting lift go at once and does not zoom late when the gesture is cleared before the page's word", async () => {
+    vi.useFakeTimers();
+    const tab = await busyPinch(() => Date.now());
+    await tab.move(SPREAD, sendable);
+    const waiting = tab.zoom.whenLateStepDone("touchEnd");
+
+    tab.zoom.navigationStarted();
+
+    // The 50 ms never pass.
+    await waiting;
+    expect(tab.zoom.whenLateStepDone("touchEnd")).toBeNull();
+    tab.takes();
+    await waitLateSteps(tab.zoom, "touchMove");
+    expect(appliedScales(tab.commands)).toEqual([]);
+    tab.zoom.dispose();
+  });
+
+  it("holds up no later step for the late zoom of a gesture that was cleared", async () => {
+    const tab = await busyPinch(at);
+    await tab.move(SPREAD, sendable);
+    tab.held.scale = true;
+    tab.takes();
+    await tab.hold.reached;
+    expect(tab.zoom.whenLateStepDone("touchMove")).not.toBeNull();
+
+    tab.zoom.navigationStarted();
+
+    expect(tab.zoom.whenLateStepDone("touchMove")).toBeNull();
+    tab.hold.release();
+    tab.zoom.dispose();
+  });
+
+  it("forgets the undone move when a later one, sent with it, has the fingers back", async () => {
+    const tab = await busyPinch(at);
+    await Promise.all([
+      tab.move(SPREAD, sendable),
+      tab.move([145, 255], sendable),
+    ]);
+
+    tab.takes();
+    await waitLateSteps(tab.zoom, "touchMove");
+
+    expect(appliedScales(tab.commands)).toEqual([]);
+    tab.zoom.dispose();
+  });
+
+  it("zooms late only once, to the newest of the moves", async () => {
+    const tab = await busyPinch(at);
+    await tab.move(SPREAD, sendable);
+    await tab.move([75, 325], sendable);
+
+    tab.takes();
+    tab.report();
+    await waitLateSteps(tab.zoom, "touchMove");
+
+    expect(appliedScales(tab.commands)).toEqual([2.5]);
+    tab.zoom.dispose();
+  });
+
+  it("holds up no step while no move is left undone", async () => {
+    const tab = await busyPinch(at);
+
+    expect(tab.zoom.whenLateStepDone("touchMove")).toBeNull();
+    expect(tab.zoom.whenLateStepDone("touchEnd")).toBeNull();
+    tab.zoom.dispose();
+  });
+
+  it("holds up no later move for a move that is left undone, and forgets it", async () => {
+    const tab = await busyPinch(at);
+    await tab.move(SPREAD, sendable);
+
+    expect(tab.zoom.whenLateStepDone("touchMove")).toBeNull();
+
+    tab.takes();
+    await waitLateSteps(tab.zoom, "touchMove");
+    expect(appliedScales(tab.commands)).toEqual([]);
+    tab.zoom.dispose();
+  });
+
+  it("forgets the undone move at a lift that comes 50 ms after the page answered", async () => {
+    let now = 1000;
+    const tab = await busyPinch(() => now);
+    await tab.move(SPREAD, sendable);
+
+    now += 50;
+    expect(tab.zoom.whenLateStepDone("touchEnd")).toBeNull();
+
+    tab.takes();
+    await waitLateSteps(tab.zoom, "touchMove");
+    expect(appliedScales(tab.commands)).toEqual([]);
+    tab.zoom.dispose();
+  });
+
+  it.each([
+    {
+      until: "the page leaves the pinch",
+      end: (tab: BusyPinch) => {
+        tab.takes();
+        return Promise.resolve();
+      },
+    },
+    {
+      until: "the page keeps the fingers",
+      end: (tab: BusyPinch) => {
+        tab.keeps();
+        return Promise.resolve();
+      },
+    },
+    {
+      until: "50 ms after the page answered the first move",
+      end: async () => {
+        await vi.advanceTimersByTimeAsync(19);
+        await vi.advanceTimersByTimeAsync(1);
+      },
+    },
+  ])("holds a lift up until $until", async ({ end }) => {
+    vi.useFakeTimers();
+    const tab = await busyPinch(() => Date.now());
+    await tab.move([120, 280], sendable);
+    await vi.advanceTimersByTimeAsync(30);
+    await tab.move(SPREAD, sendable);
+    let isDone = false;
+    const waiting = waitLateSteps(tab.zoom, "touchEnd").then(() => {
+      isDone = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(isDone).toBe(false);
+
+    await end(tab);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(isDone).toBe(true);
+    await waiting;
+    expect(tab.zoom.whenLateStepDone("touchEnd")).toBeNull();
+    tab.zoom.dispose();
+  });
+
+  it("lets a waiting lift go and ends the pinch for good when the tab's own page refuses after a move", async () => {
+    vi.useFakeTimers();
+    const tab = busyPage(() => Date.now());
+    const question = tab.holdQuestion();
+    await tab.land();
+    await question.asked;
+    await tab.move(SPREAD, sendable);
+    const waiting = tab.zoom.whenLateStepDone("touchEnd");
+    expect(waiting).not.toBeNull();
+
+    question.answer(REFUSES);
+
+    // The 50 ms never pass.
+    await waiting;
+    await tab.move([75, 325], sendable);
+    expect(tab.zoom.whenLateStepDone("touchEnd")).toBeNull();
+    tab.takes();
+    await tab.move([50, 350], sendable);
+    await waitLateSteps(tab.zoom, "touchMove");
+    expect(appliedScales(tab.commands)).toEqual([]);
+    tab.zoom.dispose();
+  });
+
+  it("keeps the next pinch when the tab's own page refuses an earlier one late", async () => {
+    const tab = busyPage(at);
+    const question = tab.holdQuestion();
+    await tab.land();
+    await question.asked;
+    await tab.lift();
+    await tab.land();
+    await tab.move(SPREAD, sendable);
+
+    question.answer(REFUSES);
+    await settled();
+    tab.takes();
+    await waitLateSteps(tab.zoom, "touchMove");
+
+    expect(appliedScales(tab.commands)).toEqual([2]);
+    tab.zoom.dispose();
+  });
+
+  it("still zooms late when the tab's own page has no answer", async () => {
+    const tab = busyPage(at);
+    const question = tab.holdQuestion();
+    await tab.land();
+    await question.asked;
+    await tab.move(SPREAD, sendable);
+
+    question.answer(null);
+    await settled();
+    tab.takes();
+    await waitLateSteps(tab.zoom, "touchMove");
+
+    expect(appliedScales(tab.commands)).toEqual([2]);
+    tab.zoom.dispose();
   });
 });
 

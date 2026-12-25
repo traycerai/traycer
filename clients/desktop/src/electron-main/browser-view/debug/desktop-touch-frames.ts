@@ -385,6 +385,10 @@ export class DesktopTouchFrames {
     return this.embedScroll.hasTakenPair();
   }
 
+  hasEmbedKept(): boolean {
+    return this.embedScroll.hasKept();
+  }
+
   /** What to send, in order, for a step whose `points` are the page's own. */
   takeStep(
     type: DesktopTouchEventType,

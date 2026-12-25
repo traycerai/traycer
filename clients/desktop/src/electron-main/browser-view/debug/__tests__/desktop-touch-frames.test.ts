@@ -2089,6 +2089,111 @@ describe("a second finger after a drag was taken from a page embedded from anoth
   });
 });
 
+describe("a pinch on an embedded page that is busy", () => {
+  const left = { id: 1, x: 80, y: 300 };
+  const right = { id: 2, x: 120, y: 300 };
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Two fingers on the embedded page, spread, and the move answered. */
+  async function spreadOnBusyEmbed() {
+    const { harness, send } = await zoomedEmbedTab(new Map());
+    const { session, webContents } = harness;
+    const scales: Array<readonly [number, boolean]> = [];
+    session.subscribeTouchZoom({
+      pageScale: (scale, ended) => scales.push([scale, ended]),
+      tapSettled: () => undefined,
+    });
+    // Only an advance of the clock ends the wait for the page's word.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const report = (payloads: readonly string[]): void => {
+      for (const payload of payloads)
+        webContents.debugger.emitMessage(
+          "Runtime.bindingCalled",
+          { name: "traycerEmbedScrollReport", payload },
+          harness.sessionByFrameId.get("oopif-a"),
+        );
+    };
+    await send("touchStart", [left, right]);
+    report(["landed", "joined"]);
+    await send("touchMove", [
+      { ...left, x: 60 },
+      { ...right, x: 140 },
+    ]);
+    const zooms = () =>
+      webContents.debugger.commands.filter(
+        ({ method }) => method === "Emulation.setPageScaleFactor",
+      );
+    const done: string[] = [];
+    const lift = (finger: typeof left, name: string) =>
+      send("touchEnd", [finger]).then(() => {
+        done.push(name);
+      });
+    return { harness, report, zooms, lift, done, scales };
+  }
+
+  /** Runs all that is due without a timer. */
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  it("zooms before anything of the lifts that wait for the page's word, which then keep their order", async () => {
+    const tab = await spreadOnBusyEmbed();
+    const { webContents } = tab.harness;
+    const reached = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    const answer = webContents.debugger.sendCommand;
+    webContents.debugger.sendCommand = async (method, params, sessionId) => {
+      const sent = await answer(method, params, sessionId);
+      if (method === "Emulation.setPageScaleFactor") {
+        reached.resolve();
+        await released.promise;
+      }
+      return sent;
+    };
+    const types = () =>
+      tab.harness.touchCommands().map(({ params }) => params["type"]);
+    const before = types();
+    const first = tab.lift(right, "first");
+    const second = tab.lift(left, "second");
+    await flush();
+    expect(tab.zooms()).toEqual([]);
+    expect(types()).toEqual(before);
+
+    tab.report(["taken", "taken"]);
+    await reached.promise;
+    await flush();
+
+    expect(tab.done).toEqual([]);
+    expect(tab.scales).toEqual([]);
+    // The zoom's cancel: a nudge to one finger, then the cancel itself.
+    const cancelled = [...before, "touchMove", "touchCancel"];
+    expect(types()).toEqual(cancelled);
+    released.resolve();
+    await Promise.all([first, second]);
+    expect(tab.done).toEqual(["first", "second"]);
+    expect(tab.zooms().map(({ params }) => params["pageScaleFactor"])).toEqual([
+      4,
+    ]);
+    expect(tab.scales[0]).toEqual([4, false]);
+    // A pinch took the fingers, so their lifts are not the embedded page's.
+    expect(types()).toEqual(cancelled);
+  });
+
+  it("lets a lift go as soon as the page keeps the fingers", async () => {
+    const tab = await spreadOnBusyEmbed();
+    const lifted = tab.lift(right, "first");
+    await flush();
+    expect(tab.done).toEqual([]);
+
+    tab.report(["kept"]);
+    await lifted;
+
+    expect(tab.done).toEqual(["first"]);
+    expect(tab.zooms()).toEqual([]);
+  });
+});
+
 describe("the finger count after the debugger puts fingers down", () => {
   const first = { id: 1, x: 40, y: 50 };
   const second = { id: 2, x: 60, y: 50 };

@@ -11,6 +11,10 @@ const TOUCH_ZOOM_BINDING = "traycerDesktopTouchZoomReport";
 
 const MIN_PINCH_SPAN_DIP = 12;
 const MIN_FOCAL_MOVE_DIP = 0.5;
+/** Two fingers that scroll together drift apart by less. */
+const LATE_PINCH_SPAN_DIP = 16;
+/** An embedded page leaves a pinch this soon after it answered the first move. */
+const EMBED_LEAVES_WITHIN_MS = 50;
 const TAP_SLOP_DIP = 12;
 const DOUBLE_TAP_SLOP_DIP = 36;
 const MAX_SINGLE_TAP_DURATION_MS = 280;
@@ -45,6 +49,8 @@ export interface DesktopTouchZoomPort {
   readonly cancelTouch: (sessionId: string | undefined) => Promise<void>;
   /** Whether the embedded page under both fingers leaves a pinch to the tab. */
   readonly isEmbedPinchFree: () => boolean;
+  /** Whether that page handles the fingers itself. */
+  readonly hasEmbedKept: () => boolean;
   readonly onRenewed: (listener: (attached: boolean) => void) => () => void;
   readonly now: () => number;
 }
@@ -76,8 +82,19 @@ interface PinchAnchor {
   focalTileY: number;
   minScale: number;
   maxScale: number;
+  /** When the embedded page answered the first move. */
+  embedAnsweredAt: number | null;
   disallowed: boolean;
   zoomed: boolean;
+  /** The page is taken and read by then, for the first step that zooms. */
+  begun: Promise<void>;
+}
+
+/** The last step of a pinch that the embedded page has not left to the tab. */
+interface UndoneStep {
+  readonly leftBy: number;
+  readonly told: PromiseWithResolvers<void>;
+  readonly run: () => Promise<unknown>;
 }
 
 interface SingleTouchTrack {
@@ -413,6 +430,9 @@ export class DesktopTouchZoom {
   private contextId: number | null = null;
   private documentGeneration = 0;
   private gestureGeneration = 0;
+  private undoneStep: UndoneStep | null = null;
+  /** The undone step, on its way since the embedded page left the pinch. */
+  private lateStep: Promise<unknown> | null = null;
   private scriptId: string | null = null;
   private installing: Promise<void> | null = null;
   private pinch: PinchAnchor | null = null;
@@ -429,6 +449,7 @@ export class DesktopTouchZoom {
     this.port = port;
     this.unlistenBinding = port.onBindingCalled((params) => {
       this.handleBindingCalled(params);
+      this.runUndoneStep();
     });
     this.unlistenRenewed = port.onRenewed((attached) => {
       this.resetAttachment();
@@ -476,6 +497,42 @@ export class DesktopTouchZoom {
   reset(): void {
     this.clearGestureState();
     this.settleAllPendingTaps();
+  }
+
+  /** A busy embedded page tells whose the pinch is only after its last step. */
+  private runUndoneStep(): void {
+    const step = this.undoneStep;
+    const isFree = this.port.isEmbedPinchFree();
+    if (step === null || (!isFree && !this.port.hasEmbedKept())) return;
+    this.undoneStep = null;
+    step.told.resolve();
+    if (!isFree) return;
+    const late = step
+      .run()
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.lateStep === late) this.lateStep = null;
+      });
+    this.lateStep = late;
+  }
+
+  /**
+   * What the fingers' next step waits for, asked again until there is nothing:
+   * it has to find the page as the late step leaves it. A lift can follow the
+   * moves of a page that was busy before that page told whose they are.
+   */
+  whenLateStepDone(type: DesktopTouchInput["type"]): Promise<unknown> | null {
+    const step = this.undoneStep;
+    const left = step === null ? 0 : step.leftBy - this.port.now();
+    if (step !== null && type === "touchEnd" && left > 0) {
+      setTimeout(() => {
+        if (this.undoneStep === step) this.undoneStep = null;
+        step.told.resolve();
+      }, left);
+      return step.told.promise;
+    }
+    this.undoneStep = null;
+    return this.lateStep;
   }
 
   /** The page has lost its fingers already: what they do next is a pinch's. */
@@ -554,6 +611,7 @@ export class DesktopTouchZoom {
     guestScale: number,
     densityScale: number,
     phoneLayout: boolean,
+    ensureSendable: () => void,
   ): Promise<DesktopTouchDispatchOutcome> {
     if (!this.port.isTouchApplied()) {
       this.clearGestureState();
@@ -665,7 +723,7 @@ export class DesktopTouchZoom {
             const guestHeight = vp.clientHeight * vp.scale;
             const layoutWidth = Math.max(1, vp.layoutWidth);
             const layoutHeight = Math.max(1, vp.layoutHeight);
-            this.pinch = {
+            const pinch: PinchAnchor = {
               spanDip: span,
               focalDocX: vp.pageX + midX / vp.scale,
               focalDocY: vp.pageY + midY / vp.scale,
@@ -689,9 +747,28 @@ export class DesktopTouchZoom {
               focalTileY: midY,
               minScale: DEFAULT_MIN_SCALE,
               maxScale: DEFAULT_MAX_SCALE,
+              embedAnsweredAt: null,
               disallowed: false,
               zoomed: false,
+              begun: Promise.resolve(),
             };
+            this.pinch = pinch;
+            // The embedded page never tells that the one around it refuses.
+            if (contacts === 2 && plan.recipient.kind === "oopif")
+              void this.evaluatePinchPolicy(
+                x0,
+                y0,
+                x1,
+                y1,
+                phoneLayout,
+                true,
+              ).then((policy) => {
+                if (policy === null || policy.allowed || this.pinch !== pinch)
+                  return;
+                pinch.disallowed = true;
+                this.undoneStep?.told.resolve();
+                this.undoneStep = null;
+              });
           } else {
             this.pinch = null;
           }
@@ -713,8 +790,32 @@ export class DesktopTouchZoom {
               isEmbedded &&
               !this.pinchConsumedGesture &&
               !this.port.isEmbedPinchFree()
-            )
+            ) {
+              activePinch.embedAnsweredAt ??= this.port.now();
+              // Fingers that came back since the last move have no pinch left.
+              this.undoneStep =
+                this.port.hasEmbedKept() ||
+                Math.abs(span - activePinch.spanDip) <= LATE_PINCH_SPAN_DIP
+                  ? null
+                  : {
+                      leftBy:
+                        activePinch.embedAnsweredAt + EMBED_LEAVES_WITHIN_MS,
+                      told: Promise.withResolvers<void>(),
+                      run: async () => {
+                        ensureSendable();
+                        await this.afterTouchDispatched(
+                          input,
+                          plan,
+                          timestampSeconds,
+                          guestScale,
+                          densityScale,
+                          phoneLayout,
+                          ensureSendable,
+                        );
+                      },
+                    };
               return {};
+            }
             const policy = await this.evaluatePinchPolicy(
               x0,
               y0,
@@ -753,19 +854,23 @@ export class DesktopTouchZoom {
           if (!activePinch.zoomed) {
             activePinch.zoomed = true;
             this.awaitingZoomEndLift = true;
-            if (!this.pinchConsumedGesture) {
-              this.pinchConsumedGesture = true;
-              const cancelled = this.port.cancelTouch(plan.sessionId);
+            const cancelled = this.pinchConsumedGesture
+              ? undefined
+              : this.port.cancelTouch(plan.sessionId);
+            this.pinchConsumedGesture = true;
+            activePinch.begun = (async () => {
               // An embedded page's process may be too busy to answer.
               if (!isEmbedded) await cancelled;
-            }
-            const freshVp = await this.port.readViewportMetrics();
-            if (freshVp !== null && stepCurrent()) {
-              activePinch.scroll.visualX = freshVp.offsetX;
-              activePinch.scroll.visualY = freshVp.offsetY;
-              activePinch.scroll.currentScale = freshVp.scale;
-            }
+              const freshVp = await this.port.readViewportMetrics();
+              if (freshVp !== null && stepCurrent()) {
+                activePinch.scroll.visualX = freshVp.offsetX;
+                activePinch.scroll.visualY = freshVp.offsetY;
+                activePinch.scroll.currentScale = freshVp.scale;
+              }
+            })();
           }
+          // Moves that piled up come together, and the first must not land last.
+          await activePinch.begun;
           if (!stepCurrent()) return {};
           const applied = await this.applyScaleWithFocalPoint(
             nextScale,
@@ -1094,6 +1199,9 @@ export class DesktopTouchZoom {
 
   private clearGestureState(): void {
     this.gestureGeneration += 1;
+    this.undoneStep?.told.resolve();
+    this.undoneStep = null;
+    this.lateStep = null;
     this.pinch = null;
     this.lastPinchScroll = null;
     this.pinchConsumedGesture = false;
