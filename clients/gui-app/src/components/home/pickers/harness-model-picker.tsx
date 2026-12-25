@@ -784,10 +784,12 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const selectedModelsQueryRef = useRef(selectedModelsQuery);
   const selectedCommandsQueryRef = useRef(selectedCommandsQuery);
   const selectedHarnessRefetchGateRef = useRef(selectedHarnessRefetchGate);
+  const presenceRef = useRef(presence);
   useEffect(() => {
     selectedModelsQueryRef.current = selectedModelsQuery;
     selectedCommandsQueryRef.current = selectedCommandsQuery;
     selectedHarnessRefetchGateRef.current = selectedHarnessRefetchGate;
+    presenceRef.current = presence;
   });
   // Shared by both intent effects below - a stable identity (empty deps) so
   // listing it as an effect dependency never itself retriggers them. Kept as
@@ -803,6 +805,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // `listCommands` does).
   const runSelectedHarnessIntentRefetch = useCallback(() => {
     if (!selectedHarnessRefetchGateRef.current) return;
+    // The gate stays open behind the screen, where a chat's saved settings can
+    // still move the selection.
+    if (!presenceRef.current.isOnScreen()) return;
     const models = selectedModelsQueryRef.current;
     if (
       harnessCatalogEntryNeedsRefresh({

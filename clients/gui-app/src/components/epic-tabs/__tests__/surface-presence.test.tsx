@@ -140,6 +140,30 @@ describe("useSurfacePresence", () => {
     ]);
   });
 
+  it("starts a reader that the return draws where React runs it, ahead of those it doesn't", () => {
+    function LiveReader(): ReactNode {
+      return <Reader name="edit" active={usePaneFocused()} round={1} />;
+    }
+    const box = <Reader name="box" active round={1} />;
+    const edit = <LiveReader />;
+    const surface = (visible: boolean, editing: boolean): ReactNode => (
+      <KeptSurface visible={visible} focused={visible}>
+        {editing ? edit : null}
+        {box}
+      </KeptSurface>
+    );
+    const view = render(surface(true, false));
+    view.rerender(surface(true, true));
+    view.rerender(surface(false, true));
+    news();
+
+    view.rerender(surface(true, true));
+    expect(news().filter((line) => line.includes("works"))).toEqual([
+      "edit works 1",
+      "box works 1",
+    ]);
+  });
+
   it("does the newest work on a return, when a reader changed behind the screen", () => {
     const surface = (visible: boolean, round: number): ReactNode => (
       <KeptSurface visible={visible} focused={visible}>

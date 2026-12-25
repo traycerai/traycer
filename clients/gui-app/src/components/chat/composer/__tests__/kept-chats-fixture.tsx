@@ -7,7 +7,7 @@ import { LazyMotion, domMax } from "motion/react";
 import type { ReactElement, ReactNode } from "react";
 import { expect } from "vitest";
 import { useStore } from "zustand";
-import { createStore } from "zustand/vanilla";
+import { createStore, type StoreApi } from "zustand/vanilla";
 import { openFixtureSessionAtHost } from "@/__tests__/browser/chat-tree-fixture-session";
 import { ChatComposer } from "@/components/chat/composer/chat-composer";
 import { ChatComposerBannerPortalProvider } from "@/components/chat/composer/chat-composer-banner-portal";
@@ -109,7 +109,60 @@ function MessageBoxActivity(props: {
   );
 }
 
-function chatElement(chat: KeptChat): ReactElement {
+/** The settings each chat was last saved with, by its id. */
+type SavedSettings = StoreApi<Readonly<Record<string, ChatRunSettings>>>;
+
+function KeptChatComposer(props: {
+  readonly chat: KeptChat;
+  readonly viewTabId: string;
+  readonly saved: SavedSettings;
+}): ReactNode {
+  const { chat, viewTabId, saved } = props;
+  const settings = useStore(saved, (byChat) => byChat[chat.chatId]);
+  return (
+    <ChatComposer
+      taskId={chat.chatId}
+      isActive
+      sendDisabled={false}
+      sendDisabledHint={null}
+      sendDisabledNotice="toast"
+      mentionRoots={[chat.folder]}
+      runWorkingDirectory={chat.folder}
+      fallbackToGlobalMentionRoots={false}
+      currentEpicId={chat.epicId}
+      viewTabId={viewTabId}
+      settingsSeed={settings}
+      fallbackSettingsSeed={settings}
+      providerFallback={NO_PROVIDER_FALLBACK}
+      onSubmitMessage={() => false}
+      onSideChat={null}
+      onSettingsChange={null}
+      activeTurnStatus={null}
+      steerCapable={false}
+      steerProtocolSupported={false}
+      autoPermissionModeProtocolSupported={null}
+      ultracodeProtocolSupported={false}
+      supplyFiles={() => null}
+      getDraftBlobBridgeSupported={() => false}
+      getActiveTurnForSteer={() => null}
+      editingQueueItemId={null}
+      onCancelQueueEdit={null}
+      hasPendingApprovals={false}
+      stopDisabled={false}
+      onStopTurn={null}
+      workspaceControls={null}
+      workspaceAvailability={{
+        status: "ready",
+        disabledHint: null,
+      }}
+      topSpacing="normal"
+      topSlot={chat.topSlot}
+      restingSandbox={null}
+    />
+  );
+}
+
+function chatElement(chat: KeptChat, saved: SavedSettings): ReactElement {
   const session = openFixtureSessionAtHost(
     { epicId: chat.epicId, userId: null, context: taskMeta(chat.epicId) },
     KEPT_CHATS_HOST_ID,
@@ -125,44 +178,10 @@ function chatElement(chat: KeptChat): ReactElement {
           <MessageBoxActivity>
             <section aria-label={chat.chatId}>
               <ChatComposerBannerPortalProvider hidden={false}>
-                <ChatComposer
-                  taskId={chat.chatId}
-                  isActive
-                  sendDisabled={false}
-                  sendDisabledHint={null}
-                  sendDisabledNotice="toast"
-                  mentionRoots={[chat.folder]}
-                  runWorkingDirectory={chat.folder}
-                  fallbackToGlobalMentionRoots={false}
-                  currentEpicId={chat.epicId}
+                <KeptChatComposer
+                  chat={chat}
                   viewTabId={viewTabId}
-                  settingsSeed={SETTINGS}
-                  fallbackSettingsSeed={SETTINGS}
-                  providerFallback={NO_PROVIDER_FALLBACK}
-                  onSubmitMessage={() => false}
-                  onSideChat={null}
-                  onSettingsChange={null}
-                  activeTurnStatus={null}
-                  steerCapable={false}
-                  steerProtocolSupported={false}
-                  autoPermissionModeProtocolSupported={null}
-                  ultracodeProtocolSupported={false}
-                  supplyFiles={() => null}
-                  getDraftBlobBridgeSupported={() => false}
-                  getActiveTurnForSteer={() => null}
-                  editingQueueItemId={null}
-                  onCancelQueueEdit={null}
-                  hasPendingApprovals={false}
-                  stopDisabled={false}
-                  onStopTurn={null}
-                  workspaceControls={null}
-                  workspaceAvailability={{
-                    status: "ready",
-                    disabledHint: null,
-                  }}
-                  topSpacing="normal"
-                  topSlot={chat.topSlot}
-                  restingSandbox={null}
+                  saved={saved}
                 />
               </ChatComposerBannerPortalProvider>
             </section>
@@ -194,6 +213,11 @@ export interface KeptChats {
   readonly show: (chat: KeptChat) => void;
   /** Shows two tasks beside each other, the focus in the first. */
   readonly showSplit: (focused: KeptChat, beside: KeptChat) => void;
+  /** Another window, or the computer, moves the chat to a provider. */
+  readonly saveProvider: (
+    chat: KeptChat,
+    harnessId: ChatRunSettings["harnessId"],
+  ) => void;
 }
 
 /** Mounts every chat at once, `front` on screen and the others behind it. */
@@ -210,7 +234,13 @@ export function renderKeptChats(
     },
     contextMetadata: { userId: "kept-chats-owner", username: "Owner" },
   });
-  const surfaces = chats.map((chat) => ({ chat, element: chatElement(chat) }));
+  const saved: SavedSettings = createStore(() =>
+    Object.fromEntries(chats.map(({ chatId }) => [chatId, SETTINGS])),
+  );
+  const surfaces = chats.map((chat) => ({
+    chat,
+    element: chatElement(chat, saved),
+  }));
   const shown = createStore<Shown>(() => ({
     visible: [front],
     focused: front,
@@ -245,6 +275,9 @@ export function renderKeptChats(
     show: (chat) => lay({ visible: [chat], focused: chat }),
     showSplit: (focused, beside) =>
       lay({ visible: [focused, beside], focused }),
+    saveProvider: (chat, harnessId) => {
+      act(() => saved.setState({ [chat.chatId]: { ...SETTINGS, harnessId } }));
+    },
   };
 }
 

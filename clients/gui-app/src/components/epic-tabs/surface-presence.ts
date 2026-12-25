@@ -45,6 +45,7 @@ interface SurfacePresenceControl extends ProvidedSurfacePresence {
 interface Member {
   readonly place: number;
   readonly start: Start;
+  started: boolean;
   undo: Undo;
 }
 
@@ -52,11 +53,11 @@ function createSurfacePresence(): SurfacePresenceControl {
   const present = new Set<Member>();
   const away = new Set<Member>();
   // Where each reader first joined. One whose effect runs again joins anew and
-  // keeps its place, so a return starts them in the order effects first ran.
+  // keeps its place, so a return starts them in the order effects first ran. A
+  // reader that the return itself draws comes before them, where React runs it.
   const places = new WeakMap<object, number>();
   let nextPlace = 0;
   let onScreen = false;
-  let entered = false;
   let isAway = false;
   const placeOf = (reader: object): number => {
     const known = places.get(reader);
@@ -66,8 +67,14 @@ function createSurfacePresence(): SurfacePresenceControl {
     places.set(reader, place);
     return place;
   };
+  const run = (member: Member): void => {
+    if (member.started) return;
+    member.started = true;
+    member.undo = member.start();
+  };
   const stop = (member: Member): void => {
     const undo = member.undo;
+    member.started = false;
     member.undo = undefined;
     undo?.();
   };
@@ -77,18 +84,23 @@ function createSurfacePresence(): SurfacePresenceControl {
     start: Start,
     now: boolean,
   ): (() => void) => {
-    const member: Member = { place: placeOf(reader), start, undo: undefined };
+    const member: Member = {
+      place: placeOf(reader),
+      start,
+      started: false,
+      undo: undefined,
+    };
     members.add(member);
-    if (now) member.undo = start();
+    if (now) run(member);
     return () => {
       members.delete(member);
       stop(member);
     };
   };
-  // Over a copy: one that joins from inside a start has started itself.
+  // Over a copy: a start can add or remove members.
   const startAll = (members: Set<Member>): void => {
     for (const member of [...members].sort((a, b) => a.place - b.place)) {
-      if (members.has(member)) member.undo = member.start();
+      if (members.has(member)) run(member);
     }
   };
   const stopAll = (members: Set<Member>): void => {
@@ -96,20 +108,18 @@ function createSurfacePresence(): SurfacePresenceControl {
   };
   return {
     isOnScreen: () => onScreen,
-    during: (reader, start) => join(present, reader, start, entered),
+    during: (reader, start) => join(present, reader, start, onScreen),
     whileAway: (reader, start) =>
       join(away, reader, start, isAway && !onScreen),
     setOnScreen: (next) => {
       onScreen = next;
     },
     enter: () => {
-      entered = true;
       isAway = false;
       stopAll(away);
       startAll(present);
     },
     leave: () => {
-      entered = false;
       stopAll(present);
     },
     settleAway: () => {

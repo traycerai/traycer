@@ -8,6 +8,12 @@ import {
 } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  editingUserActions,
+  INLINE_EDIT_INITIAL_CONTENT,
+  plainUserMessage,
+} from "@/components/chat/__tests__/chat-message-user-body-fixtures";
+import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import { queryClient } from "@/lib/query-client";
 import { queryKeys } from "@/lib/query-keys";
 import { HarnessModelPicker } from "@/components/home/pickers/harness-model-picker";
@@ -148,6 +154,24 @@ function CodexPicker(): ReactNode {
   );
 }
 
+/** A sent message above the box, which its button opens to be edited. */
+function EditableMessage(): ReactNode {
+  const [editing, setEditing] = useState(false);
+  if (editing) {
+    return (
+      <UserMessageBody
+        actions={editingUserActions(INLINE_EDIT_INITIAL_CONTENT)}
+        message={plainUserMessage("Edit this message")}
+      />
+    );
+  }
+  return (
+    <button type="button" onClick={() => setEditing(true)}>
+      Edit
+    </button>
+  );
+}
+
 function resetDraws(): void {
   Object.assign(draws, { box: 0, picker: 0, editor: 0 });
 }
@@ -159,6 +183,11 @@ function chat(name: string) {
 /** The button that opens the chat's model picker; it names the model. */
 function modelPicker(name: string): HTMLElement {
   return chat(name).getByRole("button", { name: /Default/, hidden: true });
+}
+
+/** The editors of the chat, from its first message down to its box. */
+function editors(name: string): ReadonlyArray<HTMLElement> {
+  return chat(name).getAllByRole("textbox", { hidden: true });
 }
 
 function modelPickerOpen(name: string): boolean {
@@ -289,6 +318,27 @@ describe("a chat's message box, when its task leaves the screen and returns", ()
     expect(modelReads()).toEqual(["agent.gui.listModels codex"]);
   });
 
+  it("starts the provider that a chat's saved settings move to on screen, and not behind it", async () => {
+    const chats = renderKeptChats([FIRST, SECOND], FIRST);
+    await chatsSettled();
+    chats.show(SECOND);
+    await chatsSettled();
+    keptChatsHost.takeReads();
+
+    chats.saveProvider(FIRST, "codex");
+    await chatsSettled();
+    expect(sorted(keptChatsHost.takeReads())).toEqual([]);
+
+    // With no folder it is the picker's, which only starts the provider.
+    chats.saveProvider(SECOND, "codex");
+    await chatsSettled();
+    expect(sorted(keptChatsHost.takeReads())).toEqual([
+      "agent.gui.listCommands",
+      "agent.gui.listCommands /second",
+      "agent.gui.listModels codex",
+    ]);
+  });
+
   it("leaves a reconnected computer to the chat on screen", async () => {
     const chats = renderKeptChats([FIRST, SECOND, THIRD], FIRST);
     await chatsSettled();
@@ -345,6 +395,25 @@ describe("a chat's message box, when its task leaves the screen and returns", ()
     chats.show(FIRST);
     await chatsSettled();
     expect(modelPickerOpen("first")).toBe(false);
+  });
+
+  it("returns with the caret in the message box, also while a sent message is being edited", async () => {
+    const edited = { ...FIRST, topSlot: <EditableMessage /> };
+    const chats = renderKeptChats([edited, SECOND], edited);
+    await chatsSettled();
+    fireEvent.click(chat("first").getByRole("button", { name: "Edit" }));
+    await waitFor(() => expect(editors("first")).toHaveLength(2));
+    const [edit, box] = editors("first");
+    await waitFor(() => expect(document.activeElement).toBe(edit));
+
+    chats.show(SECOND);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(editors("second")[0]),
+    );
+
+    chats.show(edited);
+    await chatsSettled();
+    expect(document.activeElement).toBe(box);
   });
 
   it("gives the model picker's shortcut and the palette's picks to the chat on screen", async () => {
