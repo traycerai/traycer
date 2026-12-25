@@ -1357,6 +1357,7 @@ const PROBE_NAMES = [
   "queuedSteerRestartConfirmationSupported",
   "queuedWorktreeIntentProtocolSupported",
   "accessPublicationProtocolSupported",
+  "secretSavedProtocolSupported",
 ] as const satisfies readonly HandleProbe[];
 
 // A `...Supported` member the handle gains and this list lacks resolves the
@@ -1371,26 +1372,34 @@ const FORWARDED_PROBES: EveryHandleProbe<typeof PROBE_NAMES> = PROBE_NAMES;
 /** What the store derives from each probe once the connection opens. */
 const STORE_READS: Record<
   (typeof FORWARDED_PROBES)[number],
-  (state: ChatSessionState) => unknown
+  (handle: ChatSessionStoreHandle) => unknown
 > = {
-  sameTurnSteeringProtocolSupported: (s) => s.steerProtocolSupported,
-  draftBlobBridgeSupported: (s) => s.draftBlobBridgeSupported,
-  interviewSettlementActionsProtocolSupported: (s) =>
-    s.interviewDeliveryRetryProtocolSupported,
-  autoPermissionModeProtocolSupported: (s) =>
-    s.autoPermissionModeProtocolSupported,
-  ultracodeProtocolSupported: (s) => s.ultracodeProtocolSupported,
-  deferredTriggerProtocolSupported: (s) => s.deferredTriggerProtocolSupported,
-  requestsProtocolSupported: (s) => s.requestsProtocolSupported,
-  queuePauseReasonProtocolSupported: (s) => s.queuePauseReasonProtocolSupported,
-  managedCommandsOpenOnlyProtocolSupported: (s) => s.managedCommandsOpenOnly,
-  historyFactProtocolSupported: (s) => s.historyFactProtocolSupported,
-  queuedSteerRestartConfirmationSupported: (s) =>
-    s.queuedSteerRestartConfirmationSupported(),
-  queuedWorktreeIntentProtocolSupported: (s) =>
-    s.queuedWorktreeIntentProtocolSupported,
-  accessPublicationProtocolSupported: (s) =>
-    s.publication?.kind === "unavailable",
+  sameTurnSteeringProtocolSupported: (h) =>
+    h.store.getState().steerProtocolSupported,
+  draftBlobBridgeSupported: (h) => h.store.getState().draftBlobBridgeSupported,
+  interviewSettlementActionsProtocolSupported: (h) =>
+    h.store.getState().interviewDeliveryRetryProtocolSupported,
+  autoPermissionModeProtocolSupported: (h) =>
+    h.store.getState().autoPermissionModeProtocolSupported,
+  ultracodeProtocolSupported: (h) =>
+    h.store.getState().ultracodeProtocolSupported,
+  deferredTriggerProtocolSupported: (h) =>
+    h.store.getState().deferredTriggerProtocolSupported,
+  requestsProtocolSupported: (h) =>
+    h.store.getState().requestsProtocolSupported,
+  queuePauseReasonProtocolSupported: (h) =>
+    h.store.getState().queuePauseReasonProtocolSupported,
+  managedCommandsOpenOnlyProtocolSupported: (h) =>
+    h.store.getState().managedCommandsOpenOnly,
+  historyFactProtocolSupported: (h) =>
+    h.store.getState().historyFactProtocolSupported,
+  queuedSteerRestartConfirmationSupported: (h) =>
+    h.store.getState().queuedSteerRestartConfirmationSupported(),
+  queuedWorktreeIntentProtocolSupported: (h) =>
+    h.store.getState().queuedWorktreeIntentProtocolSupported,
+  accessPublicationProtocolSupported: (h) =>
+    h.store.getState().publication?.kind === "unavailable",
+  secretSavedProtocolSupported: (h) => h.savedSecrets?.view.getState().canTell,
 };
 
 describe("the production chat stream client factory forwards every probe", () => {
@@ -1628,40 +1637,28 @@ describe("the production chat stream client factory forwards every probe", () =>
       await waitFor(() => {
         expect(handle.store.getState().connectionStatus).toBe("open");
       });
-      const baseSnapshot = snapshotEnvelope([], []);
-      const parsedSnapshot = openChatWindowedSnapshotSchema.parse(
-        baseSnapshot.snapshot,
-      );
+      const snapshot = snapshotEnvelope([], []);
       act(() => {
-        fake.sessions[0]?.emit(
+        const session = fake.sessions[0];
+        // Only a windowed line's snapshot reaches the cards' controllers.
+        session.negotiatedSchemaVersion = { major: 1, minor: 70 };
+        session.emit(
           {
-            kind: "snapshot",
-            hasBinaryPayload: false,
+            ...snapshot,
             epicId: handle.epicId,
             chatId,
             snapshot: {
+              ...openChatWindowedSnapshotSchema.parse(snapshot.snapshot),
               chat: {
-                ...parsedSnapshot.chat,
+                ...openChatWindowedSnapshotSchema.parse(snapshot.snapshot).chat,
                 id: chatId,
-                messages: [],
-                events: [],
               },
-              access: parsedSnapshot.access,
-              queue: parsedSnapshot.queue,
-              runStatus: "idle",
-              activeTurn: null,
-              pendingApprovals: [],
-              pendingInterviews: [],
-              worktreeBinding: null,
-              missingWorktreePaths: [],
-              pendingFileEditApprovals: [],
-              accumulatedFileChanges: [],
             },
           },
           null,
         );
       });
-      expect(STORE_READS[probe](handle.store.getState())).toBe(true);
+      expect(STORE_READS[probe](handle)).toBe(true);
       expect(spy).toHaveBeenCalled();
     },
   );
