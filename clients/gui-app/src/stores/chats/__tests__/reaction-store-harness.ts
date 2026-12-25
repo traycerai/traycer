@@ -14,6 +14,7 @@ import {
 } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 // What the store tests of a person's reaction share: one chat's store on a
 // simulated stream, opened on an idle snapshot, and the sends a test makes.
@@ -182,7 +183,7 @@ export function sentAction(harness: Harness): DispatchedSend {
 /** A person's reaction, as production sends it: no restore copy, nothing of the composer's. */
 export function dispatchReaction(harness: Harness): DispatchedSend {
   harness.handle.store.getState().sendMessage({
-    content: REACTION_CONTENT,
+    content: sendable(REACTION_CONTENT),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: [],

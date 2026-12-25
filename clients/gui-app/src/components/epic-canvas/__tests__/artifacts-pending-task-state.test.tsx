@@ -18,15 +18,9 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
-vi.mock(
-  "@traycer-clients/shared/host-transport/served-stream-majors",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
-    >()),
-    TASK_STATE_SELECTION_SUPPORTED: true,
-  }),
-);
+vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
+  TASK_STATE_SELECTION_SUPPORTED: true,
+}));
 
 const INACTIVE_SEARCH: ArtifactSearchResults = {
   searchActive: false,

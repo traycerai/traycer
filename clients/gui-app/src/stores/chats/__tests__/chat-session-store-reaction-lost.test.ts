@@ -11,6 +11,7 @@ import {
   SETTINGS,
   type Harness,
 } from "./reaction-store-harness";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * A person's reaction sent on a connection that died, which the host's next
@@ -89,7 +90,7 @@ describe("a reaction the next connection's snapshot does not show", () => {
     ]);
     expect(sendPlacement(state())).toBe("transcript");
     harness.handle.store.getState().sendMessage({
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: [],

@@ -8,6 +8,7 @@ import {
   listConfigurationConnectors,
   listConfigurationConnectorInstalls,
   listConfigurationConnectorProviders,
+  readConfigurationSlackService,
   startConfigurationConnectorInstall,
 } from "../configuration-connectors";
 import type { GithubConnectorSummary } from "@traycer/protocol/environment/connector-installs";
@@ -477,6 +478,45 @@ describe("listConfigurationConnectors", () => {
       expect(requests).toHaveLength(1);
     },
   );
+});
+
+describe("readConfigurationSlackService", () => {
+  const answer = {
+    waiting: { requestText: "Please approve Traycer in Slack." },
+    connectAgain: true,
+    stillInSlack: ["Relay"],
+  };
+
+  it("reads Slack's row from the scoped route and drops keys it doesn't know", async () => {
+    const { cloud, requests } = cloudAnswering(200, {
+      ...answer,
+      waiting: { ...answer.waiting, sinceAt: UPDATED_AT },
+      workspaceName: "Acme",
+    });
+
+    expect(await readConfigurationSlackService(cloud, ENVIRONMENT_ID)).toEqual(
+      answer,
+    );
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-services/slack`,
+    );
+  });
+
+  it("reads a server without the route as no answer", async () => {
+    const { cloud } = cloudAnswering(404, {});
+
+    expect(
+      await readConfigurationSlackService(cloud, ENVIRONMENT_ID),
+    ).toBeNull();
+  });
+
+  it("throws when the read fails", async () => {
+    const { cloud } = cloudAnswering(503, {});
+
+    await expect(
+      readConfigurationSlackService(cloud, ENVIRONMENT_ID),
+    ).rejects.toBeInstanceOf(EnvironmentCloudError);
+  });
 });
 
 describe("GitHub account actions", () => {
