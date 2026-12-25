@@ -407,7 +407,13 @@ describe("<EpicSurface /> sidebar side (S-06)", () => {
     });
   }
 
-  it("puts the sidebar column before the body with the default (left) side", () => {
+  it("puts the sidebar column before the body when sidebarSide is left", () => {
+    act(() => {
+      useLayoutStore.setState({
+        arrangement: { ...DEFAULT_ARRANGEMENT, sidebarSide: "left" },
+      });
+    });
+
     renderSurface(TAB_ID, EPIC_ID);
 
     expect(surfaceChildTestIds(TAB_ID)).toEqual([
@@ -417,13 +423,7 @@ describe("<EpicSurface /> sidebar side (S-06)", () => {
     ]);
   });
 
-  it("puts the sidebar column after the body when sidebarSide is right", () => {
-    act(() => {
-      useLayoutStore.setState({
-        arrangement: { ...DEFAULT_ARRANGEMENT, sidebarSide: "right" },
-      });
-    });
-
+  it("puts the sidebar column after the body with the default (right) side", () => {
     renderSurface(TAB_ID, EPIC_ID);
 
     expect(surfaceChildTestIds(TAB_ID)).toEqual([

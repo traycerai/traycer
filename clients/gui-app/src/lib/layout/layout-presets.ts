@@ -70,14 +70,16 @@ export const SHIPPED_DEFAULT_VALUES: LayoutValues = {
   toolActivity: { size: "chip" },
   thinking: { shown: "shown", size: "chip" },
   timestamps: { shown: "shown" },
-  runningAgents: { shown: "shown", size: "full" },
-  changedFiles: { shown: "shown", size: "full" },
-  background: { shown: "shown", size: "full" },
-  sandboxes: { shown: "shown", size: "full" },
-  todo: { shown: "shown", size: "full" },
-  goal: { shown: "shown", size: "full" },
+  // Every composer element that can fold ships as its chip, which keeps every
+  // verb the full row has. Detailed spells them out.
+  runningAgents: { shown: "shown", size: "chip" },
+  changedFiles: { shown: "shown", size: "chip" },
+  background: { shown: "shown", size: "chip" },
+  sandboxes: { shown: "shown", size: "chip" },
+  todo: { shown: "shown", size: "chip" },
+  goal: { shown: "shown", size: "chip" },
   attachImage: { shown: "shown" },
-  access: { size: "full" },
+  access: { size: "chip" },
   model: {
     style: "text",
     ultracodeStyle: "text",
@@ -105,10 +107,9 @@ export const SHIPPED_DEFAULT_VALUES: LayoutValues = {
  * it spelled out.
  *
  * The usage reading keeps its percentage and drops the three things that make
- * it long (the mode word, the bar, the countdown). The composer folds its dock
- * rows and its access picker to chips - each keeps every verb it had - and
- * hides the Microphone, whose job has a full route elsewhere: the dictation
- * chord starts voice input.
+ * it long (the mode word, the bar, the countdown). The composer keeps
+ * Default's chips and hides the Microphone, whose job has a full route
+ * elsewhere: the dictation chord starts voice input.
  *
  * Attach stays shown, alone among the composer's buttons: paste and
  * drag-drop both need the file already in hand, so hiding the button would
@@ -148,13 +149,6 @@ const COMPACT_VALUES: LayoutValues = {
   // rows stay, since approvals and failures ride them, and so does the time
   // on each message, which every density shows.
   thinking: { shown: "hidden", size: "chip" },
-  runningAgents: { shown: "shown", size: "chip" },
-  changedFiles: { shown: "shown", size: "chip" },
-  background: { shown: "shown", size: "chip" },
-  sandboxes: { shown: "shown", size: "chip" },
-  todo: { shown: "shown", size: "chip" },
-  goal: { shown: "shown", size: "chip" },
-  access: { size: "chip" },
   model: {
     style: "bars",
     ultracodeStyle: "icon",
@@ -201,6 +195,13 @@ const DETAILED_VALUES: LayoutValues = {
   },
   toolActivity: { size: "full" },
   thinking: { shown: "shown", size: "full" },
+  runningAgents: { shown: "shown", size: "full" },
+  changedFiles: { shown: "shown", size: "full" },
+  background: { shown: "shown", size: "full" },
+  sandboxes: { shown: "shown", size: "full" },
+  todo: { shown: "shown", size: "full" },
+  goal: { shown: "shown", size: "full" },
+  access: { size: "full" },
 };
 
 export const PRESET_VALUES: Readonly<Record<LayoutPresetId, LayoutValues>> = {
