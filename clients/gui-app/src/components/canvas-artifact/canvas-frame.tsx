@@ -18,7 +18,11 @@ import { TilePageFindContext } from "@/components/epic-canvas/tile-find/tile-pag
 import { UnreachablePageStandIn } from "@/components/html-artifact/artifact-pages-frame";
 import type { ArtifactManifestEntry } from "@/lib/sandbox/artifact-serving";
 import { BoardImages } from "./canvas-board-images";
-import { useImageWaitingText } from "./canvas-image-reads";
+import {
+  isConnectionAway,
+  useConnectionReturns,
+  useImageWaitingText,
+} from "./canvas-image-reads";
 import {
   SandboxFrame,
   type SandboxSource,
@@ -36,15 +40,6 @@ import type {
   CanvasTextSelection,
 } from "@/lib/sandbox/canvas-bridge";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-
-/** Not when it is closed: that connection doesn't come back by itself. */
-function isConnectionAway({ hostTransportStatus }: OpenEpicState): boolean {
-  return (
-    hostTransportStatus === "connecting" ||
-    hostTransportStatus === "reconnecting"
-  );
-}
 
 /** Selection and editing compose through these seams outside the opaque frame. */
 export interface CanvasFrameEvents {
@@ -209,6 +204,10 @@ function boardSourceEquivalent(
 function FailedImagesText({ images }: { readonly images: BoardImages }) {
   const waitingText = useImageWaitingText();
   useEffect(() => images.setWaitingText(waitingText), [images, waitingText]);
+  const connectionReturns = useConnectionReturns();
+  useEffect(() => {
+    if (connectionReturns > 0) images.connectionReturned();
+  }, [images, connectionReturns]);
   return null;
 }
 export function CanvasBoardFrame({
