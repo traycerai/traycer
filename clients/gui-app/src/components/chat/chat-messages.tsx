@@ -148,10 +148,7 @@ import {
   type SavedChatTabScrollState,
   type SaveChatTabStateInput,
 } from "@/stores/chats/chat-tab-state-cache";
-import {
-  flushChatTabViewportHandoff,
-  registerChatTabViewportCapture,
-} from "@/stores/chats/chat-tab-viewport-handoff";
+import { registerChatTabViewportCapture } from "@/stores/chats/chat-tab-viewport-handoff";
 import { ChatTurnMinimap } from "@/components/chat/chat-turn-minimap";
 import {
   BlankPlaceholdersContext,
@@ -3450,29 +3447,24 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       isOldHistoryRow(oldHistoryCutNow, message),
     [oldHistoryCutNow, oldHistoryOpen],
   );
+  const projectForBotView = useCallback(
+    () =>
+      courierRenderedMessages({
+        messages,
+        judgingApprovalIds,
+        exchangePeers,
+        cut: oldHistoryCutNow,
+      }),
+    [exchangePeers, judgingApprovalIds, messages, oldHistoryCutNow],
+  );
   // The rows this view draws, before the answers that draw nothing are taken
   // out: a bot view draws its projection, the detailed view every row. A
   // person's reaction leaves only here, after the projection has read it as
   // the end of a turn: it is never drawn, but it is still a boundary.
   const projectedMessages = useMemo(
     () =>
-      withholdPersonReactionRows(
-        courierSkin
-          ? courierRenderedMessages({
-              messages,
-              judgingApprovalIds,
-              exchangePeers,
-              cut: oldHistoryCutNow,
-            })
-          : messages,
-      ),
-    [
-      courierSkin,
-      exchangePeers,
-      judgingApprovalIds,
-      messages,
-      oldHistoryCutNow,
-    ],
+      withholdPersonReactionRows(courierSkin ? projectForBotView() : messages),
+    [courierSkin, messages, projectForBotView],
   );
   const heldMessages = useHeldCourierRows(
     courierSkin ? projectedMessages : NO_COURIER_ROWS,
@@ -5830,31 +5822,24 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
 
   // The chat's other view opens where the reader is in this one.
+  const handPlaceOver = useEffectEvent((): void => {
+    followLatchRef.current?.captureBeforeTranscriptChange();
+    const place = captureLiveChatTabScrollSnapshot();
+    const others = courierSkin ? messages : projectForBotView();
+    const handed = place && placeInOtherView(place, renderedMessages, others);
+    if (handed === null) return;
+    const prefix = courierSkin ? "" : COURIER_KEY_PREFIX;
+    const otherView = {
+      ...identity,
+      tileInstanceId: prefix + instanceId,
+      chatId: prefix + taskId,
+    };
+    forgetPendingHydrationRestore(otherView);
+    saveChatTabState({ ...handed, identity: otherView });
+  });
   useLayoutEffect(
-    () =>
-      subscribeCourierViewPick(taskId, () => {
-        flushChatTabViewportHandoff([instanceId]);
-        const place = peekSavedChatTabState(identity);
-        if (place === null) return;
-        const prefix = courierSkin ? "" : COURIER_KEY_PREFIX;
-        const otherView = {
-          ...identity,
-          tileInstanceId: prefix + instanceId,
-          chatId: prefix + taskId,
-        };
-        const rowKeys = chatRowsRef.current.map((row) => row.key);
-        forgetPendingHydrationRestore(otherView);
-        saveChatTabState({
-          ...placeInOtherView(
-            place,
-            rowKeys,
-            renderedMessagesRef.current,
-            messagesRef.current,
-          ),
-          identity: otherView,
-        });
-      }),
-    [courierSkin, identity, instanceId, taskId],
+    () => subscribeCourierViewPick(taskId, () => handPlaceOver()),
+    [taskId],
   );
 
   const onListMetricsChange = useCallback(

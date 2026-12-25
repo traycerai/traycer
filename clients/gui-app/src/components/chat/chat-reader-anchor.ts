@@ -5,6 +5,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { messageIdForBlock } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { chatTimelineRowKeyForBlock } from "@/components/chat/chat-messages-scroll-helpers";
+import { segmentContainsBlockId } from "@/stores/chats/segment-block-ids";
 import {
   matchingReaderAnchorNodes,
   readerAnchorNodeMatches,
@@ -377,34 +378,54 @@ export function savedReaderAnchorFields(input: {
   };
 }
 
+/** What `others` has of the nearest at or above `items[at]`, else below it. */
+function nearestIn<Item extends { readonly id: string }>(
+  others: ReadonlyArray<Item>,
+  items: ReadonlyArray<Item>,
+  at: number,
+): Item | undefined {
+  const isShared = ({ id }: Item) => others.some((other) => other.id === id);
+  const nearest =
+    items.findLast((item, index) => index <= at && isShared(item)) ??
+    items.find(isShared);
+  return others.find(({ id }) => id === nearest?.id);
+}
+
 /**
- * `place` for the chat's other view, which draws rows at other heights, cuts
- * long turns elsewhere and leaves some rows out. The paragraph being read stays
- * where it was if that view draws it, else its row stays in view. For a row it
- * leaves out, the nearest above stands in, else the nearest below.
+ * A place in the view that draws `shown`, for the view that draws `others`: at
+ * the block being read or the nearest there. `null` if it names no place.
  */
 export function placeInOtherView(
   place: SavedChatTabScrollState,
-  rowKeys: readonly string[],
-  drawn: ReadonlyArray<ChatMessageModel>,
-  messages: ReadonlyArray<ChatMessageModel>,
-): SavedChatTabScrollState {
+  shown: ReadonlyArray<ChatMessageModel>,
+  others: ReadonlyArray<ChatMessageModel>,
+): SavedChatTabScrollState | null {
   const { anchorMessageId, readerAnchorReading: reading } = place;
-  if (anchorMessageId === null) return place;
-  const at = rowKeys.indexOf(anchorMessageId);
-  const near = rowKeys.slice(0, at).reverse().slice(0, 50);
-  near.push(...rowKeys.slice(at + 1, at + 51));
-  const message = place.anchorRowKey ?? anchorMessageId;
-  const first = drawn.find(({ id }) => id === message)?.segments.at(0);
-  const block = reading?.blockId ?? first?.id ?? null;
-  const key = remapReadingRow(messages, message, block, true);
+  if (anchorMessageId === null)
+    return place.mode === "following-end" ? place : null;
+  const owner = place.anchorRowKey ?? anchorMessageId;
+  const at = shown.findIndex(({ id }) => id === owner);
+  const message = nearestIn(others, shown, at);
+  // A message that is not loaded has one name in both views.
+  if (at === -1 || message === undefined) return place;
+  // The key of a turn's later part ends in the block it starts with.
+  const read = reading?.blockId ?? anchorMessageId.slice(owner.length + 1);
+  const readAt = shown[at].segments.findIndex((segment) =>
+    segmentContainsBlockId(segment, read),
+  );
+  const block =
+    nearestIn(message.segments, shown[at].segments, readAt) ??
+    message.segments.at(-1);
+  const key = remapReadingRow(others, message.id, block?.id ?? null, true);
   const offset = Math.max(place.offset, 0);
+  const above = shown.slice(Math.max(at - 50, 0), at).reverse();
   return {
     ...place,
     anchorMessageId: key,
-    anchorRowKey: message,
+    anchorRowKey: message.id,
     offset,
-    readerAnchorFallbacks: near.map((row) => ({ key: row, offset: 0 })),
+    // Focused can still join this row into one above it.
+    readerAnchorFallbacks: above.map(({ id }) => ({ key: id, offset: 0 })),
     // No row is 0 wide, so the paragraph is looked for at any width.
     readerAnchorReading: reading && {
       ...reading,

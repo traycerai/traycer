@@ -94,12 +94,11 @@ describe("picking the chat's other view", () => {
   it("leaves the Detailed view a place at the row being read", async () => {
     await openFocusedView();
     await scrollUpTo(1_000);
+    const focused = peekSavedChatTabState(FOCUSED_VIEW);
 
     await pickDetailedView(BOT);
 
-    expect(peekSavedChatTabState(FOCUSED_VIEW)?.anchorMessageId).toBe(
-      "message-9",
-    );
+    expect(peekSavedChatTabState(FOCUSED_VIEW)).toEqual(focused);
     expect(peekSavedChatTabState(DETAILED_VIEW)).toMatchObject({
       mode: "free-scrolling",
       anchorMessageId: "message-9",

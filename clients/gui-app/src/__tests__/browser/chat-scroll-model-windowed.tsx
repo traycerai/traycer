@@ -544,6 +544,8 @@ const UNSEEN_SENDS = params.has("unseenSends")
 
 /** `?botWork=N`: N paragraphs of the bot's own work before each of its sends. */
 const BOT_WORK = Number(params.get("botWork") ?? 0);
+/** `?botTurnSends=N`: N such sends in each of the bot's turns, for one. */
+const BOT_TURN_SENDS = Number(params.get("botTurnSends") ?? 1);
 
 function botSendAt(index: number): number {
   return 1_000_000 + index * 10;
@@ -557,23 +559,39 @@ const BOT_SEND_READING =
         updatedAt: botSendAt(BOT_SENDS - 1) + 5,
       };
 
+function botSendBlocks(
+  sendId: string,
+  name: string,
+  timestamp: number,
+): AssistantRecord["blocks"] {
+  const text = Array.from(
+    { length: BOT_SEND_LINES },
+    (_line, line) => `Update ${name}, line ${String(line + 1)}.`,
+  ).join("\n\n");
+  return [
+    ...Array.from({ length: BOT_WORK }, (_work, part) => ({
+      ...replyFor(part, timestamp).blocks[0],
+      blockId: `${sendId}-work-${String(part)}`,
+    })),
+    ...toolBlocks(sendId, timestamp, text),
+  ];
+}
+
 function botSendRecords(): Message[] {
   return Array.from({ length: BOT_SENDS }, (_unused, index) => {
     const messageId = `bot-send-${String(index)}`;
     const timestamp = botSendAt(index);
-    const text = Array.from(
-      { length: BOT_SEND_LINES },
-      (_line, line) => `Update ${String(index)}, line ${String(line + 1)}.`,
-    ).join("\n\n");
     return {
       ...assistantRecord(messageId, `turn-${messageId}`, timestamp),
-      blocks: [
-        ...Array.from({ length: BOT_WORK }, (_work, part) => ({
-          ...replyFor(part, timestamp).blocks[0],
-          blockId: `${messageId}-work-${String(part)}`,
-        })),
-        ...toolBlocks(messageId, timestamp, text),
-      ],
+      blocks: Array.from({ length: BOT_TURN_SENDS }, (_send, send) =>
+        send === 0
+          ? botSendBlocks(messageId, String(index), timestamp)
+          : botSendBlocks(
+              `${messageId}-${String(send)}`,
+              `${String(index)}.${String(send)}`,
+              timestamp,
+            ),
+      ).flat(),
     };
   });
 }

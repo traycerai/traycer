@@ -38,15 +38,30 @@ function textSegment(id: string): MessageSegment {
   return { id, kind: "text", markdown: id, isStreaming: false };
 }
 
-/** Two text blocks, which the full transcript draws as two parts. */
-const LONG_TURN: ChatMessage = {
-  ...makeMessageAt(1, "assistant", 1),
-  segments: [textSegment("working"), textSegment("bubble")],
-};
+/** An answer of text blocks, which the full transcript draws as one part each. */
+function turnOf(index: number, blockIds: readonly string[]): ChatMessage {
+  return {
+    ...makeMessageAt(index, "assistant", index),
+    segments: blockIds.map(textSegment),
+  };
+}
 
-function standIns(rowKeys: readonly string[], anchor: string): unknown {
-  return placeInOtherView(placeAt(anchor, 0), rowKeys, [], [])
-    .readerAnchorFallbacks;
+const LONG_TURN = turnOf(1, ["plan", "work", "report", "wrap-up"]);
+
+/** The part of `LONG_TURN` a view that draws `drawn` of it opens at. */
+function partFor(
+  place: SavedChatTabScrollState,
+  drawn: readonly string[],
+): string | null | undefined {
+  return placeInOtherView(place, [LONG_TURN], [turnOf(1, drawn)])
+    ?.anchorMessageId;
+}
+
+function readingIn(blockId: string): SavedChatTabScrollState {
+  return {
+    ...placeAt(LONG_TURN.id, 0),
+    readerAnchorReading: readingOf(LONG_TURN.id, blockId, 40),
+  };
 }
 
 describe("a reading place carried to the chat's other view", () => {
@@ -58,77 +73,117 @@ describe("a reading place carried to the chat's other view", () => {
       offset: 0,
     };
 
-    expect(placeInOtherView(atEnd, ["a", "b"], [], [])).toBe(atEnd);
+    expect(placeInOtherView(atEnd, [LONG_TURN], [LONG_TURN])).toBe(atEnd);
   });
 
-  it("lets the rows above stand in, nearest first, and then the rows below", () => {
-    expect(standIns(["a", "b", "c", "d", "e"], "c")).toEqual(
-      ["b", "a", "d", "e"].map((key) => ({ key, offset: 0 })),
-    );
+  it("hands nothing over for a free scroll that names no row", () => {
+    const unnamed: SavedChatTabScrollState = {
+      mode: "free-scrolling",
+      anchorMessageId: null,
+      anchorIndex: null,
+      offset: 0,
+    };
+
+    expect(placeInOtherView(unnamed, [LONG_TURN], [LONG_TURN])).toBeNull();
   });
 
-  it("takes at most 50 stand-ins from each side", () => {
-    const rowKeys = Array.from({ length: 121 }, (_unused, index) =>
-      String(index),
-    );
-    const above = Array.from({ length: 50 }, (_unused, step) => 59 - step);
-    const below = Array.from({ length: 50 }, (_unused, step) => 61 + step);
+  it("keeps the place in a message that is not loaded", () => {
+    const place = placeAt("unloaded", 12);
 
-    expect(standIns(rowKeys, "60")).toEqual(
-      [...above, ...below].map((index) => ({ key: String(index), offset: 0 })),
-    );
+    expect(placeInOtherView(place, [LONG_TURN], [LONG_TURN])).toBe(place);
   });
 
-  it.each([
-    { where: "above the top", offset: -300, placed: 0, offsetInRow: 120 },
-    { where: "below the top", offset: 28, placed: 28, offsetInRow: 420 },
-  ])(
-    "keeps the paragraph on screen for a row that began $where",
-    ({ offset, placed, offsetInRow }) => {
-      const place = {
-        ...placeAt("a", offset),
-        readerAnchorReading: readingOf("a", "block", 420),
-      };
+  it("names the other view's part that holds the block being read", () => {
+    const other = placeInOtherView(
+      readingIn("report"),
+      [LONG_TURN],
+      [turnOf(1, ["work", "report"])],
+    );
 
-      const other = placeInOtherView(place, ["a"], [], []);
+    expect(other?.anchorMessageId).toBe(`${LONG_TURN.id}#report`);
+    expect(other?.anchorRowKey).toBe(LONG_TURN.id);
+    expect(other?.readerAnchorReading?.key).toBe(`${LONG_TURN.id}#report`);
+  });
 
-      expect(other.offset).toBe(placed);
-      expect(other.readerAnchorReading?.offsetInRow).toBe(offsetInRow);
-    },
-  );
-
-  it("names the part of a long turn that draws the paragraph being read", () => {
+  it("reads the block from the row key when no paragraph was noted", () => {
     const place = {
-      ...placeAt(LONG_TURN.id, 0),
-      readerAnchorReading: readingOf(LONG_TURN.id, "bubble", 40),
+      ...placeAt(`${LONG_TURN.id}#report`, 0),
+      anchorRowKey: LONG_TURN.id,
     };
 
-    const other = placeInOtherView(
-      place,
-      [LONG_TURN.id],
-      [LONG_TURN],
-      [LONG_TURN],
+    expect(partFor(place, ["plan", "work", "report", "wrap-up"])).toBe(
+      `${LONG_TURN.id}#report`,
     );
-
-    expect(other.anchorMessageId).toBe(`${LONG_TURN.id}#bubble`);
-    expect(other.readerAnchorReading?.key).toBe(`${LONG_TURN.id}#bubble`);
-    expect(other.anchorRowKey).toBe(LONG_TURN.id);
   });
 
-  it("names the part of a long turn that draws the first block this view showed", () => {
-    const shownHere = {
-      ...LONG_TURN,
-      segments: [textSegment("bubble")],
-    };
+  it("takes the nearest block above for one the other view does not draw", () => {
+    expect(partFor(readingIn("report"), ["plan", "work", "wrap-up"])).toBe(
+      `${LONG_TURN.id}#work`,
+    );
+  });
+
+  it("takes the turn's first drawn block when none above is drawn", () => {
+    // The first part goes by the message's own key.
+    expect(partFor(readingIn("plan"), ["report", "wrap-up"])).toBe(
+      LONG_TURN.id,
+    );
+  });
+
+  it("opens at the end of the nearest message above one that is not drawn", () => {
+    const above = turnOf(0, ["asked", "answered"]);
+    const below = makeMessageAt(2, "user", 2);
 
     const other = placeInOtherView(
-      placeAt(LONG_TURN.id, 0),
-      [LONG_TURN.id],
-      [shownHere],
-      [LONG_TURN],
+      readingIn("report"),
+      [above, LONG_TURN, below],
+      [above, below],
     );
 
-    expect(other.anchorMessageId).toBe(`${LONG_TURN.id}#bubble`);
-    expect(other.anchorRowKey).toBe(LONG_TURN.id);
+    expect(other?.anchorMessageId).toBe(`${above.id}#answered`);
+    expect(other?.anchorRowKey).toBe(above.id);
+  });
+
+  it("opens at the message below when none above is drawn", () => {
+    const above = makeMessageAt(0, "user", 0);
+    const below = makeMessageAt(2, "user", 2);
+
+    const other = placeInOtherView(
+      readingIn("report"),
+      [above, LONG_TURN, below],
+      [below],
+    );
+
+    expect(other?.anchorMessageId).toBe(below.id);
+  });
+
+  it("lets at most 50 messages above stand in, nearest first", () => {
+    const messages = Array.from({ length: 61 }, (_unused, index) =>
+      makeMessageAt(index, "user", index),
+    );
+    const nearestFifty = messages.slice(10, 60).reverse();
+
+    const other = placeInOtherView(
+      placeAt(messages[60].id, 0),
+      messages,
+      messages,
+    );
+
+    expect(other?.readerAnchorFallbacks).toEqual(
+      nearestFifty.map(({ id }) => ({ key: id, offset: 0 })),
+    );
+  });
+
+  it("keeps the paragraph at its height for a row that began above the top", () => {
+    const place = {
+      ...placeAt(LONG_TURN.id, -300),
+      readerAnchorReading: readingOf(LONG_TURN.id, "plan", 420),
+    };
+
+    const other = placeInOtherView(place, [LONG_TURN], [LONG_TURN]);
+
+    expect(other?.offset).toBe(0);
+    expect(other?.readerAnchorReading?.offsetInRow).toBe(120);
+    // No row is 0 wide, so the other view looks for the paragraph again.
+    expect(other?.readerAnchorReading?.rowWidth).toBe(0);
   });
 });
