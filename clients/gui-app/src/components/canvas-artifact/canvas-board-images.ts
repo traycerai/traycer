@@ -7,6 +7,8 @@ import { ARTIFACT_OBJECT_SPAN_BYTES } from "@traycer-clients/shared/platform/san
 import {
   IMAGE_LOADING,
   IMAGE_UNAVAILABLE,
+  REFUSALS_AFTER_A_BREAK,
+  REFUSALS_BEFORE_UNAVAILABLE,
   readImageSpan,
   readImageUntilThere,
   UNAVAILABLE_RETRY_MS,
@@ -23,6 +25,8 @@ interface FailedImage {
   readonly entry: ArtifactManifestEntry | null;
   words: string;
   loads: number;
+  /** How many refusals in a row make the picture unavailable. */
+  refusals: number;
   /** Null once the page was told to load the picture again. */
   asking: AbortController | null;
 }
@@ -50,7 +54,14 @@ export class BoardImages {
     const loads = known?.loads ?? 0;
     const words =
       loads < LOADS_BEFORE_UNAVAILABLE ? this.waitingText : IMAGE_UNAVAILABLE;
-    const image: FailedImage = { entry, words, loads, asking: null };
+    const refusals = known?.refusals ?? REFUSALS_BEFORE_UNAVAILABLE;
+    const image: FailedImage = {
+      entry,
+      words,
+      loads,
+      refusals,
+      asking: null,
+    };
     this.images.set(src, image);
     this.show([{ src, words, isThere: false }]);
     this.ask(src, image);
@@ -82,6 +93,24 @@ export class BoardImages {
       image.asking.abort();
       this.ask(src, image);
       this.show([{ src, words: image.words, isThere: false }]);
+    }
+  }
+
+  /**
+   * Asks again for each picture, also for one the page was told to load: its
+   * load may have failed with the connection, without the board hearing of it.
+   */
+  connectionReturned(): void {
+    for (const [src, image] of this.images) {
+      // The saved canvas has no such file, so no computer is asked.
+      if (image.entry === null) continue;
+      const isAsking = image.asking !== null;
+      image.asking?.abort();
+      image.loads = 0;
+      image.refusals = REFUSALS_AFTER_A_BREAK;
+      image.words = this.waitingText;
+      this.ask(src, image);
+      if (isAsking) this.show([{ src, words: image.words, isThere: false }]);
     }
   }
 
@@ -147,10 +176,13 @@ export class BoardImages {
             ),
       entry !== null,
       signal,
-      () => {
-        if (image.words === IMAGE_UNAVAILABLE) return;
-        image.words = IMAGE_UNAVAILABLE;
-        this.show([{ src, words: IMAGE_UNAVAILABLE, isThere: false }]);
+      {
+        after: image.refusals,
+        say: () => {
+          if (image.words === IMAGE_UNAVAILABLE) return;
+          image.words = IMAGE_UNAVAILABLE;
+          this.show([{ src, words: IMAGE_UNAVAILABLE, isThere: false }]);
+        },
       },
     );
     return first !== null;

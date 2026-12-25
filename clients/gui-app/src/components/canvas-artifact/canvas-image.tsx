@@ -8,8 +8,11 @@ import {
 } from "@/lib/sandbox/artifact-serving/artifact-manifest";
 import {
   IMAGE_UNAVAILABLE,
+  REFUSALS_AFTER_A_BREAK,
+  REFUSALS_BEFORE_UNAVAILABLE,
   readImageSpan,
   readImageUntilThere,
+  useConnectionReturns,
   useImageWaitingText,
   type ImageMiss,
 } from "./canvas-image-reads";
@@ -72,10 +75,15 @@ function LoadedCanvasImage({
   // Every save brings a new entry for the same picture. One is enough.
   const [picture] = useState(entry);
   const [url, setUrl] = useState<string | null>(null);
-  // The reader that gave the last word: another computer is asked afresh.
-  const [refusedBy, setRefusedBy] = useState<ArtifactReadSpan | null>(null);
+  // The last word, and who gave it when: another computer is asked afresh, and
+  // so is the same one after a break in the connection.
+  const [refusal, setRefusal] = useState<{
+    readonly by: ArtifactReadSpan;
+    readonly returns: number;
+  } | null>(null);
   const [isBroken, setIsBroken] = useState(false);
   const isLoaded = url !== null;
+  const connectionReturns = useConnectionReturns();
 
   useEffect(() => {
     if (isLoaded) return;
@@ -84,7 +92,13 @@ function LoadedCanvasImage({
       () => readImage(picture, readSpan, abort.signal),
       picture !== null,
       abort.signal,
-      () => setRefusedBy(() => readSpan),
+      {
+        after:
+          picture !== null && connectionReturns > 0
+            ? REFUSALS_AFTER_A_BREAK
+            : REFUSALS_BEFORE_UNAVAILABLE,
+        say: () => setRefusal({ by: readSpan, returns: connectionReturns }),
+      },
     ).then(
       (blob) => {
         if (blob === null || abort.signal.aborted) return;
@@ -94,9 +108,9 @@ function LoadedCanvasImage({
       () => undefined,
     );
     return () => abort.abort();
-    // The text changes when the computer comes back, which is then asked at
-    // once, without the rest of a wait.
-  }, [picture, readSpan, isLoaded, waitingText]);
+    // The text changes when the computer comes back, and the count when the
+    // connection does. It is then asked at once, without the rest of a wait.
+  }, [picture, readSpan, isLoaded, waitingText, connectionReturns]);
   useEffect(
     () => () => {
       if (url !== null) URL.revokeObjectURL(url);
@@ -104,7 +118,12 @@ function LoadedCanvasImage({
     [url],
   );
 
-  if (isBroken || (!isLoaded && refusedBy === readSpan))
+  // A file that the saved canvas does not list stays refused across a break.
+  const isRefused =
+    refusal !== null &&
+    refusal.by === readSpan &&
+    (picture === null || refusal.returns === connectionReturns);
+  if (isBroken || (!isLoaded && isRefused))
     return <ImageMessage>{IMAGE_UNAVAILABLE}</ImageMessage>;
   if (!isLoaded) return <ImageMessage>{waitingText}</ImageMessage>;
   return (

@@ -7,6 +7,8 @@ import {
 } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createStore, type StoreApi, useStore } from "zustand";
+import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import {
   HostRpcError,
   HostTransportFailureError,
@@ -25,6 +27,25 @@ const computer = vi.hoisted((): { offline: string | null } => ({
 vi.mock("@/hooks/agent/use-image-waits-for-computer", () => ({
   useImageWaitsForComputer: () => computer.offline,
 }));
+
+interface Connection {
+  readonly hostTransportStatus: StreamConnectionStatus;
+}
+const task = vi.hoisted((): { connection: StoreApi<Connection> | null } => ({
+  connection: null,
+}));
+vi.mock("@/hooks/use-epic-store", () => ({
+  useMaybeEpicStore: <T,>(selector: (state: Connection) => T): T => {
+    if (task.connection === null) throw new Error("no task is open");
+    return useStore(task.connection, selector);
+  },
+}));
+
+function connection(hostTransportStatus: StreamConnectionStatus): void {
+  act(() => {
+    task.connection?.setState({ hostTransportStatus });
+  });
+}
 
 const OFFLINE = `"Ada's Mac" is offline. This image loads when it's back online.`;
 const PATH = "assets/plan.png";
@@ -105,6 +126,9 @@ beforeEach(() => {
   vi.useFakeTimers();
   released = [];
   computer.offline = null;
+  task.connection = createStore<Connection>(() => ({
+    hostTransportStatus: "open",
+  }));
   let made = 0;
   vi.spyOn(URL, "createObjectURL").mockImplementation(
     () => `blob:picture-${++made}`,
@@ -286,6 +310,67 @@ describe("CanvasImage", () => {
     read.mockResolvedValue(bytes());
     await pass(MINUTE);
     expect(shown()).toBe("blob:picture-1");
+  });
+
+  it("asks at once when the connection returns", async () => {
+    const read = reader().mockResolvedValue({ unavailable: "missing" });
+    render(note(savedCanvas({ [PATH]: picture("a") }, read)));
+    await pass(2000);
+    expect(shown()).toBe("Image unavailable");
+
+    connection("reconnecting");
+    await pass(10_000);
+    expect(read).toHaveBeenCalledTimes(4);
+    read.mockResolvedValue(bytes());
+    connection("open");
+    await pass(0);
+
+    expect(read).toHaveBeenCalledTimes(5);
+    expect(shown()).toBe("blob:picture-1");
+  });
+
+  it("does not sit out the rest of a wait when the connection returns", async () => {
+    const read = reader().mockRejectedValue(unreachable());
+    render(note(savedCanvas({ [PATH]: picture("a") }, read)));
+    await pass(MINUTE);
+    const before = read.mock.calls.length;
+
+    connection("reconnecting");
+    read.mockResolvedValue(bytes());
+    connection("open");
+    await pass(0);
+
+    expect(read).toHaveBeenCalledTimes(before + 1);
+    expect(shown()).toBe("blob:picture-1");
+  });
+
+  it("keeps loading while the computer still refuses just after the return", async () => {
+    const read = reader().mockResolvedValue({ unavailable: "missing" });
+    render(note(savedCanvas({ [PATH]: picture("a") }, read)));
+    await pass(2000);
+
+    connection("reconnecting");
+    connection("open");
+    await pass(6000);
+    expect(shown()).toBe("Loading image…");
+    read.mockResolvedValue(bytes());
+    await pass(10_000);
+    expect(shown()).toBe("blob:picture-1");
+  });
+
+  it("says unavailable again after a return, and then does not ask over and over", async () => {
+    const read = reader().mockResolvedValue({ unavailable: "missing" });
+    render(note(savedCanvas({ [PATH]: picture("a") }, read)));
+    await pass(2000);
+
+    connection("reconnecting");
+    connection("open");
+    await pass(16_000);
+    expect(shown()).toBe("Image unavailable");
+    expect(read).toHaveBeenCalledTimes(11);
+    connection("open");
+    await pass(40_000);
+    expect(read).toHaveBeenCalledTimes(11);
   });
 
   it("stops asking for a picture the saved canvas does not list", async () => {

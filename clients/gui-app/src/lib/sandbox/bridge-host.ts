@@ -569,6 +569,7 @@ export class SandboxBridgeHost {
   private readonly linkConfirmKey = {};
   private loadWatchdog: number | null = null;
   private waitingOffScreen = false;
+  private connectionAway = false;
   private pageHandshakeTimer: number | null = null;
   private readonly queuedNotifications: { method: string; params: unknown }[] =
     [];
@@ -1026,7 +1027,7 @@ export class SandboxBridgeHost {
    */
   private armLoadWatchdog(): void {
     this.clearTimer(this.loadWatchdog);
-    if (this.waitingOffScreen) return;
+    if (this.waitingOffScreen || this.connectionAway) return;
     const timer = window.setTimeout(() => {
       this.timers.delete(timer);
       this.loadWatchdog = null;
@@ -1211,6 +1212,18 @@ export class SandboxBridgeHost {
     this.waitingOffScreen = waiting;
     if (waiting) this.clearTimer(this.loadWatchdog);
     else if (this.status === "ready") this.checkHealth();
+  }
+
+  /**
+   * A page can't get its files while the connection to their computer is away,
+   * so that time doesn't count against its load. The time starts over once the
+   * connection is back, since a file may have to be asked for again.
+   */
+  setConnectionAway(away: boolean): void {
+    if (away === this.connectionAway) return;
+    this.connectionAway = away;
+    if (away) this.clearTimer(this.loadWatchdog);
+    else if (this.status === "loading") this.armLoadWatchdog();
   }
 
   /**
@@ -1730,8 +1743,13 @@ export class SandboxBridgeHost {
     const path =
       pages === null ? null : pagePathFromUrl(params.url, pages.treePath);
     if (pages !== null && path !== null) pages.onNavigate(path);
-    // Too late: the watchdog already reported this frame.
-    if (this.crashed) return;
+    if (this.crashed) {
+      // Too late: the watchdog already reported this frame. Only a board opens
+      // after all, since its files also come late after a silent break in the
+      // connection.
+      if (!this.isCanvasBoard()) return;
+      this.crashed = false;
+    }
     const height = finiteSize(params.height);
     if (
       this.earlyError &&

@@ -1072,7 +1072,7 @@ describe("canvas page errors outside a healthy ready page", () => {
     await expectOtherChannelsShut(harness);
   });
 
-  it("delivers a page error once a late valid proof follows the load watchdog", async () => {
+  it("opens a board whose valid proof follows the load watchdog", async () => {
     const harness = createHarness({ canvas: true, ready: false });
     await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS);
     expect(harness.host.status).toBe("crashed");
@@ -1082,12 +1082,42 @@ describe("canvas page errors outside a healthy ready page", () => {
     expect(harness.onPageError).not.toHaveBeenCalled();
 
     harness.host.receive(documentReady(NONCE, 120));
+    expect(harness.host.status).toBe("ready");
     harness.host.receive(pageError({ message: "late" }));
     expect(harness.onPageError).toHaveBeenCalledOnce();
     expect(harness.onPageError).toHaveBeenCalledWith({
       message: "late",
       stack: "at x",
     });
+  });
+
+  it("does not count a break against a board that follows a link with a query", async () => {
+    const harness = createHarness({ canvas: true, ready: false });
+    harness.host.receive(
+      notification("traycer/notifications/document-ready", {
+        nonce: NONCE,
+        height: 120,
+        url: "https://board.test/boards/a.html",
+      }),
+    );
+    harness.host.frameLoaded();
+    void harness.host.navigateCanvas({ search: "?tab=2", hash: "" });
+    harness.host.setConnectionAway(true);
+    harness.host.frameLoaded();
+    await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS * 2);
+    expect(harness.host.status).toBe("loading");
+
+    harness.host.setConnectionAway(false);
+    await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS);
+    expect(harness.host.status).toBe("crashed");
+  });
+
+  it("keeps a board crashed whose late proof follows an early error and draws nothing", async () => {
+    const harness = createHarness({ canvas: true, ready: false });
+    harness.host.receive(notification(EARLY_ERROR, { message: "early" }));
+    await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS);
+    harness.host.receive(documentReady(NONCE, 10));
+    expect(harness.host.status).toBe("crashed");
     await expectOtherChannelsShut(harness);
   });
 
