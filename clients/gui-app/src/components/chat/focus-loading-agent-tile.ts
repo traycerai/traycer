@@ -173,7 +173,9 @@ function selectionStart(
     : undefined;
 }
 
-function findTarget(input: FocusLoadingAgentInput): OpenTileTarget | null {
+function findTarget(
+  input: Omit<FocusLoadingAgentInput, "navigate">,
+): OpenTileTarget | null {
   const { agent, task, taskHostId } = input;
   const { taskId: epicId, chatId, ownerUserId } = agent.identity;
   const state = useEpicCanvasStore.getState();
@@ -208,6 +210,27 @@ function findTarget(input: FocusLoadingAgentInput): OpenTileTarget | null {
   const loading = selectionStart(ref, agent);
   if (pane === undefined || loading === undefined) return null;
   return { tabId, paneId: pane.id, instanceId: ref.instanceId, loading };
+}
+
+/**
+ * The agent's own tile, open in the header `tabId` while it is in front but
+ * showing nothing yet, with no body mounted or one that has loaded nothing, or
+ * `null`: what an open by address selects, to be judged once it shows
+ * something ({@link observeOpenedAgentTile}). A body that had loaded and is
+ * connecting again is not one: that open waits for it.
+ */
+export function pendingAgentTileIn(
+  tabId: string,
+  agent: ReferencedAgent,
+  task: OpenEpicStoreHandle,
+  fallbackHostId: string | null,
+): string | null {
+  const taskHostId = getEpicSessionHandleHostId(task) ?? fallbackHostId;
+  if (agent.publicId === null || taskHostId === null) return null;
+  const target = findTarget({ agent, task, taskHostId });
+  if (target?.tabId !== tabId) return null;
+  const shown = target.loading?.binding.handle.store.getState().snapshotLoaded;
+  return shown === true ? null : target.instanceId;
 }
 
 function stillSelected(target: LoadingFocusTarget): boolean {

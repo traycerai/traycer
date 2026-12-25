@@ -106,6 +106,10 @@ import {
   useCourierOtherPerson,
 } from "@/components/courier/courier-other-person";
 import {
+  CourierPersonAvatar,
+  FACE_COLUMN,
+} from "@/components/courier/courier-row-author";
+import {
   BubbleActionButton,
   CourierBubbleActions,
   CourierBubbleLine,
@@ -136,6 +140,7 @@ import {
   externalHeadDetail,
   externalNoteSentence,
   externalSenderName,
+  isOutsidePerson,
   isExternalNoteLine,
   omittedSlackFileNames,
   slackSenderName,
@@ -397,7 +402,7 @@ function ExternalMessageDisplayView(props: {
   const { note } = external;
   const senderUnitId = chatFindMessageSenderUnitId(message.id);
   const line = isExternalNoteLine(message);
-  return (
+  const row = (
     <div className="flex min-w-0 w-full flex-col gap-1.5">
       <div
         className={cn(
@@ -438,6 +443,34 @@ function ExternalMessageDisplayView(props: {
       {line ? null : (
         <UserMessageDisplayView message={message} actions={null} />
       )}
+    </div>
+  );
+  if (courierSkin || line || !isOutsidePerson(external.sender)) return row;
+  return <DetailedOutsideWriter message={message}>{row}</DetailedOutsideWriter>;
+}
+
+/**
+ * In the Detailed view, a message a person wrote outside Traycer: their
+ * picture, as a bot's conversation draws it, beside their name line and the
+ * message under it, all at the start. Only the reader's own messages and
+ * their teammates' stand at the end there.
+ */
+function DetailedOutsideWriter(props: {
+  readonly message: ChatMessageModel;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <div className="flex w-full min-w-0 gap-2" data-outside-writer="">
+      <div className={FACE_COLUMN}>
+        <CourierPersonAvatar
+          message={props.message}
+          memberId={null}
+          named={false}
+        />
+      </div>
+      <CourierOtherPersonContext value>
+        {props.children}
+      </CourierOtherPersonContext>
     </div>
   );
 }
