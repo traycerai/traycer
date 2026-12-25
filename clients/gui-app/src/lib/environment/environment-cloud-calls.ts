@@ -26,6 +26,9 @@ import {
   readConfigurationRevision,
   setConfigurationMcpServerEnabled,
   unlinkConfigurationPlan,
+  type ConfigurationItemWriteProof,
+  type McpServerSwitchAnswer,
+  type PolicyPutAnswer,
 } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   inviteConfigurationMember,
@@ -93,8 +96,9 @@ export type EnvironmentCloudMethod =
 
 /**
  * Authn's value writes answer no host-side pending-upload arm. A put's
- * refusal also says which row it named, which a rename needs. The secrets
- * list carries what only the app asks authn for.
+ * refusal also says which row it named, which a rename needs, and its answer
+ * how far it moved the environment, as a server's switch and the policy's do.
+ * The secrets list carries what only the app asks authn for.
  */
 export type EnvironmentCloudResponse<Method extends EnvironmentCloudMethod> =
   Method extends "environment.secrets.list"
@@ -107,7 +111,13 @@ export type EnvironmentCloudResponse<Method extends EnvironmentCloudMethod> =
           ? AuthnSecretsReplaceValueResponse
           : unknown) &
         (Method extends "environment.configuration.items.put"
-          ? ConfigurationItemPutRefusal
+          ? ConfigurationItemPutRefusal & ConfigurationItemWriteProof
+          : unknown) &
+        (Method extends "environment.configuration.mcpServers.setEnabled"
+          ? McpServerSwitchAnswer
+          : unknown) &
+        (Method extends "environment.configuration.policy.put"
+          ? PolicyPutAnswer
           : unknown);
 
 /**

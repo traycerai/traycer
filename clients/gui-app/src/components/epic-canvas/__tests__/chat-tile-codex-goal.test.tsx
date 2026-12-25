@@ -12,6 +12,10 @@ import {
 import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
 import { codexGoal } from "@/components/chat/__tests__/codex-goal-fixture";
 import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
+import {
   CHAT_ARTIFACT,
   chatHarness,
   cleanUpQueueEditTileTest,
@@ -29,6 +33,7 @@ let consoleError: MockInstance<typeof console.error> | null = null;
 
 beforeEach(() => {
   resetQueueEditTileTest();
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   consoleError = vi.spyOn(console, "error");
 });
 
@@ -67,6 +72,7 @@ describe("a Codex chat's goal in the chat tile", () => {
   });
 
   it("follows each codexGoalChanged frame, to another status and to none", async () => {
+    useLayoutStore.getState().setRegionValues("goal", { size: "full" });
     await renderLoadedTile();
 
     goalChanged(codexGoal({ status: "active" }));

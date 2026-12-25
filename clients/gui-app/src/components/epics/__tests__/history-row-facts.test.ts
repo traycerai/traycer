@@ -4,10 +4,7 @@ import {
   historySearchMatch,
   splitAtMatch,
 } from "@/components/epics/history-row-facts";
-import {
-  LABEL_VIEWER_ID,
-  ownTaskLabel,
-} from "@/__tests__/organization-label-fixtures";
+import { ownTaskLabel } from "@/__tests__/organization-label-fixtures";
 import { historyItem } from "./history-item-fixture";
 
 const LABELS = [
@@ -23,7 +20,7 @@ describe("historyRowLabel", () => {
   ])(
     "under the label filter %j names %s and counts the rest",
     (filter, name) => {
-      const shown = historyRowLabel(LABELS, filter, LABEL_VIEWER_ID);
+      const shown = historyRowLabel(LABELS, filter);
 
       expect([shown?.label.name, shown?.others]).toEqual([name, 2]);
     },

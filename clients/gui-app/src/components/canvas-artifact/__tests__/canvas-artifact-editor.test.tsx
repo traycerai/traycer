@@ -866,6 +866,25 @@ describe("CanvasArtifactEditor tool shortcuts", () => {
   });
 });
 
+describe("CanvasArtifactEditor in a narrow desktop window", () => {
+  const width = window.innerWidth;
+  const setWidth = (value: number): void => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value });
+  };
+  afterEach(() => setWidth(width));
+
+  // The phone's one row is for a canvas that is only viewed, which this is not.
+  it("keeps the drawing tools of a canvas that can be edited", () => {
+    setWidth(500);
+    mountEditor();
+
+    expect(screen.getByRole("button", { name: "Rectangle (R)" })).toBeTruthy();
+    expect(
+      screen.queryByRole("toolbar", { name: "Canvas controls" }),
+    ).toBeNull();
+  });
+});
+
 describe("CanvasArtifactEditor board frames in play", () => {
   function overlayCount(): number {
     return document.querySelectorAll("[data-canvas-frame-overlay]").length;

@@ -68,7 +68,7 @@ export function useCoveredByFooter(
   return element !== null && hidden;
 }
 
-function nearestScroller(element: HTMLElement): HTMLElement | null {
+export function nearestScroller(element: HTMLElement): HTMLElement | null {
   let parent = element.parentElement;
   while (parent !== null) {
     const { overflowY } = getComputedStyle(parent);

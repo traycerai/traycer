@@ -1879,6 +1879,7 @@ describe("Variables and shells service variables", () => {
             changedAt: existingRow.updatedAt,
           },
           refusedAt: "key",
+          movedTo: null,
         });
       });
       expect(server.puts).toMatchObject([
@@ -1913,6 +1914,7 @@ describe("Variables and shells service variables", () => {
           outcome: "saved",
           revision: 8,
           refusedAt: null,
+          movedTo: null,
         });
       });
       expect(server.getItems()).toMatchObject([
@@ -1956,6 +1958,7 @@ describe("Variables and shells service variables", () => {
             changedAt: oldFormRow.updatedAt,
           },
           refusedAt: "key",
+          movedTo: null,
         });
       });
       expect(server.puts).toMatchObject([
@@ -1988,6 +1991,7 @@ describe("Variables and shells service variables", () => {
           outcome: "saved",
           revision: 10,
           refusedAt: null,
+          movedTo: null,
         });
       });
     });
@@ -2049,6 +2053,7 @@ describe("Variables and shells service variables", () => {
             changedAt: later.updatedAt,
           },
           refusedAt: "key",
+          movedTo: null,
         }),
       );
       expect(server.puts).toHaveLength(2);
@@ -2070,6 +2075,7 @@ describe("Variables and shells service variables", () => {
           outcome: "saved",
           revision: 6,
           refusedAt: null,
+          movedTo: null,
         });
       });
     });
@@ -2111,6 +2117,7 @@ describe("Variables and shells service variables", () => {
             changedAt: later.updatedAt,
           },
           refusedAt: "key",
+          movedTo: null,
         });
       });
       expect(server.puts).toMatchObject([
@@ -2138,6 +2145,7 @@ describe("Variables and shells service variables", () => {
           outcome: "saved",
           revision: 6,
           refusedAt: null,
+          movedTo: null,
         });
       });
     });
@@ -2430,6 +2438,7 @@ describe("Variables and shells service variables", () => {
         outcome: "saved",
         revision: 8,
         refusedAt: null,
+        movedTo: null,
       });
     });
   });

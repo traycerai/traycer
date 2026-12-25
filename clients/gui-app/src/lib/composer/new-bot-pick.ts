@@ -4,7 +4,7 @@ import { newBotBoxOpen } from "@/lib/sandboxes/opening-tile-place";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import {
-  isNewConversationDraftOccupied,
+  isNewConversationDraftBegun,
   useNewConversationModalStore,
 } from "@/stores/epics/new-conversation-modal-store";
 import {
@@ -19,7 +19,7 @@ function draftOf(epicId: string) {
 }
 
 function draftOccupied(epicId: string): boolean {
-  return isNewConversationDraftOccupied(draftOf(epicId), signedInUserId());
+  return isNewConversationDraftBegun(draftOf(epicId), signedInUserId());
 }
 
 /**

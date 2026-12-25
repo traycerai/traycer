@@ -486,6 +486,15 @@ const EMPTY_BROWSER_SESSIONS_STATE: BrowserSessionsState = {
   moveTab: () => Promise.reject(new Error("not used")),
 };
 
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
+}));
+
 vi.mock(
   "@/components/home/host-workspace-selector/host-workspace-selector",
   () => ({
@@ -499,6 +508,7 @@ vi.mock(
         readonly isOwnerActive: boolean;
         readonly hasActiveTurn: boolean;
         readonly onMoveToHost: ((hostId: string) => void) | null;
+        readonly folderless: boolean;
       };
     }) => {
       workspaceSelectorTestState.hostIds.push(props.surface.hostId);
@@ -517,6 +527,7 @@ vi.mock(
         <div
           data-testid="host-workspace-selector"
           data-binding-resolved={String(props.surface.bindingResolved)}
+          data-folderless={String(props.surface.folderless)}
         />
       );
     },
@@ -1639,6 +1650,10 @@ import {
 } from "@/components/chat/composer/composer-composition";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   __resetAppLocalNotificationsStoreForTests,
@@ -3840,19 +3855,33 @@ async function renderCloudOnlyThreadTile(input: {
   readonly cloudThreadRow: boolean;
   readonly openByAddress?: boolean;
 }): Promise<void> {
+  await renderUnrecordedTile({
+    chatParentId: input.chatParentId,
+    cloudRow: input.cloudThreadRow
+      ? { parentChatId: "thread-X", threadOf: "bot-B" }
+      : null,
+    chatRole: { kind: "thread" },
+    openByAddress: input.openByAddress === true,
+  });
+}
+
+/** `thread-Y`, which the task holds no record of. */
+async function renderUnrecordedTile(input: {
+  readonly chatParentId: string | null;
+  readonly cloudRow: Partial<CloudChatSummaryV14> | null;
+  readonly chatRole: ChatRoleFact;
+  readonly openByAddress: boolean;
+}): Promise<void> {
   directoryListTestState.entries = [remoteEntry(HOST_ID, null)];
   harness.teardown();
   chatHarness.teardown();
   harness.install(null, "editor");
   chatHarness.install("owner", []);
-  if (input.cloudThreadRow) {
+  if (input.cloudRow !== null) {
     cloudChatListTestState.knownChatIds.add("thread-Y");
-    cloudChatListTestState.rowOverrides.set("thread-Y", {
-      parentChatId: "thread-X",
-      threadOf: "bot-B",
-    });
+    cloudChatListTestState.rowOverrides.set("thread-Y", input.cloudRow);
   }
-  if (input.openByAddress === true) {
+  if (input.openByAddress) {
     const filing = installChatOpenExpectation(
       { epicId: EPIC_ID, chatId: "thread-Y", hostId: HOST_ID },
       { ownerUserId: "owner-1", publicId: null },
@@ -3873,7 +3902,7 @@ async function renderCloudOnlyThreadTile(input: {
       callbacks: chatHarness.callbacks(),
       chatId: "thread-Y",
       chatParentId: input.chatParentId,
-      chatRole: { kind: "thread" },
+      chatRole: input.chatRole,
       access: "owner",
       queueItems: [],
       settings: null,
@@ -4547,6 +4576,15 @@ describe("<ChatTile />", () => {
     // The person made the fixture chat in this window, so it is open before
     // its host states a kind.
     noteChatCreatedHere(CHAT_ARTIFACT.id);
+    // These cases read the dock's rows, which Default folds into chips.
+    useLayoutStore.setState({
+      ...DEFAULT_LAYOUT_SNAPSHOT,
+      overrides: {
+        changedFiles: { size: "full" },
+        sandboxes: { size: "full" },
+        todo: { size: "full" },
+      },
+    });
     environmentHostReadTestState.override = null;
     poolChatRoutingTestState.authority = null;
     poolChatRoutingTestState.enabled = false;
@@ -5249,6 +5287,7 @@ describe("<ChatTile />", () => {
   });
 
   afterEach(() => {
+    assistant.task = false;
     cleanup();
     resetReadingPositionServiceForTests();
     resetPendingHydrationRestoreForTesting();
@@ -10733,6 +10772,19 @@ describe("<ChatTile />", () => {
     ).toBe("true");
   });
 
+  it("asks for no folder control beside the composer in the assistant task", async () => {
+    assistant.task = true;
+
+    renderChatTile();
+    await waitForChatTileLoaded();
+
+    expect(
+      screen
+        .getByTestId("host-workspace-selector")
+        .getAttribute("data-folderless"),
+    ).toBe("true");
+  });
+
   it("does not mount unresolved controls when switching back to a warm chat", async () => {
     const rendered = renderSwitchableChatTile();
     await waitForChatTileLoaded();
@@ -14350,6 +14402,30 @@ describe("<ChatTile />", () => {
       forkSource: { sourceChatId: "thread-Y" },
     });
   });
+
+  it.each([
+    ["its cloud row", "an ordinary task", false, true],
+    ["its cloud row", "the assistant task", true, false],
+    ["its host", "an ordinary task", false, true],
+    ["its host", "the assistant task", true, false],
+  ] as const)(
+    "offers Fork outside the assistant task alone for a worker only %s states: %s",
+    async (statedBy, _task, assistantTask, offered) => {
+      assistant.task = assistantTask;
+      const byRow = statedBy === "its cloud row";
+      await renderUnrecordedTile({
+        chatParentId: "thread-X",
+        cloudRow: byRow ? { chatKind: "agent" } : null,
+        chatRole: { kind: byRow ? "bot" : "agent" },
+        // With no row in any list, only its address opens it.
+        openByAddress: !byRow,
+      });
+
+      expect(screen.queryByTestId("assistant-fork-chat") !== null).toBe(
+        offered,
+      );
+    },
+  );
 
   it("keeps permission editable while approval is pending", async () => {
     renderChatTile();
