@@ -114,9 +114,13 @@ describe("the statuses of a Linear trigger", () => {
     ]);
   });
 
-  it("removes the names when Any status is chosen", async () => {
+  it("removes the names, and what stood behind them, when Any status is chosen", async () => {
     const server = linearServer(STATUSES, [
-      linearRow("all", { statusNames: ["Done"] }),
+      linearRow("all", {
+        statusNames: ["Done"],
+        stateIds: ["s-done"],
+        stateTypes: ["completed"],
+      }),
     ]);
     const user = userEvent.setup();
     mount(server, { ...BASE, services: [LINEAR_FORM] });
@@ -280,10 +284,7 @@ describe("the statuses of a Linear trigger", () => {
     expect(await sentTriggers(server, "bindings.update")).toStrictEqual([
       {
         kind: "issue_status_changed",
-        parameters: {
-          statusNames: ["Todo", "Doing", "Active"],
-          stateTypes: ["started"],
-        },
+        parameters: { statusNames: ["Todo", "Doing", "Active"] },
       },
     ]);
   });

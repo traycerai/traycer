@@ -243,6 +243,9 @@ function TriggerEvents(props: {
                         kind={kind}
                         parameterKey={parameter.key}
                         parameterType={parameter.type}
+                        filled={definition.parameters
+                          .filter(isFilledParameter)
+                          .map(({ key }) => key)}
                         source={source}
                         value={value}
                         disabled={props.disabled}
@@ -287,6 +290,8 @@ function ParameterField(props: {
   readonly kind: string;
   readonly parameterKey: string;
   readonly parameterType: "string" | "number" | "boolean" | "string-list";
+  /** The keys of the event's parameters that Traycer fills in by itself. */
+  readonly filled: readonly string[];
   readonly source: TriggerCountSource;
   readonly value: TriggerFormValue;
   readonly disabled: boolean;
@@ -372,11 +377,14 @@ function ParameterField(props: {
             parameterKey,
             stored ?? undefined,
           );
-          // The ids stood behind the names before this change.
+          // What Traycer filled in stood behind the names before this change.
           props.onTriggers(
             choices.idsIn === undefined
               ? named
-              : withParameter(named, kind, choices.idsIn, undefined),
+              : props.filled.reduce(
+                  (left, key) => withParameter(left, kind, key, undefined),
+                  named,
+                ),
           );
         }}
       />
