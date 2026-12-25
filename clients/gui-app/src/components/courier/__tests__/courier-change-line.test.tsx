@@ -67,6 +67,14 @@ describe("CourierChangeLine", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("cuts long words short, but not a PagerDuty note's", () => {
+    const { container, rerender } = render(line(URL));
+    expect(container.querySelector(".truncate")?.textContent).toBe(WORDS);
+
+    rerender(note("https://acme.pagerduty.com/1"));
+    expect(container.querySelector(".truncate")).toBeNull();
+  });
+
   it("says in words where a PagerDuty note's row leads, only when it leads there", () => {
     const { container, rerender } = render(
       note("https://acme.pagerduty.com/1"),

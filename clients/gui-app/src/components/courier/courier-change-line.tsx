@@ -56,13 +56,14 @@ export function CourierChangeLine(props: {
             className="size-3.5 shrink-0"
             fallback={<Plug className="size-3.5 shrink-0" aria-hidden />}
           />
-          <span className={cn("min-w-0", opens === null && "truncate")}>
-            <span
-              data-chat-find-unit={props.findUnitId}
-              className={cn(outcome === "failed" && "text-destructive")}
-            >
-              {line}
-            </span>
+          <span
+            className={cn(
+              "min-w-0",
+              opens === null && "truncate",
+              outcome === "failed" && "text-destructive",
+            )}
+          >
+            <span data-chat-find-unit={props.findUnitId}>{line}</span>
             {opens === null ? null : (
               <>
                 {" · "}
