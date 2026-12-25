@@ -14,6 +14,7 @@ import {
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
+import { epicOpenAssistantV10 } from "./epic/open-assistant";
 import { epicSetTaskKindV10 } from "./epic/task-kind";
 import { epicCreateIntentSubscribeV10 } from "./epic/create-intent-subscribe";
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
@@ -104,14 +105,20 @@ import {
   organizationReadUpgradeV10ToV11,
   organizationReadV12,
   organizationReadUpgradeV11ToV12,
+  organizationReadV13,
+  organizationReadUpgradeV12ToV13,
   organizationRefreshV10,
   organizationRefreshV11,
   organizationRefreshUpgradeV10ToV11,
   organizationRefreshV12,
   organizationRefreshUpgradeV11ToV12,
+  organizationRefreshV13,
+  organizationRefreshUpgradeV12ToV13,
   organizationCommandV10,
   organizationCommandV11,
   organizationCommandUpgradeV10ToV11,
+  organizationCommandV12,
+  organizationCommandUpgradeV11ToV12,
   organizationHistoryV10,
   organizationHistoryV11,
   organizationHistoryV12,
@@ -124,6 +131,7 @@ import {
   organizationSubscribeV10,
   organizationSubscribeV11,
   organizationSubscribeV12,
+  organizationSubscribeV13,
 } from "./organization/contracts";
 import {
   defineDowngradePath,
@@ -9660,6 +9668,16 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "epic.openAssistant": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicOpenAssistantV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "epic.setTaskKind": {
     degrade: { kind: "unsupported" },
     1: {
@@ -10362,7 +10380,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "organization.read": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: { contract: organizationReadV10, upgradeFromPreviousVersion: null },
         1: {
@@ -10373,6 +10391,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: organizationReadV12,
           upgradeFromPreviousVersion: organizationReadUpgradeV11ToV12,
         },
+        3: {
+          contract: organizationReadV13,
+          upgradeFromPreviousVersion: organizationReadUpgradeV12ToV13,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -10380,7 +10402,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "organization.refresh": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: organizationRefreshV10,
@@ -10394,6 +10416,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: organizationRefreshV12,
           upgradeFromPreviousVersion: organizationRefreshUpgradeV11ToV12,
         },
+        3: {
+          contract: organizationRefreshV13,
+          upgradeFromPreviousVersion: organizationRefreshUpgradeV12ToV13,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -10401,7 +10427,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "organization.command": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: organizationCommandV10,
@@ -10410,6 +10436,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         1: {
           contract: organizationCommandV11,
           upgradeFromPreviousVersion: organizationCommandUpgradeV10ToV11,
+        },
+        2: {
+          contract: organizationCommandV12,
+          upgradeFromPreviousVersion: organizationCommandUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -17166,11 +17196,12 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   },
   "organization.subscribe": {
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: { contract: organizationSubscribeV10 },
         1: { contract: organizationSubscribeV11 },
         2: { contract: organizationSubscribeV12 },
+        3: { contract: organizationSubscribeV13 },
       },
     },
   },

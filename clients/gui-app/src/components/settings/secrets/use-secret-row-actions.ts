@@ -33,18 +33,16 @@ interface SecretRowTarget {
   /** The secret by id, and its current version as the list last named it. */
   readonly secret: Pick<EnvironmentSecret, "secretId" | "currentVersionId">;
   readonly removing: boolean;
-  /** Off, the versions are read only when `versions.refetch` asks. */
-  readonly reads: boolean;
 }
 
 /** A secret's versions read, polled while its removal is unfinished. */
-export function useSecretVersions(props: SecretRowTarget) {
+function useSecretVersions(props: SecretRowTarget) {
   const { environmentId, resolved } = useSecretsEnvironment(props.client);
   const [polling, setPolling] = useState(props.removing);
   const versions = useSecretsRead({
     method: "environment.secrets.versions",
     params: { secretId: props.secret.secretId, environmentId },
-    enabled: resolved && props.reads,
+    enabled: resolved,
     poll: polling,
   });
   const removal = versions.data?.removal;
@@ -134,8 +132,8 @@ export function secretRemoveErrorLine(error: unknown, name: string): string {
   );
 }
 
-export function useSecretRowActions(props: Omit<SecretRowTarget, "reads">) {
-  const versions = useSecretVersions({ ...props, reads: true });
+export function useSecretRowActions(props: SecretRowTarget) {
+  const versions = useSecretVersions(props);
   const mayWriteNow = useSecretsMayWriteNow();
   const verify = useSecretsWrite({
     method: "environment.secrets.verify",

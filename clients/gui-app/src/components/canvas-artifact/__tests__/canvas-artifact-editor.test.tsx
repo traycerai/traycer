@@ -67,6 +67,7 @@ interface MockFlowProps {
   readonly onNodeDragStop: DragStop;
   readonly onNodesChange: (changes: NodeChange<CanvasFlowNode>[]) => void;
   readonly onNodeClick: (event: MouseEvent, node: CanvasFlowNode) => void;
+  readonly onPaneClick: (event: MouseEvent) => void;
   readonly noPanClassName?: string;
   readonly viewport: FlowViewport;
   readonly onInit: (flow: FakeFlowInstance) => void;
@@ -106,6 +107,7 @@ interface FlowCapture {
   dragStop: DragStop | null;
   onNodesChange: MockFlowProps["onNodesChange"] | null;
   onNodeClick: MockFlowProps["onNodeClick"] | null;
+  onPaneClick: MockFlowProps["onPaneClick"] | null;
   noPanClassName: string | undefined;
   viewport: FlowViewport | null;
   resizeEnds: Map<string, ResizeEnd>;
@@ -123,6 +125,7 @@ const flow: FlowCapture = vi.hoisted(() => ({
   dragStop: null,
   onNodesChange: null,
   onNodeClick: null,
+  onPaneClick: null,
   noPanClassName: undefined,
   viewport: null,
   resizeEnds: new Map<string, ResizeEnd>(),
@@ -167,6 +170,7 @@ vi.mock("@xyflow/react", async () => {
       flow.dragStop = props.onNodeDragStop;
       flow.onNodesChange = props.onNodesChange;
       flow.onNodeClick = props.onNodeClick;
+      flow.onPaneClick = props.onPaneClick;
       flow.noPanClassName = props.noPanClassName;
       flow.viewport = props.viewport;
       flow.onMove = props.onMove ?? null;
@@ -863,6 +867,25 @@ describe("CanvasArtifactEditor tool shortcuts", () => {
         .getByRole("button", { name: "Rectangle (R)" })
         .getAttribute("aria-pressed"),
     ).toBe("false");
+  });
+});
+
+describe("CanvasArtifactEditor in a narrow desktop window", () => {
+  const width = window.innerWidth;
+  const setWidth = (value: number): void => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value });
+  };
+  afterEach(() => setWidth(width));
+
+  // The phone's one row is for a canvas that is only viewed, which this is not.
+  it("keeps the drawing tools of a canvas that can be edited", () => {
+    setWidth(500);
+    mountEditor();
+
+    expect(screen.getByRole("button", { name: "Rectangle (R)" })).toBeTruthy();
+    expect(
+      screen.queryByRole("toolbar", { name: "Canvas controls" }),
+    ).toBeNull();
   });
 });
 
@@ -1575,6 +1598,43 @@ describe("CanvasArtifactEditor clicking a board", () => {
     clickNode(`board:${HOME}`);
 
     expect(current).not.toHaveBeenCalled();
+  });
+});
+
+describe("CanvasArtifactEditor commenting on a canvas that may only be viewed", () => {
+  function pressBlankCanvas(): void {
+    const onPaneClick = flow.onPaneClick;
+    if (onPaneClick === null) throw new Error("the canvas never mounted");
+    act(() => {
+      onPaneClick(new MouseEvent("click"));
+    });
+  }
+
+  it("takes a press on blank canvas for a comment while Comments is on, and for nothing while it is off", () => {
+    const onPaneComment = vi.fn();
+    const onBoardSelect = vi.fn();
+    const onCanvasView = vi.fn<(view: CanvasCommentView | null) => void>();
+    const { store } = mountEditorWithEvents(
+      canvasFrameEvents({
+        commentsEnabled: true,
+        onPaneComment,
+        onBoardSelect,
+        onCanvasView,
+      }),
+    );
+    act(() => store.peer.last.readOnlySnapshot(store.getLatestLayout(), 2));
+    onBoardSelect.mockClear();
+
+    pressBlankCanvas();
+
+    expect(onPaneComment).not.toHaveBeenCalled();
+    expect(onBoardSelect).not.toHaveBeenCalled();
+
+    // What the tile's Comments button does.
+    act(() => onCanvasView.mock.calls.at(-1)?.[0]?.setCommenting(true));
+    pressBlankCanvas();
+
+    expect(onPaneComment).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -232,7 +232,28 @@ async function hoverElement(page: Page, selector: string): Promise<void> {
     .toBeLessThanOrEqual(2);
 }
 
+/**
+ * Resolves once the page in the frame has been drawn. Until then Chrome drops
+ * a click sent to its place on the screen, or gives it to the page before it.
+ * The page's elements and its script can be there well before that.
+ */
+async function pageDrawn(page: Page): Promise<void> {
+  await pageFrame(page)
+    .locator("html")
+    .evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const observer = new PerformanceObserver(() => {
+            observer.disconnect();
+            resolve();
+          });
+          observer.observe({ type: "paint", buffered: true });
+        }),
+    );
+}
+
 async function clickInPage(page: Page, selector: string): Promise<void> {
+  await pageDrawn(page);
   const center = await elementCenter(page, selector);
   await page.mouse.click(center.x, center.y);
 }
@@ -879,7 +900,7 @@ test("a link still opens the other page while Comments is off, and that page sti
   await expect(pageFrame(page).locator("#marked")).toBeVisible();
   await expect(page.locator("[data-canvas-selection-overlay]")).toHaveCount(0);
   // The page's script stamps its load id and wires the counter in one task,
-  // so once the id is on the root a click is counted.
+  // so once the id is on the root the page counts a click that reaches it.
   await expect(pageFrame(page).locator("html")).toHaveAttribute(
     "data-load-id",
     /.+/,

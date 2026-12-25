@@ -292,7 +292,8 @@ function labelGroup(button: HTMLElement, label: string): HTMLElement {
 }
 
 describe("PermissionsPicker follows Layout ▸ Composer 'Access'", () => {
-  it("shows the label and chevron when access is visible", () => {
+  it("shows the label and chevron when access is full size", () => {
+    useLayoutStore.getState().setRegionValues("access", { size: "full" });
     renderPermissionsPicker("full_access");
 
     const button = screen.getByRole("button", { name: "Full access" });
@@ -331,7 +332,8 @@ describe("PermissionsPicker follows Layout ▸ Composer 'Access'", () => {
     expect(within(group).getByText("Experimental")).toBeTruthy();
   });
 
-  it("shows Auto's label and Experimental chip together when access is visible", () => {
+  it("shows Auto's label and Experimental chip together when access is full size", () => {
+    useLayoutStore.getState().setRegionValues("access", { size: "full" });
     renderPermissionsPicker("auto");
 
     const button = screen.getByRole("button", {

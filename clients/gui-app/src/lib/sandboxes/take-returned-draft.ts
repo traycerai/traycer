@@ -7,6 +7,7 @@ import {
   draftOwnerLifetimeCurrent,
 } from "@/lib/persist/draft-owner";
 import { saveRestoredDraft } from "@/lib/persist/restored-draft-save";
+import { addMessageChoices } from "@/lib/sandboxes/pending-sandbox-send";
 import { closeEmptyNewBotBox } from "@/stores/epics/new-conversation-modal-open-store";
 import {
   giveBackToNewChat,
@@ -75,6 +76,8 @@ export async function takeReturnedDraft(message: {
   readonly parentId: string | null;
   readonly placement: ExplicitTilePlacement | null;
   readonly settings: ChatRunSettings;
+  /** When it was sent: a sandbox picked in the box since then stays. */
+  readonly createdAt: number;
 }): Promise<ReturnedDraftMove> {
   const { sendId, epicId, parentId, placement } = message;
   const lifetime = captureDraftOwnerLifetime();
@@ -89,9 +92,7 @@ export async function takeReturnedDraft(message: {
   closeEmptyNewBotBox(epicId, message.userId);
   if (!giveBackToNewChat(epicId, draft.content, undefined)) return "occupied";
   const modal = useNewConversationModalStore.getState();
-  modal.setSettings(epicId, message.settings);
-  modal.clearSelection(epicId);
-  modal.setReturnedSandbox(epicId, draft.returnedSandbox);
+  addMessageChoices(message, draft.returnedSandbox);
   recordNewChatAuthoredEdit(epicId);
   const placed = newChatDraft(epicId);
   const source =

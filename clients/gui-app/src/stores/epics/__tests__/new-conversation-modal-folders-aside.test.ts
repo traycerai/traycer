@@ -204,4 +204,34 @@ describe("a New bot draft whose folders are set aside", () => {
     expect(dirty).toHaveLength(1);
     expect(dirty[0] && newChatDocumentWorkspace(dirty[0].patch)).toEqual(REPO);
   });
+
+  it("records keptWorkspace null when keeping an empty workspace aside so later sandbox folders stay out of the host write", () => {
+    seedClean();
+    const store = useNewConversationModalStore.getState();
+    useNewConversationModalStore.setState({
+      draftPatchesByEpicId: { [EPIC]: { ...patch(), workspace: null } },
+    });
+
+    store.keepWorkspaceAside(EPIC);
+    expect(patch().keptWorkspace).toBeNull();
+
+    useNewConversationModalStore.setState({
+      draftPatchesByEpicId: { [EPIC]: { ...patch(), workspace: SANDBOX } },
+    });
+    expect(newChatDocumentWorkspace(patch())).toBeNull();
+  });
+
+  it("does not replace folders already set aside on a second keepWorkspaceAside", () => {
+    seedClean();
+    const store = useNewConversationModalStore.getState();
+    store.keepWorkspaceAside(EPIC);
+    useNewConversationModalStore.setState({
+      draftPatchesByEpicId: { [EPIC]: { ...patch(), workspace: SANDBOX } },
+    });
+
+    store.keepWorkspaceAside(EPIC);
+
+    expect(patch().keptWorkspace).toEqual(REPO);
+    expect(patch().workspace).toEqual(SANDBOX);
+  });
 });

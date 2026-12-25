@@ -28,6 +28,7 @@ export const settingsDetailsMutationKeys = {
     ["environment.secrets.destroy", "removal-retry"] as const,
   secretReplaceValue: () => ["environment.secrets.replaceValue"] as const,
   secretUndo: () => ["environment.secrets.undo"] as const,
+  secretVersionsRead: () => ["environment.secrets.versions"] as const,
   secretVerify: () => ["environment.secrets.verify"] as const,
   // The Add dialog's Verify, of a value typed but not saved.
   secretVerifyCandidate: () =>

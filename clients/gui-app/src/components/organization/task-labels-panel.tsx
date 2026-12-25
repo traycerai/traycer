@@ -1,3 +1,4 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useEffect,
   useId,
@@ -11,7 +12,7 @@ import {
   type Ref,
 } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, Lock, Pencil, Plus } from "lucide-react";
+import { Check, Lock, Pencil, Plus } from "lucide-react";
 import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 import type {
   LabelDefinition,
@@ -19,14 +20,13 @@ import type {
 } from "@traycer/protocol/host/organization/schemas";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { ContextMenuItem } from "@/components/ui/context-menu";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import {
+  useCreatesLabelsIn,
   useOrganization,
   useOrganizationTasks,
   useOrganizationView,
+  useTaskCatalogOwnerId,
 } from "@/hooks/organization/organization-context";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -37,7 +37,9 @@ import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
 import { cn } from "@/lib/utils";
 import { LABEL_COLORS } from "./label-colors";
 import {
+  createLabelCommand,
   LABEL_NAME_MAX_LENGTH,
+  labelNameTakenRefusal,
   nextUnusedLabelColor,
   refusesSystemLabelName,
   sendLabelCommandOnPress,
@@ -45,7 +47,6 @@ import {
 } from "./label-editing";
 import { compareLabels } from "./label-order";
 import { OrganizationDot } from "./organization-metadata";
-import { labelOwnerName } from "./organization-label-owner";
 
 /** The task a Labels panel edits, as the menu or sheet that opens it knows it. */
 export interface TaskLabelsTarget {
@@ -67,14 +68,8 @@ export interface TaskLabelsPanelHandle {
   readonly escape: () => void;
 }
 
-/**
- * Where the panel is drawn. In a menu, the row that leaves the panel (copying
- * another person's label) is a menu item, so choosing it closes the whole menu;
- * on the phone's sheet it closes the sheet.
- */
-type TaskLabelsSurface =
-  | { readonly kind: "menu"; readonly dropdown: boolean }
-  | { readonly kind: "sheet"; readonly onClose: () => void };
+/** Where the panel is drawn: beside a menu, or on the phone's sheet. */
+type TaskLabelsSurface = "menu" | "sheet";
 
 type EditorTarget =
   | { readonly kind: "create" }
@@ -102,10 +97,9 @@ const TABBABLE =
 
 /**
  * A task's labels, all handled in place: a search field that only searches,
- * the person's own labels to tick, rename, recolour or delete, "New label",
- * then the labels other people put on the task and the system labels, which
- * are read-only. Where the person may not change the task, nothing in it
- * changes the task.
+ * the labels of the task's catalog to tick, rename, recolour or delete,
+ * "New label", then the system labels, which are read-only. Where the person
+ * may not change the task, nothing in it changes the task.
  *
  * It handles its own keys: the menu around it would otherwise read typing as
  * a search for one of its rows, keep Tab, and walk only the rows it owns.
@@ -197,7 +191,8 @@ export function TaskLabelsPanel(props: {
         target={target}
         deleteStep={open.deleteStep}
         initialName={initialName}
-        ownLabels={labels.own}
+        catalogOwnerId={labels.catalogOwnerId}
+        catalogLabels={labels.catalog}
         onDeleteStep={setDeleteStep}
         onCancel={() => closeEditor(focusAfterEditing(target))}
         onSaved={() => {
@@ -237,11 +232,11 @@ export function TaskLabelsPanel(props: {
           onChange={(event) => setSearch(event.target.value)}
         />
       </div>
-      {shown.own.map((label) =>
+      {shown.listed.map((label) =>
         editor !== null && label.labelId === shown.editedLabelId ? (
           editorNode(editor, label.name)
         ) : (
-          <OwnLabelLine
+          <LabelLine
             key={label.labelId}
             taskId={taskId}
             label={label}
@@ -249,7 +244,9 @@ export function TaskLabelsPanel(props: {
             attached={labels.isAttached(label)}
             active={label.labelId === shown.firstMatch?.labelId}
             editable={labels.editable}
-            catalogEditable={labels.catalogEditable}
+            catalogEditable={
+              labels.catalogEditable ? labels.catalog.includes(label) : false
+            }
             onEdit={() =>
               setEditor({ target: { kind: "edit", label }, deleteStep: "idle" })
             }
@@ -264,12 +261,12 @@ export function TaskLabelsPanel(props: {
       {editor?.target.kind === "create"
         ? editorNode(
             editor,
-            shown.own.length === 0
+            shown.listed.length === 0
               ? search.trim().slice(0, LABEL_NAME_MAX_LENGTH)
               : "",
           )
         : null}
-      {labels.catalogEditable && editor?.target.kind !== "create" ? (
+      {labels.creatable && editor?.target.kind !== "create" ? (
         <button
           type="button"
           data-labels-panel-row=""
@@ -283,12 +280,6 @@ export function TaskLabelsPanel(props: {
           New label
         </button>
       ) : null}
-      <SharedLabels
-        taskId={taskId}
-        labels={shown.shared}
-        surface={props.surface}
-        canCopy={labels.canEditOrganization}
-      />
       <SystemLabels surface={props.surface} imported={shown.imported} />
     </div>
   );
@@ -296,28 +287,33 @@ export function TaskLabelsPanel(props: {
 
 /** The task's labels as the panel reads them, and what the person may do. */
 interface TaskLabels {
-  /** The person's own labels, by name. */
-  readonly own: readonly LabelDefinition[];
-  /** Labels other people put on the task. */
-  readonly shared: readonly TaskLabel[];
+  /** The owner of the catalog the task takes its labels from. */
+  readonly catalogOwnerId: string | null;
+  /** That catalog's labels, as far as the person's catalogs hold them. */
+  readonly catalog: readonly LabelDefinition[];
+  /** The rows: {@link catalog} and the custom labels on the task, by name. */
+  readonly listed: readonly LabelDefinition[];
   readonly imported: TaskLabel | undefined;
-  readonly canEditOrganization: boolean;
   /** Whether labels may be ticked on or off the task from here. */
   readonly editable: boolean;
-  /** Whether the person's own labels may be created, renamed or deleted here. */
+  /** Whether the catalog's labels may be renamed, recoloured or deleted here. */
   readonly catalogEditable: boolean;
+  /** Whether a label may be created in the catalog here. */
+  readonly creatable: boolean;
   readonly isAttached: (label: LabelDefinition) => boolean;
 }
 
 function useTaskLabels(target: TaskLabelsTarget): TaskLabels {
   const organization = useOrganizationTasks([target.taskId]);
   const servedByCloud = useServedByCloud();
-  const userId = organization?.userId ?? null;
-  const catalog = useOrganizationView((view) => view?.catalog, Object.is);
+  const catalogOwnerId = useTaskCatalogOwnerId(target.taskId);
+  const createsLabels = useCreatesLabelsIn(catalogOwnerId);
+  const allCatalogs = useOrganizationView((view) => view?.catalog, Object.is);
   const applied = useOrganizationView(
     (view) => view?.taskLabels[target.taskId]?.labels,
     Object.is,
   );
+  const inAnyTeam = useAuthStore((state) => state.shareableTeams.length > 0);
   const canEditOrganization = organization?.supported === true;
   // The rule the Labels menu has always had: the task's own editors, or on a
   // tab the cloud listing the task's labels, which it does only for a task
@@ -326,25 +322,38 @@ function useTaskLabels(target: TaskLabelsTarget): TaskLabels {
     canEditOrganization &&
     applied !== undefined &&
     (target.canEdit || (target.poolLabelFallback && servedByCloud));
+  const catalog = (allCatalogs ?? []).filter(
+    (label) => label.kind === "custom" && label.ownerId === catalogOwnerId,
+  );
+  // Creating or editing a catalog's labels changes no task, so the task's
+  // own editors may before the task has a label entry: a task still on its
+  // owner's computer has none, and the host holds a new label's attach
+  // until the task reaches the cloud.
+  const catalogEditable = canEditOrganization && (target.canEdit || editable);
+  // Without a label entry the task's catalog is not known yet. Only a person
+  // in no team is sure to create in the right one, their own.
+  const ownerKnown = applied !== undefined || !inAnyTeam;
   return {
-    own: (catalog ?? [])
-      .filter((label) => label.kind === "custom" && label.ownerId === userId)
+    catalogOwnerId,
+    catalog,
+    listed: [
+      ...catalog,
+      // A label on the task stays listed for a person whose catalogs do not
+      // hold it, as a team's does for someone outside the team.
+      ...(applied ?? []).filter(
+        (label) =>
+          label.kind === "custom" &&
+          !catalog.some((entry) => entry.labelId === label.labelId),
+      ),
       // The host lists them in no particular order, so a new label would
       // jump once the host's copy of it arrived.
-      .sort(compareLabels(userId)),
-    shared: (applied ?? []).filter(
-      (label) => label.kind === "custom" && label.ownerId !== userId,
-    ),
+    ].sort(compareLabels),
     imported: (applied ?? []).find(
       (label) => label.kind === "system" && label.systemKey === "imported",
     ),
-    canEditOrganization,
     editable,
-    // Creating or editing one's own labels changes no task, so the task's
-    // own editors may before the task has a label entry: a task still on its
-    // owner's computer has none, and the host holds a new label's attach
-    // until the task reaches the cloud.
-    catalogEditable: canEditOrganization && (target.canEdit || editable),
+    catalogEditable,
+    creatable: catalogEditable && createsLabels && ownerKnown,
     isAttached: (label) =>
       (applied ?? []).some(
         (entry) =>
@@ -354,17 +363,16 @@ function useTaskLabels(target: TaskLabelsTarget): TaskLabels {
 }
 
 function editorStillOpen(target: EditorTarget, labels: TaskLabels): boolean {
+  if (target.kind === "create") return labels.creatable;
   return (
     labels.catalogEditable &&
-    (target.kind === "create" ||
-      labels.own.some((label) => label.labelId === target.label.labelId))
+    labels.catalog.some((label) => label.labelId === target.label.labelId)
   );
 }
 
 /** What the panel shows for a search. */
 interface ShownLabels {
-  readonly own: readonly LabelDefinition[];
-  readonly shared: readonly TaskLabel[];
+  readonly listed: readonly LabelDefinition[];
   readonly imported: TaskLabel | null;
   readonly editedLabelId: string | null;
   /** The label Enter in the search field ticks; none while an editor is open. */
@@ -383,25 +391,22 @@ function searchLabels(
   const editedLabelId = editor?.kind === "edit" ? editor.label.labelId : null;
   // The label being edited stays, whatever the search says, or its editor
   // would close under the person typing in it.
-  const own = labels.own.filter(
+  const listed = labels.listed.filter(
     (label) => label.labelId === editedLabelId || matches(label.name),
   );
-  const shared = labels.shared.filter((label) => matches(label.name));
   const imported =
     labels.imported !== undefined && matches(labels.imported.name)
       ? labels.imported
       : null;
   return {
-    own,
-    shared,
+    listed,
     imported,
     editedLabelId,
-    firstMatch: query === "" || editor !== null ? null : (own[0] ?? null),
+    firstMatch: query === "" || editor !== null ? null : (listed[0] ?? null),
     nothingMatches:
       query !== "" &&
       editor === null &&
-      own.length === 0 &&
-      shared.length === 0 &&
+      listed.length === 0 &&
       imported === null,
   };
 }
@@ -452,7 +457,7 @@ function handlePanelNavigation(
     event.preventDefault();
     event.stopPropagation();
     moveRowFocus(panel, event.key === "ArrowDown" ? 1 : -1);
-  } else if (event.key === "Tab" && surface.kind === "menu") {
+  } else if (event.key === "Tab" && surface === "menu") {
     if (wrapTabFocus(panel, event.shiftKey)) event.preventDefault();
   }
 }
@@ -498,7 +503,7 @@ function PanelGroup(props: {
   );
 }
 
-function OwnLabelLine(props: {
+function LabelLine(props: {
   readonly taskId: string;
   readonly label: LabelDefinition;
   readonly surface: TaskLabelsSurface;
@@ -529,7 +534,7 @@ function OwnLabelLine(props: {
     >
       <button
         type="button"
-        role={props.surface.kind === "menu" ? "menuitemcheckbox" : "checkbox"}
+        role={props.surface === "menu" ? "menuitemcheckbox" : "checkbox"}
         aria-checked={props.attached}
         disabled={!props.editable}
         // Only this row waits for its own tick: it stays focusable, so the
@@ -569,7 +574,7 @@ function OwnLabelLine(props: {
   );
 }
 
-/** Ticks one of the person's labels on the task, or takes it off. */
+/** Ticks a label on the task, or takes it off. */
 function useTaskLabelToggle(taskId: string, label: LabelDefinition) {
   const organization = useOrganization();
   return useMutation({
@@ -597,88 +602,6 @@ function useTaskLabelToggle(taskId: string, label: LabelDefinition) {
   });
 }
 
-/**
- * Labels other people put on the task: read-only here, with their owner's
- * name, and each a way to copy it into the person's own labels.
- */
-function SharedLabels(props: {
-  readonly taskId: string;
-  readonly labels: readonly TaskLabel[];
-  readonly surface: TaskLabelsSurface;
-  readonly canCopy: boolean;
-}) {
-  const organization = useOrganization();
-  const userId = organization?.userId ?? null;
-  const collaborators = useEpicCollaboratorsQuery(props.taskId, {
-    client: organization?.client ?? null,
-    enabled: organization?.supported === true && props.labels.length > 0,
-    poll: false,
-    staleTime: 30000,
-  });
-  if (props.labels.length === 0) return null;
-  const ownerOf = (label: LabelDefinition): string =>
-    collaborators.data?.flatRows.find((row) => row.userId === label.ownerId)
-      ?.displayName ?? labelOwnerName(label, userId);
-  const rows = [...props.labels]
-    .sort(compareLabels(userId))
-    .map((label) => ({ label, owner: ownerOf(label) }));
-  const copy = (label: TaskLabel): void =>
-    organization?.openDialog({
-      kind: "copy-label",
-      taskId: props.taskId,
-      label,
-    });
-  return (
-    <PanelGroup heading="Labels from others">
-      {rows.map(({ label, owner }) => {
-        const content = (
-          <>
-            <OrganizationDot color={label.color} />
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate">{label.name}</span>
-              <span className="truncate text-ui-xs text-muted-foreground">
-                {owner}
-              </span>
-            </span>
-            <Copy className="size-3.5 shrink-0 text-muted-foreground" />
-          </>
-        );
-        // The owner tells apart two people's labels of the same name.
-        const name = `Copy ${label.name} from ${owner} to my labels`;
-        const key = `${label.ownerId}:${label.labelId}`;
-        if (props.surface.kind === "sheet")
-          return (
-            <button
-              key={key}
-              type="button"
-              aria-label={name}
-              disabled={!props.canCopy}
-              data-labels-panel-row=""
-              className={PANEL_ROW_CLASS}
-              onClick={() => copy(label)}
-            >
-              {content}
-            </button>
-          );
-        const Item = props.surface.dropdown
-          ? DropdownMenuItem
-          : ContextMenuItem;
-        return (
-          <Item
-            key={key}
-            aria-label={name}
-            disabled={!props.canCopy}
-            data-labels-panel-row=""
-            onSelect={() => copy(label)}
-          >
-            {content}
-          </Item>
-        );
-      })}
-    </PanelGroup>
-  );
-}
-
 /** "Imported" is put on by the system when a task is imported, and stays. */
 function ImportedLabelRow(props: {
   readonly label: TaskLabel;
@@ -686,7 +609,7 @@ function ImportedLabelRow(props: {
 }) {
   return (
     <div
-      role={props.surface.kind === "menu" ? "menuitemcheckbox" : "checkbox"}
+      role={props.surface === "menu" ? "menuitemcheckbox" : "checkbox"}
       aria-checked
       aria-disabled
       className="flex min-w-0 items-center gap-1.5 px-1.5 py-1 text-ui-sm text-muted-foreground pointer-coarse:min-h-11"
@@ -716,7 +639,10 @@ function InlineLabelEditor(props: {
   readonly target: EditorTarget;
   readonly deleteStep: DeleteStep;
   readonly initialName: string;
-  readonly ownLabels: readonly LabelDefinition[];
+  /** The catalog a new label joins. */
+  readonly catalogOwnerId: string | null;
+  /** The labels a name must differ from, and a new colour is picked beside. */
+  readonly catalogLabels: readonly LabelDefinition[];
   readonly onDeleteStep: (step: DeleteStep) => void;
   readonly onCancel: () => void;
   readonly onSaved: () => void;
@@ -725,7 +651,7 @@ function InlineLabelEditor(props: {
   const editing = props.target.kind === "edit" ? props.target.label : null;
   const [name, setName] = useState(props.initialName);
   const [color, setColor] = useState(
-    editing?.color ?? nextUnusedLabelColor(props.ownLabels),
+    editing?.color ?? nextUnusedLabelColor(props.catalogLabels),
   );
   const [refusal, setRefusal] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
@@ -733,7 +659,10 @@ function InlineLabelEditor(props: {
     nameRef.current?.focus({ preventScroll: true });
     nameRef.current?.select();
   }, []);
-  const { saveLabel, deleteLabel } = useLabelEditorCommands(props.taskId);
+  const { saveLabel, deleteLabel } = useLabelEditorCommands(
+    props.taskId,
+    props.catalogOwnerId,
+  );
   const pending = saveLabel.isPending || deleteLabel.isPending;
   const asking = props.deleteStep === "asking";
 
@@ -741,7 +670,7 @@ function InlineLabelEditor(props: {
     // While the delete question is open, nothing but its answer goes out.
     if (pending || asking) return;
     const trimmed = name.trim();
-    const refused = labelNameRefusal(trimmed, props.ownLabels, editing);
+    const refused = labelNameRefusal(trimmed, props.catalogLabels, editing);
     if (refused !== null) {
       setRefusal(refused);
       return;
@@ -825,7 +754,7 @@ function InlineLabelEditor(props: {
 }
 
 /** Saves a label (a new one goes on the task once it exists), and deletes one. */
-function useLabelEditorCommands(taskId: string) {
+function useLabelEditorCommands(taskId: string, catalogOwnerId: string | null) {
   const organization = useOrganization();
   const queryClient = useQueryClient();
   const capturePress = useWritePress();
@@ -850,26 +779,28 @@ function useLabelEditorCommands(taskId: string) {
         });
         return;
       }
+      if (catalogOwnerId === null) return;
       const labelId = crypto.randomUUID();
       await sendLabelCommandOnPress(organization, write, {
         kind: "catalog",
-        command: {
-          operation: "create",
-          labelId,
-          name: draft.name,
-          color: draft.color,
-        },
+        command: createLabelCommand(
+          { labelId, name: draft.name, color: draft.color },
+          catalogOwnerId,
+          organization.userId,
+        ),
       });
       // The attach runs under the new row's own tick key, so a row that
       // shows up before it answers waits for it instead of attaching again.
       // Once the label exists the editor is done with: an attach that fails
       // has already said why, and leaves the new label in the list, unticked.
-      const ownerId = organization.userId;
-      if (ownerId === null) return;
       await queryClient
         .getMutationCache()
         .build(queryClient, {
-          mutationKey: organizationKeys.labelToggle(taskId, ownerId, labelId),
+          mutationKey: organizationKeys.labelToggle(
+            taskId,
+            catalogOwnerId,
+            labelId,
+          ),
           mutationFn: () =>
             sendLabelCommandOnPress(organization, write, {
               kind: "labels",
@@ -983,20 +914,18 @@ function DeleteQuestion(props: {
 /** Why `name` can't be saved, or `null` when it can. */
 function labelNameRefusal(
   name: string,
-  ownLabels: readonly LabelDefinition[],
+  catalogLabels: readonly LabelDefinition[],
   editing: LabelDefinition | null,
 ): string | null {
   if (name === "") return "Give the label a name.";
   if (refusesSystemLabelName(name, editing?.name ?? null))
     return SYSTEM_LABEL_NAME_REFUSAL;
   const key = labelNameKey(name);
-  const taken = ownLabels.find(
+  const taken = catalogLabels.find(
     (label) =>
       label.labelId !== editing?.labelId && labelNameKey(label.name) === key,
   );
-  return taken === undefined
-    ? null
-    : `You already have a label named “${taken.name}”.`;
+  return taken === undefined ? null : labelNameTakenRefusal(taken.name);
 }
 
 /**
