@@ -559,19 +559,17 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
 }
 
 /**
- * Whether the mentions read answers not found because it only answers for a
- * bot with a computer, and to somebody who may change it. The channels read
- * says whether this person may, so nothing is a failure until it has.
+ * Whether the mentions read is turned down because it only answers for a bot
+ * with a computer, and to somebody who may change it. The channels read says
+ * whether this person may, so not found is no failure until it has.
  */
 function mentionsRefused(
   form: BotChannelsForm,
   mentions: BotMentionsForm,
   sandboxRemoved: boolean,
 ): boolean {
-  return (
-    mentions.notFound &&
-    (sandboxRemoved || !form.canEdit || form.channels.isPending)
-  );
+  if (mentions.refusal !== "not_found") return mentions.refusal !== null;
+  return sandboxRemoved || !form.canEdit || form.channels.isPending;
 }
 
 function MentionStatus({

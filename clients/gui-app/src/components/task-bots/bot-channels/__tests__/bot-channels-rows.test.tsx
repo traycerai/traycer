@@ -289,6 +289,13 @@ describe("the channel list", () => {
       line: false,
     },
     {
+      name: "says nothing to a person the server refuses the mentions",
+      canEdit: true,
+      mayChange: false,
+      failure: { kind: "forbidden" as const },
+      line: false,
+    },
+    {
       name: "says so to a person who may change the bot",
       canEdit: true,
       mayChange: true,

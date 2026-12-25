@@ -528,6 +528,27 @@ describe("adding a bot while Teams isn't connected", () => {
     await screen.findByText("Waiting for a Global admin");
   });
 
+  it("keeps the row of a trip that ended as a request while the editor was closed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({
+      advanceTimers: (ms) => vi.advanceTimersByTime(ms),
+    });
+    const server = teamsServer(NOT_CONNECTED, {});
+    const first = open(server);
+    await pressTeams(user);
+    await screen.findByText("Waiting for Teams");
+    first.unmount();
+
+    server.state.teamsApp = ASKED;
+    cloud.status = { kind: "awaiting_approval" };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    first.reopen();
+
+    await screen.findByText("Waiting for a Global admin");
+  });
+
   it("has one unworded Cancel out of an open trip, until a cancel fails", async () => {
     const held = Promise.withResolvers<EnvironmentTransportAnswer>();
     cloud.cancel = held.promise;

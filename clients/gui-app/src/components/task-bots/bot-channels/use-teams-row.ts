@@ -196,6 +196,8 @@ function useAddingGoesOn(args: {
   readonly app: OwnTeamsAppState | null;
   /** When `app` was read. */
   readonly readAt: number;
+  /** No newer read is on its way, and the last one didn't fail. */
+  readonly settled: boolean;
   readonly about: TeamsRowAbout;
   readonly adding: boolean;
   readonly mayAdd: boolean;
@@ -223,7 +225,11 @@ function useAddingGoesOn(args: {
 
   const added = adding && hasApp(app);
   const nothingAsked =
-    adding && !onTrip && app?.state === "not_connected" && app.askName === null;
+    adding &&
+    !onTrip &&
+    args.settled &&
+    app?.state === "not_connected" &&
+    app.askName === null;
   // A trip can end as a request to an administrator, and only a read after its
   // end says so.
   const readOnTrip = useRef<number | null>(null);
@@ -352,6 +358,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
   const { again } = useAddingGoesOn({
     app,
     readAt: query.dataUpdatedAt,
+    settled: query.fetchStatus === "idle" && !query.isError,
     about,
     adding,
     mayAdd,
