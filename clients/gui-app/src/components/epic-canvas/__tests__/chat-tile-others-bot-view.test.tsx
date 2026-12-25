@@ -15,7 +15,10 @@ import type {
   ListCloudChatsResponseV16,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   advanceLegendListTime,
   settleLegendList,
@@ -140,6 +143,19 @@ function failedRead(): CloudChatList {
     new HostTransportFailureError({
       code: "RPC_ERROR",
       message: "the computer is out of reach",
+      requestId: "cloud-chats",
+      method: "epic.listCloudChats",
+      fatalDetails: null,
+    }),
+  );
+}
+
+/** An older computer's answer, which ends the read where {@link failedRead} is tried again. */
+function unsupportedRead(): CloudChatList {
+  return Promise.reject(
+    new HostRpcError({
+      code: "E_HOST_UNSUPPORTED",
+      message: "this computer lists no chats",
       requestId: "cloud-chats",
       method: "epic.listCloudChats",
       fatalDetails: null,
@@ -352,6 +368,24 @@ describe("a bot's chat the task has no record of", () => {
     serveTaskFrom("silent-computer", () => new Promise(() => {}));
     rerender();
     await expectDetailed();
+  });
+
+  it("stays the conversation when only the team's own list, which says no kind, is left to name it", async () => {
+    const { rerender } = openChatOf(TEAM, {
+      tagged: true,
+      list: () => Promise.resolve(listed(TEAM, {})),
+    });
+    await settleLegendList();
+    const list = transcriptList();
+    expect(drawn()).toBe("conversation");
+
+    teamList.chats = listed(TEAM, NO_KIND).chats;
+    serveTaskFrom("older-computer", unsupportedRead);
+    rerender();
+    await settleLegendList();
+
+    expect(transcriptList()).toBe(list);
+    expect(drawn()).toBe("conversation");
   });
 
   it("draws the transcript at once when the list fails, and keeps it through the next computer's answer", async () => {
