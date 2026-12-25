@@ -397,34 +397,37 @@ export interface FactoryStatFigure {
   readonly details: readonly string[];
 }
 
-const WORK_KIND_NOUNS: Readonly<
-  Record<FactoryWorkItemKind, { readonly one: string; readonly many: string }>
+const NAMED_WORK_KINDS: Readonly<
+  Record<
+    Exclude<FactoryWorkItemKind, "other">,
+    { readonly one: string; readonly many: string }
+  >
 > = {
   pull_request: { one: "pull request", many: "pull requests" },
   review: { one: "review", many: "reviews" },
   artifact: { one: "artifact", many: "artifacts" },
   answer: { one: "answer", many: "answers" },
-  other: { one: "other", many: "other" },
 };
 
 /**
- * `7 pull requests, 7 other`: the largest kind, and the rest together. When
- * both read as "other" they are one figure: `9 other`.
+ * `4 reviews, 10 other`: the largest kind with a name, and the rest together.
+ * Two named kinds alone are both named.
  */
 function kindsDetail(totals: readonly FactoryGroupTotal[]): string {
-  const [largest, ...rest] = totals;
-  const nounOf = (total: FactoryGroupTotal): string => {
-    const nouns = ownValue(WORK_KIND_NOUNS, total.group);
-    if (nouns === undefined) return "other";
-    return total.count === 1 ? nouns.one : nouns.many;
-  };
-  const noun = nounOf(largest);
-  if (rest.length === 0) return `${formatCount(largest.count)} ${noun}`;
-  const others = rest.reduce((sum, total) => sum + total.count, 0);
-  const othersNoun = rest.length === 1 ? nounOf(rest[0]) : "other";
-  if (noun === othersNoun)
-    return `${formatCount(largest.count + others)} ${noun}`;
-  return `${formatCount(largest.count)} ${noun}, ${formatCount(others)} ${othersNoun}`;
+  const all = totals.reduce((sum, total) => sum + total.count, 0);
+  const named = totals.flatMap(({ group, count }) => {
+    const nouns = ownValue(NAMED_WORK_KINDS, group);
+    if (nouns === undefined) return [];
+    const noun = count === 1 ? nouns.one : nouns.many;
+    return [{ count, text: `${formatCount(count)} ${noun}` }];
+  });
+  if (named.length === 0) return `${formatCount(all)} other`;
+  const [largest, ...rest] = named;
+  const others = all - largest.count;
+  if (others === 0) return largest.text;
+  if (rest.length === 1 && rest[0].count === others)
+    return `${largest.text}, ${rest[0].text}`;
+  return `${largest.text}, ${formatCount(others)} other`;
 }
 
 function breakdownDetail(

@@ -495,7 +495,7 @@ describe("factoryStatFigure", () => {
     });
   });
 
-  it("names the largest kind of the deliveries and adds up the rest", () => {
+  it("names the largest kind that is not Other and adds up the rest", () => {
     const total = { count: 14, denominator: null };
     const detailsOf = (counts: Partial<Record<FactoryWorkItemKind, number>>) =>
       factoryStatFigure({
@@ -517,8 +517,12 @@ describe("factoryStatFigure", () => {
     expect(detailsOf({ pull_request: 1, review: 2 })).toEqual([
       "2 reviews, 1 pull request",
     ]);
-    expect(detailsOf({ other: 7, answer: 1, review: 1 })).toEqual(["9 other"]);
-    expect(detailsOf({ other: 7, review: 2 })).toEqual(["7 other, 2 reviews"]);
+    expect(detailsOf({ other: 7, review: 4, answer: 3 })).toEqual([
+      "4 reviews, 10 other",
+    ]);
+    expect(detailsOf({ other: 7, review: 2 })).toEqual(["2 reviews, 7 other"]);
+    expect(detailsOf({ other: 14 })).toEqual(["14 other"]);
+    expect(detailsOf({ review: 14 })).toEqual(["14 reviews"]);
   });
 });
 
