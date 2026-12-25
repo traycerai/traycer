@@ -16,6 +16,7 @@ import {
 
 const PICKED_AT_SEND = {
   draftSettings: PICKED_SETTINGS,
+  choiceAtSend: "none",
   mainsWord: "arrives",
 } as const;
 

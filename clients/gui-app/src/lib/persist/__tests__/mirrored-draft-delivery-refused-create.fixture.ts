@@ -24,16 +24,23 @@ import {
 
 const FOLDER = "/work/app";
 const OTHER = "Typed in the box meanwhile.";
+const PICKED_HOST = { hostId: "picked-host", chosenBy: "person" } as const;
 
 interface NewBotSend {
   /** The draft's own settings at Send; the message carries `PICKED_SETTINGS`. */
   readonly draftSettings: ChatRunSettings | null;
+  /** What else the person chose in the draft before the Send. */
+  readonly choiceAtSend: "none" | "computer" | "folders-aside";
   /** Whether main's word of the emptied box reaches the window, or is held. */
   readonly mainsWord: "arrives" | "held";
 }
 
 /** A new bot's first message is on its way, and main has emptied the box. */
-async function sentNewBot({ draftSettings, mainsWord }: NewBotSend) {
+async function sentNewBot({
+  draftSettings,
+  choiceAtSend,
+  mainsWord,
+}: NewBotSend) {
   const { main, ledger } = await start();
   const sends = await UndeliveredSendsTestMain.attach({
     service: main.service,
@@ -68,6 +75,10 @@ async function sentNewBot({ draftSettings, mainsWord }: NewBotSend) {
         hostId: target.hostId,
       },
     ]);
+  if (choiceAtSend === "computer")
+    newBot.getState().setPlacedHost(address.epicId, PICKED_HOST);
+  if (choiceAtSend === "folders-aside")
+    newBot.getState().keepWorkspaceAside(address.epicId);
   modal.recordNewChatAuthoredEdit(address.epicId);
   await main.flush();
   const box = () => newBot.getState().draftPatchesByEpicId[address.epicId];
@@ -180,4 +191,4 @@ async function sentNewBot({ draftSettings, mainsWord }: NewBotSend) {
   };
 }
 
-export { FOLDER, OTHER, sentNewBot };
+export { FOLDER, OTHER, PICKED_HOST, sentNewBot };

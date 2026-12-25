@@ -1,5 +1,6 @@
 import {
   FOLDER,
+  PICKED_HOST,
   sentNewBot,
 } from "./mirrored-draft-delivery-refused-create.fixture";
 import { expect, it } from "vitest";
@@ -10,7 +11,6 @@ import {
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { address, target } from "./mirrored-draft-delivery-test-support";
 
-const PICKED_HOST = { hostId: "picked-host", chosenBy: "person" } as const;
 const NEWER_SETTINGS = { ...PICKED_SETTINGS, model: "picked-after-send" };
 
 interface RefusableSend {
@@ -38,7 +38,11 @@ async function refuseAndHearMain(o: RefusableSend, check: () => void) {
 }
 
 it("keeps the message's settings and computer in a box that had neither at Send, also once main's copy arrives", async () => {
-  const o = await sentNewBot({ draftSettings: null, mainsWord: "arrives" });
+  const o = await sentNewBot({
+    draftSettings: null,
+    choiceAtSend: "none",
+    mainsWord: "arrives",
+  });
   expect(o.draftAtSend).toMatchObject({ settings: null, ownerHostId: null });
 
   await refuseAndHearMain(o, () => {
@@ -54,6 +58,7 @@ it("keeps the message's settings and computer in a box that had neither at Send,
 it("keeps a model and a computer picked after Send that main has not heard of", async () => {
   const o = await sentNewBot({
     draftSettings: PICKED_SETTINGS,
+    choiceAtSend: "none",
     mainsWord: "arrives",
   });
   const { useNewConversationModalStore } =
@@ -73,6 +78,39 @@ it("keeps a model and a computer picked after Send that main has not heard of", 
 });
 
 it.each([
+  { choice: "computer", choiceAtSend: "computer" as const },
+  { choice: "set-aside folders", choiceAtSend: "folders-aside" as const },
+])(
+  "keeps the message's own $choice beside a model picked after Send",
+  async ({ choiceAtSend }) => {
+    const o = await sentNewBot({
+      draftSettings: PICKED_SETTINGS,
+      choiceAtSend,
+      mainsWord: "arrives",
+    });
+    const { useNewConversationModalStore } =
+      await import("@/stores/epics/new-conversation-modal-store");
+    const kept =
+      choiceAtSend === "computer"
+        ? { placedHost: PICKED_HOST }
+        : { workspace: null, keptWorkspace: o.draftAtSend.keptWorkspace };
+    expect(o.draftAtSend).toMatchObject(kept);
+    useNewConversationModalStore
+      .getState()
+      .setSettings(address.epicId, NEWER_SETTINGS);
+
+    await refuseAndHearMain(o, () => {
+      expect(o.box()).toMatchObject({
+        content: MESSAGE_CONTENT,
+        settings: NEWER_SETTINGS,
+      });
+    });
+    // Only main holds these, so they come with its copy.
+    expect(o.box()).toMatchObject(kept);
+  },
+);
+
+it.each([
   {
     choice: "a computer",
     pick: "computer" as const,
@@ -88,6 +126,7 @@ it.each([
   async ({ pick, kept }) => {
     const o = await sentNewBot({
       draftSettings: PICKED_SETTINGS,
+      choiceAtSend: "none",
       mainsWord: "arrives",
     });
     const { useNewConversationModalStore } =
@@ -109,6 +148,7 @@ it.each([
 it("does not save the draft the message left in again while the window still shows it", async () => {
   const o = await sentNewBot({
     draftSettings: PICKED_SETTINGS,
+    choiceAtSend: "none",
     mainsWord: "held",
   });
   const { readDesktopChatDraftTakes } =

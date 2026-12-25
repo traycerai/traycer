@@ -3581,13 +3581,16 @@ function onceMainPutBack(
   then: (replaced: NewConversationModalDraftPatch | undefined) => void,
 ): void {
   const lifetime = readDraftOwnerLifetimeSnapshot();
+  const owner = lifetime?.owner ?? null;
+  // Main can have taken this window's edit into its own row already.
+  const ownSlotId = newChatDraftSlotId(owner, epicId, own);
   const draftNow = (): NewConversationModalDraftPatch | undefined =>
     useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
   const shown = (): boolean => {
     const draft = draftNow();
     return (
-      draftId === newChatDraftSlotId(lifetime?.owner ?? null, epicId, draft) &&
-      (own?.draftId !== draftId || own.draftEditId !== draft?.draftEditId)
+      draftId === newChatDraftSlotId(owner, epicId, draft) &&
+      (ownSlotId !== draftId || own?.draftEditId !== draft?.draftEditId)
     );
   };
   if (shown()) {

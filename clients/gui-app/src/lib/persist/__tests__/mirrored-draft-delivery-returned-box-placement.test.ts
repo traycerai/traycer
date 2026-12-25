@@ -10,6 +10,7 @@ import {
   boxDraft,
   mainCopyArrives,
   openBoxSend,
+  openBoxSendWithFolders,
   SANDBOX,
   stopOntoSandbox,
 } from "./mirrored-draft-delivery-returned-box.fixture";
@@ -161,4 +162,20 @@ it("keeps a model and a computer main has not heard of when the send is stopped 
     placedHost,
   });
   expect(boxDraft(o)?.returnedSandbox ?? null).toBeNull();
+});
+
+it("keeps the message's set-aside folders beside a model main has not heard of when the send is stopped", async () => {
+  const o = await openBoxSendWithFolders("set-aside");
+  const picked = { ...PICKED_SETTINGS, model: "picked-after-send" };
+  o.newBot.getState().setSettings(address.epicId, picked);
+
+  stopOntoSandbox(o);
+  await mainCopyArrives(o);
+
+  expect(boxDraft(o)).toMatchObject({
+    content: MESSAGE_CONTENT,
+    settings: picked,
+    workspace: null,
+    keptWorkspace: { folders: ["/work/app"] },
+  });
 });
