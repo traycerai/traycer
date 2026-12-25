@@ -590,7 +590,7 @@ describe("connectorFailureLine for PagerDuty", () => {
     [
       "connector_account_mismatch",
       failure("connector_account_mismatch", { accounts: NAMED }),
-      retriable(UNKNOWN),
+      retriable("Choose the workspace that is already connected"),
     ],
   ])("leaves another service's %s as it was", (_reason, refused, expected) => {
     expect(connectorFailureLine(refused, LINEAR)).toEqual(expected);

@@ -221,6 +221,31 @@ export async function cancelSentryAdminRequest(
     : refusal;
 }
 
+/** Has PagerDuty send its events again, for the connection the row showed. */
+export async function switchOnPagerDutyWebhook(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  {
+    installKey,
+    ownershipGeneration,
+  }: Pick<
+    NonNullable<ConnectorServiceActionSnapshot["install"]>,
+    "installKey" | "ownershipGeneration"
+  >,
+): Promise<void> {
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    `${environmentPath(environmentId)}/connector-services/pagerduty/webhook/switch-on`,
+    { installKey, ownershipGeneration },
+  );
+  requireOriginSignIn(cloud);
+  if (isSuccess(answer)) return;
+  throw errorBodyCode(answer.body) === "connector_install_changed"
+    ? new ConnectorRevisionConflictError(SETTINGS_REFUSED_MESSAGE)
+    : settingsRefusal(answer);
+}
+
 function requireOriginSignIn(cloud: EnvironmentCloud): void {
   if (!cloud.onOriginSignIn()) {
     throw new EnvironmentCloudError(

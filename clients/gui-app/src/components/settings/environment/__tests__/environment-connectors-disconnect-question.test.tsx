@@ -358,7 +358,9 @@ describe("Disconnect asks before it sends", () => {
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     const question = within(screen.getByRole("dialog"));
     expect(
-      question.getByText("Bots in Acme stop working with PagerDuty."),
+      question.getByText(
+        "Bots in Acme stop working with PagerDuty until it's connected again.",
+      ),
     ).toBeTruthy();
     expect(
       await question.findByText("Its secret, Pager token, stays on Secrets."),
@@ -443,7 +445,7 @@ describe("Disconnect asks before it sends", () => {
     {
       read: "one bot",
       bots: [BUILD_BOT],
-      says: "1 bot stops working with PagerDuty.Build bot",
+      says: "1 bot stops working with PagerDuty until it's connected again.Build bot",
     },
     { read: "no bot", bots: [], says: "" },
   ])(

@@ -16,6 +16,7 @@ import { AddToTeamButton } from "./add-to-team-button";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import {
   connectorApprovalEnded,
+  connectorWebhookStopped,
   type ConnectorApprovalWait,
 } from "./connector-approval";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
@@ -50,6 +51,7 @@ import { GitlabProjects } from "./gitlab-projects";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { useRowPanel } from "./use-row-panel";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
+import { useWebhookSwitch, type WebhookSwitch } from "./use-webhook-switch";
 
 /** What every row of the list takes from the page. */
 export interface ConnectorRowPage {
@@ -94,6 +96,13 @@ interface SettledRowProps {
   readonly page: ConnectorListPage;
 }
 
+function stoppedLine(listing: ConnectorListing): string {
+  const name = connectorShortName(listing.catalogueId, listing.name);
+  return connectorWebhookStopped(listing.service) === "webhook_deleted"
+    ? COPY.webhookDeleted(name)
+    : COPY.webhookOff(name);
+}
+
 function standingLine(
   listing: ConnectorListing,
 ): { readonly tone: ConnectorTone; readonly line: string } | null {
@@ -110,6 +119,8 @@ function standingLine(
       return { tone: "waiting", line: COPY.unfinished };
     case "lost":
       return { tone: "failed", line: COPY.notConnected };
+    case "stopped":
+      return { tone: "failed", line: stoppedLine(listing) };
     case "signed-out":
       return { tone: "waiting", line: COPY.notLoggedIn(address ?? "") };
     case "off":
@@ -324,15 +335,31 @@ function renderedFence(
       };
 }
 
+/** A button that has the row's connector work again. */
 interface TurnOn {
   readonly pending: boolean;
   readonly disabled: boolean;
   readonly press: () => void;
 }
 
+/** Switch on, for whoever may press it while the webhook is stopped. */
+function webhookTurnOn(
+  { standing }: ConnectorListing,
+  page: ConnectorListPage,
+  { switching, switchOn }: WebhookSwitch,
+): TurnOn | null {
+  return page.canEdit && standing === "stopped"
+    ? { pending: switching, disabled: page.held, press: switchOn }
+    : null;
+}
+
 /** Someone who may only read the tools there has nothing a write could hold. */
-function menuHeld(page: ConnectorListPage, turnOn: TurnOn | null): boolean {
-  return page.canEdit && (page.held || turnOn?.pending === true);
+function menuHeld(
+  page: ConnectorListPage,
+  turnOn: TurnOn | null,
+  switching: boolean,
+): boolean {
+  return page.canEdit && (page.held || turnOn?.pending === true || switching);
 }
 
 function SettledRow(
@@ -353,6 +380,11 @@ function SettledRow(
   const hasTools = toolsServer !== null;
   const editable = page.canEdit && listing.standing !== "unsure";
   const givesBots = page.canEdit && takesBots(service);
+  const webhook = useWebhookSwitch({
+    service,
+    environmentId: page.environmentId,
+    onIssue: page.onIssue,
+  });
   return (
     <>
       <ConnectorRowHead
@@ -395,7 +427,18 @@ function SettledRow(
                 onOpen={page.onAddToTeam}
               />
             )}
-            <TurnOnButton name={name} turnOn={props.turnOn} />
+            <TurnOnButton
+              name={name}
+              label={COPY.turnOn}
+              variant="outline"
+              turnOn={props.turnOn}
+            />
+            <TurnOnButton
+              name={name}
+              label={COPY.switchOn}
+              variant="default"
+              turnOn={webhookTurnOn(listing, page, webhook)}
+            />
             <ConnectButton
               listing={listing}
               page={page}
@@ -411,7 +454,7 @@ function SettledRow(
                   : props.items
               }
               pending={props.pending}
-              held={menuHeld(page, props.turnOn)}
+              held={menuHeld(page, props.turnOn, webhook.switching)}
             />
           </>
         }
@@ -504,19 +547,21 @@ function withTools(
 
 function TurnOnButton(props: {
   readonly name: string;
+  readonly label: string;
+  readonly variant: "default" | "outline";
   readonly turnOn: TurnOn | null;
 }): ReactNode {
-  const { name, turnOn } = props;
+  const { name, label, turnOn } = props;
   if (turnOn === null) return null;
   return (
     <Button
       type="button"
-      variant="outline"
-      aria-label={`${COPY.turnOn} ${name}`}
+      variant={props.variant}
+      aria-label={`${label} ${name}`}
       disabled={turnOn.disabled || turnOn.pending}
       onClick={turnOn.press}
     >
-      {COPY.turnOn}
+      {label}
       {turnOn.pending ? <MutedAgentSpinner /> : null}
     </Button>
   );
