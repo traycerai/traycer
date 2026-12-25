@@ -294,12 +294,43 @@ export async function removeConfigurationMember(
   throw new EnvironmentCloudError("unavailable", CLOUD_UNAVAILABLE_MESSAGE);
 }
 
+const removalComputerSchema = z.object({
+  hostId: z.string(),
+  name: z.string().nullable(),
+});
+export type ConfigurationRemovalComputer = z.infer<
+  typeof removalComputerSchema
+>;
+
 const removalPreviewSchema = z.object({
   sandboxesToRekey: z.number().int().nonnegative(),
+  /** Only to `include=computers`, from an authn that has it. */
+  computers: z
+    .object({
+      given: z.array(
+        z.object({
+          memberId: z.string(),
+          computers: z.array(removalComputerSchema),
+          secretNames: z.array(z.string()),
+        }),
+      ),
+      giverUnknown: z.array(removalComputerSchema),
+    })
+    .optional(),
 });
+
+/** The computers a removal leaves with the team, which keep getting its secrets. */
+export interface ConfigurationRemovalComputers {
+  readonly given: readonly ConfigurationRemovalComputer[];
+  /** Names of the team's secrets the computers this member gave were sent. */
+  readonly secretNames: readonly string[];
+  readonly giverUnknown: readonly ConfigurationRemovalComputer[];
+}
 
 export interface ConfigurationRemovalPreview {
   readonly sandboxesToRekey: number;
+  /** `null` from an older authn, and for someone who never joined. */
+  readonly computers: ConfigurationRemovalComputers | null;
 }
 
 /** The member's seat is read fresh, as a removal names it at the write. */
@@ -309,16 +340,29 @@ export async function readConfigurationRemovalPreview(
   userId: string,
 ): Promise<ConfigurationRemovalPreview> {
   const member = await targetMember(cloud, environmentId, userId);
-  const { sandboxesToRekey } = parseSettings(
+  const { sandboxesToRekey, computers } = parseSettings(
+    // The query asks, not the body: an older authn refuses a body key it
+    // doesn't know, and Remove would stay off.
     await sendSettings(
       cloud,
       "POST",
-      `${membersPath(environmentId)}/removal-preview`,
+      `${membersPath(environmentId)}/removal-preview?include=computers`,
       { memberIds: [member.id] },
     ),
     removalPreviewSchema,
   );
-  return { sandboxesToRekey };
+  const gave = computers?.given.find((entry) => entry.memberId === member.id);
+  if (computers === undefined || gave === undefined) {
+    return { sandboxesToRekey, computers: null };
+  }
+  return {
+    sandboxesToRekey,
+    computers: {
+      given: gave.computers,
+      secretNames: gave.secretNames,
+      giverUnknown: computers.giverUnknown,
+    },
+  };
 }
 
 export async function recordConfigurationNoticeSeen(

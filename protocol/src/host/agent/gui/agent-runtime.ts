@@ -60,6 +60,7 @@ import {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { HostNotificationStoppedReason } from "@traycer/protocol/host/notifications/payloads";
 import { imageResolutionEntrySchema } from "@traycer/protocol/persistence/epic/messages";
+import { webhookStampSchema } from "@traycer/protocol/environment/connector-webhooks";
 import {
   connectorProposalStampSchema,
   triggerProposalStampSchema,
@@ -681,7 +682,8 @@ export const toolCallCompletedEventSchemaPreDeferredTriggerProposal =
     }),
   );
 
-export const toolCallCompletedEventSchema = lazySchema(() =>
+/** The event `chat.subscribe@1.68` through `@1.70` ship. */
+export const toolCallCompletedEventSchemaPreV171 = lazySchema(() =>
   toolCallCompletedEventSchemaPreDeferredTriggerProposal
     .extend({
       deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
@@ -692,6 +694,13 @@ export const toolCallCompletedEventSchema = lazySchema(() =>
         canCarryDeferredTrigger(value),
       "Expected a standalone deferred trigger proposal",
     ),
+);
+
+export const toolCallCompletedEventSchema = lazySchema(() =>
+  toolCallCompletedEventSchemaPreV171.safeExtend({
+    /** The webhook this host-written card is about. */
+    webhook: webhookStampSchema.optional(),
+  }),
 );
 // Frozen through chat.subscribe@1.30.
 export const toolCallCompletedEventSchemaPreArtifact = lazySchema(() =>

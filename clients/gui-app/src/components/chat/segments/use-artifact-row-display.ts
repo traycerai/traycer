@@ -100,7 +100,8 @@ export function sessionlessArtifactRowDisplay(input: {
   };
 }
 
-function rowDisplayFields(
+/** What a row shows of the artifact it names, `shown` as the task has it now. */
+export function rowDisplayFields(
   shown: { readonly kind: EpicArtifactKind; readonly title: string } | null,
   input: {
     readonly artifactKind: EpicArtifactKind | null;
