@@ -61,7 +61,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { displayTitle } from "@/lib/display-title";
 import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
 import { showsTask } from "@/stores/epics/open-epic/task-reload";
-import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
+import { publishedChatOwner } from "@/lib/chats/published-chat-owner";
 import { managedCommandTitle } from "@/lib/managed-commands/managed-command-copy";
 import { useManagedCommandOnHost } from "@/stores/managed-commands/managed-commands-for-chat";
 import {
@@ -1353,21 +1353,26 @@ export function epicNodeRefForNodeId(
   state: OpenEpicState,
   nodeId: string,
   fallbackHostId: string,
+  sessionHostId: string | null,
 ): EpicNodeRef | null {
   const record = epicTreeRecordForNodeId(state, nodeId, fallbackHostId);
   if (record === null || !isOpenableEpicNodeKind(record.type)) return null;
   const chat = record.type === "chat" ? state.chats.byId[nodeId] : null;
   const ownerUserId =
     chat === null
-      ? undefined
-      : teamSandboxOwnerIdentity(chat.hostId, chat.userId);
+      ? null
+      : publishedChatOwner(state, sessionHostId, {
+          chatId: chat.id,
+          hostId: chat.hostId,
+          userId: chat.userId,
+        });
   return {
     id: record.id,
     instanceId: uuidv4(),
     type: record.type,
     name: record.name,
     hostId: record.hostId,
-    ...(ownerUserId === undefined ? {} : { ownerUserId }),
+    ...(ownerUserId === null ? {} : { ownerUserId }),
   };
 }
 

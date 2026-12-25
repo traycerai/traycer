@@ -503,30 +503,41 @@ describe("history in a hidden window across an activity refresh", () => {
     resetNegotiatedManifests();
   });
 
-  /** Says what a second window would, for the list this one has just read. */
-  async function secondWindowReads(page: ListTasksResponse): Promise<void> {
-    await waitFor(() => {
-      expect(heard.length).toBeGreaterThan(0);
-    });
-    otherWindow.postMessage({
-      ...heard[0],
-      // The refresh begins one debounce after the save asks for it.
-      beganAt: Date.now() + DEBOUNCE_MS,
-      page,
-    });
-  }
-
+  /**
+   * A save asks for a refresh on a held clock. A second window's page, where
+   * given, begins inside the debounce: after the ask and before this window's
+   * own read, however long the machine takes.
+   */
   async function refreshOnce(
     currentUserId: string | null,
     at: number,
+    otherWindowPage: ListTasksResponse | null,
   ): Promise<void> {
     if (currentUserId === null) throw new Error("Expected a signed-in user");
+    if (otherWindowPage !== null) {
+      // The second window describes the list this one has just read.
+      await waitFor(() => {
+        expect(heard.length).toBeGreaterThan(0);
+      });
+    }
     vi.useFakeTimers({ now: Date.now() });
     act(() => {
       observeOwnHistoryRecordChange(currentUserId, "page-one-a", at);
     });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+      await vi.advanceTimersByTimeAsync(DEBOUNCE_MS - 1);
+    });
+    if (otherWindowPage !== null) {
+      otherWindow.postMessage({
+        ...heard[0],
+        beganAt: Date.now(),
+        page: otherWindowPage,
+      });
+    }
+    // One past the debounce: the query cache tells its observers on a timer of
+    // its own, which has to run before the held clock is dropped.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2);
     });
     vi.useRealTimers();
   }
@@ -534,14 +545,13 @@ describe("history in a hidden window across an activity refresh", () => {
   it("shows the page another window read, and reads its own once it is shown", async () => {
     const { result, listedIds } = await mountHistory();
     const userId = result.current.history.currentUserId;
-    await refreshOnce(userId, Date.now() + 1);
-    await secondWindowReads(FROM_THE_OTHER_WINDOW);
+    await refreshOnce(userId, Date.now() + 1, null);
     const readsBefore = mockHostClient.request.mock.calls.length;
 
     act(() => {
       setDesktopWindowOnScreen(false);
     });
-    await refreshOnce(userId, Date.now() + 2);
+    await refreshOnce(userId, Date.now() + 2, FROM_THE_OTHER_WINDOW);
 
     await waitFor(() => {
       expect(listedIds()).toEqual(["from-the-other-window"]);
@@ -560,16 +570,15 @@ describe("history in a hidden window across an activity refresh", () => {
   it("shows a row the taken page pushed out again with Show more", async () => {
     const { result, listedIds } = await mountHistory();
     const userId = result.current.history.currentUserId;
-    await refreshOnce(userId, Date.now() + 1);
-    await secondWindowReads({
+    await refreshOnce(userId, Date.now() + 1, null);
+    act(() => {
+      setDesktopWindowOnScreen(false);
+    });
+    await refreshOnce(userId, Date.now() + 2, {
       tasks: [taskLight("page-one-new"), taskLight("page-one-a")],
       hasMore: true,
       nextCursor: "cursor-after-page-one-a",
     });
-    act(() => {
-      setDesktopWindowOnScreen(false);
-    });
-    await refreshOnce(userId, Date.now() + 2);
     await waitFor(() => {
       expect(listedIds()).toEqual(["page-one-new", "page-one-a"]);
     });
@@ -593,15 +602,14 @@ describe("history in a hidden window across an activity refresh", () => {
   it("reads for itself while pages from Show more are loaded", async () => {
     const { result, listedIds } = await mountWithTwoPagesLoaded();
     const userId = result.current.history.currentUserId;
-    await refreshOnce(userId, Date.now() + 1);
-    await secondWindowReads(FROM_THE_OTHER_WINDOW);
+    await refreshOnce(userId, Date.now() + 1, null);
     const loaded = [...listedIds()].sort();
     const readsBefore = mockHostClient.request.mock.calls.length;
 
     act(() => {
       setDesktopWindowOnScreen(false);
     });
-    await refreshOnce(userId, Date.now() + 2);
+    await refreshOnce(userId, Date.now() + 2, FROM_THE_OTHER_WINDOW);
 
     await waitFor(() => {
       expect(mockHostClient.request.mock.calls.length).toBe(readsBefore + 1);
@@ -613,8 +621,7 @@ describe("history in a hidden window across an activity refresh", () => {
     const { result, listedIds } = await mountHistory();
     const userId = result.current.history.currentUserId;
     if (userId === null) throw new Error("Expected a signed-in user");
-    await refreshOnce(userId, Date.now() + 1);
-    await secondWindowReads(FROM_THE_OTHER_WINDOW);
+    await refreshOnce(userId, Date.now() + 1, null);
     const identity = cloudEpicTasksPageIdentity(
       HOST_ID,
       userId,
@@ -627,7 +634,7 @@ describe("history in a hidden window across an activity refresh", () => {
       act(() => {
         setDesktopWindowOnScreen(false);
       });
-      await refreshOnce(userId, Date.now() + 2);
+      await refreshOnce(userId, Date.now() + 2, FROM_THE_OTHER_WINDOW);
 
       await waitFor(() => {
         expect(mockHostClient.request.mock.calls.length).toBe(readsBefore + 1);
@@ -642,8 +649,7 @@ describe("history in a hidden window across an activity refresh", () => {
     const { result, listedIds } = await mountHistory();
     const userId = result.current.history.currentUserId;
     if (userId === null) throw new Error("Expected a signed-in user");
-    await refreshOnce(userId, Date.now() + 1);
-    await secondWindowReads(FROM_THE_OTHER_WINDOW);
+    await refreshOnce(userId, Date.now() + 1, null);
     const identity = cloudEpicTasksPageIdentity(
       HOST_ID,
       userId,
@@ -655,7 +661,7 @@ describe("history in a hidden window across an activity refresh", () => {
     act(() => {
       setDesktopWindowOnScreen(false);
     });
-    await refreshOnce(userId, Date.now() + 2);
+    await refreshOnce(userId, Date.now() + 2, FROM_THE_OTHER_WINDOW);
 
     await waitFor(() => {
       expect(mockHostClient.request.mock.calls.length).toBe(readsBefore + 1);
@@ -667,7 +673,7 @@ describe("history in a hidden window across an activity refresh", () => {
     const { result, listedIds } = await mountHistory();
     const userId = result.current.history.currentUserId;
     if (userId === null) throw new Error("Expected a signed-in user");
-    await refreshOnce(userId, Date.now() + 1);
+    await refreshOnce(userId, Date.now() + 1, null);
     await waitFor(() => {
       expect(heard.length).toBeGreaterThan(0);
     });
@@ -682,7 +688,7 @@ describe("history in a hidden window across an activity refresh", () => {
     act(() => {
       setDesktopWindowOnScreen(false);
     });
-    await refreshOnce(userId, Date.now() + 2);
+    await refreshOnce(userId, Date.now() + 2, null);
 
     await waitFor(() => {
       expect(mockHostClient.request.mock.calls.length).toBe(readsBefore + 1);
@@ -723,14 +729,13 @@ describe("history in a hidden window across an activity refresh", () => {
       expect(result.current.history.hasNextPage).toBe(true);
     });
     const userId = result.current.history.currentUserId;
-    await refreshOnce(userId, Date.now() + 1);
-    await secondWindowReads(FROM_THE_OTHER_WINDOW);
+    await refreshOnce(userId, Date.now() + 1, null);
     const readsBefore = mockHostClient.request.mock.calls.length;
 
     act(() => {
       setDesktopWindowOnScreen(false);
     });
-    await refreshOnce(userId, Date.now() + 2);
+    await refreshOnce(userId, Date.now() + 2, FROM_THE_OTHER_WINDOW);
     await waitFor(() => {
       expect(
         (result.current.history.data?.items ?? []).map((item) => item.epicId),
@@ -751,29 +756,32 @@ describe("history in a hidden window across an activity refresh", () => {
     });
   });
 
-  it("keeps read-on-show owed while auth is unverified and runs it once signed in", async () => {
+  it("keeps read-on-show owed while signed out and runs it once signed in", async () => {
     const { result, listedIds } = await mountHistory();
     const userId = result.current.history.currentUserId;
-    await refreshOnce(userId, Date.now() + 1);
-    await secondWindowReads(FROM_THE_OTHER_WINDOW);
+    await refreshOnce(userId, Date.now() + 1, null);
     const readsBefore = mockHostClient.request.mock.calls.length;
 
     act(() => {
       setDesktopWindowOnScreen(false);
     });
-    await refreshOnce(userId, Date.now() + 2);
+    await refreshOnce(userId, Date.now() + 2, FROM_THE_OTHER_WINDOW);
     await waitFor(() => {
       expect(listedIds()).toEqual(["from-the-other-window"]);
     });
     expect(mockHostClient.request.mock.calls.length).toBe(readsBefore);
 
-    // Show while signed out / unverified, then restore signed-in.
+    // Signed out, this window may not read, so the read stays owed.
     act(() => {
       useAuthStore.setState({ status: "signed-out" });
       setDesktopWindowOnScreen(true);
     });
+    await act(async () => {});
     expect(mockHostClient.request.mock.calls.length).toBe(readsBefore);
 
+    // Signing in also asks for a refresh, one debounce later. The held clock
+    // stops before it, so only the owed read can be sent here.
+    vi.useFakeTimers({ now: Date.now() });
     act(() => {
       useAuthStore.setState({
         status: "signed-in",
@@ -783,11 +791,11 @@ describe("history in a hidden window across an activity refresh", () => {
         },
       });
     });
-    await waitFor(() => {
-      expect(mockHostClient.request.mock.calls.length).toBeGreaterThanOrEqual(
-        readsBefore + 1,
-      );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2);
     });
+    expect(mockHostClient.request.mock.calls.length).toBe(readsBefore + 1);
+    vi.useRealTimers();
     await waitFor(() => {
       expect(listedIds()).toEqual(["page-one-a", "page-one-b"]);
     });
@@ -797,7 +805,7 @@ describe("history in a hidden window across an activity refresh", () => {
     const { result } = await mountHistory();
     const userId = result.current.history.currentUserId;
     if (userId === null) throw new Error("Expected a signed-in user");
-    await refreshOnce(userId, Date.now() + 1);
+    await refreshOnce(userId, Date.now() + 1, null);
     await waitFor(() => {
       expect(heard.length).toBeGreaterThan(0);
     });

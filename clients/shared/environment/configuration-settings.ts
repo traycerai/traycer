@@ -549,6 +549,7 @@ export type ConfigurationConnectorServer =
     oauthConnected: boolean;
     oauthPresent: boolean;
     ownCredential: boolean;
+    hasCustomHeaders: boolean;
   };
 
 async function readMcpServers(
@@ -591,6 +592,7 @@ export async function listConfigurationMcpServers(
         oauthPresent: server.credentials.oauth.present,
         oauthConnected: isMcpServerOAuthConnected(server),
         ownCredential: hasMcpServerOwnCredential(server),
+        hasCustomHeaders: server.credentials.customHeaders.present,
         credential: listedCredential(server),
         item:
           item === undefined

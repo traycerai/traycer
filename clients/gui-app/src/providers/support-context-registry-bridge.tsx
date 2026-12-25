@@ -28,6 +28,7 @@ import {
 } from "@/stores/epics/canvas/store";
 import {
   isBlankTileRef,
+  isChatOpeningTileRef,
   isCommGraphTileRef,
   isAgentConversationTileRef,
   type EpicCanvasTileRef,
@@ -156,13 +157,15 @@ function providerFacts(
  * that hook has no provider (it throws), so the ref the provider is fed from
  * is read instead. Every tile kind carries one, except the ones that hold
  * only an inert placeholder because they have no host binding (the blank
- * tab, the communication graph and a conversation between two chats).
+ * tab, the communication graph, a conversation between two chats and a chat
+ * that waits for its computer).
  */
 function boundHostId(ref: EpicCanvasTileRef | null): string | null {
   return ref === null ||
     isBlankTileRef(ref) ||
     isCommGraphTileRef(ref) ||
-    isAgentConversationTileRef(ref)
+    isAgentConversationTileRef(ref) ||
+    isChatOpeningTileRef(ref)
     ? null
     : ref.hostId;
 }

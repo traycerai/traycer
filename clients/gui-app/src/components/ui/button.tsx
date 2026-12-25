@@ -175,6 +175,25 @@ const buttonVariants = cva(
         // there says it can be pressed.
         "quiet-link":
           "font-normal text-muted-foreground underline underline-offset-3 hover:text-foreground",
+        // `plain-link` in a list of names and figures, at the list's own
+        // weight. A finger has no hover to find it by, so touch keeps the
+        // underline at rest.
+        "name-link":
+          "font-normal text-current underline-offset-4 decoration-foreground/35 hover:underline focus-visible:underline active:underline pointer-coarse:underline",
+        // `name-link` for the one thing a list or card is about: a work
+        // item's title, a count that opens what it counts. Underlined at rest
+        // on every pointer.
+        underlined:
+          "font-normal text-current underline decoration-foreground/35 underline-offset-4 hover:decoration-current",
+        // A word of a heading that changes what is under it (a chart's "Cost
+        // per day by harness"): the heading's own weight, underlined at rest.
+        "title-word":
+          "text-current underline decoration-foreground/35 underline-offset-4 hover:decoration-current aria-expanded:decoration-current",
+        // The `warning` status pill as a control: a count that needs someone
+        // and opens what it counts. Quiet neighbours are what make it stand
+        // out, so nothing else on its surface takes a fill.
+        warning:
+          "border-warning/30 bg-warning/10 text-warning-foreground hover:bg-warning/20 active:press-scrim",
       },
       size: {
         default: DEFAULT_BUTTON_SIZE,
@@ -219,6 +238,8 @@ const buttonVariants = cva(
         // at the tile's edge instead of running past it.
         "inline-xs-wrap":
           "h-auto min-w-0 max-w-full shrink gap-1 p-0 text-left text-ui-xs font-normal whitespace-normal [&_svg:not([class*='size-'])]:size-3",
+        // `inline` for a card's headline number, which opens what it counts.
+        "inline-figure": "h-auto p-0 text-title-lg font-semibold tabular-nums",
         icon: "size-8",
         "icon-xs":
           "size-6 rounded-sm in-data-[slot=button-group]:rounded-md [&_svg:not([class*='size-'])]:size-3",

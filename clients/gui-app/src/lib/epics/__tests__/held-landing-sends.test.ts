@@ -45,6 +45,9 @@ import {
 import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
 import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import type { HeldLandingSendClient } from "@/lib/epics/held-landing-sends";
+// The first load of this module's graph can outlast a case's time limit on a
+// busy machine. Loaded here, it counts against no case.
+import "@/lib/epics/held-landing-sends";
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
@@ -57,6 +60,7 @@ vi.mock("sonner", () => ({
 }));
 
 import { landingDraftRetirementKey } from "@/lib/persist/legacy-landing-draft-retirements";
+import { savedLandingSends } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/saved-landing-sends";
 
 const ALICE = "user-alice";
 const BOB = "user-bob";
@@ -893,11 +897,7 @@ describe("desktop landing receipts and imported handoffs", () => {
       await openWindow(main, { id: "w1", userId: ALICE, host: new FakeHost() });
       expect(main.store.retiredState(DRAFT)).toBe("retired");
       expect(main.view().deliveries).toEqual([]);
-      expect(
-        JSON.parse(
-          await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-        ),
-      ).toMatchObject({
+      expect(JSON.parse(savedLandingSends(main.directory))).toMatchObject({
         body: {
           retirements: { entries: { [DRAFT]: { hostDeleteConfirmedAt: 177 } } },
         },
@@ -1012,6 +1012,11 @@ describe("desktop landing receipts and imported handoffs", () => {
       .mockImplementation((path, data) => {
         writeFileSync(path, data);
       });
+    const line = vi
+      .spyOn(main.fs, "writeAt")
+      .mockImplementation((path, at, data) => {
+        nodeUndeliveredSendsFs.writeAt(path, at, data, { kind: "keep" });
+      });
     const sync = vi
       .spyOn(main.fs, "syncDirectory")
       .mockImplementation(() => undefined);
@@ -1028,6 +1033,7 @@ describe("desktop landing receipts and imported handoffs", () => {
       }
     } finally {
       sync.mockRestore();
+      line.mockRestore();
       write.mockRestore();
     }
     busy.landingSends.call({ kind: "ack", revision: later.length + 1 });
@@ -1678,9 +1684,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     await eventually(() => expect(main.view().deliveries).toEqual([]));
     expect(host.retractAttempts).toEqual([DRAFT, DRAFT]);
     expect(host.rows.has(DRAFT)).toBe(false);
-    const saved: unknown = JSON.parse(
-      await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-    );
+    const saved: unknown = JSON.parse(savedLandingSends(main.directory));
     const confirmedAt: unknown = expect.any(Number);
     expect(saved).toMatchObject({
       body: {
@@ -1777,9 +1781,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     await eventually(() => expect(main.view().deliveries).toEqual([]));
     expect(serving.rows.has(DRAFT)).toBe(false);
     expect(placement.retractAttempts).toEqual([DRAFT]);
-    const saved: unknown = JSON.parse(
-      await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-    );
+    const saved: unknown = JSON.parse(savedLandingSends(main.directory));
     expect(saved).toMatchObject({
       body: { retirements: { entries: { [DRAFT]: {} } } },
     });
@@ -2086,10 +2088,7 @@ describe("desktop landing receipts and imported handoffs", () => {
       expect(host.deleteAttempts).toEqual(ids);
       expect(host.retractAttempts).toEqual(ids);
       expect(relaunched.view().retiredDraftIds).toEqual(ids);
-      const saved = await readFile(
-        join(relaunched.directory, "landing-sends.json"),
-        "utf8",
-      );
+      const saved = savedLandingSends(relaunched.directory);
       expect(saved).not.toContain("accountId");
       const confirmedAt: unknown = expect.any(Number);
       expect(JSON.parse(saved)).toMatchObject({
@@ -2293,9 +2292,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     expect(host.rows.has(DRAFT)).toBe(false);
     expect(main.store.retiredState(DRAFT)).toBe("retired");
     expect(shownDrafts(renderer)).toEqual([]);
-    const durable: unknown = JSON.parse(
-      await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-    );
+    const durable: unknown = JSON.parse(savedLandingSends(main.directory));
     const confirmedAt: unknown = expect.any(Number);
     expect(durable).toMatchObject({
       body: {
