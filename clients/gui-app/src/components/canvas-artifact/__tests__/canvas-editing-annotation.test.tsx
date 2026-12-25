@@ -693,6 +693,45 @@ describe("attaching a selected range to a chat", () => {
     });
   });
 
+  it("sends the card without a picture when the element leaves the pane before the photograph", async () => {
+    const captureRegion = vi.fn(() => Promise.resolve(new ArrayBuffer(1)));
+    outside.capture.current = { captureRegion };
+    // The closing list holds the photograph back after the press.
+    const exitAnimation = holdListExitAnimation();
+    mountOverlay();
+    select(LITERAL);
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    await chooseChatOneFromList();
+    const fading = await screen.findByRole("menu");
+
+    const frame = stage?.querySelector("iframe");
+    if (!frame) throw new Error("no board is mounted");
+    frame.getBoundingClientRect = () => new DOMRect(-2000, 0, 640, 360);
+    exitAnimation.finish(fading);
+
+    await waitFor(() => {
+      expect(outside.reveal).toHaveBeenCalledWith("chat-1");
+    });
+    expect(captureRegion).not.toHaveBeenCalled();
+    expect(outside.attach.mock.calls[0][0]).toMatchObject({ crop: null });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(useCanvasSelectionStore.getState().capturing).toBe(false);
+  });
+
+  it("says the picture could not be taken, and sends no card, when the capture comes back empty", async () => {
+    outside.capture.current = {
+      captureRegion: vi.fn(() => Promise.resolve(null)),
+    };
+    mountOverlay();
+    select(LITERAL);
+    await userEvent.click(await screen.findByRole("button", SEND_TO_CHAT_ONE));
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "The selected region could not be captured. Try again.",
+    );
+    expect(outside.attach).not.toHaveBeenCalled();
+  });
+
   it("does not wait on animation frames the window will never paint while hidden", async () => {
     // A hidden window stops requestAnimationFrame entirely (background
     // throttling), so a capture that waited for a frame would hang with the

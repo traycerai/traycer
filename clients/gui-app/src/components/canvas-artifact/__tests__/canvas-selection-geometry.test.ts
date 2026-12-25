@@ -163,6 +163,44 @@ describe("canvasSelectionCaptureRect", () => {
       }),
     ).toEqual({ x: 50, y: 50, width: 300, height: 90 });
   });
+
+  it("gives nothing when only the page around the element is in view", () => {
+    const pane = clippingBoxAt(document.body, {
+      x: 100,
+      y: 0,
+      width: 400,
+      height: 400,
+    });
+    const frame = frameAt(pane, { x: 0, y: 0, width: 800, height: 600 });
+
+    // The element ends 10px short of the pane, and its 20px margin reaches in.
+    expect(
+      canvasSelectionCaptureRect(frame, {
+        x: 50,
+        y: 50,
+        width: 40,
+        height: 40,
+      }),
+    ).toBeNull();
+  });
+
+  it("still frames an element that has no size of its own", () => {
+    const frame = frameAt(document.body, {
+      x: 0,
+      y: 0,
+      width: 800,
+      height: 600,
+    });
+
+    expect(
+      canvasSelectionCaptureRect(frame, {
+        x: 100,
+        y: 100,
+        width: 0,
+        height: 0,
+      }),
+    ).toEqual({ x: 80, y: 80, width: 40, height: 40 });
+  });
 });
 
 describe("transformCanvasBox", () => {
