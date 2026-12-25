@@ -37,6 +37,7 @@ import { OrganizationProvider } from "@/hooks/organization/organization-provider
 import {
   useOrganization,
   useOrganizationTasks,
+  useTaskCatalogOwnerId,
   useTaskOrganization,
 } from "@/hooks/organization/organization-context";
 import {
@@ -317,6 +318,11 @@ function TaskOrganizationRenderProbe(props: { readonly taskId: string }) {
       {organization?.labels.map((label) => label.name).join(",") || "none"}
     </output>
   );
+}
+
+function TaskCatalogOwnerProbe(props: { readonly taskId: string }) {
+  const ownerId = useTaskCatalogOwnerId(props.taskId);
+  return <output data-testid="task-catalog-owner">{ownerId}</output>;
 }
 
 /** A History-style consumer: it registers `task-1` for a chunk subscription. */
@@ -883,6 +889,39 @@ describe("OrganizationProvider lifecycle projection", () => {
 
       push("", { historyInvalidation: "marker-2" });
       expect(invalidateQueries).toHaveBeenCalledWith(historyScope);
+    });
+
+    it("keeps the team catalog a streamed task entry names", async () => {
+      const { push, hasSubscription } = streamFrames();
+      const queryClient = new QueryClient();
+      queryClient.setQueryData(
+        organizationKeys.view("host-1", "user-1"),
+        emptyView(),
+      );
+      renderProvider(
+        queryClient,
+        <>
+          <RegisteredTaskProbe />
+          <TaskCatalogOwnerProbe taskId="task-1" />
+        </>,
+      );
+      await waitFor(() => expect(hasSubscription("task-1")).toBe(true));
+
+      push("task-1", {
+        taskLabels: {
+          "task-1": {
+            ...viewWithUrgentTask().taskLabels["task-1"],
+            catalogOwnerId: "team-1",
+          },
+        },
+      });
+
+      expect(screen.getByTestId("task-organization-task-1").textContent).toBe(
+        "Urgent",
+      );
+      expect(screen.getByTestId("task-catalog-owner").textContent).toBe(
+        "team-1",
+      );
     });
 
     it("keeps the last marker across an account-wide answer that omits it", () => {

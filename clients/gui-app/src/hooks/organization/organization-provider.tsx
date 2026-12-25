@@ -26,8 +26,8 @@ import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
 import {
-  organizationSubscribeV11,
   organizationSubscribeV12,
+  organizationSubscribeV13,
   type OrganizationCommand,
   type OrganizationView,
 } from "@traycer/protocol/host/organization/contracts";
@@ -876,7 +876,7 @@ function OrganizationSubscription(props: {
     });
     session.onServerFrame((envelope) => {
       const result =
-        organizationSubscribeV11.serverFrameSchema.safeParse(envelope);
+        organizationSubscribeV13.serverFrameSchema.safeParse(envelope);
       if (active && result.success) {
         acceptFrame(result.data.view, streamClient, userId);
       }
