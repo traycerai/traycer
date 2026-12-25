@@ -296,7 +296,7 @@ describe("askedPost", () => {
     ],
     [
       "another tool with such a description",
-      "mcp__traycer_a2a__traycer_places",
+      "mcp__traycer_a2a__traycer_list_agents",
       "Post in #run-4?\n\nDeployed.",
     ],
     [
