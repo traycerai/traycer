@@ -24,10 +24,13 @@ import { listedComputer } from "@/components/epic-canvas/renderers/__tests__/lis
 import { SkillStoreShell } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
 import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
+import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   setCourierDetailedView,
   setDefaultDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
+import { publishChat } from "./chat-tile-old-history-harness";
 import { liveCloneFixture } from "./chat-tile-queue-edit-captures";
 import {
   CHAT_ARTIFACT,
@@ -66,6 +69,17 @@ vi.mock("@/hooks/ui/use-measured-element-height", () => ({
   useMeasuredElementHeight: () => MESSAGE_BOX,
 }));
 
+/** The chats a team's own list names, which says of none what it is. */
+const teamList = vi.hoisted((): { chats: readonly unknown[] } => ({
+  chats: [],
+}));
+vi.mock("@/hooks/environment/use-environment-arms", async (importActual) => ({
+  ...(await importActual<
+    typeof import("@/hooks/environment/use-environment-arms")
+  >()),
+  useEnvironmentArmChats: () => teamList.chats,
+}));
+
 let shell: SkillStoreShell;
 
 beforeEach(() => {
@@ -81,6 +95,7 @@ afterEach(() => {
   cleanUpQueueEditTileTest();
   liveCloneFixture.current?.spine.dispose();
   liveCloneFixture.current = null;
+  teamList.chats = [];
   setDefaultDetailedView(false);
   // The view a case picked for the chat, as another window's clear drops it.
   window.localStorage.clear();
@@ -116,6 +131,9 @@ function listed(
     ],
   };
 }
+
+/** How a list names a chat without saying what it is. */
+const NO_KIND = { chatKind: undefined, oldHistory: undefined } as const;
 
 function failedRead(): CloudChatList {
   return Promise.reject(
@@ -300,6 +318,42 @@ describe("a bot's chat the task has no record of", () => {
     expect(drawn()).toBe("conversation");
   });
 
+  it("turns to the conversation they chose for this chat once a late list says it is a bot's", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, false);
+    const answer = Promise.withResolvers<ListCloudChatsResponseV16>();
+    openChatOf(COLLEAGUE, { tagged: true, list: () => answer.promise });
+    await advanceLegendListTime(2_100);
+    await settleLegendList();
+    expect(drawn()).toBe("transcript");
+
+    answer.resolve(listed(COLLEAGUE, {}));
+    await settleLegendList();
+    expect(drawn()).toBe("conversation");
+  });
+
+  it("takes a list that names it without its kind for no answer, and goes by the kind once one says it", async () => {
+    const { rerender } = openChatOf(TEAM, {
+      tagged: true,
+      list: () => Promise.resolve(listed(TEAM, NO_KIND)),
+    });
+    await settleLegendList();
+    expect(drawn()).toBe("transcript");
+    const list = transcriptList();
+    const expectDetailed = async (): Promise<void> => {
+      await settleLegendList();
+      expect(transcriptList()).toBe(list);
+      expect(drawn()).toBe("detailed");
+    };
+
+    serveTaskFrom("other-computer", () => Promise.resolve(listed(TEAM, {})));
+    rerender();
+    await expectDetailed();
+
+    serveTaskFrom("silent-computer", () => new Promise(() => {}));
+    rerender();
+    await expectDetailed();
+  });
+
   it("draws the transcript at once when the list fails, and keeps it through the next computer's answer", async () => {
     const { rerender } = openChatOf(COLLEAGUE, {
       tagged: true,
@@ -320,6 +374,108 @@ describe("a bot's chat the task has no record of", () => {
     expect(transcriptList()).toBe(list);
     expect(drawn()).toBe("detailed");
   });
+});
+
+describe("a team's bot the task has a record of", () => {
+  it("is drawn with its first snapshot, though the list has not answered", async () => {
+    hostState.firstSnapshotAfterMs = 1_000;
+    openChatOf(TEAM, { tagged: true, list: () => new Promise(() => {}) });
+    await advanceLegendListTime(500);
+    publishChat(
+      { ownerUserId: TEAM, oldHistory: { version: 1, state: "new" } },
+      1,
+    );
+    await advanceLegendListTime(400);
+    expect(drawn()).toBe("loading");
+
+    await advanceLegendListTime(200);
+    await settleLegendList();
+    expect(drawn()).toBe("conversation");
+  });
+});
+
+describe("a chat the viewer starts on a team's computer, once its record goes", () => {
+  /**
+   * Opens a tab that names `tabOwner` on a chat the viewer starts, under the
+   * bot `parentChatId` or as one of its own. The record is held until the
+   * team's own list names the chat, and the list with its kind is `answer`'s.
+   */
+  async function openStarted(
+    tabOwner: string | undefined,
+    parentChatId: string | null,
+  ) {
+    const answer = Promise.withResolvers<ListCloudChatsResponseV16>();
+    hostState.sessionOwnerUserId = TEAM;
+    chatHarness.install("owner", []);
+    serveTaskFrom("task-computer", () => answer.promise);
+    renderChatTileForOwner(tabOwner);
+    await settleLegendList();
+    act(() => {
+      beginPendingChatCreation(EPIC_ID, {
+        chatId: CHAT_ARTIFACT.id,
+        hostId: CHAT_ARTIFACT.hostId,
+        parentChatId,
+        title: CHAT_ARTIFACT.name,
+        ownerUserId: VIEWER,
+      });
+    });
+    await settleLegendList();
+    return answer;
+  }
+
+  async function endHeldRecord(): Promise<void> {
+    const task = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (task === null) throw new Error("the task is not open");
+    const { getState } = task.store;
+    expect(getState().chats.allIds).toEqual([CHAT_ARTIFACT.id]);
+    teamList.chats = listed(TEAM, NO_KIND).chats;
+    act(() => {
+      getState().expirePendingChatCreationForCloudRow({
+        chatId: CHAT_ARTIFACT.id,
+        ownerHostId: CHAT_ARTIFACT.hostId,
+      });
+    });
+    expect(getState().chats.allIds).toEqual([]);
+    await settleLegendList();
+  }
+
+  it.each<readonly [string, string | undefined]>([
+    ["the team", TEAM],
+    ["the viewer", VIEWER],
+    ["nobody", undefined],
+  ])(
+    "keeps the conversation of a bot in a tab that names %s",
+    async (_whom, tabOwner) => {
+      const answer = await openStarted(tabOwner, null);
+      expect(drawn()).toBe("conversation");
+      const list = transcriptList();
+
+      await endHeldRecord();
+      expect(transcriptList()).toBe(list);
+      expect(drawn()).toBe("conversation");
+
+      answer.resolve(listed(TEAM, { isOwnedByViewer: true }));
+      await settleLegendList();
+      expect(transcriptList()).toBe(list);
+      expect(drawn()).toBe("conversation");
+    },
+  );
+
+  it.each<readonly [string, string | undefined]>([
+    ["the team", TEAM],
+    ["nobody", undefined],
+  ])(
+    "keeps the transcript of a bot's agent, with no loading screen, in a tab that names %s",
+    async (_whom, tabOwner) => {
+      await openStarted(tabOwner, "chat-parent-bot");
+      expect(drawn()).toBe("transcript");
+      const list = transcriptList();
+
+      await endHeldRecord();
+      expect(drawn()).toBe("transcript");
+      expect(transcriptList()).toBe(list);
+    },
+  );
 });
 
 describe("an old bot's chat the task has no record of", () => {
@@ -369,10 +525,7 @@ describe("an old bot's chat the task has no record of", () => {
 describe("a chat that is no other person's bot", () => {
   it.each<readonly [string, Partial<CloudChatSummaryV16>]>([
     ["a colleague's worker", { chatKind: "agent" }],
-    [
-      "a colleague's chat that states no kind",
-      { chatKind: undefined, oldHistory: undefined },
-    ],
+    ["a colleague's chat that states no kind", NO_KIND],
   ])("keeps the full transcript of %s", async (_whose, fields) => {
     openChatOf(COLLEAGUE, {
       tagged: true,
