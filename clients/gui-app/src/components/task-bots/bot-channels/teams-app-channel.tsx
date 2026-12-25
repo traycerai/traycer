@@ -2,10 +2,11 @@ import { useState, type ReactNode } from "react";
 import { ArrowUpRight, Check, Copy, Pencil, Trash2, X } from "lucide-react";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
 import {
-  AttemptActions,
+  AttemptWaysOn,
   ReturnCodeEntry,
 } from "@/components/settings/environment/connector-attempt";
 import {
+  attemptCancel,
   attemptPhase,
   attemptStatus,
 } from "@/components/settings/environment/connector-attempt-status";
@@ -81,7 +82,6 @@ export function TeamsAppChannel(props: TeamsAppChannelProps): ReactNode {
 function TeamsRowFrame(props: {
   readonly status: ServiceRowStatus;
   readonly menu: ChannelRowMenu | null;
-  /** Null where the row has none, so that it leaves no empty line. */
   readonly buttons: ReactNode;
   /** The "⋯", or the way out. */
   readonly end: ReactNode;
@@ -92,11 +92,13 @@ function TeamsRowFrame(props: {
   return (
     <>
       <ServiceRow provider="teams" status={props.status} menu={props.menu}>
-        {phone ? null : buttons}
-        {end}
+        <div className="flex items-center gap-1.5 empty:hidden">
+          {phone ? null : buttons}
+          <div className="-ml-1 flex items-center empty:hidden">{end}</div>
+        </div>
       </ServiceRow>
-      {phone && buttons !== null ? (
-        <div className="-mt-1 flex flex-wrap items-center gap-2 pr-2 pb-2.5 pl-12">
+      {phone ? (
+        <div className="-mt-1 flex flex-wrap items-center gap-2 pr-2 pb-2.5 pl-12 empty:hidden">
           {buttons}
         </div>
       ) : null}
@@ -194,25 +196,23 @@ function TeamsTrip(props: {
         }}
         menu={null}
         buttons={
-          failure.message === null && !failure.retry ? null : (
-            <>
-              {failure.message === null ? null : (
-                <CopyRequestButton
-                  text={failure.message}
-                  label={CONNECTOR_LIST_COPY.copyMessage}
-                />
-              )}
-              {failure.retry ? (
-                <RowButton
-                  primary
-                  disabled={false}
-                  onClick={returnActions(view).again}
-                >
-                  {COPY.tryAgain}
-                </RowButton>
-              ) : null}
-            </>
-          )
+          <>
+            {failure.message === null ? null : (
+              <CopyRequestButton
+                text={failure.message}
+                label={CONNECTOR_LIST_COPY.copyMessage}
+              />
+            )}
+            {failure.retry ? (
+              <RowButton
+                primary
+                disabled={false}
+                onClick={returnActions(view).again}
+              >
+                {COPY.tryAgain}
+              </RowButton>
+            ) : null}
+          </>
         }
         end={
           <EndButton
@@ -233,20 +233,29 @@ function TeamsTrip(props: {
     CONNECTOR_LIST_COPY.waiting(TEAMS),
   );
   const notice = returnNotice(view);
+  const cancel = attemptCancel(view);
   return (
     <TeamsRowFrame
       status={{ text: line, tone: tone === "failed" ? "failed" : "waiting" }}
       menu={null}
       buttons={
         entering ? null : (
-          <AttemptActions
+          <AttemptWaysOn
             view={view}
             onEnterCode={() => setTyping(view.phase)}
             onCopyRequest={teams.copyTripRequest}
           />
         )
       }
-      end={null}
+      end={
+        entering || cancel === null ? null : (
+          <EndButton
+            label={CONNECTOR_LIST_COPY.cancel}
+            disabled={cancel === "waits"}
+            onClick={returnActions(view).cancel}
+          />
+        )
+      }
       below={
         entering ? (
           <ReturnCodeEntry
@@ -350,14 +359,13 @@ function TeamsStanding(
   props: TeamsAppChannelProps & { readonly row: TeamsRow },
 ): ReactNode {
   const { teams, row, disabled, canEdit } = props;
-  const { action, inTeams } = row;
+  const { inTeams } = row;
   const phone = useBotEditorSheet();
   /** What the list of teams hangs from. */
   const [anchor, setAnchor] = useState<HTMLDivElement | null>(null);
   const menuApp = canEdit ? inTeams : null;
   const inTeamsUrl = inTeams?.openUrl ?? null;
   const openUrl = opensInRow(row, menuApp, phone) ? inTeamsUrl : null;
-  const bare = row.request === null && action === null && openUrl === null;
   return (
     <div className="min-w-0">
       {/* The list of teams takes a press beside this as one beside the list. */}
@@ -373,14 +381,12 @@ function TeamsStanding(
           status={{ text: row.line, tone: row.tone }}
           menu={inTeams === null ? null : props.menu}
           buttons={
-            bare ? null : (
-              <StandingButtons
-                teams={teams}
-                row={row}
-                openUrl={openUrl}
-                disabled={disabled}
-              />
-            )
+            <StandingButtons
+              teams={teams}
+              row={row}
+              openUrl={openUrl}
+              disabled={disabled}
+            />
           }
           end={
             <StandingEnd

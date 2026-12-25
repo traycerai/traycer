@@ -244,6 +244,8 @@ const RETENTION_MS = 86_400_000;
 const RECHECK_MS = 3_000;
 const SLOW_RECHECK_MS = 15_000;
 const SLOW_RECHECK_AFTER_MS = 30_000;
+/** The browser can end an attempt and never come back to say so. */
+const OPEN_RECHECK_MS = 5_000;
 /** The first read after an attempt's deadline, by when the server has ended it. */
 const EXPIRED_RECHECK_MS = 1_000;
 /** How long after its deadline an attempt is still read: a lost read or a fast clock gets another. */
@@ -1034,9 +1036,20 @@ class Connection {
     publish();
     if (doing === null) this.readEnd();
   }
+  /** How long until an open or undecided attempt is read again. */
+  private recheckStep(now: number, deadline: number): number {
+    if (this.view.state.kind === "waiting") {
+      this.undecidedSince = null;
+      return OPEN_RECHECK_MS;
+    }
+    this.undecidedSince ??= now;
+    return now < deadline && now - this.undecidedSince < SLOW_RECHECK_AFTER_MS
+      ? RECHECK_MS
+      : SLOW_RECHECK_MS;
+  }
   /**
-   * Reads an undecided status again with no press until it changes: every
-   * few seconds while the attempt lasts, then for a while after its deadline.
+   * Reads an open or undecided attempt again with no press until it changes:
+   * every few seconds while it lasts, then for a while after its deadline.
    * Returns whether a read is due now.
    */
   private watch(): boolean {
@@ -1044,8 +1057,9 @@ class Connection {
     this.recheck = undefined;
     const now = Date.now();
     const deadline = this.attempt?.expiresAtMs;
+    const { kind } = this.view.state;
     if (
-      this.view.state.kind !== "pending" ||
+      (kind !== "pending" && kind !== "waiting") ||
       this.view.busy ||
       deadline === undefined ||
       now > deadline + EXPIRED_RECHECK_FOR_MS ||
@@ -1054,11 +1068,7 @@ class Connection {
       this.undecidedSince = null;
       return false;
     }
-    this.undecidedSince ??= now;
-    const step =
-      now < deadline && now - this.undecidedSince < SLOW_RECHECK_AFTER_MS
-        ? RECHECK_MS
-        : SLOW_RECHECK_MS;
+    const step = this.recheckStep(now, deadline);
     const expired = deadline + EXPIRED_RECHECK_MS;
     const due = now + step < deadline || now >= expired ? now + step : expired;
     if (due <= deadline + EXPIRED_RECHECK_FOR_MS)
@@ -1825,22 +1835,21 @@ class Connection {
   }
 
   private showWaiting(samePhase: boolean, expiresAtMs: number): void {
-    if (!this.cancelling && expiresAtMs > Date.now()) {
-      this.update(
-        {
-          kind: "waiting",
-          copied:
-            samePhase &&
-            this.view.state.kind === "waiting" &&
-            this.view.state.copied,
-        },
-        null,
-        this.view.exhausted ? EXHAUSTED : null,
-      );
-      this.drainReceipt();
+    if (this.cancelling || expiresAtMs <= Date.now()) {
+      this.update({ kind: "pending" }, null, null);
       return;
     }
-    this.update({ kind: "pending" }, null, null);
+    const { state, busy, exhausted } = this.view;
+    const shown = samePhase && state.kind === "waiting";
+    // A read that finds the same step open leaves what the row says of it.
+    if (shown && !busy) this.watch();
+    else
+      this.update(
+        { kind: "waiting", copied: shown && state.copied },
+        null,
+        exhausted ? EXHAUSTED : null,
+      );
+    this.drainReceipt();
   }
 
   private async accept(
@@ -1961,26 +1970,33 @@ class Connection {
       if (epoch === this.epoch && stillOpen(answer))
         this.againOnceEnded = false;
     } catch (error) {
-      if (!this.live() || epoch !== this.epoch || this.attempt !== attempt)
-        return;
-      if (
-        error instanceof ConnectorReturnRefusal &&
-        [
-          "connector_callback_forbidden",
-          "connector_app_update_required",
-          "github_connect_required",
-        ].includes(error.code)
-      ) {
-        this.fail(error.code, null);
-      } else {
-        this.update({ kind: "pending" }, null, null);
-      }
+      if (this.live() && epoch === this.epoch && this.attempt === attempt)
+        this.readFailed(error);
     } finally {
       if (this.checking === epoch) {
         this.checking = null;
         this.resend = false;
       }
     }
+  }
+  private readFailed(error: unknown): void {
+    if (
+      error instanceof ConnectorReturnRefusal &&
+      [
+        "connector_callback_forbidden",
+        "connector_app_update_required",
+        "github_connect_required",
+      ].includes(error.code)
+    )
+      this.fail(error.code, null);
+    else if (
+      this.view.state.kind === "waiting" &&
+      !this.view.busy &&
+      !this.againOnceEnded
+    )
+      // A lost read says nothing of the open step, so it still stands.
+      this.watch();
+    else this.update({ kind: "pending" }, null, null);
   }
 
   /** The person's own Refresh. An automatic read never sends a claim again. */

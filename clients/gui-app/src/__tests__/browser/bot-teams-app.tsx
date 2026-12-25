@@ -316,7 +316,7 @@ export function BotTeamsAppPage(): ReactNode {
           <Dialog open>
             <DialogContent
               layout="padded"
-              className="overflow-visible sm:max-w-xl"
+              className="overflow-visible sm:max-w-154"
             >
               <Editor title={<DialogTitle>{BOT.name}</DialogTitle>} />
             </DialogContent>

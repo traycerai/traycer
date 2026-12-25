@@ -14,7 +14,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
-import { attemptPhase, attemptStatus } from "./connector-attempt-status";
+import {
+  attemptCancel,
+  attemptPhase,
+  attemptStatus,
+} from "./connector-attempt-status";
 import { attemptFailure } from "./connector-list-model";
 import {
   ConnectorLine,
@@ -23,7 +27,6 @@ import {
   ConnectorStatus,
 } from "./connector-list-row";
 import {
-  canCancelReturn,
   dismissFailedReturn,
   returnActions,
   returnNotice,
@@ -59,25 +62,17 @@ export function CopyMessageButton(props: {
 }
 
 function CancelAttempt({ view }: { readonly view: ReturnView }): ReactNode {
-  const phase = attemptPhase(view);
-  if (
-    phase === "failed" ||
-    phase === "connecting" ||
-    phase === "choosing" ||
-    phase === "cancel-failed" ||
-    (phase === "checking" && view.state.kind === "rereading")
-  )
-    return null;
-  const cancelling = phase === "cancelling";
+  const cancel = attemptCancel(view);
+  if (cancel === null) return null;
   return (
     <Button
       type="button"
       variant="ghost"
-      disabled={cancelling || (phase === "checking" && !canCancelReturn(view))}
+      disabled={cancel === "waits"}
       onClick={returnActions(view).cancel}
     >
       {COPY.cancel}
-      {cancelling ? <MutedAgentSpinner /> : null}
+      {attemptPhase(view) === "cancelling" ? <MutedAgentSpinner /> : null}
     </Button>
   );
 }

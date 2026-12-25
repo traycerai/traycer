@@ -12,7 +12,7 @@ import {
   takeBotWebhookOpening,
   type BotWebhookOpening,
 } from "@/components/task-bots/bot-settings-dialog-store";
-import { isBotConnectorNotFound } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { botConnectorRefusal } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useBotWebhooksQuery,
   useBotWebhookWriteMutation,
@@ -73,7 +73,8 @@ export function useBotWebhooksForm(args: {
   const query = useBotWebhooksQuery(bot, true);
   const webhooks = query.data ?? NO_WEBHOOKS;
   // A server without webhooks answers "not found"; other services stay.
-  const unknown = query.isError && isBotConnectorNotFound(query.error);
+  const unknown =
+    query.isError && botConnectorRefusal(query.error) === "not_found";
   const [view, setView] = useState<WebhookView>(() => openingView(opening));
   const text = useWebhookDraft(webhooks, canEdit);
   const { leave } = text;

@@ -21,7 +21,7 @@ function submenuAnchor(row: HTMLElement, editor: HTMLElement) {
         const button = row.getBoundingClientRect();
         const root = row.ownerDocument.documentElement;
         const minWidth =
-          (parseFloat(getComputedStyle(root).fontSize) || 16) * 20;
+          (parseFloat(getComputedStyle(root).fontSize) || 16) * 19;
         // On a small tablet neither side fits. Let the left popover
         // overlap the editor as far as it needs to stay on screen.
         const left = Math.max(
@@ -77,7 +77,8 @@ export function ChannelSubmenu(props: {
         sticky="always"
         collisionPadding={GUTTER}
         className={cn(
-          "w-[clamp(20rem,calc(50dvw-18rem-20px),25rem)] max-w-[calc(100dvw-1.5rem)]",
+          // What is left beside the editor, which is 38.5rem wide and centred.
+          "w-[clamp(19rem,calc(50dvw-19.25rem-20px),25rem)] max-w-[calc(100dvw-1.5rem)]",
           props.tall
             ? "max-h-[min(30rem,var(--radix-popover-content-available-height))]"
             : "max-h-[min(26rem,var(--radix-popover-content-available-height))]",

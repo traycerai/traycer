@@ -31,6 +31,7 @@ import {
   type ConnectorRuntime,
 } from "@/components/settings/environment/connector-return-broker";
 import { bindUnifiedConnectorConnectRuntime } from "@/components/settings/environment/unified-connector-connect";
+import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
 import { beginTeamsAdding } from "@/stores/task-bots/teams-adding-store";
 import {
   BOT,
@@ -108,6 +109,10 @@ interface Cloud {
   connection: TeamsConnection;
   /** Answers each change of the connection; a held one is awaited. */
   answerChange: () => Promise<EnvironmentTransportAnswer>;
+  /** How the open trip stands, when read; null is a read that fails. */
+  status: unknown;
+  /** Answers the trip's cancel in place of "cancelled"; a held one is awaited. */
+  cancel: Promise<EnvironmentTransportAnswer> | null;
 }
 
 function answered(body: unknown): EnvironmentTransportAnswer {
@@ -128,6 +133,8 @@ function cloudSide(): Cloud {
       Promise.resolve(
         answered({ teams: { state: "not_connected", askName: null } }),
       ),
+    status: null,
+    cancel: null,
   };
   let attemptId = "";
   const envelope = (result: unknown) =>
@@ -184,7 +191,9 @@ function cloudSide(): Cloud {
         }),
       );
     if (path.endsWith("/cancel"))
-      return Promise.resolve(envelope({ kind: "cancelled" }));
+      return side.cancel ?? Promise.resolve(envelope({ kind: "cancelled" }));
+    if (path.endsWith("/status") && side.status !== null)
+      return Promise.resolve(envelope(side.status));
     return Promise.resolve({ status: 404, text: "{}" });
   };
   boundary.cloud = {
@@ -219,7 +228,11 @@ function bindBroker(): () => void {
     openLaunch: () => Promise.resolve(true),
     copyLaunch: () => Promise.resolve(),
     stillCurrent: () => true,
-    refresh: () => Promise.resolve(),
+    // The mount's reread of the bot, for a trip that can change its row.
+    refresh: (_environmentId, movesBots) =>
+      movesBots
+        ? invalidateBotConnectorSettings(brokerClient)
+        : Promise.resolve(),
     handOver: () => undefined,
   };
   return bindUnifiedConnectorConnectRuntime(() => ({
@@ -494,6 +507,73 @@ describe("adding a bot while Teams isn't connected", () => {
     expect(
       screen.queryByRole("button", { name: "Having trouble?" }),
     ).toBeNull();
+  });
+
+  it("reads an open trip again by itself, and says what it learns", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({
+      advanceTimers: (ms) => vi.advanceTimersByTime(ms),
+    });
+    const server = teamsServer(NOT_CONNECTED, {});
+    open(server);
+    await pressTeams(user);
+    await screen.findByText("Waiting for Teams");
+
+    server.state.teamsApp = ASKED;
+    cloud.status = { kind: "awaiting_approval" };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+
+    await screen.findByText("Waiting for a Global admin");
+  });
+
+  it("keeps the row of a trip that ended as a request while the editor was closed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({
+      advanceTimers: (ms) => vi.advanceTimersByTime(ms),
+    });
+    const server = teamsServer(NOT_CONNECTED, {});
+    const first = open(server);
+    await pressTeams(user);
+    await screen.findByText("Waiting for Teams");
+    first.unmount();
+
+    server.state.teamsApp = ASKED;
+    cloud.status = { kind: "awaiting_approval" };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    first.reopen();
+
+    await screen.findByText("Waiting for a Global admin");
+  });
+
+  it("has one unworded Cancel out of an open trip, until a cancel fails", async () => {
+    const held = Promise.withResolvers<EnvironmentTransportAnswer>();
+    cloud.cancel = held.promise;
+    cloud.status = { kind: "waiting" };
+    const user = userEvent.setup();
+    open(teamsServer(NOT_CONNECTED, {}));
+    await pressTeams(user);
+    await screen.findByText("Waiting for Teams");
+    const cancels = () => screen.queryAllByRole("button", { name: "Cancel" });
+
+    expect(cancels().map((button) => button.textContent)).toEqual([""]);
+    await user.click(cancels()[0]);
+    await vi.waitFor(() =>
+      expect(
+        cloud.sent.filter((request) => request.url.endsWith("/cancel")),
+      ).toHaveLength(1),
+    );
+    expect(cancels().map((button) => button.hasAttribute("disabled"))).toEqual([
+      true,
+    ]);
+
+    held.resolve({ status: 503, text: "{}" });
+
+    await screen.findByRole("button", { name: "Cancel again" });
+    expect(cancels()).toEqual([]);
   });
 
   it("copies the administrator's link while the trip asks for the full approval", async () => {
@@ -1165,29 +1245,69 @@ describe("which Teams row a bot has", () => {
     },
   );
 
+  it("reads an asked bot again on a window focus, with no clock moved", async () => {
+    beginTeamsAdding(environmentId, BOT);
+    const server = teamsServer(ASKED, {});
+    open(server);
+    await screen.findByText("Waiting for a Global admin");
+
+    server.state.teamsApp = { ...ASKED, answer: "refused" };
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    await screen.findByText("Request turned down");
+  });
+
+  it("does not read a connected bot that is all well on a window focus", async () => {
+    const server = teamsServer(CONNECTED, {});
+    const view = open(server);
+    await screen.findByText("@Reviewer");
+    await vi.waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    expect(opsOf(server, "teams-app.get")).toHaveLength(1);
+    expect(view.queryClient.isFetching()).toBe(0);
+  });
+
   it.each([
     {
       when: "Teams still shows an older name",
       initial: TEAMS_PAGE_STATES["name-differs"].app,
       ready: () => screen.findByText("Teams still shows @Code reviewer"),
+      next: CONNECTED,
+      then: "@Reviewer",
     },
     {
       when: "Teams isn't connected yet",
       initial: NOT_CONNECTED,
       ready: () => connectTeams(),
+      next: CONNECTED,
+      then: "@Reviewer",
     },
-  ])("polls every 60 s while $when", async ({ initial, ready }) => {
+    {
+      when: "an administrator hasn't answered",
+      initial: ASKED,
+      ready: () => screen.findByText("Waiting for a Global admin"),
+      next: { ...ASKED, answer: "refused" as const },
+      then: "Request turned down",
+    },
+  ])("polls every 60 s while $when", async ({ initial, ready, next, then }) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    if (initial === ASKED) beginTeamsAdding(environmentId, BOT);
     const server = teamsServer(initial, {});
     open(server);
     await ready();
 
-    server.state.teamsApp = CONNECTED;
+    server.state.teamsApp = next;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
 
-    await screen.findByText("@Reviewer");
+    await screen.findByText(then);
   });
 
   it("has Open in Teams only behind the menu while the row offers a request to copy", async () => {
