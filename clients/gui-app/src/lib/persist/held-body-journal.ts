@@ -27,6 +27,13 @@ const PLACEMENT_LIMIT = 16;
 // basis (-1) and frames (0 onward). One transaction installs or deletes a group.
 type JournalKey = readonly [string, string, string, string, string];
 
+/**
+ * The third part of the key that says a task's access is in question. It lies
+ * in the task's range, so a purge takes it along, and a reader of the batches
+ * passes over it, also in an app that doesn't know it.
+ */
+const ACCESS_QUESTION = 0;
+
 interface Frame {
   readonly sequence: number;
   readonly update: Uint8Array;
@@ -111,6 +118,19 @@ export interface HeldBodyJournal {
   abandonCut(cut: RendererBodyCutRef): void;
   releaseEpic(accountSubject: string, epicId: string): void;
   purgeEpic(account: string, epic: string): void;
+  /**
+   * Notes on the device that the account may have lost the task. Its edits stay
+   * until that is answered: by `closeAccessQuestion`, or by a purge.
+   */
+  openAccessQuestion(accountSubject: string, epicId: string): void;
+  closeAccessQuestion(accountSubject: string, epicId: string): void;
+  /**
+   * The account's tasks with an open question, from this run and earlier ones.
+   * A question about a task without kept edits is dropped: nothing hangs on it.
+   */
+  tasksWithOpenAccessQuestion(
+    accountSubject: string,
+  ): Promise<readonly string[]>;
   /** Whether any pending draft for `(accountSubject, epicId)` exists in memory or IndexedDB. */
   hasStoredTask(accountSubject: string, epicId: string): Promise<boolean>;
   closeTask(account: string, epic: string, keepHeld: boolean): void;
@@ -151,6 +171,24 @@ function isJournalKey(value: unknown): value is JournalKey {
     value.length === 5 &&
     value.every((part) => typeof part === "string")
   );
+}
+
+/** Whether `store` keeps edits of the task. An access question is none. */
+function hasBatch(
+  store: IDBObjectStore,
+  account: string,
+  epic: string,
+): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const request = store.openKeyCursor(epicRange(account, epic));
+    request.onsuccess = () => {
+      const at = request.result;
+      if (at === null || isJournalKey(at.primaryKey)) resolve(at !== null);
+      else at.continue();
+    };
+    request.onerror = () =>
+      reject(request.error ?? new Error("Journal lookup failed"));
+  });
 }
 
 // IndexedDB may return a byte array created in another realm.
@@ -656,6 +694,30 @@ function createHeldBodyJournal(): HeldBodyJournal {
     scheduleDrain();
   }
 
+  function noteAccessQuestion(
+    account: string,
+    epic: string,
+    isOpen: boolean,
+  ): void {
+    if (!browser.indexedDB) return;
+    const key = [account, epic, ACCESS_QUESTION];
+    const revision = currentClearRevision();
+    chain = chain.then(async () => {
+      if (revision !== currentClearRevision()) return;
+      try {
+        const transaction = await openTransaction("readwrite", "default");
+        const store = transaction.objectStore(CUTS_STORE);
+        if (isOpen) store.put({ version: RECORD_VERSION }, key);
+        else store.delete(key);
+        await promisifyRequest(transaction);
+      } catch (error: unknown) {
+        appLogger.warn("[held-body-journal] access question not noted", {
+          name: error instanceof DOMException ? error.name : "storage error",
+        });
+      }
+    });
+  }
+
   if (typeof document !== "undefined")
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden" && (dirty.size || purges.size))
@@ -904,6 +966,39 @@ function createHeldBodyJournal(): HeldBodyJournal {
       closeTask(account, epic, false);
     },
 
+    openAccessQuestion(account, epic) {
+      noteAccessQuestion(account, epic, true);
+    },
+
+    closeAccessQuestion(account, epic) {
+      noteAccessQuestion(account, epic, false);
+    },
+
+    tasksWithOpenAccessQuestion(account) {
+      if (!browser.indexedDB) return Promise.resolve([]);
+      return chain.then(async () => {
+        const transaction = await openTransaction("readwrite", "default");
+        const store = transaction.objectStore(CUTS_STORE);
+        const asked = await promisifyRequest(
+          store.getAllKeys(IDBKeyRange.bound([account], [account, []])),
+        );
+        const epics = asked.flatMap((key) =>
+          Array.isArray(key) &&
+          key.length === 3 &&
+          key[2] === ACCESS_QUESTION &&
+          typeof key[1] === "string"
+            ? [key[1]]
+            : [],
+        );
+        const open: string[] = [];
+        for (const epic of epics) {
+          if (await hasBatch(store, account, epic)) open.push(epic);
+          else store.delete([account, epic, ACCESS_QUESTION]);
+        }
+        return open;
+      });
+    },
+
     hasStoredTask(accountSubject, epicId) {
       if (!browser.indexedDB) return Promise.resolve(false);
       const task = epicScope(accountSubject, epicId);
@@ -925,14 +1020,11 @@ function createHeldBodyJournal(): HeldBodyJournal {
         }
         try {
           const tx = await openTransaction("readonly", "default");
-          return await new Promise<boolean>((resolve, reject) => {
-            const request = tx
-              .objectStore(CUTS_STORE)
-              .openKeyCursor(epicRange(accountSubject, epicId));
-            request.onsuccess = () => resolve(request.result !== null);
-            request.onerror = () =>
-              reject(request.error ?? new Error("Journal lookup failed"));
-          });
+          return await hasBatch(
+            tx.objectStore(CUTS_STORE),
+            accountSubject,
+            epicId,
+          );
         } catch {
           return false;
         }

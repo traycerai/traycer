@@ -27,6 +27,7 @@ import {
   removeDeletedEpicsFromCloudTaskCaches,
 } from "@/lib/cloud-epic-tasks-query/cache";
 import { recordAmbiguousHistoryDelete } from "@/lib/cloud-epic-tasks-query/history-read-fence";
+import { appLogger } from "@/lib/logger";
 import { epicAccessToast } from "@/lib/toast/channels";
 import {
   subscribeDeletedEpicNotifications,
@@ -258,10 +259,12 @@ export function EpicAccessCoordinator() {
     ): ReadonlyArray<readonly [string, PendingPoolCheck]> => {
       const currentGeneration = registry.getDisposalGeneration();
       const batch: Array<readonly [string, PendingPoolCheck]> = [];
+      let isForgotten = false;
       for (const [epicId, entry] of [...pendingPoolChecks.entries()]) {
         const stale =
           entry.userId !== currentUserId ||
           entry.disposalGeneration !== currentGeneration;
+        if (stale) isForgotten = true;
         if (stale || hasHealthyLiveSession(epicId, entry.userId)) {
           pendingPoolChecks.delete(epicId);
           continue;
@@ -269,6 +272,8 @@ export function EpicAccessCoordinator() {
         batch.push([epicId, entry]);
       }
       if (pendingPoolChecks.size === 0) stopPoolWake();
+      // What the memory held of the account is gone; its device copy is not.
+      if (isForgotten) resumeAccessQuestions(currentUserId);
       return batch;
     };
 
@@ -276,11 +281,18 @@ export function EpicAccessCoordinator() {
       batch: ReadonlyArray<readonly [string, PendingPoolCheck]>,
       tasks: Readonly<Record<string, TaskContextResult | undefined>>,
     ): void => {
+      const currentGeneration = registry.getDisposalGeneration();
       for (const [epicId, entry] of batch) {
         if (pendingPoolChecks.get(epicId) !== entry) continue;
+        // No longer about what this window holds: the next flush asks anew.
+        if (entry.disposalGeneration !== currentGeneration) {
+          poolFlushQueued = true;
+          continue;
+        }
         const result = tasks[epicId];
         if (isFoundTaskContext(result)) {
           pendingPoolChecks.delete(epicId);
+          registry.closeAccessQuestion(entry.userId, epicId);
         } else if (isDeniedTaskContext(result)) {
           pendingPoolChecks.delete(epicId);
           registry.purgeEpicDrafts(
@@ -293,14 +305,15 @@ export function EpicAccessCoordinator() {
       if (pendingPoolChecks.size === 0) stopPoolWake();
     };
 
-    const flushPendingPoolChecks = (): void => {
+    /** With `connects`, a cloud that isn't connected yet is asked as well. */
+    const flushPendingPoolChecks = (connects: boolean): void => {
       if (disposed || pendingPoolChecks.size === 0) return;
       const auth = useAuthStore.getState();
       const currentUserId = auth.profile?.userId ?? null;
       if (
         currentUserId === null ||
         !authorizesCloudCapability(auth.status) ||
-        !hasReadyRemoteSession(POOL_HOST_ID)
+        (!connects && !hasReadyRemoteSession(POOL_HOST_ID))
       ) {
         return;
       }
@@ -322,7 +335,7 @@ export function EpicAccessCoordinator() {
           poolFlushInFlight = false;
           if (poolFlushQueued && !disposed) {
             poolFlushQueued = false;
-            flushPendingPoolChecks();
+            flushPendingPoolChecks(false);
           }
         });
     };
@@ -335,7 +348,7 @@ export function EpicAccessCoordinator() {
       if (unsubscribePoolWake !== null) return;
       const unsubReadiness = subscribeRemoteSessionReadiness(() => {
         if (disposed) return;
-        if (hasReadyRemoteSession(POOL_HOST_ID)) flushPendingPoolChecks();
+        if (hasReadyRemoteSession(POOL_HOST_ID)) flushPendingPoolChecks(false);
       });
       const unsubAuth = useAuthStore.subscribe((next, prev) => {
         if (disposed) return;
@@ -349,17 +362,39 @@ export function EpicAccessCoordinator() {
           stopPoolWake();
           return;
         }
-        if (
-          authorizesCloudCapability(next.status) &&
-          hasReadyRemoteSession(POOL_HOST_ID)
-        ) {
-          flushPendingPoolChecks();
-        }
+        if (authorizesCloudCapability(next.status))
+          flushPendingPoolChecks(!authorizesCloudCapability(prev.status));
       });
       unsubscribePoolWake = () => {
         unsubReadiness();
         unsubAuth();
       };
+    };
+
+    /**
+     * Asks again what the device still has open for the account: from before a
+     * restart, or before a sign-out. It waits for the cloud as any other does.
+     */
+    const resumeAccessQuestions = (userId: string): void => {
+      void registry
+        .tasksWithOpenAccessQuestion(userId)
+        .then((epicIds) => {
+          if (disposed || epicIds.length === 0) return;
+          if ((useAuthStore.getState().profile?.userId ?? null) !== userId)
+            return;
+          const disposalGeneration = registry.getDisposalGeneration();
+          for (const epicId of epicIds) {
+            if (pendingPoolChecks.has(epicId)) continue;
+            pendingPoolChecks.set(epicId, { userId, disposalGeneration });
+          }
+          ensurePoolWake();
+          flushPendingPoolChecks(true);
+        })
+        .catch((error: unknown) => {
+          appLogger.warn("[epic-access] open questions could not be read", {
+            name: error instanceof DOMException ? error.name : "storage error",
+          });
+        });
     };
 
     const applyPoolDraftVerdict = (
@@ -372,12 +407,13 @@ export function EpicAccessCoordinator() {
       if ((useAuthStore.getState().profile?.userId ?? null) !== entry.userId) {
         return;
       }
-      if (hasHealthyLiveSession(epicId, entry.userId)) {
-        dropPendingPoolCheck(epicId);
-        return;
-      }
       const result = tasks?.[epicId];
       if (isFoundTaskContext(result)) {
+        dropPendingPoolCheck(epicId);
+        registry.closeAccessQuestion(entry.userId, epicId);
+        return;
+      }
+      if (hasHealthyLiveSession(epicId, entry.userId)) {
         dropPendingPoolCheck(epicId);
         return;
       }
@@ -391,6 +427,8 @@ export function EpicAccessCoordinator() {
         return;
       }
       pendingPoolChecks.set(epicId, entry);
+      // An answer to an earlier check may have closed it on the device.
+      registry.openAccessQuestion(entry.userId, epicId);
       ensurePoolWake();
     };
 
@@ -606,6 +644,7 @@ export function EpicAccessCoordinator() {
         );
       }
       if (lost.keptDrafts !== null) {
+        registry.openAccessQuestion(lost.keptDrafts.entry.userId, epicId);
         scheduleDraftVerification(
           epicId,
           lost.keptDrafts.entry,
@@ -848,6 +887,14 @@ export function EpicAccessCoordinator() {
       }
     };
 
+    const signedInUserId = useAuthStore.getState().profile?.userId ?? null;
+    if (signedInUserId !== null) resumeAccessQuestions(signedInUserId);
+    const unsubscribeAccount = useAuthStore.subscribe((next, prev) => {
+      const userId = next.profile?.userId ?? null;
+      if (userId === null || userId === (prev.profile?.userId ?? null)) return;
+      resumeAccessQuestions(userId);
+    });
+
     reconcile();
     const unsubscribeRegistry = registry.subscribe(reconcile);
     const unsubscribeCanvas = useEpicCanvasStore.subscribe((next, prev) => {
@@ -882,6 +929,7 @@ export function EpicAccessCoordinator() {
 
     return () => {
       disposed = true;
+      unsubscribeAccount();
       unsubscribeRegistry();
       unsubscribeCanvas();
       unsubscribeOwnDeletes();

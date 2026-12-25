@@ -356,6 +356,34 @@ async function settleAnswers(): Promise<void> {
   });
 }
 
+/**
+ * The app ends and starts again: nothing of its memory is left, its tabs are
+ * closed, and only what it wrote to the device is there.
+ */
+async function restartApp(userId: string): Promise<void> {
+  cleanup();
+  await heldBodyJournal.flush();
+  __getOpenEpicRegistryForTests().disposeAll();
+  await heldBodyJournal.flush();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useTabsStore.setState(useTabsStore.getInitialState(), true);
+  useAuthStore.getState().setSignedOut();
+  mocks.readinessListeners.clear();
+  signIn(userId);
+  mountCoordinator();
+}
+
+/** Closes the task on a computer's refusal while the cloud can't be reached. */
+async function loseAccessWhileCloudIsAway(): Promise<void> {
+  mocks.poolReady.current = false;
+  const asked = installCloud(() => Promise.reject(new Error("no connection")));
+  await seedJournalDraft("user-1", EPIC_ID, 1);
+  const handle = openTask({ owner: VIEWER });
+  mountCoordinator();
+  await emitSignalAndWaitClose(handle, { accessLost: true });
+  await waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+}
+
 async function reset(): Promise<void> {
   for (const fn of cleanups.splice(0)) fn();
   __getOpenEpicRegistryForTests().disposeAll();
@@ -682,7 +710,7 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
     ]);
   });
 
-  it("wakes pending pool verification when auth returns to signed-in and clears it on sign-out", async () => {
+  it("wakes pending pool verification when auth returns to signed-in and asks again after a sign-out", async () => {
     useAuthStore.setState({ status: "unverified" });
     mocks.poolReady.current = true;
     const asked = installCloud(() => Promise.resolve({ [EPIC_ID]: DENIED }));
@@ -707,7 +735,8 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
       0,
     );
 
-    // Sign-out clears pending checks so re-signing-in does not replay them.
+    // Sign-out forgets the question in memory; the device still has it, so the
+    // same account is asked about again when it signs in.
     useAuthStore.setState({ status: "unverified" });
     await seedJournalDraft("user-1", SECOND_EPIC_ID, 2);
     const second = openTask({ epicId: SECOND_EPIC_ID, owner: VIEWER });
@@ -716,10 +745,13 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
     expect(asked).toHaveBeenCalledTimes(1);
 
     act(() => useAuthStore.getState().setSignedOut());
-    act(() => signIn("user-1"));
     act(() => mocks.emitReadiness());
     await heldBodyJournal.flush();
     expect(asked).toHaveBeenCalledTimes(1);
+
+    act(() => signIn("user-1"));
+    await waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+    expect(asked).toHaveBeenLastCalledWith([SECOND_EPIC_ID]);
   });
 
   it("purges immediately on pool accessLost and on epicDeleted without an extra pool RPC", async () => {
@@ -827,5 +859,141 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
       1,
     );
     expect(user2Canvas.isUnsent()).toBe(true);
+  });
+
+  it("asks again after a restart and purges the drafts once the cloud says the person was removed", async () => {
+    await loseAccessWhileCloudIsAway();
+    let isOnline = false;
+    const asked = installCloud(() =>
+      isOnline
+        ? Promise.resolve({ [EPIC_ID]: DENIED })
+        : Promise.reject(new Error("no connection")),
+    );
+    await restartApp("user-1");
+    await waitFor(() =>
+      expect(asked).toHaveBeenCalledExactlyOnceWith([EPIC_ID]),
+    );
+    await heldBodyJournal.flush();
+    // The cloud is not reached yet: nothing is deleted.
+    expect(await journalKeys()).toHaveLength(1);
+
+    isOnline = true;
+    mocks.poolReady.current = true;
+    act(() => mocks.emitReadiness());
+    await waitFor(async () => expect(await journalKeys()).toEqual([]));
+    expect(asked).toHaveBeenCalledTimes(2);
+
+    // The question went with the drafts.
+    await seedJournalDraft("user-1", EPIC_ID, 2);
+    await restartApp("user-1");
+    expect(
+      await __getOpenEpicRegistryForTests().tasksWithOpenAccessQuestion(
+        "user-1",
+      ),
+    ).toEqual([]);
+    expect(asked).toHaveBeenCalledTimes(2);
+    expect(await journalKeys()).toHaveLength(1);
+  });
+
+  it("keeps the drafts after a restart when the person can still open the task, and does not ask a third time", async () => {
+    await loseAccessWhileCloudIsAway();
+    mocks.poolReady.current = true;
+    const asked = installCloud(() => Promise.resolve({ [EPIC_ID]: FOUND }));
+    await restartApp("user-1");
+    await waitFor(() =>
+      expect(asked).toHaveBeenCalledExactlyOnceWith([EPIC_ID]),
+    );
+    await waitFor(async () =>
+      expect(
+        await __getOpenEpicRegistryForTests().tasksWithOpenAccessQuestion(
+          "user-1",
+        ),
+      ).toEqual([]),
+    );
+
+    await restartApp("user-1");
+    await heldBodyJournal.flush();
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(await journalKeys()).toHaveLength(1);
+    expect(await heldBodyJournal.take("user-1", EPIC_ID)).toHaveLength(1);
+  });
+
+  it.each([
+    ["the request fails", null],
+    ["the cloud can't tell", NOT_FOUND_OR_NOT_PERMITTED],
+    ["the cloud has an error", { status: "unknown", reason: "server" }],
+  ] satisfies [string, TaskContextResult | null][])(
+    "deletes nothing after a restart when %s, and asks again after the next one",
+    async (_label, answer) => {
+      await loseAccessWhileCloudIsAway();
+      mocks.poolReady.current = true;
+      const unclear = installCloud(() =>
+        answer === null
+          ? Promise.reject(new Error("no connection"))
+          : Promise.resolve({ [EPIC_ID]: answer }),
+      );
+      await restartApp("user-1");
+      await waitFor(() => expect(unclear).toHaveBeenCalledTimes(1));
+      await heldBodyJournal.flush();
+      expect(await journalKeys()).toHaveLength(1);
+
+      const asked = installCloud(() => Promise.resolve({ [EPIC_ID]: DENIED }));
+      await restartApp("user-1");
+      await waitFor(async () => expect(await journalKeys()).toEqual([]));
+      expect(asked).toHaveBeenCalledExactlyOnceWith([EPIC_ID]);
+    },
+  );
+
+  it("does not ask for another account after a restart, and leaves the first account's drafts alone", async () => {
+    await loseAccessWhileCloudIsAway();
+    mocks.poolReady.current = true;
+    const asked = installCloud(() => Promise.resolve({ [EPIC_ID]: DENIED }));
+    await seedJournalDraft("user-2", EPIC_ID, 2);
+    await restartApp("user-2");
+    expect(
+      await __getOpenEpicRegistryForTests().tasksWithOpenAccessQuestion(
+        "user-2",
+      ),
+    ).toEqual([]);
+    expect(asked).not.toHaveBeenCalled();
+    expect(await journalKeys()).toHaveLength(2);
+
+    act(() => signIn("user-1"));
+    await waitFor(async () =>
+      expect((await journalKeys()).map((key) => key[0])).toEqual(["user-2"]),
+    );
+  });
+
+  it("asks nothing after a restart about a task whose drafts have all arrived", async () => {
+    const registry = __getOpenEpicRegistryForTests();
+    registry.openAccessQuestion("user-1", EPIC_ID);
+    expect(await registry.hasEpicDrafts("user-1", EPIC_ID)).toBe(false);
+    const asked = installCloud(() => Promise.resolve({ [EPIC_ID]: DENIED }));
+    await restartApp("user-1");
+    expect(
+      await __getOpenEpicRegistryForTests().tasksWithOpenAccessQuestion(
+        "user-1",
+      ),
+    ).toEqual([]);
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("deletes after a restart although the memory of the account is dropped while the cloud answers", async () => {
+    await loseAccessWhileCloudIsAway();
+    mocks.poolReady.current = true;
+    const first =
+      Promise.withResolvers<Readonly<Record<string, TaskContextResult>>>();
+    let isFirst = true;
+    const asked = installCloud(() => {
+      if (!isFirst) return Promise.resolve({ [EPIC_ID]: DENIED });
+      isFirst = false;
+      return first.promise;
+    });
+    await restartApp("user-1");
+    await waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+    act(() => __getOpenEpicRegistryForTests().disposeAll());
+    first.resolve({ [EPIC_ID]: DENIED });
+    await waitFor(async () => expect(await journalKeys()).toEqual([]));
+    expect(asked).toHaveBeenCalledTimes(2);
   });
 });
