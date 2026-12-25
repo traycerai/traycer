@@ -3073,4 +3073,46 @@ describe("a deleted draft's attached file", () => {
     useComposerDraftStore.setState({ drafts: {} });
     expect(await keptBySweep(file.hash)).toBe(false);
   });
+
+  it("releases held files when deleting a chat draft throws", async () => {
+    const file = await keptFile();
+    useComposerDraftStore.getState().setSnapshot(ADDRESS, file.content, null);
+    file.end();
+    const draftId = readComposerDraftSnapshot(ADDRESS).draftId;
+    if (draftId === null) throw new Error("expected a draft id");
+
+    await expect(
+      deleteComposerDraftRow(
+        {
+          ...ADDRESS,
+          draftId,
+          ownerHostId: HOST_ID,
+          foreign: false,
+          deleteWitness: {
+            verify: () => Promise.reject(new Error("delete failed")),
+          },
+        },
+        null,
+      ),
+    ).rejects.toThrow("delete failed");
+
+    useComposerDraftStore.setState({ drafts: {} });
+    expect(await keptBySweep(file.hash)).toBe(false);
+  });
+
+  it("releases held files when deleting a chat draft has no Undo to offer", async () => {
+    const file = await keptFile();
+    useComposerDraftStore.getState().setSnapshot(ADDRESS, file.content, null);
+    file.end();
+    const draftId = readComposerDraftSnapshot(ADDRESS).draftId;
+    if (draftId === null) throw new Error("expected a draft id");
+
+    const outcome = await deleteComposerDraftRow(
+      { ...ADDRESS, draftId, ownerHostId: null, foreign: true },
+      null,
+    );
+
+    expect(outcome).toEqual({ deleted: true, undo: null });
+    expect(await keptBySweep(file.hash)).toBe(false);
+  });
 });

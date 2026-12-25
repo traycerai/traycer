@@ -72,6 +72,7 @@ import {
 } from "./pending-send-fixtures";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const SURFACE = "landing:window-1";
 
@@ -87,7 +88,7 @@ const DISPATCH_INPUT: PendingSandboxSendDispatch["input"] = {
   initialMessage: {
     messageId: "message-1",
     clientActionId: "action-1",
-    content: MESSAGE_CONTENT,
+    content: sendable(MESSAGE_CONTENT),
     sender: { type: "user", userId: "user-1" },
     settings: PICKED_SETTINGS,
     accountContext: { type: "PERSONAL" },

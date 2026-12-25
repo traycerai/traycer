@@ -219,6 +219,15 @@ import {
   useSetupFixFilePreparation,
   type PrepareSetupFixFile,
 } from "@/hooks/sandbox-setup/use-setup-fix-file-preparation";
+import { useSupplyMessageFiles } from "@/hooks/composer/use-supply-message-files";
+import { useWritePress } from "@/hooks/use-write-press";
+import {
+  sendableContent,
+  suppliedOrTold,
+  type MessageFilesOutcome,
+  type MessageFilesTarget,
+  type SendableContent,
+} from "@/lib/composer/message-files";
 import { resolveSeededProfileId } from "@/lib/composer/resolve-seeded-profile-id";
 import {
   removedProfilesForProvider,
@@ -1454,6 +1463,8 @@ function PendingSendDelivery(
 ): ReactNode {
   const { send, stage } = props;
   const prepareFixFile = useSetupFixFilePreparation();
+  const supplyMessageFiles = useSupplyMessageFiles();
+  const takeWritePress = useWritePress();
   const runner = useStagedSandboxRunner();
   const surfaceKey = pendingSendSurfaceKey(send.id);
   const sandbox = useWatchedSandboxRow(
@@ -1532,6 +1543,14 @@ function PendingSendDelivery(
       stage: resolved.stage,
       client,
       prepareFixFile,
+      supplyFiles: (content, target) =>
+        supplyMessageFiles({
+          content,
+          target,
+          press: takeWritePress(),
+          signal: null,
+          readKept: null,
+        }),
       requested: {
         readiness: requested.readiness,
         profiles: requested.profiles,
@@ -1554,7 +1573,9 @@ function PendingSendDelivery(
     rowState,
     send,
     stage,
+    supplyMessageFiles,
     surfaceKey,
+    takeWritePress,
   ]);
   return null;
 }
@@ -1688,6 +1709,12 @@ interface ConfirmedClaim {
 /** The start and episode whose settings a claim may rely on, or null: no claim now. */
 type SettingsCurrent = (latest: StagedSandbox) => ConfirmedClaim | null;
 
+/** The file step of a held message, pressed when its sandbox can take it. */
+type SupplyHeldFiles = (
+  content: JsonContent,
+  target: MessageFilesTarget,
+) => Promise<MessageFilesOutcome>;
+
 /** Executes the query and preparation effects after the owner checked identity and mailbox. */
 function executePendingReadiness(input: {
   readonly decision: PendingSendTransition;
@@ -1696,6 +1723,7 @@ function executePendingReadiness(input: {
   readonly stage: StagedSandbox;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly prepareFixFile: PrepareSetupFixFile;
+  readonly supplyFiles: SupplyHeldFiles;
   readonly requested: Pick<
     PendingAgentReadiness,
     "readiness" | "profiles" | "removedProfiles"
@@ -1725,6 +1753,7 @@ function executePendingReadiness(input: {
     stage: current,
     client,
     prepareFixFile: input.prepareFixFile,
+    supplyFiles: input.supplyFiles,
     model: model.model,
     profiles: requested.profiles,
     removedProfiles: requested.removedProfiles,
@@ -1739,6 +1768,7 @@ function preparePendingReadySend(input: {
   readonly stage: StagedSandbox;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly prepareFixFile: PrepareSetupFixFile;
+  readonly supplyFiles: SupplyHeldFiles;
   readonly model: string | null;
   readonly profiles: ReadonlyArray<ProviderProfile> | undefined;
   readonly removedProfiles: readonly RemovedProviderProfile[];
@@ -1779,6 +1809,7 @@ function preparePendingReadySend(input: {
       client,
       settings,
       prepareFixFile: input.prepareFixFile,
+      supplyFiles: input.supplyFiles,
       opencodeLine: input.opencodeLine,
     });
 }
@@ -2558,10 +2589,23 @@ function isAgentReadinessFailure(failure: StagedSandbox["failure"]): boolean {
   );
 }
 
+/** Says why the files stop the message, and throws, so it is kept unsent. */
+function heldContentToDeliver(
+  content: JsonContent,
+  outcome: MessageFilesOutcome,
+): SendableContent {
+  const files = suppliedOrTold(outcome, "message");
+  const sendable = files === null ? null : sendableContent(content, files);
+  if (sendable === null)
+    throw new Error("A held message's files were not supplied.");
+  return sendable;
+}
+
 /**
  * The message's images go to the sandbox first, by hash where it takes
- * them and inline where it does not, as any first message's do; then the
- * message is delivered, unless the send moved on meanwhile.
+ * them and inline where it does not, as any first message's do. Its files
+ * follow, and then the message is delivered, unless the send moved on
+ * meanwhile.
  */
 function prepareAndDeliverSend(input: {
   readonly send: PendingSandboxSend;
@@ -2570,6 +2614,7 @@ function prepareAndDeliverSend(input: {
   readonly hostId: string;
   readonly client: HostClient<HostRpcRegistry>;
   readonly prepareFixFile: PrepareSetupFixFile;
+  readonly supplyFiles: SupplyHeldFiles;
   readonly settings: PendingSandboxSend["settings"];
   readonly opencodeLine: OpencodeLine | null;
 }): void {
@@ -2637,6 +2682,14 @@ function prepareAndDeliverSend(input: {
         );
         if (!stillPreparing()) return;
       }
+      const outcome = await input.supplyFiles(prepared.content, {
+        hostId,
+        client: input.client,
+        epicId: send.epicId,
+        chatId: send.request.kind === "message" ? send.request.chatId : null,
+      });
+      if (!stillPreparing()) return;
+      const content = heldContentToDeliver(prepared.content, outcome);
       const latest = readStagedSandbox(surfaceKey);
       const decision = transitionPendingSend(
         pendingSendState(send, "none"),
@@ -2658,7 +2711,7 @@ function prepareAndDeliverSend(input: {
         stage: latest,
         hostId,
         settings,
-        content: prepared.content,
+        content,
         attachmentsByHash: prepared.attachmentsByHash,
         opencodeLine: input.opencodeLine,
       });
@@ -2861,7 +2914,7 @@ function deliverPendingSend(input: {
   readonly stage: StagedSandbox;
   readonly hostId: string;
   readonly settings: PendingSandboxSend["settings"];
-  readonly content: JsonContent;
+  readonly content: SendableContent;
   readonly attachmentsByHash: boolean;
   readonly opencodeLine: OpencodeLine | null;
 }): void {
