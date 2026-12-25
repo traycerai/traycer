@@ -407,18 +407,24 @@ const WORK_KIND_NOUNS: Readonly<
   other: { one: "other", many: "other" },
 };
 
-/** `7 pull requests, 7 other`: the largest kind, and the rest together. */
+/**
+ * `7 pull requests, 7 other`: the largest kind, and the rest together. When
+ * both read as "other" they are one figure: `9 other`.
+ */
 function kindsDetail(totals: readonly FactoryGroupTotal[]): string {
   const [largest, ...rest] = totals;
-  const named = (total: FactoryGroupTotal): string => {
+  const nounOf = (total: FactoryGroupTotal): string => {
     const nouns = ownValue(WORK_KIND_NOUNS, total.group);
-    if (nouns === undefined) return `${formatCount(total.count)} other`;
-    return `${formatCount(total.count)} ${total.count === 1 ? nouns.one : nouns.many}`;
+    if (nouns === undefined) return "other";
+    return total.count === 1 ? nouns.one : nouns.many;
   };
-  if (rest.length === 0) return named(largest);
-  if (rest.length === 1) return `${named(largest)}, ${named(rest[0])}`;
+  const noun = nounOf(largest);
+  if (rest.length === 0) return `${formatCount(largest.count)} ${noun}`;
   const others = rest.reduce((sum, total) => sum + total.count, 0);
-  return `${named(largest)}, ${formatCount(others)} other`;
+  const othersNoun = rest.length === 1 ? nounOf(rest[0]) : "other";
+  if (noun === othersNoun)
+    return `${formatCount(largest.count + others)} ${noun}`;
+  return `${formatCount(largest.count)} ${noun}, ${formatCount(others)} ${othersNoun}`;
 }
 
 function breakdownDetail(

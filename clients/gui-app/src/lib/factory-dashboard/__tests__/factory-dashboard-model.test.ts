@@ -517,6 +517,8 @@ describe("factoryStatFigure", () => {
     expect(detailsOf({ pull_request: 1, review: 2 })).toEqual([
       "2 reviews, 1 pull request",
     ]);
+    expect(detailsOf({ other: 7, answer: 1, review: 1 })).toEqual(["9 other"]);
+    expect(detailsOf({ other: 7, review: 2 })).toEqual(["7 other, 2 reviews"]);
   });
 });
 
