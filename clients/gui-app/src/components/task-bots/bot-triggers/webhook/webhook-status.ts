@@ -12,6 +12,8 @@ export interface WebhookStatus {
   readonly text: string;
   /** Whether the line opens Recent requests, which lists what it tells about. */
   readonly opensRequests: boolean;
+  /** Whether what it tells is put right in the Key window. */
+  readonly asksForKey: boolean;
   /** Whether it answers a press, and so is read out as it appears. */
   readonly answersPress: boolean;
 }
@@ -73,6 +75,7 @@ function pressStatus(press: WebhookPress, now: number): WebhookStatus | null {
           tone: "ok",
           text: "Test arrived just now",
           opensRequests: false,
+          asksForKey: false,
           answersPress: true,
         }
       : null;
@@ -81,6 +84,7 @@ function pressStatus(press: WebhookPress, now: number): WebhookStatus | null {
     tone: "bad",
     text: webhookFailure(PRESS_FAILED[press.result], press.offline),
     opensRequests: false,
+    asksForKey: false,
     answersPress: true,
   };
 }
@@ -90,7 +94,11 @@ function line(
   text: string,
   opensRequests: boolean,
 ): WebhookStatus {
-  return { tone, text, opensRequests, answersPress: false };
+  return { tone, text, opensRequests, asksForKey: false, answersPress: false };
+}
+
+function keyLine(text: string): WebhookStatus {
+  return { ...line("bad", text, false), asksForKey: true };
 }
 
 interface WebhookStatusFacts {
@@ -160,13 +168,9 @@ function refusedStatus(
     case "wrong_key":
       return line("bad", `Request refused ${when} · wrong key`, true);
     case "no_key":
-      return line("bad", `Request refused ${when} · no key`, false);
+      return keyLine(`Request refused ${when} · no key`);
     case "signature_not_recognised":
-      return line(
-        "bad",
-        `Request refused ${when} · signature not recognised`,
-        false,
-      );
+      return keyLine(`Request refused ${when} · signature not recognised`);
     case "too_large":
     case "not_a_post":
       return line("bad", `Request refused ${when}`, true);
