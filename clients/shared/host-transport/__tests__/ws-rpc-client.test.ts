@@ -2085,6 +2085,39 @@ describe("WsRpcClient", () => {
   });
 
   describe("cloud verdict wire (lane 5, F1 unary carrier + F2 queued unary)", () => {
+    // No time passes by itself here, so no request runs into its own deadline.
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    async function flushFake(): Promise<void> {
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    /** Answers the handshake and then the request, so nothing is left open. */
+    async function answer(
+      { socket }: RecordedSocket,
+      requestId: string,
+    ): Promise<void> {
+      socket.fireMessage({
+        kind: "openAck",
+        manifest: { "host.status": { major: 1, minor: 0 } },
+      });
+      await flushFake();
+      socket.fireMessage({
+        kind: "response",
+        requestId,
+        method: "host.status",
+        schemaVersion: { major: 1, minor: 0 },
+        result: { ready: true },
+        error: null,
+      });
+    }
+
     function authorityWithVerdict(
       token: string,
       verdictRef: { value: boolean },
@@ -2131,7 +2164,7 @@ describe("WsRpcClient", () => {
           requiredHostMethodVersion: null,
         },
       );
-      await flush();
+      await flushFake();
 
       expect(sockets).toHaveLength(1);
       // Queued behind its own dial: the stub has not fired `open`, so no
@@ -2140,24 +2173,12 @@ describe("WsRpcClient", () => {
       verdict.value = false;
 
       sockets[0].socket.fireOpen();
-      await flush();
+      await flushFake();
 
       const openFrame = expectOpenFrame(sockets[0].sent[0]);
       expect(openFrame.cloudAuthorized).toBe(false);
 
-      sockets[0].socket.fireMessage({
-        kind: "openAck",
-        manifest: { "host.status": { major: 1, minor: 0 } },
-      });
-      await flush();
-      sockets[0].socket.fireMessage({
-        kind: "response",
-        requestId: "req-verdict-1",
-        method: "host.status",
-        schemaVersion: { major: 1, minor: 0 },
-        result: { ready: true },
-        error: null,
-      });
+      await answer(sockets[0], "req-verdict-1");
       await expect(pending).resolves.toEqual({ ready: true });
     });
 
@@ -2176,7 +2197,7 @@ describe("WsRpcClient", () => {
       const verdict = { value: true };
       const authority = authorityWithVerdict("token-abc", verdict);
 
-      void inner.request(
+      const pending = inner.request(
         "host.status",
         {},
         {
@@ -2186,12 +2207,15 @@ describe("WsRpcClient", () => {
           requiredHostMethodVersion: null,
         },
       );
-      await flush();
+      await flushFake();
       sockets[0].socket.fireOpen();
-      await flush();
+      await flushFake();
 
       const openFrame = expectOpenFrame(sockets[0].sent[0]);
       expect(openFrame.cloudAuthorized).toBe(true);
+
+      await answer(sockets[0], "req-verdict-2");
+      await expect(pending).resolves.toEqual({ ready: true });
     });
 
     it("an authority built with no `cloudAuthorized` source omits the key rather than sending a default", async () => {
@@ -2208,7 +2232,7 @@ describe("WsRpcClient", () => {
       });
       const authority = authorityForToken("token-abc");
 
-      void inner.request(
+      const pending = inner.request(
         "host.status",
         {},
         {
@@ -2218,12 +2242,15 @@ describe("WsRpcClient", () => {
           requiredHostMethodVersion: null,
         },
       );
-      await flush();
+      await flushFake();
       sockets[0].socket.fireOpen();
-      await flush();
+      await flushFake();
 
       const openFrame = expectOpenFrame(sockets[0].sent[0]);
       expect(openFrame).not.toHaveProperty("cloudAuthorized");
+
+      await answer(sockets[0], "req-verdict-3");
+      await expect(pending).resolves.toEqual({ ready: true });
     });
   });
 
