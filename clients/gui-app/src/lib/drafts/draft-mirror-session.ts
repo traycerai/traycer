@@ -469,6 +469,8 @@ export class DraftMirrorSession {
   }
   private listedScopeId: string | null = null;
   private readonly held = new Map<string, HeldDraft>();
+  /** The revision each draft's last save from here got. */
+  private readonly savedHere = new Map<string, number>();
   private readonly pending = new Map<string, PendingFlush>();
   private streamSession: IStreamSession | null = null;
   private closed = false;
@@ -1107,7 +1109,7 @@ export class DraftMirrorSession {
     this.snapshotSeq = listed.snapshotSeq;
     const storeId = listed.storeId ?? null;
     // Sequence numbers only order events within one physical store.
-    if (storeId !== this.listedStoreId) this.held.clear();
+    if (storeId !== this.listedStoreId) this.forgetStore();
     this.listedStoreId = storeId;
     this.listedScopeId = listed.scopeId ?? null;
     // A reconnect keeps the stream live while the snapshot travels.
@@ -1117,9 +1119,15 @@ export class DraftMirrorSession {
     }
   }
 
+  /** Another physical store numbers its rows anew. */
+  private forgetStore(): void {
+    this.held.clear();
+    this.savedHere.clear();
+  }
+
   private sameSnapshotStore(listed: DraftsListResponseV22): boolean {
     if ((listed.storeId ?? null) === this.listedStoreId) return true;
-    this.held.clear();
+    this.forgetStore();
     this.snapshotSeq = 0;
     this.listedStoreId = listed.storeId ?? null;
     this.listedScopeId = null;
@@ -1783,13 +1791,18 @@ export class DraftMirrorSession {
 
   /**
    * An edit older than what another device saved. It replaces that text only
-   * once its chat or dialog is open here, and stays unsaved until then.
+   * once its chat or dialog is open here, and stays unsaved until then. What
+   * this session saved itself is older than the edit.
    */
   private waitsForOpening(
     { write, notOpenHere }: DraftDirtyWrite,
     savedRevision: number,
   ): boolean {
-    return notOpenHere === true && savedRevision > write.revision;
+    const madeOn = Math.max(
+      write.revision,
+      this.savedHere.get(write.draftId) ?? 0,
+    );
+    return notOpenHere === true && savedRevision > madeOn;
   }
 
   /**
@@ -2007,6 +2020,7 @@ export class DraftMirrorSession {
       if (this.sink.isDirty(draftId)) this.noteDirty(draftId);
       return;
     }
+    this.savedHere.set(draftId, response.draft.revision);
     // A committed write still advances the host frontier after retirement.
     // Deletion derives its tombstone from this frontier, and another stream
     // may already have delivered a newer row or tombstone while RPC awaited.

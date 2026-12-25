@@ -62,6 +62,8 @@ class FakeComputer {
   rows: DraftDocument[] = [];
   readonly upserts: DraftWrite[] = [];
   refusesUpserts = false;
+  /** What an upsert waits for before it is answered. */
+  answersAfter: Promise<void> = Promise.resolve();
   readonly client = withDraftTestRequestMethods({
     request: (method: string, params: { readonly draft: DraftWrite }) => {
       if (method === "drafts.list")
@@ -74,13 +76,12 @@ class FakeComputer {
       if (method === "drafts.upsert") {
         if (this.refusesUpserts) return Promise.reject(new Error("offline"));
         this.upserts.push(params.draft);
-        return Promise.resolve({
-          draft: cloudDocumentFor(
-            COMPUTER,
-            params.draft,
-            params.draft.revision + 1,
-          ),
-        });
+        const draft = cloudDocumentFor(
+          COMPUTER,
+          params.draft,
+          params.draft.revision + 1,
+        );
+        return this.answersAfter.then(() => ({ draft }));
       }
       return Promise.resolve({ deleted: true });
     },
@@ -383,11 +384,29 @@ describe("a change of the place a computer's drafts are kept", () => {
 });
 
 describe("an unsaved edit of a draft that is not open here", () => {
+  function close(): void {
+    unbindComposerDraftHost(RIG_ADDRESS, COMPUTER);
+    unbindNewChatDraftHost(RIG_ADDRESS.epicId, COMPUTER);
+  }
+
   /** Types into the draft and closes its chat or dialog before it is saved. */
   function typeAndClose(rig: DraftKindRig): void {
     rig.type(COMPUTER, "older, typed here");
-    unbindComposerDraftHost(RIG_ADDRESS, COMPUTER);
-    unbindNewChatDraftHost(RIG_ADDRESS.epicId, COMPUTER);
+    close();
+  }
+
+  /** Types more while the first save is unanswered, then closes. */
+  async function typeOnAndClose(
+    rig: DraftKindRig,
+    answer: () => void,
+  ): Promise<void> {
+    rig.type(COMPUTER, "part one");
+    await settle();
+    rig.type(COMPUTER, "part one and two");
+    close();
+    close();
+    answer();
+    await vi.advanceTimersByTimeAsync(60_000);
   }
 
   it.each([COMPOSER, NEW_CHAT])(
@@ -449,6 +468,43 @@ describe("an unsaved edit of a draft that is not open here", () => {
         text: "older, typed here",
         unsaved: true,
       });
+    },
+  );
+
+  it.each([COMPOSER, NEW_CHAT])(
+    "is saved after this device's own save in the cloud: $name",
+    async (rig) => {
+      cloud.put(rig.document("draft-old", 1, "first"));
+      await openInCloud();
+      const answered = Promise.withResolvers<void>();
+      cloud.handlers.save = async (request) => {
+        const answer = cloud.serve.save(request);
+        await answered.promise;
+        return answer;
+      };
+      await typeOnAndClose(rig, answered.resolve);
+
+      const saved = cloud.document("draft-old");
+      if (saved === null) throw new Error("the cloud lost the draft");
+      expect(rig.textOf(saved)).toBe("part one and two");
+      expect(rig.held()).toMatchObject({ unsaved: false });
+    },
+  );
+
+  it.each([COMPOSER, NEW_CHAT])(
+    "is saved after this device's own save on a person's computer: $name",
+    async (rig) => {
+      computer.rows = [rig.document("draft-old", 1, "first")];
+      await openOnComputer();
+      const answered = Promise.withResolvers<void>();
+      computer.answersAfter = answered.promise;
+      await typeOnAndClose(rig, answered.resolve);
+
+      expect(computer.upserts.map(rig.textOf)).toEqual([
+        "part one",
+        "part one and two",
+      ]);
+      expect(rig.held()).toMatchObject({ unsaved: false });
     },
   );
 });
