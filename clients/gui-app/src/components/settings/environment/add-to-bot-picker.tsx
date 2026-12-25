@@ -9,6 +9,10 @@ import {
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { taskPanelBotsAndThreads } from "@/components/task-bots/chat-rows";
+import {
+  useHostScopeFor,
+  WINDOW_HOST_SELECTION,
+} from "@/components/settings/host-scope/use-host-scope";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import {
   DropdownMenu,
@@ -36,6 +40,7 @@ import {
 } from "./environment-host-controls-model";
 import { NewBotItem } from "./new-bot-window";
 import { useLeaveSettingsForTask } from "./use-leave-settings-for-task";
+import { useStatusReadStandsFailed } from "./use-listed-hosts";
 
 /** What heads the bots: the open task's name, or what is being added to them. */
 type PickerHeading = "task" | "service";
@@ -92,7 +97,7 @@ function PickerItems(props: {
   readonly opener: () => HTMLElement | null;
 }): ReactNode {
   const { service } = props;
-  const { task, bots, startable, loading } = usePickerChoices();
+  const { task, bots, startable, loading, hostsFailed } = usePickerChoices();
   const heading =
     props.heading === "service" ? service.addTo : (task?.name ?? null);
   return (
@@ -115,6 +120,9 @@ function PickerItems(props: {
           <MutedAgentSpinner />
         </DropdownMenuItem>
       ) : null}
+      {hostsFailed ? (
+        <DropdownMenuItem disabled>Couldn’t load the hosts.</DropdownMenuItem>
+      ) : null}
       {startable.length > 0 ? (
         <NewBotItem
           service={service}
@@ -122,7 +130,10 @@ function PickerItems(props: {
           hostIds={startable}
         />
       ) : null}
-      {bots.length > 0 || loading || startable.length > 0 ? null : (
+      {bots.length > 0 ||
+      loading ||
+      hostsFailed ||
+      startable.length > 0 ? null : (
         <DropdownMenuItem disabled>No bots available</DropdownMenuItem>
       )}
     </>
@@ -137,13 +148,24 @@ function usePickerChoices(): {
   readonly startable: readonly string[];
   /** Whether more may still be offered. */
   readonly loading: boolean;
+  /** Some of the environment's computers couldn't be read. */
+  readonly hostsFailed: boolean;
 } {
   const task = useOpenTask();
   const environment = useEnvironmentOverrideHostList();
   const directory = useHostDirectoryReading(true);
+  const thisComputer = useHostScopeFor(WINDOW_HOST_SELECTION).hosts.find(
+    ({ isLocalMachine }) => isLocalMachine,
+  );
   const here = new Set(environment.hosts.map(({ hostId }) => hostId));
   const taskLoading = task !== null && isTaskLoading(task.state);
-  const hostsLoading = environment.state !== "failed" && !environment.complete;
+  // An answered list still waits for this computer's own status.
+  const ownStatusFailed = useStatusReadStandsFailed(
+    thisComputer?.hostId ?? null,
+  );
+  const hostsFailed =
+    environment.state === "failed" ||
+    (environment.state === "ready" && !environment.complete && ownStatusFailed);
   return {
     task,
     // A bot whose computer is in another environment would add it there.
@@ -153,7 +175,11 @@ function usePickerChoices(): {
     startable: taskLoading
       ? []
       : startableHostIds(environment.hosts, directory.entries),
-    loading: taskLoading || hostsLoading || directory.loading,
+    loading:
+      taskLoading ||
+      directory.loading ||
+      (!environment.complete && !hostsFailed),
+    hostsFailed,
   };
 }
 

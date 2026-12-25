@@ -36,6 +36,7 @@ import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selecti
 import {
   armSettingsOpenIntent,
   resetSettingsOpenIntentForTests,
+  useSettingsOpenIntentStore,
 } from "@/stores/tabs/settings-open-intent-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
@@ -48,6 +49,7 @@ import { negotiateMethods, WINDOW_HOST_ID } from "./mcp-skills-test-support";
 import {
   authnAnswer,
   mountSignedInTeamPage,
+  personalPoolSource,
   poolSource,
   TEAM_TEST_VIEWER,
 } from "./team-configuration-test-support";
@@ -81,6 +83,7 @@ vi.mock("@/lib/bots-in-tasks/start-thread", async (importOriginal) => ({
 
 const TASK = "webhook-task";
 const HOSTS_PATH = "/api/v3/environments/env-a/hosts";
+const HOSTS_UNREAD = "Couldn’t load the hosts.";
 const closeSettings = vi.fn();
 
 interface HostRow {
@@ -139,6 +142,56 @@ const UNREAD_WEBHOOKS: ConnectorUsageResponse["webhooks"] = {
   total: null,
   bots: [],
 };
+
+const PERSONAL_ENVIRONMENTS = {
+  environments: [
+    {
+      environmentId: "env-personal",
+      ownerKind: "user" as const,
+      ownerId: TEAM_TEST_VIEWER,
+      roomId: "room-personal",
+      label: "Personal",
+      effectiveRole: "owner" as const,
+      kind: "personal" as const,
+      hostCount: 1,
+      providerHandle: null,
+    },
+  ],
+};
+
+/** Settings asked to open at Webhook. */
+function openSettingsAtWebhook(): void {
+  armSettingsOpenIntent({
+    section: "mcp-servers",
+    tab: "webhook",
+    draft: null,
+    hostId: null,
+    resetToGeneral: false,
+  });
+}
+
+/** Holds the usage read back until `answer` gives the first count. */
+function holdFirstCount(usage: Usage) {
+  let resolveCount: (
+    webhooks: ConnectorUsageResponse["webhooks"],
+  ) => void = () => undefined;
+  const firstCount = new Promise<ConnectorUsageResponse["webhooks"]>(
+    (resolve) => {
+      resolveCount = resolve;
+    },
+  );
+  usage.pending = firstCount;
+  return {
+    answer: async () => {
+      usage.pending = null;
+      usage.webhooks = webhooksOf(["one"]);
+      await act(async () => {
+        resolveCount(webhooksOf(["one"]));
+        await firstCount;
+      });
+    },
+  };
+}
 
 /** Answers the usage read with whatever `webhooks` or `pending` holds then. */
 class Usage implements BotConnectorSettingsClient {
@@ -205,11 +258,39 @@ function openTask(bots: Readonly<Record<string, string>>): void {
 }
 
 async function mountPage(role: "editor" | "viewer", initialPath: string) {
+  return mountPageOver(
+    poolSource(role),
+    {
+      ...handlers({ servers: () => [], hostServers: [] }),
+      "environment.configuration.revision": () => ({ revision: "1" }),
+    },
+    initialPath,
+  );
+}
+
+/** Personal, where this computer's own status read fails. */
+async function mountPersonalPageWithUnreadComputer() {
+  return mountPageOver(
+    personalPoolSource(),
+    {
+      ...handlers({ servers: () => [], hostServers: [] }),
+      "environment.configuration.revision": () => ({ revision: "1" }),
+      "environment.list": () => PERSONAL_ENVIRONMENTS,
+      "environment.status": () => {
+        throw new Error("status read failed");
+      },
+    },
+    "/",
+  );
+}
+
+async function mountPageOver(
+  source: Parameters<typeof mountSignedInTeamPage>[0],
+  hostHandlers: Parameters<typeof mountSignedInTeamPage>[1],
+  initialPath: string,
+) {
   negotiateMethods(ALL_METHODS);
-  const harness = mountSignedInTeamPage(poolSource(role), {
-    ...handlers({ servers: () => [], hostServers: [] }),
-    "environment.configuration.revision": () => ({ revision: "1" }),
-  });
+  const harness = mountSignedInTeamPage(source, hostHandlers);
   harness.cloudResponses.set(`GET ${MCP_SERVERS_PATH}`, () =>
     authnAnswer(200, { servers: [] }),
   );
@@ -603,23 +684,9 @@ describe("Webhook in Connectors", () => {
 
   it("waits for the first count when Settings opens at Webhook, opens on the row and stays open across rereads", async () => {
     openTask({ "Release bot": "host-a" });
-    armSettingsOpenIntent({
-      section: "mcp-servers",
-      tab: "webhook",
-      draft: null,
-      hostId: null,
-      resetToGeneral: false,
-    });
-    let answerCount: (
-      webhooks: ConnectorUsageResponse["webhooks"],
-    ) => void = () => undefined;
-    const firstCount = new Promise<ConnectorUsageResponse["webhooks"]>(
-      (resolve) => {
-        answerCount = resolve;
-      },
-    );
+    openSettingsAtWebhook();
     const page = await mountPage("editor", "/");
-    page.usage.pending = firstCount;
+    const held = holdFirstCount(page.usage);
     const seenMenus: string[] = [];
     const observer = new MutationObserver(() => {
       for (const menu of document.body.querySelectorAll('[role="menu"]')) {
@@ -632,14 +699,10 @@ describe("Webhook in Connectors", () => {
       await webhookTile();
       await waitForOffer(() => expect(page.usage.reads).toBe(1));
       expect(screen.queryByRole("menu")).toBeNull();
-      expect(await searchbox()).toHaveProperty("value", "");
+      expect(await searchbox()).toHaveProperty("value", "webhook");
+      expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
 
-      page.usage.pending = null;
-      page.usage.webhooks = webhooksOf(["one"]);
-      await act(async () => {
-        answerCount(webhooksOf(["one"]));
-        await firstCount;
-      });
+      await held.answer();
 
       const menu = await screen.findByRole("menu");
       expect(within(menu).getByText("Add a webhook to")).toBeTruthy();
@@ -671,15 +734,99 @@ describe("Webhook in Connectors", () => {
     }
   });
 
+  it("keeps the search the person changes before the first count, and opens no menu", async () => {
+    openTask({ "Release bot": "host-a" });
+    openSettingsAtWebhook();
+    const page = await mountPage("editor", "/");
+    const held = holdFirstCount(page.usage);
+    page.show();
+    const search = await searchbox();
+    expect(search).toHaveProperty("value", "webhook");
+
+    await userEvent.type(search, "{Backspace>4}");
+    await held.answer();
+
+    expect(await screen.findByText("1 bot")).toBeTruthy();
+    expect(search).toHaveProperty("value", "web");
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("drops the request to open at Webhook when the person leaves before the first count", async () => {
+    openTask({ "Release bot": "host-a" });
+    openSettingsAtWebhook();
+    const page = await mountPage("editor", "/");
+    const held = holdFirstCount(page.usage);
+    const first = page.show();
+    expect(await searchbox()).toHaveProperty("value", "webhook");
+
+    first.unmount();
+    page.show();
+    await webhookTile();
+    await held.answer();
+
+    expect(await screen.findByText("1 bot")).toBeTruthy();
+    expect(
+      screen.getByRole("searchbox", { name: "Search connectors" }),
+    ).toHaveProperty("value", "");
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("says the hosts couldn't be loaded when the host list fails", async () => {
+    openTask({ "Release bot": "host-a" });
+    const page = await mountPage("editor", "/");
+    page.harness.cloudResponses.set(`GET ${HOSTS_PATH}`, () =>
+      authnAnswer(500, {}),
+    );
+    page.show();
+    await userEvent.click(await webhookTile());
+
+    const menu = await screen.findByRole("menu");
+    await waitForOffer(() => expect(menuItemTexts()).toEqual([HOSTS_UNREAD]));
+    expect(within(menu).queryByTestId("muted-agent-spinner")).toBeNull();
+    expect(
+      within(menu).getByRole("menuitem").getAttribute("aria-disabled"),
+    ).toBe("true");
+  });
+
+  it.each([
+    { list: "names this computer", listed: [WINDOW_HOST_ID, "host-a"] },
+    { list: "leaves this computer out", listed: ["host-a"] },
+  ])(
+    "says the hosts couldn't be loaded, and keeps the other bots, when this computer's status fails and the Personal list $list",
+    async ({ listed }) => {
+      openTask({ "Release bot": "host-a" });
+      const page = await mountPersonalPageWithUnreadComputer();
+      page.harness.cloudResponses.set(
+        "GET /api/v3/environments/env-personal/hosts",
+        (request) =>
+          hostsAnswer(
+            listed.map((hostId) => ({ hostId, hostKind: "personal" })),
+            request,
+          ),
+      );
+      page.show();
+      await userEvent.click(await webhookTile());
+
+      const menu = await screen.findByRole("menu");
+      await waitForOffer(() =>
+        expect(menuItemTexts()).toEqual([
+          "Release bot",
+          HOSTS_UNREAD,
+          "New bot",
+        ]),
+      );
+      expect(within(menu).queryByTestId("muted-agent-spinner")).toBeNull();
+      expect(
+        screen
+          .getByRole("menuitem", { name: HOSTS_UNREAD })
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
+    },
+  );
+
   it("opens on the tile when Settings opens at Webhook and the count read is refused", async () => {
     openTask({ "Release bot": "host-a" });
-    armSettingsOpenIntent({
-      section: "mcp-servers",
-      tab: "webhook",
-      draft: null,
-      hostId: null,
-      resetToGeneral: false,
-    });
+    openSettingsAtWebhook();
     const page = await mountPage("editor", "/");
     page.usage.refused = true;
     page.show();

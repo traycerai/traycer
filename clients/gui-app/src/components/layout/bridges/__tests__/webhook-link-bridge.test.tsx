@@ -104,12 +104,13 @@ async function mountBridge(
   );
   await teamPageSignedIn();
   useSettingsEnvironmentPickStore.getState().setPick(BEFORE);
-  return render(
+  const view = render(
     <RunnerHostProvider runnerHost={createFakeRunnerHost({ webhookLinks })}>
       <WebhookLinkBridge />
     </RunnerHostProvider>,
     { wrapper: page.Wrapper },
   );
+  return { ...view, queryClient: page.queryClient };
 }
 
 /** The bridge where Settings can open, over a shell's links. */
@@ -168,6 +169,32 @@ describe("<WebhookLinkBridge />", () => {
       expect(opened).toHaveBeenCalledExactlyOnceWith(SETTINGS_AT_WEBHOOK, pick);
     },
   );
+
+  it("stops reading the environments once it has opened Settings", async () => {
+    const opened = watchSettings();
+    const read = vi.fn(() => LIST);
+    const { links, view } = await listening(read);
+
+    links.open({ environmentId: "env-team" });
+    await waitFor(() => expect(opened).toHaveBeenCalled());
+    const reads = read.mock.calls.length;
+
+    await act(() => view.queryClient.invalidateQueries());
+
+    expect(read).toHaveBeenCalledTimes(reads);
+  });
+
+  it("opens Settings again for the same link a second time", async () => {
+    const opened = watchSettings();
+    const { links } = await listening(() => LIST);
+    const link = { environmentId: "env-team" };
+
+    links.open(link);
+    await waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
+    links.open(link);
+
+    await waitFor(() => expect(opened).toHaveBeenCalledTimes(2));
+  });
 
   it("opens nothing until the environments have been read", async () => {
     const opened = watchSettings();

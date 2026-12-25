@@ -125,11 +125,18 @@ export function EnvironmentConnectorList(props: {
   );
   const searched = search.trim() !== "";
   const webhook = useWebhookBots(page.usage);
-  const [pickingWebhook, setPickingWebhook] = useState(false);
-  useWebhookAsked(webhook.settled, () => {
+  /** `asked` while Settings was opened at Webhook and its bots aren't counted. */
+  const [webhookPicker, setWebhookPicker] = useState<
+    "closed" | "asked" | "open"
+  >("closed");
+  useWebhookAsked(() => {
     props.onSearch(WEBHOOK_SERVICE.id);
-    setPickingWebhook(true);
+    setWebhookPicker("asked");
   });
+  if (webhookPicker === "asked") {
+    if (search !== WEBHOOK_SERVICE.id) setWebhookPicker("closed");
+    else if (webhook.settled) setWebhookPicker("open");
+  }
   const entries = [
     githubEntry(props.github, page),
     ...props.listings.map((listing) =>
@@ -141,8 +148,8 @@ export function EnvironmentConnectorList(props: {
       }),
     ),
     webhookEntry(webhook.bots, page, {
-      picking: pickingWebhook,
-      onPicking: setPickingWebhook,
+      picking: webhookPicker === "open",
+      onPicking: (picking) => setWebhookPicker(picking ? "open" : "closed"),
     }),
   ].filter((entry) => entry !== null);
   const fresh = entries.flatMap(({ key, row }) =>
@@ -286,10 +293,10 @@ function useWebhookBots(usage: ConnectorUsageRead): {
   return { bots: read ?? known, settled };
 }
 
-/** Runs `show` once, when Settings was opened at Webhook and it can be shown. */
-function useWebhookAsked(ready: boolean, show: () => void): void {
+/** Runs `show` once for each time Settings is opened at Webhook. */
+function useWebhookAsked(show: () => void): void {
   const intent = useSettingsOpenIntent("mcp-servers");
-  const asked = ready && intent?.tab === WEBHOOK_SERVICE.id ? intent.id : null;
+  const asked = intent?.tab === WEBHOOK_SERVICE.id ? intent.id : null;
   const onAsked = useEffectEvent(show);
   useEffect(() => {
     if (asked === null) return;
