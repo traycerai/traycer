@@ -12,7 +12,8 @@ import {
   OutsideFoldDivider,
   OutsideFoldEnd,
 } from "@/components/courier/outside-fold-divider";
-import { useHoldUnderFoldLine } from "@/components/courier/use-hold-under-fold-line";
+import { FOLD_LINE_ATTRIBUTE } from "@/components/courier/new-fold-lines";
+import { useHoldAroundFold } from "@/components/courier/use-hold-around-fold";
 import {
   sameSetupTranscriptLayout,
   setupTranscriptLayout,
@@ -1447,9 +1448,10 @@ function CourierTimelineRow({
     ? (marks.cardRunTime.get(rowKey) ?? null)
     : null;
   const foldHead = outsideFold?.head ?? null;
-  const foldLineRef = useHoldUnderFoldLine(rowKey, foldHead);
+  const { rowRef, lineRef } = useHoldAroundFold(rowKey, outsideFold);
   return (
     <div
+      ref={rowRef}
       data-message-id={message.id}
       data-row-key={rowKey}
       data-follow-stamp={renderedRowStamp(message)}
@@ -1476,7 +1478,7 @@ function CourierTimelineRow({
           head={foldHead}
           message={message}
           unread={marks.unreadFrom === rowKey}
-          lineRef={foldLineRef}
+          lineRef={lineRef}
         />
       )}
       {foldHead?.open === false ? null : (
@@ -1507,7 +1509,11 @@ function CourierFoldHead(props: {
   // A person's message has its writer's line between the divider and its bubble.
   const overCard = head.open && drawnExternalEvent(message) !== null;
   return (
-    <div ref={lineRef} className={overCard ? "pb-3" : undefined}>
+    <div
+      ref={lineRef}
+      {...{ [FOLD_LINE_ATTRIBUTE]: "" }}
+      className={overCard ? "pb-3" : undefined}
+    >
       {unread && !head.open ? <CourierNewDivider /> : null}
       <OutsideFoldDivider head={head} />
     </div>

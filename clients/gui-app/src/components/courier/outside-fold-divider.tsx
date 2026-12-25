@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, UnfoldVertical } from "lucide-react";
 import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useSetActivityGroupOpen } from "@/stores/chats/activity-group-open-store-context";
 import type { OutsideFoldHead } from "@/stores/chats/transcript-list-rows";
+import { OUTSIDE_FOLD_END_PX } from "@/components/courier/new-fold-lines";
 import { outsideFoldOpenId } from "@/components/courier/outside-fold-open";
 
 /**
@@ -58,5 +59,11 @@ function OutsideFoldRule(): ReactNode {
 
 /** The rule under the last item of an open fold. */
 export function OutsideFoldEnd(): ReactNode {
-  return <span aria-hidden className="mt-2 h-px w-full bg-border/60" />;
+  return (
+    <div
+      aria-hidden
+      className="w-full border-b border-border/60"
+      style={{ height: OUTSIDE_FOLD_END_PX }}
+    />
+  );
 }
