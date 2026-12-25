@@ -21,7 +21,9 @@ import {
   type SurfacePinFleetView,
 } from "@/stores/host/surface-host-selection-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { NewBotHostTier } from "@/lib/composer/new-bot-host";
 import type { HostRpcRegistry } from "@/lib/host";
+import { readSurfacePinFleet } from "@/lib/host/surface-pin-fleet";
 import {
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
@@ -92,12 +94,13 @@ const honorsWhileServing: SurfacePinRule = (pinnedHostId, fleet) =>
   !isSurfacePinDeposed(pinnedHostId, fleet);
 
 /**
- * Which tier answered {@link SurfaceHostPin.resolvedHostId} for a pin that
- * carries a default (see {@link useSurfaceHostPinWithDefault}): the pin, the
- * default, or `effective`. A surface reads this to know whether a move of the
- * effective host re-points it - only the `effective` tier follows one.
+ * Which tier answered {@link SurfaceHostPin.resolvedHostId}: the pin, the
+ * caller's default ({@link useSurfaceHostPinWithDefault}), `effective`, or, for
+ * a new bot (`useNewBotHostPin`), the tier of `newBotHost`. A surface reads
+ * this to know whether a move of the effective host re-points it - only the
+ * `effective` tier follows one.
  */
-export type SurfaceHostPinTier = "pin" | "default" | "effective";
+export type SurfaceHostPinTier = "pin" | "default" | NewBotHostTier;
 
 export interface SurfaceHostPinWithDefault extends SurfaceHostPin {
   readonly resolvedFrom: SurfaceHostPinTier;
@@ -133,7 +136,7 @@ export function useSurfaceHostPinByRule(
  * the default exactly as for the pin ({@link isSurfacePinDeposed}), so the
  * three tiers cannot disagree about what "cannot serve" means, and the
  * default is never written anywhere - it is a fallback the caller derives
- * (the in-Epic modal passes the Epic session's host), not a second pin.
+ * (the New terminal picker passes the Epic session's host), not a second pin.
  * For task panels, a usable sole agent host precedes this caller fallback.
  *
  * `resolvedFrom` names the tier that answered. Only the `effective` tier
@@ -172,6 +175,26 @@ function resolveDefault(
   );
 }
 
+/** What this account's pins are judged by, as the authority publishes it. */
+export function useSurfacePinFleet(): SurfacePinFleetView {
+  const leases = useHostLeases();
+  const authorityAttached = useSelectionAuthorityAttached();
+  const membership = useSelectionAuthorityStore(
+    (state) => state.fleetMembership,
+  );
+  const accountId = useAuthStore((state) => state.profile?.userId ?? null);
+  return useMemo(
+    () => ({
+      authorityAttached:
+        authorityAttached &&
+        fleetMembershipMatchesAccount(membership, accountId),
+      leases,
+      membership,
+    }),
+    [authorityAttached, leases, membership, accountId],
+  );
+}
+
 function useSurfaceHostPinResolved(
   surfaceKey: string,
   defaultHostId: string | null,
@@ -199,22 +222,7 @@ function useSurfaceHostPinResolved(
   );
   const effectiveHostId = useEffectiveHostId();
   const servedByCloud = useServedByCloud();
-  const leases = useHostLeases();
-  const authorityAttached = useSelectionAuthorityAttached();
-  const membership = useSelectionAuthorityStore(
-    (state) => state.fleetMembership,
-  );
-  const accountId = useAuthStore((state) => state.profile?.userId ?? null);
-  const fleet = useMemo<SurfacePinFleetView>(
-    () => ({
-      authorityAttached:
-        authorityAttached &&
-        fleetMembershipMatchesAccount(membership, accountId),
-      leases,
-      membership,
-    }),
-    [authorityAttached, leases, membership, accountId],
-  );
+  const fleet = useSurfacePinFleet();
   const honoredSelection: SurfaceHostSelection =
     selection !== null && honors(selection, fleet) ? selection : null;
   // A task's sole agent host precedes the caller's own fallback. Apply the
@@ -280,18 +288,7 @@ function useSurfaceHostPinResolved(
     setSelection,
     resolvedHostId,
     readResolvedHostId: () => {
-      const state = useSelectionAuthorityStore.getState();
-      const membership = state.fleetMembership;
-      const fleet = {
-        authorityAttached:
-          state.attached &&
-          fleetMembershipMatchesAccount(
-            membership,
-            useAuthStore.getState().profile?.userId ?? null,
-          ),
-        leases: state.leases,
-        membership,
-      };
+      const fleet = readSurfacePinFleet();
       const taskHostId =
         isTaskPanel && epic !== null
           ? selectSoleEpicNodeHostId(epic.store.getState())
@@ -301,7 +298,7 @@ function useSurfaceHostPinResolved(
       if (pinned !== undefined && honors(pinned, fleet)) return pinned;
       return (
         resolveDefault(taskHostId, defaultHostId, fleet) ??
-        servingComputerHostIdOf(state)
+        servingComputerHostIdOf(useSelectionAuthorityStore.getState())
       );
     },
     followingHostId,

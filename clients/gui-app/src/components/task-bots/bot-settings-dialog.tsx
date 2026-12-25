@@ -4,6 +4,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -12,7 +13,11 @@ import {
   type ReactNode,
 } from "react";
 import { useMutation } from "@tanstack/react-query";
-import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import { toast } from "sonner";
+import type {
+  BotChannel,
+  ConnectorBotKey,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { CHAT_DESCRIPTION_MAX_LENGTH } from "@traycer/protocol/host/epic/chat-description";
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
@@ -67,15 +72,13 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { focusReturnTarget } from "@/components/ui/overlay-focus-return";
 import { Textarea } from "@/components/ui/textarea";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
-import { useBotArchiveSupported } from "@/hooks/epic/use-chat-archive-support";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appearance-mutation";
 import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-description-mutation";
-import { useBotDeleteOffer } from "@/hooks/epic/use-bot-delete-refusal";
 import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
-import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import {
   useHostSupportsMethod,
@@ -198,7 +201,7 @@ export function BotSettingsDialogMount(props: {
     <BotSettingsDialog
       key={target.opening}
       botOwnerKey={target.botOwnerKey}
-      initialTab={target.initialTab ?? "profile"}
+      initialTab={target.initialTab ?? null}
       opening={target.opening}
       epicId={props.epicId}
       viewTabId={viewTabId}
@@ -211,7 +214,7 @@ export function BotSettingsDialogMount(props: {
 
 function BotSettingsDialog(props: {
   readonly botOwnerKey: string | undefined;
-  readonly initialTab: string;
+  readonly initialTab: string | null;
   readonly epicId: string;
   readonly viewTabId: string;
   readonly botChatId: string;
@@ -251,7 +254,7 @@ function BotSettingsDialog(props: {
   );
 }
 function BotSettingsEditor(props: {
-  readonly initialTab: string;
+  readonly initialTab: string | null;
   readonly epicId: string;
   readonly opening: number;
   readonly viewTabId: string;
@@ -262,13 +265,8 @@ function BotSettingsEditor(props: {
   readonly sheet: boolean;
 }): ReactNode {
   const { chat, hostId, sheet, viewTabId } = props;
-  const [mascot, setMascot] = useState(() =>
-    savedChatAppearance(chat.id, chat.appearance ?? null),
-  );
   const formProps: BotSettingsFormProps = {
     initialTab: chat.userId === null ? "profile" : props.initialTab,
-    mascot,
-    setMascot,
     sheet,
     opener: props.opener,
     anchor: props.anchor,
@@ -422,7 +420,7 @@ function BotSettingsSurface(props: {
         onFocusReturnComplete={completeFocusReturn}
         returnFocusTo={props.opener}
         layout="padded"
-        className="h-[min(30.5rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem))] grid-rows-[auto_minmax(0,1fr)_auto] overflow-visible sm:max-w-xl"
+        className="h-[min(30.5rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem))] grid-rows-[auto_minmax(0,1fr)] overflow-visible sm:max-w-xl"
         onPointerDownOutside={(event) => {
           // A backdrop press dismisses just the visible submenu.
           if (surface.current?.querySelector("[data-channel-submenu]"))
@@ -452,7 +450,7 @@ const DIALOG_FORM_BOXES: FormBoxes = {
 /**
  * In the phone's sheet the heading clears the sheet's close, the fields scroll
  * between the heading and the footer so the footer stays in reach, and the
- * footer stays one row: its four small buttons fit a phone's width.
+ * footer stays one row: its two small buttons fit a phone's width.
  */
 const SHEET_FORM_BOXES: FormBoxes = {
   header: "pe-8",
@@ -461,9 +459,8 @@ const SHEET_FORM_BOXES: FormBoxes = {
 };
 
 /**
- * The bot's connector sections, each a form whose edits wait for this
- * dialog's Save: Save sends their writes with the dialog's own and stays off
- * while any of them blocks it.
+ * The bot's connector sections. A change on Channels is sent as it is made; a
+ * trigger waits for the button in its own form.
  */
 interface BotConnectorForms {
   readonly mentions: BotMentionsForm;
@@ -474,12 +471,11 @@ interface BotConnectorForms {
 }
 
 interface BotSettingsFormProps {
-  readonly initialTab: string;
+  /** Null for a window opened on no tab in particular. */
+  readonly initialTab: string | null;
   readonly sheet: boolean;
   readonly opener: HTMLElement | null;
   readonly anchor: BotSettingsAnchorLease;
-  readonly mascot: ChatAppearance;
-  readonly setMascot: (next: ChatAppearance) => void;
   readonly epicId: string;
   readonly opening: number;
   readonly viewTabId: string;
@@ -490,34 +486,73 @@ interface BotSettingsFormProps {
   readonly connectors: BotConnectorForms | null;
 }
 
-function connectorWritesOf(
-  connectors: BotConnectorForms | null,
-): ReadonlyArray<FieldWrite> {
-  if (connectors === null) return [];
-  return [
-    ...connectors.channels.writes,
-    ...connectors.mentions.writes,
-    ...connectors.triggers.writes.map((write) => ({
-      ...write,
-      phase: "trigger" as const,
-    })),
-  ];
+/** Whether a connector section holds an edit it has not sent. */
+function connectorsHold(connectors: BotConnectorForms | null): boolean {
+  if (connectors === null) return false;
+  const { channels, mentions, triggers } = connectors;
+  return (
+    channels.saveBlocked ||
+    mentions.saveBlocked ||
+    triggers.saveBlocked ||
+    channels.writes.length > 0 ||
+    mentions.writes.length > 0 ||
+    triggers.writes.length > 0
+  );
 }
 
-/** The footer and the section hints share the same Save state. */
-function isSaveBlocked(state: {
-  readonly nameTaken: boolean;
-  readonly saving: boolean;
-  readonly connectors: BotConnectorForms | null;
-}): boolean {
+/** The trigger edits not sent yet, and the Triggers tab's own save. */
+function heldTriggers(connectors: BotConnectorForms | null) {
+  const held = connectors?.triggers.held === true;
+  return {
+    saving: connectors?.triggers.saving === true,
+    held,
+    failed: held && connectors.triggers.saveFailed,
+    sendable: held && connectors.triggers.writes.length > 0,
+  };
+}
+
+/** Whether the bot can be messaged in a chat service. */
+function inChatService(
+  channels: ReadonlyArray<BotChannel>,
+  mentions: BotMentionsForm,
+): boolean {
   return (
-    state.saving ||
-    state.nameTaken ||
-    (state.connectors !== null &&
-      (state.connectors.channels.saveBlocked ||
-        state.connectors.mentions.saveBlocked ||
-        state.connectors.triggers.saveBlocked))
+    channels.some(
+      (entry) =>
+        entry.state === "connected" &&
+        entry.enabled &&
+        // Once the mentions list a service, they say whether the bot is in it.
+        !mentions.services.some(
+          (service) => service.provider === entry.provider,
+        ),
+    ) ||
+    mentions.services.some(
+      (service) =>
+        service.answers &&
+        (service.provider === "discord" || service.provider === "teams"),
+    )
   );
+}
+
+/**
+ * The tab of a window opened on no tab in particular: Channels while the bot
+ * is in no chat service. Null until the reads answer.
+ */
+function openingTab(
+  connectors: BotConnectorForms,
+): "profile" | "channels" | null {
+  const { mentions, sandboxRemoved } = connectors;
+  const { channels, slackApp } = connectors.channels;
+  const reads = slackApp.own ? [channels, slackApp.query] : [channels];
+  if (sandboxRemoved || mentions.failed || reads.some((read) => read.isError))
+    return "profile";
+  if (!channels.isSuccess || mentions.pending || slackApp.query.isLoading)
+    return null;
+  const offered = slackApp.own || channels.data.length > 0;
+  const inSlack = slackApp.own && slackApp.query.data?.state === "connected";
+  return !offered || inSlack || inChatService(channels.data, mentions)
+    ? "profile"
+    : "channels";
 }
 
 const ConnectorSettingsVisit = lazy(
@@ -579,9 +614,9 @@ function ConnectorSections(props: {
   readonly hostId: string;
   readonly onAsk: (() => void) | null | undefined;
   readonly tab: string;
-  readonly renamed: boolean;
   readonly connectors: BotConnectorForms;
-  readonly saving: boolean;
+  /** A write of this window is under way, so nothing else may start. */
+  readonly busy: boolean;
   readonly name: string;
   readonly visit: EditorVisit | null;
   readonly connect: (
@@ -592,7 +627,7 @@ function ConnectorSections(props: {
 }): ReactNode {
   const { channels, triggers, sandboxRemoved } = props.connectors;
   const { visit, connect } = props;
-  const visitAllowed = !props.saving && (channels.canEdit || triggers.canEdit);
+  const visitAllowed = channels.canEdit || triggers.canEdit;
   useEffect(() => {
     if (visit !== null && !visitAllowed) visit.onReturn(false);
   }, [visit, visitAllowed]);
@@ -603,10 +638,9 @@ function ConnectorSections(props: {
           hostId={props.hostId}
           mentions={props.connectors.mentions}
           profile={props.name}
-          renamed={props.renamed}
           sandboxRemoved={sandboxRemoved}
           form={channels}
-          disabled={props.saving}
+          disabled={props.busy}
           onConnect={connect}
         />
       </TabsContent>
@@ -620,12 +654,11 @@ function ConnectorSections(props: {
           {...(props.onAsk === undefined ? {} : { onAsk: props.onAsk })}
           controller={{
             ...triggers,
-            saving: triggers.saving || props.saving,
-            canEdit: triggers.canEdit && !props.saving,
+            saving: props.busy,
+            canEdit: triggers.canEdit && !props.busy,
           }}
           bot={channels.bot}
           sandboxRemoved={sandboxRemoved}
-          saveMode="none"
           projectOff={(binding) =>
             props.connectors.mentions.services.some(
               (service) =>
@@ -676,13 +709,7 @@ function BotSettingsFormWithConnectors(
 ): ReactNode {
   const { bot, ...formProps } = props;
   const canEdit = useCanWriteOwn(props.chat);
-  const supportsLook = useHostSupportsMethod(
-    props.hostId,
-    "epic.setChatAppearance",
-  );
-  const appearance = supportsLook
-    ? props.mascot
-    : (props.chat.appearance ?? null);
+  const appearance = props.chat.appearance ?? null;
   // Only the task's own record proves a destroyed sandbox: a host list that is
   // still loading, or that lost another kind of computer, reads the same.
   // Edits left from before can no longer be saved or corrected, and one of
@@ -690,13 +717,10 @@ function BotSettingsFormWithConnectors(
   const host = useTaskSandboxHost(props.epicId, props.chat.hostId);
   const sandboxRemoved = props.chat.ownedByViewer && host.kind === "ended";
   const mentions = useBotMentions(bot, canEdit, sandboxRemoved);
-  const teamBot = useHostOwnerTeamId(props.chat.hostId) !== null;
   const channels = useBotChannelsForm({
-    mentionRows: mentions.installed.length > 0,
     mentionOpen: mentions.active !== null,
     bot,
     botName: props.chat.title,
-    teamBot,
     saved: {
       appearance,
       look: chatMascot(props.chat.id, appearance),
@@ -720,51 +744,116 @@ function BotSettingsFormWithConnectors(
   );
 }
 
-function BotSettingsDeleteNote(props: {
+/** Cancel puts back what is stored; the window stays open either way. */
+function ProfileFooter(props: {
   readonly canEdit: boolean;
-  readonly note: string | null;
-  readonly id: string;
-}): ReactNode {
-  if (!props.canEdit || props.note === null) return null;
-  return (
-    <p id={props.id} className="text-ui-xs text-muted-foreground">
-      {props.note}
-    </p>
-  );
-}
-
-function BotSettingsFormFooter(props: {
-  readonly canEdit: boolean;
-  readonly boxes: FormBoxes;
-  readonly epicId: string;
-  readonly opening: number;
-  readonly chat: ChatProjection;
-  readonly hostId: string;
-  readonly deleteRefused: boolean;
-  readonly describedBy: string | undefined;
+  readonly dirty: boolean;
   readonly saveDisabled: boolean;
   readonly saving: boolean;
+  readonly onCancel: () => void;
   readonly onSave: () => void;
 }): ReactNode {
-  if (props.canEdit) {
+  if (!props.canEdit) {
     return (
-      <EditFooterActions
-        epicId={props.epicId}
-        opening={props.opening}
-        chat={props.chat}
-        hostId={props.hostId}
-        deleteRefused={props.deleteRefused}
-        describedBy={props.describedBy}
-        saveDisabled={props.saveDisabled}
-        saving={props.saving}
-        onSave={props.onSave}
-      />
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        onClick={closeBotSettings}
+      >
+        Close
+      </Button>
     );
   }
   return (
-    <Button type="button" variant="ghost" size="sm" onClick={closeBotSettings}>
-      Close
-    </Button>
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        disabled={props.saving || !props.dirty}
+        onClick={props.onCancel}
+      >
+        Cancel
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        disabled={props.saveDisabled || !props.dirty}
+        onClick={props.onSave}
+      >
+        Save
+        {props.saving ? (
+          <AgentSpinningDots
+            className="ml-1"
+            testId={undefined}
+            variant={undefined}
+          />
+        ) : null}
+      </Button>
+    </>
+  );
+}
+
+/** Asked once, over the window, when closing it would drop unsaved changes. */
+function UnsavedChangesDialog(props: {
+  readonly name: string;
+  readonly saveDisabled: boolean;
+  readonly saving: boolean;
+  readonly onCancel: () => void;
+  readonly onDiscard: () => void;
+  readonly onSave: () => void;
+}): ReactNode {
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !props.saving) props.onCancel();
+      }}
+    >
+      <DialogContent showCloseButton={false} aria-describedby={undefined}>
+        <DialogHeader>
+          <DialogTitle className="wrap-anywhere">
+            Save changes to {props.name}?
+          </DialogTitle>
+        </DialogHeader>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={props.saving}
+            onClick={props.onCancel}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={props.saving}
+            onClick={props.onDiscard}
+          >
+            Discard
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={props.saveDisabled}
+            onClick={props.onSave}
+          >
+            Save
+            {props.saving ? (
+              <AgentSpinningDots
+                className="ml-1"
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -774,27 +863,19 @@ function supportsTriggerCards(line: SchemaVersion | null) {
   );
 }
 
-interface AskDraft {
-  readonly canWriteOwn: boolean;
-  readonly saveDisabled: boolean;
-  readonly name: string;
-  readonly description: string;
-  readonly saved: boolean;
-  readonly ready: boolean;
-}
 function useAskInChat(
   props: BotSettingsFormProps,
   take: (kind: "ask") => (() => void) | null,
-  draft: AskDraft,
+  /** Nothing in the window waits to be saved, and nothing is being written. */
+  settled: boolean,
 ) {
   const { chat, epicId } = props;
   const handle = useMaybeOpenEpicHandle();
   const line = useNegotiatedStreamMethodVersion(props.hostId, "chat.subscribe");
   const supported = supportsTriggerCards(line);
-  const canAsk = canAskInChat(props, {
-    ...draft,
-    ready: draft.ready && handle !== null && supported,
-  });
+  const canWriteOwn = useCanWriteOwn(chat);
+  const canAsk =
+    canWriteOwn && settled && !chat.pendingMove && handle !== null && supported;
   const mayAsk = useLiveFlag(canAsk);
   function askInChat() {
     if (
@@ -832,217 +913,676 @@ function useAskInChat(
   return canAsk ? askInChat : null;
 }
 
-// A generated look and picture sync can create automatic Save steps even
-// when the person hasn't edited the profile.
-function canAskInChat(
-  { chat, mascot, connectors }: BotSettingsFormProps,
-  draft: AskDraft,
-) {
-  const { canWriteOwn, saveDisabled, name, description, saved, ready } = draft;
-  return (
-    canWriteOwn &&
-    !saveDisabled &&
-    !chat.pendingMove &&
-    ready &&
-    saved &&
-    name === chat.title &&
-    description === (chat.description ?? "") &&
-    drawsSameMascot(
-      chat.id,
-      savedChatAppearance(chat.id, chat.appearance ?? null),
-      mascot,
-    ) &&
-    connectorWritesOf(connectors).length === 0
-  );
+interface ProfileValues {
+  readonly name: string;
+  readonly description: string;
+  readonly mascot: ChatAppearance;
+}
+
+type ProfileFlags = Readonly<Record<keyof ProfileValues, boolean>>;
+
+interface ProfileState {
+  /** The bot's record as last followed. */
+  readonly record: ProfileValues;
+  /** What is stored: the record, or a landed Save it does not show yet. */
+  readonly stored: ProfileValues;
+  readonly values: ProfileValues;
+  /** What the last Save could not write. */
+  readonly failed: ProfileFlags;
+}
+
+interface ProfileDraft {
+  readonly stored: ProfileValues;
+  readonly values: ProfileValues;
+  readonly changed: ProfileFlags;
+  readonly failed: ProfileFlags;
+  readonly dirty: boolean;
+  /** The name was emptied, and a bot cannot go without one. */
+  readonly nameMissing: boolean;
+  /** The values as a Save sends them. */
+  readonly sent: ProfileValues;
+  readonly edit: (change: Partial<ProfileValues>) => void;
+  readonly putBack: () => void;
+  /** After a Save that sent `sent`: what landed is stored now. */
+  readonly settle: (sent: ProfileValues, failed: ReadonlyArray<string>) => void;
+}
+
+const NOTHING_FAILED: ProfileFlags = {
+  name: false,
+  description: false,
+  mascot: false,
+};
+
+/** Text is stored trimmed, so spaces around it are no change. */
+function textChanged(text: string, stored: string): boolean {
+  return text !== stored && text.trim() !== stored;
+}
+
+function changesBetween(
+  chatId: string,
+  stored: ProfileValues,
+  values: ProfileValues,
+): ProfileFlags {
+  return {
+    name: textChanged(values.name, stored.name),
+    description: textChanged(values.description, stored.description),
+    mascot: !drawsSameMascot(chatId, stored.mascot, values.mascot),
+  };
+}
+
+function bothFields(left: ProfileFlags, right: ProfileFlags): ProfileFlags {
+  return {
+    name: left.name && right.name,
+    description: left.description && right.description,
+    mascot: left.mascot && right.mascot,
+  };
+}
+
+/** `under`, with the `fields` that `over` replaces. */
+function withFields(
+  under: ProfileValues,
+  over: ProfileValues,
+  fields: ProfileFlags,
+): ProfileValues {
+  return {
+    name: fields.name ? over.name : under.name,
+    description: fields.description ? over.description : under.description,
+    mascot: fields.mascot ? over.mascot : under.mascot,
+  };
 }
 
 /**
- * A bot with no saved look has its generated one saved along the way. That
- * waits on the bot's computer, so a removed sandbox must not let it hold back
- * the removal of a connection; a look the person changed is still sent.
+ * What Profile holds until its Save. A field nobody touched follows the bot's
+ * record. The stored values are kept beside it, because the record can show a
+ * landed Save only a moment later.
  */
-function lookNeedsSaving({
-  chat,
-  mascot,
-  connectors,
-}: BotSettingsFormProps): boolean {
-  const stored = chat.appearance ?? null;
-  if (stored === null && connectors?.sandboxRemoved !== true) return true;
-  return !drawsSameMascot(
-    chat.id,
-    savedChatAppearance(chat.id, stored),
-    mascot,
-  );
+function useProfileDraft(chat: ChatProjection): ProfileDraft {
+  const record: ProfileValues = {
+    name: chat.title,
+    description: chat.description ?? "",
+    mascot: savedChatAppearance(chat.id, chat.appearance ?? null),
+  };
+  const [held, setHeld] = useState<ProfileState>(() => ({
+    record,
+    stored: record,
+    values: record,
+    failed: NOTHING_FAILED,
+  }));
+  const changesOf = (stored: ProfileValues, values: ProfileValues) =>
+    changesBetween(chat.id, stored, values);
+  const news = changesOf(held.record, record);
+  // A write whose answer was lost can show here too, and Save sends it again.
+  const moved: ProfileFlags = {
+    name: news.name && !held.failed.name,
+    description: news.description && !held.failed.description,
+    mascot: news.mascot && !held.failed.mascot,
+  };
+  let state = held;
+  if (moved.name || moved.description || moved.mascot) {
+    const stored = withFields(held.stored, record, moved);
+    const touched = changesOf(held.stored, held.values);
+    state = {
+      record: withFields(held.record, record, moved),
+      stored,
+      values: withFields(stored, held.values, touched),
+      failed: held.failed,
+    };
+    setHeld(state);
+  }
+  const { stored, values } = state;
+  const changed = changesOf(stored, values);
+  const name = values.name.trim();
+  return {
+    stored,
+    values,
+    changed,
+    failed: bothFields(state.failed, changed),
+    dirty: changed.name || changed.description || changed.mascot,
+    nameMissing: changed.name && name.length === 0,
+    sent: {
+      name,
+      description: values.description.trim(),
+      mascot: values.mascot,
+    },
+    edit: (change) =>
+      setHeld((current) => {
+        const next = { ...current.values, ...change };
+        return {
+          ...current,
+          values: next,
+          failed: bothFields(current.failed, changesOf(current.stored, next)),
+        };
+      }),
+    putBack: () =>
+      setHeld((current) => ({
+        ...current,
+        values: current.stored,
+        failed: NOTHING_FAILED,
+      })),
+    settle: (written, unwritten) => {
+      const failed: ProfileFlags = {
+        name: unwritten.includes(NAME_FIELD),
+        description: unwritten.includes(DESCRIPTION_FIELD),
+        mascot: unwritten.includes(MASCOT_FIELD),
+      };
+      const landed: ProfileFlags = {
+        name: changed.name && !failed.name,
+        description: changed.description && !failed.description,
+        mascot: changed.mascot && !failed.mascot,
+      };
+      setHeld((current) => {
+        // What failed goes back to before the Save, whatever the record showed
+        // while it ran.
+        const next = withFields(
+          withFields(current.stored, written, landed),
+          stored,
+          failed,
+        );
+        return {
+          record: withFields(current.record, state.record, failed),
+          stored: next,
+          values: withFields(next, written, failed),
+          failed,
+        };
+      });
+    },
+  };
 }
 
-function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
-  const { epicId, viewTabId, chat, hostId, connectors } = props;
-  const appearance = chat.appearance ?? null;
-  const canEditTask = isEditableRole(useEpicPermissionRole());
-  const canWriteOwn = useCanWriteOwn(chat);
-  const appearanceSupported = useHostSupportsMethod(
-    hostId,
-    "epic.setChatAppearance",
-  );
+type WindowWrite = "save" | "apply" | "ask";
 
-  const descriptionSupported = useHostSupportsMethod(
-    hostId,
-    "epic.setChatDescription",
-  );
+/**
+ * Runs `send` once `ready`, but not in the middle of a mouse press: a write
+ * turns the controls off, and the pressed one would miss its click.
+ */
+function useSendBetweenPresses(ready: boolean, send: () => void): void {
+  const pressed = useRef(false);
+  const attempt = useEffectEvent(() => {
+    if (ready && !pressed.current) send();
+  });
+  useEffect(() => {
+    if (ready) attempt();
+  }, [ready]);
+  useEffect(() => {
+    let timer: number | undefined;
+    const press = (event: MouseEvent): void => {
+      if (event.button !== 0) return;
+      window.clearTimeout(timer);
+      pressed.current = true;
+    };
+    // A click comes right after its release, in the same task.
+    const release = (): void => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        pressed.current = false;
+        attempt();
+      });
+    };
+    const listeners = new AbortController();
+    const options = { capture: true, signal: listeners.signal };
+    for (const type of ["pointerdown", "mousedown"] as const)
+      window.addEventListener(type, press, options);
+    for (const type of ["pointerup", "pointercancel", "mouseup", "click"])
+      window.addEventListener(type, release, options);
+    // A system menu or another window can take the release for itself.
+    window.addEventListener("contextmenu", release, options);
+    // Not captured: a press blurs the field it leaves, which is no release.
+    window.addEventListener("blur", release, { signal: listeners.signal });
+    return () => {
+      listeners.abort();
+      window.clearTimeout(timer);
+    };
+  }, []);
+}
 
-  const [name, setName] = useState(chat.title);
-  const [tab, setTab] = useState(props.initialTab);
-  const { visit, connect, sheet } = useEditorVisit(props);
-  const [description, setDescription] = useState(chat.description ?? "");
-  const { mascot, setMascot } = props;
+/**
+ * Sends a change on Channels as it is made, one at a time, and puts the stored
+ * value back when it does not land.
+ */
+function useChannelsActAtOnce(input: {
+  readonly connectors: BotConnectorForms | null;
+  readonly canWriteOwn: boolean;
+  readonly busy: boolean;
+  readonly take: (kind: WindowWrite) => (() => void) | null;
+  readonly onFailed: (failed: ReadonlyArray<string>) => void;
+}) {
+  const { connectors, busy, take, onFailed } = input;
+  const mayWrite = useLiveFlag(input.canWriteOwn);
+  const apply = useMutation<
+    ReadonlyArray<string>,
+    Error,
+    ReadonlyArray<FieldWrite>
+  >({
+    mutationKey: epicMutationKeys.saveBotSettings(),
+    mutationFn: async (writes) =>
+      mayWrite()
+        ? unsavedFields(writes, () => Promise.resolve())
+        : writes.map((item) => item.field),
+  });
+  // A change whose connection is gone waits for the person to discard it.
+  const sending =
+    connectors !== null &&
+    connectors.mentions.names.editing === null &&
+    !connectors.mentions.unavailable &&
+    connectors.channels.unavailable.length === 0 &&
+    connectors.channels.writes.length + connectors.mentions.writes.length > 0;
+  const ready =
+    sending &&
+    !busy &&
+    !connectors.channels.saveBlocked &&
+    !connectors.mentions.saveBlocked;
+  useSendBetweenPresses(ready, () => {
+    if (connectors === null) return;
+    const { channels, mentions } = connectors;
+    const release = take("apply");
+    if (release === null) return;
+    void apply
+      .mutateAsync([...channels.writes, ...mentions.writes])
+      .then((failed) => {
+        if (failed.length === 0) return;
+        channels.revert();
+        mentions.revert();
+        // A refused name opens again in its own menu, beside the reason.
+        if (failed.includes(MENTION_NAME_FIELD)) channels.setPanel(null);
+        onFailed(failed);
+      })
+      .catch(() => undefined)
+      .finally(release);
+  });
+  return {
+    /** The fields the last change did not land. */
+    failed: apply.data ?? [],
+    /** A change is held that goes out by itself. */
+    sending,
+  };
+}
 
-  const renameTab = useRenameCanvasTabCommit(epicId, viewTabId);
+type WindowTab = "profile" | "channels" | "triggers";
+
+interface Closing {
+  /** The question about unsaved changes is open. */
+  readonly asking: boolean;
+  /** The window closes once the write under way has landed. */
+  readonly leaving: boolean;
+  /** Where that write failed. */
+  readonly failed: WindowTab | null;
+}
+
+const NOT_CLOSING: Closing = { asking: false, leaving: false, failed: null };
+
+/**
+ * Closing the window. It waits for a write under way, stays on the tab where
+ * one failed, and asks once while something else would be lost.
+ */
+function useWindowClosing(input: {
+  readonly writing: boolean;
+  readonly held: boolean;
+  /** Trigger edits are held that their last Save could not write. */
+  readonly triggersFailed: boolean;
+  readonly close: () => void;
+  readonly showTab: (tab: WindowTab) => void;
+}) {
+  const { writing, held, showTab } = input;
+  const [closing, setClosing] = useState(NOT_CLOSING);
+  const written = closing.leaving && !writing;
+  const failed = closing.failed ?? (input.triggersFailed ? "triggers" : null);
+  const stay = (tab: WindowTab): void => {
+    setClosing(NOT_CLOSING);
+    showTab(tab);
+  };
+  if (written && failed !== null) stay(failed);
+  else if (written && held) setClosing({ ...NOT_CLOSING, asking: true });
+  const landed = written && failed === null && !held;
+  const close = useEffectEvent(input.close);
+  useEffect(() => {
+    if (landed) close();
+  }, [landed]);
+  return {
+    asking: closing.asking,
+    stay,
+    request: (): void => {
+      // A second press does not wait for a slow answer.
+      if (writing && !closing.leaving)
+        setClosing({ ...NOT_CLOSING, leaving: true });
+      else if (held) setClosing({ ...NOT_CLOSING, asking: true });
+      else input.close();
+    },
+    /** Keeps the question open over the write that starts now. */
+    leaveOnceWritten: (): void =>
+      setClosing({ asking: true, leaving: true, failed: null }),
+    onFailed: (tab: WindowTab): void =>
+      setClosing((current) =>
+        current.leaving ? { ...current, failed: tab } : current,
+      ),
+    cancel: (): void => setClosing(NOT_CLOSING),
+  };
+}
+
+/** The window's tab. */
+function useWindowTab(
+  initialTab: string | null,
+  opening: () => "profile" | "channels" | null,
+) {
+  const [picked, setPicked] = useState(initialTab);
+  // Settled once: by the first answer, or by the person before it came.
+  const settled = picked ?? opening();
+  if (settled !== picked) setPicked(settled);
+  return { tab: settled ?? "profile", setTab: setPicked };
+}
+
+/**
+ * Gives the keyboard back to a pressed control that turned off, once nothing
+ * is being written. A browser drops the focus of a disabled control.
+ */
+function useFocusKept(writing: boolean): void {
+  const dropped = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused.matches(":disabled")) {
+      dropped.current = focused;
+    }
+    if (writing || dropped.current === null) return;
+    if (focused === dropped.current || focused === document.body) {
+      focusReturnTarget(dropped.current)?.focus();
+    }
+    dropped.current = null;
+  });
+}
+
+/** Sends what Profile holds. `closing` also sends the held trigger edits. */
+function useProfileSave(input: {
+  readonly props: BotSettingsFormProps;
+  readonly profile: ProfileDraft;
+  readonly canEditTask: boolean;
+  readonly canWriteOwn: boolean;
+  readonly take: (kind: WindowWrite) => (() => void) | null;
+  readonly onFailed: (failed: ReadonlyArray<string>) => void;
+}) {
+  const { props, profile, canEditTask, canWriteOwn } = input;
+  const { epicId, chat, hostId, connectors } = props;
+  const { changed, sent } = profile;
+  const looks = useHostSupportsMethod(hostId, "epic.setChatAppearance");
+  const describes = useHostSupportsMethod(hostId, "epic.setChatDescription");
+  const renameTab = useRenameCanvasTabCommit(epicId, props.viewTabId);
   const setAppearance = useEpicSetChatAppearance();
-  const setDescriptionOnHost = useEpicSetChatDescription();
-  // Answers the fields whose write did not land; the form stays open on them.
-  const slot = useWriteSlot<"save" | "ask">();
+  const setDescription = useEpicSetChatDescription();
   const maySave = useLiveFlag(canEditTask);
   const maySaveOwn = useLiveFlag(canWriteOwn);
-  const saveFields = useMutation<ReadonlyArray<string>, Error, BotSettingsSave>(
-    {
-      mutationKey: epicMutationKeys.saveBotSettings(),
-      mutationFn: async ({ writes, sendPicture }) => {
-        if (!maySave() || (canWriteOwn && !maySaveOwn()))
-          return writes.map((item) => item.field);
-        const failed = await unsavedFields(writes, sendPicture);
-        if (
-          writes.some(
-            (item) =>
-              item.phase === "mention-name" ||
-              item.phase === "mentions" ||
-              item.field === NAME_FIELD,
-          )
-        )
-          await connectors?.mentions.refreshNames();
-        for (const item of writes) void item.reread?.();
-        if (failed.includes("Mention name")) {
-          connectors?.channels.setPanel(null);
-          setTab("channels");
-        }
-        return failed;
-      },
-      onSuccess: (failed) => {
-        if (failed.length === 0)
-          closeSettingsOf(epicId, chat.id, props.opening);
-      },
+  const stored = chat.appearance ?? null;
+  // A bot with no saved look has its generated one saved along the way. That
+  // waits on the bot's computer, which a removed sandbox no longer has.
+  const writesLook =
+    canWriteOwn &&
+    looks &&
+    (changed.mascot ||
+      (profile.dirty &&
+        stored === null &&
+        connectors?.sandboxRemoved !== true));
+  // Answers the fields whose write did not land; the form keeps them.
+  const saveFields = useMutation<
+    ReadonlyArray<string>,
+    Error,
+    ReadonlyArray<FieldWrite>
+  >({
+    mutationKey: epicMutationKeys.saveBotSettings(),
+    mutationFn: async (writes) => {
+      if (!maySave() || (canWriteOwn && !maySaveOwn()))
+        return writes.map((item) => item.field);
+      const savedLook = writesLook ? sent.mascot : stored;
+      const failed = await unsavedFields(writes, async () =>
+        connectors?.channels.sendPicture({
+          appearance: savedLook,
+          look: chatMascot(chat.id, savedLook),
+        }),
+      );
+      if (changed.name) await connectors?.mentions.refreshNames();
+      // The first save of a generated look is no change the person made.
+      return failed.filter((field) => field !== MASCOT_FIELD || changed.mascot);
     },
-  );
-  const shownName = name.trim().length > 0 ? name.trim() : chat.title;
-  const nameTaken = useNameTakenByOtherBot(chat, name);
-  // Every field is locked while Save runs: Save sent what they held, and its
-  // answer closes the form, which would drop an edit made meanwhile.
-  const saving = slot.holder !== null;
-  const saveDisabled = isSaveBlocked({ nameTaken, saving, connectors });
-  const ownLocked = !canWriteOwn || saving;
-  const unsaved = saveFields.data ?? [];
-  const onAsk = useAskInChat(props, slot.take, {
-    canWriteOwn,
-    saveDisabled,
-    name,
-    description,
-    saved: unsaved.length === 0,
-    ready: visit === null,
   });
-  const deleteOffer = useBotDeleteOffer(epicId, chat);
-  const footerNoteId = useId();
-  // Why Delete is off, in the form rather than on hover, so a keyboard, a
-  // screen reader and a touch reach it too.
-  const footerNote =
-    deleteOffer.refusal === null ? null : `Delete bot: ${deleteOffer.refusal}`;
 
-  const save = (): void => {
-    if (saveDisabled || !canEditTask) return;
-    const release = slot.take("save");
-    if (release === null) return;
+  const profileWrites = (): FieldWrite[] => {
     const writes: FieldWrite[] = [];
-    const trimmedName = name.trim();
-    if (trimmedName.length > 0 && trimmedName !== chat.title) {
+    if (changed.name) {
+      const tile = {
+        id: chat.id,
+        instanceId: chat.id,
+        type: "chat" as const,
+        name: chat.title,
+        hostId,
+      };
       writes.push({
         field: NAME_FIELD,
-        write: () =>
-          renameTab(
-            {
-              id: chat.id,
-              instanceId: chat.id,
-              type: "chat",
-              name: chat.title,
-              hostId,
-            },
-            trimmedName,
-          ),
+        write: () => renameTab(tile, sent.name),
       });
     }
-    const writesLook =
-      canWriteOwn && appearanceSupported && lookNeedsSaving(props);
+    const target = { epicId, chatId: chat.id, hostId };
     if (writesLook) {
       writes.push({
         field: MASCOT_FIELD,
-        write: async () =>
-          (
-            await setAppearance.mutateAsync({
-              epicId,
-              chatId: chat.id,
-              hostId,
-              appearance: mascot,
-            })
-          ).updated,
+        write: () =>
+          setAppearance
+            .mutateAsync({ ...target, appearance: sent.mascot })
+            .then((answer) => answer.updated),
       });
     }
-    const savedLook = writesLook ? mascot : appearance;
-    const trimmedDescription = description.trim();
-    if (
-      canWriteOwn &&
-      descriptionSupported &&
-      trimmedDescription !== (chat.description ?? "")
-    ) {
+    if (canWriteOwn && describes && changed.description) {
+      const { description } = sent;
       writes.push({
-        field: "Description",
+        field: DESCRIPTION_FIELD,
         write: () =>
-          setDescriptionOnHost
+          setDescription
             .mutateAsync({
-              epicId,
-              chatId: chat.id,
-              hostId,
-              description:
-                trimmedDescription.length === 0 ? null : trimmedDescription,
+              ...target,
+              description: description.length === 0 ? null : description,
             })
             .then((answer) => answer.updated),
       });
     }
-    writes.push(...connectorWritesOf(connectors));
-    const submit = async () => {
-      if (
-        connectors?.mentions.names.editing &&
-        !(await connectors.mentions.names.accept())
-      ) {
-        setTab("channels");
-        return;
-      }
-      await saveFields.mutateAsync({
-        writes,
-        sendPicture: async () =>
-          connectors?.channels.sendPicture({
-            appearance: savedLook,
-            look: chatMascot(chat.id, savedLook),
-          }),
-      });
-    };
-    void submit()
+    return writes;
+  };
+  const save = (closing: boolean): void => {
+    if (!canEditTask) return;
+    const release = input.take("save");
+    if (release === null) return;
+    const writes = profileWrites();
+    if (closing && connectors !== null)
+      writes.push(
+        ...connectors.triggers.writes.map((item) => ({
+          ...item,
+          phase: "trigger" as const,
+        })),
+      );
+    void saveFields
+      .mutateAsync(writes)
+      .then((failed) => {
+        profile.settle(sent, failed);
+        if (failed.length > 0) input.onFailed(failed);
+      })
       .catch(() => undefined)
       .finally(release);
+  };
+  return { save, looks, describes };
+}
+
+/** The Profile tab: its fields wait for Save, Privacy and Skills do not. */
+function ProfileFields(props: {
+  readonly form: BotSettingsFormProps;
+  readonly profile: ProfileDraft;
+  readonly nameTaken: boolean;
+  readonly canEditTask: boolean;
+  readonly canWriteOwn: boolean;
+  /** What the bot's computer takes. */
+  readonly looks: boolean;
+  readonly describes: boolean;
+  /** Locked while Save runs: it sent what the fields held. */
+  readonly saving: boolean;
+}): ReactNode {
+  const { chat, epicId } = props.form;
+  const ownLocked = !props.canWriteOwn || props.saving;
+  const { values, edit, failed } = props.profile;
+  const retry = [
+    failed.mascot ? MASCOT_FIELD : null,
+    failed.description ? DESCRIPTION_FIELD : null,
+  ].filter((field) => field !== null);
+  return (
+    <div className="flex min-w-0 flex-col gap-4">
+      <NameField
+        name={values.name}
+        taken={props.nameTaken}
+        missing={props.profile.nameMissing}
+        unsaved={failed.name}
+        disabled={!props.canEditTask || props.saving}
+        onChange={(name) => edit({ name })}
+      />
+      <DescriptionField
+        description={values.description}
+        disabled={ownLocked || !props.describes}
+        onChange={(description) => edit({ description })}
+      />
+      <MascotField
+        chatId={chat.id}
+        mascot={values.mascot}
+        disabled={ownLocked || !props.looks}
+        onChange={(mascot) => edit({ mascot })}
+      />
+      <BotPrivacyField
+        epicId={epicId}
+        chat={chat}
+        canEditTask={props.canEditTask}
+      />
+      <BotSkillsField taskId={epicId} chatId={chat.id} hostId={chat.hostId} />
+      <FailedNotice
+        text={
+          retry.length === 0
+            ? null
+            : `Couldn't save ${retry.join(", ")}. Save again to retry.`
+        }
+      />
+    </div>
+  );
+}
+
+function WindowTabs(props: {
+  readonly tab: string;
+  readonly unsaved: boolean;
+}): ReactNode {
+  const list = useRef<HTMLDivElement>(null);
+  // Keeps focus on the selected tab when the window picks it: coming back to
+  // the app focuses the tab again, which selects it.
+  useLayoutEffect(() => {
+    if (!list.current?.contains(document.activeElement)) return;
+    list.current.querySelector<HTMLElement>("[data-state=active]")?.focus();
+  }, [props.tab]);
+  return (
+    <TabsList
+      ref={list}
+      data-check-mention=""
+      variant="line"
+      className="w-full"
+      aria-label="Edit bot"
+    >
+      <TabsTrigger value="profile">
+        Profile
+        {props.unsaved ? (
+          <span
+            role="img"
+            aria-label="Unsaved"
+            className="size-1.5 rounded-full bg-info"
+          />
+        ) : null}
+      </TabsTrigger>
+      <TabsTrigger value="channels">Channels</TabsTrigger>
+      <TabsTrigger value="triggers">Triggers</TabsTrigger>
+    </TabsList>
+  );
+}
+
+function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
+  const { epicId, chat, connectors } = props;
+  const canEditTask = isEditableRole(useEpicPermissionRole());
+  const canWriteOwn = useCanWriteOwn(chat);
+  const profile = useProfileDraft(chat);
+  const { dirty } = profile;
+  const { tab, setTab } = useWindowTab(props.initialTab, () =>
+    connectors === null || !canWriteOwn || dirty
+      ? "profile"
+      : openingTab(connectors),
+  );
+  const { visit, connect, sheet } = useEditorVisit(props);
+  const slot = useWriteSlot<WindowWrite>();
+  const triggers = heldTriggers(connectors);
+  const saving = slot.holder === "save";
+  const busy = slot.holder !== null || triggers.saving;
+  const channels = useChannelsActAtOnce({
+    connectors,
+    canWriteOwn,
+    busy,
+    take: slot.take,
+    onFailed: (failed) => {
+      if (!settingsOpen(epicId, chat.id, props.opening)) {
+        toast.error(couldNotSave(failed));
+        return;
+      }
+      // These two open their menu again, which draws on Channels.
+      if (failed.includes(MENTION_NAME_FIELD) || failed.includes(HANDLE_FIELD))
+        setTab("channels");
+      closing.onFailed("channels");
+    },
+  });
+  const closing = useWindowClosing({
+    writing: busy || channels.sending,
+    held: dirty || triggers.held,
+    triggersFailed: triggers.failed,
+    close: () => closeSettingsOf(epicId, chat.id, props.opening),
+    showTab: setTab,
+  });
+  const { save, looks, describes } = useProfileSave({
+    props,
+    profile,
+    canEditTask,
+    canWriteOwn,
+    take: slot.take,
+    onFailed: (failed) =>
+      closing.onFailed(
+        failed.every((field) => field === TRIGGERS_FIELD)
+          ? "triggers"
+          : "profile",
+      ),
+  });
+  const nameTaken = useNameTakenByOtherBot(chat, profile.values.name);
+  useFocusKept(busy);
+  const saveDisabled = busy || nameTaken || profile.nameMissing;
+  const settled = !busy && !dirty && visit === null;
+  const onAsk = useAskInChat(
+    props,
+    slot.take,
+    settled && !connectorsHold(connectors),
+  );
+  const requestClose = (): void => {
+    if (connectors?.mentions.active) connectors.mentions.leave(() => {});
+    else closing.request();
+  };
+  const saveAndClose = (): void => {
+    // An unfinished trigger cannot be sent: its form says what it needs.
+    if (triggers.held && !triggers.sendable) {
+      closing.stay("triggers");
+      return;
+    }
+    closing.leaveOnceWritten();
+    save(true);
   };
 
   const form = (
     <>
       <DialogHeader className={props.boxes.header}>
         <DialogTitle className="flex min-w-0 items-center gap-2.5">
-          <BotMascot chatId={chat.id} appearance={mascot} size="sm" />
-          <span className="truncate">{shownName}</span>
+          <BotMascot
+            chatId={chat.id}
+            appearance={profile.stored.mascot}
+            size="sm"
+          />
+          <span className="truncate">{chat.title}</span>
           <span className="sr-only">settings</span>
         </DialogTitle>
       </DialogHeader>
@@ -1054,90 +1594,64 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
         }}
         className="min-h-0 min-w-0"
       >
-        {connectors !== null ? (
-          <TabsList
-            data-check-mention=""
-            variant="line"
-            className="w-full"
-            aria-label="Edit bot"
-          >
-            <TabsTrigger value="profile">Profile</TabsTrigger>
-            <TabsTrigger value="channels">Channels</TabsTrigger>
-            <TabsTrigger value="triggers">Triggers</TabsTrigger>
-          </TabsList>
-        ) : null}
+        {connectors !== null ? <WindowTabs tab={tab} unsaved={dirty} /> : null}
         <div className={props.boxes.fields}>
-          <TabsContent value="profile" className="min-w-0">
-            <div className="flex min-w-0 flex-col gap-4">
-              <NameField
-                name={name}
-                taken={nameTaken}
-                unsaved={unsaved.includes(NAME_FIELD)}
-                disabled={!canEditTask || saving}
-                onChange={setName}
-              />
-              <DescriptionField
-                description={description}
-                disabled={ownLocked || !descriptionSupported}
-                onChange={setDescription}
-              />
-              <MascotField
-                chatId={chat.id}
-                mascot={mascot}
-                disabled={ownLocked || !appearanceSupported}
-                onChange={setMascot}
-              />
-              <BotPrivacyField
-                epicId={epicId}
-                chat={chat}
-                canEditTask={canEditTask}
-              />
-              <BotSkillsField
-                taskId={epicId}
-                chatId={chat.id}
-                hostId={chat.hostId}
-              />
-            </div>
+          <TabsContent
+            value="profile"
+            className="min-w-0"
+            // Someone already in the fields keeps them when the reads answer.
+            onFocusCapture={() => setTab("profile")}
+          >
+            <ProfileFields
+              form={props}
+              profile={profile}
+              nameTaken={nameTaken}
+              canEditTask={canEditTask}
+              canWriteOwn={canWriteOwn}
+              looks={looks}
+              describes={describes}
+              saving={saving}
+            />
           </TabsContent>
           {connectors !== null ? (
             <ConnectorSections
-              hostId={hostId}
+              hostId={props.hostId}
               onAsk={onAsk}
               tab={tab}
-              name={shownName}
-              renamed={shownName !== chat.title}
+              name={chat.title}
               connectors={connectors}
-              saving={saving}
+              busy={busy}
               visit={visit}
               connect={connect}
             />
           ) : null}
-          <UnsavedNotice
-            fields={unsaved.filter((field) => field !== NAME_FIELD)}
-            channels={connectors?.channels ?? null}
-          />
-          <BotSettingsDeleteNote
-            canEdit={canEditTask}
-            note={footerNote}
-            id={footerNoteId}
-          />
         </div>
       </Tabs>
-      <DialogFooter className={props.boxes.footer}>
-        <BotSettingsFormFooter
-          canEdit={canEditTask}
-          boxes={props.boxes}
-          epicId={epicId}
-          opening={props.opening}
-          chat={chat}
-          hostId={hostId}
-          deleteRefused={deleteOffer.refusal !== null}
-          describedBy={footerNote === null ? undefined : footerNoteId}
+      {tab === "channels" ? (
+        <FailedNotice text={channelsFailure(channels.failed, connectors)} />
+      ) : null}
+      {tab === "profile" ? (
+        <DialogFooter className={props.boxes.footer}>
+          <ProfileFooter
+            canEdit={canEditTask}
+            dirty={dirty}
+            saveDisabled={saveDisabled}
+            saving={saving}
+            onCancel={profile.putBack}
+            onSave={() => save(false)}
+          />
+        </DialogFooter>
+      ) : null}
+      {closing.asking ? (
+        <UnsavedChangesDialog
+          name={chat.title}
           saveDisabled={saveDisabled}
           saving={saving}
-          onSave={save}
+          onCancel={closing.cancel}
+          onDiscard={() => closeSettingsOf(epicId, chat.id, props.opening)}
+          onSave={saveAndClose}
         />
-      </DialogFooter>
+      ) : null}
     </>
   );
   return (
@@ -1147,106 +1661,8 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       opener={props.opener}
       anchor={props.anchor}
       form={form}
-      onClose={() => {
-        if (connectors?.mentions.active) {
-          connectors.mentions.leave(() => {});
-          return;
-        }
-        closeSettingsOf(props.epicId, chat.id, props.opening);
-      }}
+      onClose={requestClose}
     />
-  );
-}
-
-/** Archive bot, Delete bot, Cancel and Save; Archive and Delete open their confirms. */
-function EditFooterActions(props: {
-  readonly epicId: string;
-  readonly opening: number;
-  readonly chat: ChatProjection;
-  readonly hostId: string;
-  readonly deleteRefused: boolean;
-  /** The note saying why Delete is off, when one is shown. */
-  readonly describedBy: string | undefined;
-  readonly saveDisabled: boolean;
-  readonly saving: boolean;
-  readonly onSave: () => void;
-}): ReactNode {
-  const { epicId, chat, hostId, saving } = props;
-  // Each confirm keeps the button that opened it, pressed with focus or not.
-  const [archiveOpener, setArchiveOpener] = useState<HTMLElement | null>(null);
-  const [deleteOpener, setDeleteOpener] = useState<HTMLElement | null>(null);
-  return (
-    <>
-      {deleteOpener === null ? null : (
-        <DeleteBotDialog
-          epicId={epicId}
-          bot={chat}
-          returnFocusTo={deleteOpener}
-          onFocusReturnComplete={undefined}
-          onPresent={undefined}
-          onOpenChange={(open) => {
-            if (!open) setDeleteOpener(null);
-          }}
-          onDeleted={() => closeSettingsOf(epicId, chat.id, props.opening)}
-        />
-      )}
-      {archiveOpener === null ? null : (
-        <ArchiveBotDialog
-          epicId={epicId}
-          bot={chat}
-          hostId={hostId}
-          returnFocusTo={archiveOpener}
-          onFocusReturnComplete={undefined}
-          onPresent={undefined}
-          onOpenChange={(open) => {
-            if (!open) setArchiveOpener(null);
-          }}
-          onArchived={() => closeSettingsOf(epicId, chat.id, props.opening)}
-        />
-      )}
-      <div className="mr-auto flex items-center gap-2">
-        <ArchiveBotButton
-          hostId={hostId}
-          disabled={saving}
-          onArchive={setArchiveOpener}
-        />
-        <Button
-          type="button"
-          variant="destructive-ghost"
-          size="sm"
-          aria-describedby={props.describedBy}
-          disabled={props.deleteRefused || saving}
-          onClick={(event) => setDeleteOpener(event.currentTarget)}
-        >
-          Delete bot
-        </Button>
-      </div>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        disabled={saving}
-        onClick={closeBotSettings}
-      >
-        Cancel
-      </Button>
-      <Button
-        type="button"
-        size="sm"
-        disabled={props.saveDisabled}
-        data-check-mention=""
-        onClick={props.onSave}
-      >
-        Save
-        {saving ? (
-          <AgentSpinningDots
-            className="ml-1"
-            testId={undefined}
-            variant={undefined}
-          />
-        ) : null}
-      </Button>
-    </>
   );
 }
 
@@ -1257,6 +1673,7 @@ function EditFooterActions(props: {
 function NameField(props: {
   readonly name: string;
   readonly taken: boolean;
+  readonly missing: boolean;
   readonly unsaved: boolean;
   readonly disabled: boolean;
   readonly onChange: (name: string) => void;
@@ -1266,6 +1683,8 @@ function NameField(props: {
   let error: string | null = null;
   if (props.taken) {
     error = `Another bot in this task is called ${props.name.trim()}. Pick a different name.`;
+  } else if (props.missing) {
+    error = "Enter a name.";
   } else if (props.unsaved) {
     error = "Couldn't rename it. Save again to retry.";
   }
@@ -1331,32 +1750,46 @@ function DescriptionField(props: {
 /** The length from which the description field shows its count. */
 const DESCRIPTION_COUNT_FROM = 400;
 
-/** The fields the last Save could not write, while the form keeps them. */
-function UnsavedNotice(props: {
-  readonly fields: ReadonlyArray<string>;
-  readonly channels: BotChannelsForm | null;
-}): ReactNode {
-  const { fields, channels } = props;
-  const notices: string[] = [];
-  const handleNotice = channels?.handleUnsavedNotice ?? null;
-  if (handleNotice !== null && fields.includes(HANDLE_FIELD)) {
-    notices.push(handleNotice);
-  }
-  // A disabled Slack row already directs the person to Connect. Only
-  // offer to retry a rename that the next Save can actually send.
-  const retry = fields.filter(
-    (field) =>
-      field !== HANDLE_FIELD ||
-      channels?.writes.some((write) => write.field === HANDLE_FIELD),
-  );
-  if (retry.length > 0) {
-    notices.push(`Couldn't save ${retry.join(", ")}. Save again to retry.`);
-  }
-  return notices.map((notice) => (
-    <p key={notice} className="text-ui-xs text-destructive">
-      {notice}
+/** What the last write did not land, on the tab it was made on. */
+function FailedNotice(props: { readonly text: string | null }): ReactNode {
+  return props.text === null ? null : (
+    <p role="alert" className="text-ui-xs text-destructive">
+      {props.text}
     </p>
-  ));
+  );
+}
+
+/** A refused handle says why in its own field. */
+function channelsFailure(
+  failed: ReadonlyArray<string>,
+  connectors: BotConnectorForms | null,
+): string | null {
+  if (connectors === null) return null;
+  const { handleUnsavedNotice: notice, slackRefusal } = connectors.channels;
+  if (failed.includes(HANDLE_FIELD) && notice !== null) return notice;
+  const fields = failed.filter(
+    (field) => field !== HANDLE_FIELD || slackRefusal === null,
+  );
+  return fields.length === 0 ? null : couldNotSave(fields);
+}
+
+function couldNotSave(fields: ReadonlyArray<string>): string {
+  return `Couldn't save ${fields.join(", ")}.`;
+}
+
+/** Whether this opening of the dialog is still the one on screen. */
+function settingsOpen(
+  taskId: string,
+  botChatId: string,
+  opening: number,
+): boolean {
+  const target = useBotSettingsDialogStore.getState().target;
+  return (
+    target !== null &&
+    target.taskId === taskId &&
+    target.botChatId === botChatId &&
+    target.opening === opening
+  );
 }
 
 /** A completed write may close only the dialog opening that sent it. */
@@ -1365,67 +1798,49 @@ function closeSettingsOf(
   botChatId: string,
   opening: number,
 ): void {
-  const target = useBotSettingsDialogStore.getState().target;
-  if (
-    target === null ||
-    target.taskId !== taskId ||
-    target.botChatId !== botChatId ||
-    target.opening !== opening
-  )
-    return;
-  closeBotSettings();
+  if (settingsOpen(taskId, botChatId, opening)) closeBotSettings();
 }
 
 /** The rename's entry among a Save's fields. */
 const NAME_FIELD = "Name";
 const MASCOT_FIELD = "Mascot";
-
-/** What one press of Save sends. */
-interface BotSettingsSave {
-  readonly writes: ReadonlyArray<FieldWrite>;
-  /** The bot's picture on Slack. No field of the form, so it fails none. */
-  readonly sendPicture: () => Promise<void>;
-}
+const DESCRIPTION_FIELD = "Description";
+const TRIGGERS_FIELD = "Triggers";
+const MENTION_NAME_FIELD = "Mention name";
 
 /** Includes dependent fields skipped when a prerequisite did not land. */
 async function unsavedFields(
   writes: ReadonlyArray<FieldWrite>,
   sendPicture: () => Promise<void>,
 ): Promise<ReadonlyArray<string>> {
-  // Trigger writes need a settled binding list. An audience failure can
-  // refresh it, and each install refreshes all the connector reads.
+  // Trigger writes need a settled binding list, and each install refreshes
+  // all the connector reads.
   const failed = new Set<string>();
-  let allowActivation = true;
   for (const phase of [
     "trigger",
-    "restriction",
     "mention-name",
     "mentions",
     undefined,
     "install",
   ] as const) {
-    if (failed.has("Mention name")) {
+    if (failed.has(MENTION_NAME_FIELD)) {
       for (const item of writes)
         if (item.phase === phase) failed.add(item.field);
       continue;
     }
-    // After every other write: the audience's moves the version the picture
-    // is sent against. A look the host does not hold is not sent.
+    // A look the host does not hold is not sent.
     if (phase === "install" && !failed.has(MASCOT_FIELD)) await sendPicture();
     const fields = writes.filter((item) => item.phase === phase);
     if (fields.length === 0) continue;
     const skipInstall = phase === "install" && failed.has(MASCOT_FIELD);
     const results = await Promise.allSettled(
       fields.map((item) =>
-        skipInstall || (item.activatesDestination && !allowActivation)
-          ? Promise.resolve(false)
-          : item.write(),
+        skipInstall ? Promise.resolve(false) : item.write(),
       ),
     );
     results.forEach((result, index) => {
       if (result.status === "fulfilled" && result.value) return;
       failed.add(fields[index].field);
-      if (phase === "restriction") allowActivation = false;
     });
   }
   return [...failed];
@@ -1514,25 +1929,5 @@ function useNameTakenByOtherBot(bot: ChatProjection, name: string): boolean {
   return bots.some(
     (other) =>
       other.id !== bot.id && other.title.trim().toLowerCase() === wanted,
-  );
-}
-
-function ArchiveBotButton(props: {
-  readonly hostId: string;
-  readonly disabled: boolean;
-  /** Called with the button, which the confirmation returns focus to. */
-  readonly onArchive: (opener: HTMLElement) => void;
-}): ReactNode {
-  const supported = useBotArchiveSupported(props.hostId);
-  return (
-    <Button
-      type="button"
-      variant="destructive-ghost"
-      size="sm"
-      disabled={!supported || props.disabled}
-      onClick={(event) => props.onArchive(event.currentTarget)}
-    >
-      Archive bot
-    </Button>
   );
 }

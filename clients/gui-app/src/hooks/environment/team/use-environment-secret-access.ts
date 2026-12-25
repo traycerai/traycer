@@ -377,14 +377,19 @@ export function useEnvironmentSecretsWriter(
 export function useSecretsReachComputers(
   client: HostClient<HostRpcRegistry>,
 ): boolean {
-  return reachOf(useSecretsCapabilitiesRead(client));
+  return givesSecretsToComputers(useSecretsCapabilitiesRead(client));
 }
 
-/** {@link useSecretsReachComputers} for one environment, whichever the page is on. */
+/**
+ * {@link useSecretsReachComputers} for one environment, whichever the page is
+ * on. `null` asks nothing, and says no.
+ */
 export function useEnvironmentSecretsReachComputers(
-  environmentId: string,
+  environmentId: string | null,
 ): boolean {
-  return reachOf(useSecretsCapabilitiesOf({ environmentId, resolved: true }));
+  return givesSecretsToComputers(
+    useSecretsCapabilitiesOf({ environmentId, resolved: true }),
+  );
 }
 
 /**
@@ -395,10 +400,10 @@ export function useEnvironmentSecretsReachComputersOnceRead(
   environmentId: string,
 ): boolean | null {
   const read = useSecretsCapabilitiesOf({ environmentId, resolved: true });
-  return read.query.isLoading ? null : reachOf(read);
+  return read.query.isLoading ? null : givesSecretsToComputers(read);
 }
 
-function reachOf({
+export function givesSecretsToComputers({
   query,
   canAsk,
 }: SecretsCloudRead<SecretsCapabilities>): boolean {

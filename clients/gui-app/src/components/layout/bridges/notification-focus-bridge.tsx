@@ -15,6 +15,7 @@ import {
   notificationPayloadRequiresOriginHost,
   useNotificationActivation,
 } from "@/hooks/notifications/use-notification-activation";
+import { useChatLinkOpening } from "@/hooks/notifications/use-chat-link-opening";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostDiscoveryConcluded } from "@/hooks/host/use-host-discovery-concluded";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
@@ -60,6 +61,7 @@ import {
  *   the shared success-only path and leave the center closed. A V1 click
  *   acknowledges its correlated row on success; a legacy click has no feed
  *   identity to acknowledge.
+ * - A chat link: `useChatLinkOpening` takes it.
  * - Anything left (unknown payload, or a known payload with nowhere to
  *   route) opens the center so the user can inspect it there instead.
  *
@@ -78,13 +80,16 @@ export function NotificationFocusBridge(): null {
   const actions = useNotificationReadActions();
   useOccurrenceReadDelivery(actions.markCloudEntryRead);
 
-  const parsed = useMemo(
+  const press = useMemo(
     () =>
       notificationEvent === null
         ? null
         : parseNotificationActivationPayload(notificationEvent.payload),
     [notificationEvent],
   );
+  const chatLink = press?.kind === "chatLink" ? press.link : null;
+  const parsed = press?.kind === "chatLink" ? null : press;
+  useChatLinkOpening(notificationEvent, chatLink, activate);
   // Read unconditionally at the top level (Rules of Hooks) even though it is
   // only consulted on the origin-mismatch branch below.
   const candidateOriginHostId =

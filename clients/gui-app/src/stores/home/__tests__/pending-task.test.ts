@@ -1,6 +1,4 @@
-import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { HostRpcRegistry } from "@/lib/host";
 import {
   afterEach,
   beforeEach,
@@ -44,8 +42,9 @@ import {
   installTabSyncCoordinator,
 } from "@/lib/tab-sync/tab-sync-coordinator";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
+import type { SendableEpicCreate } from "@/lib/composer/message-files";
 
-const CREATE_REQUEST: RequestOfMethod<HostRpcRegistry, "epic.create"> = {
+const CREATE_REQUEST: SendableEpicCreate = {
   epic: {
     id: "epic-lost",
     title: "Epic",

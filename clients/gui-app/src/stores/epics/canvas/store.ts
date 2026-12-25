@@ -162,6 +162,7 @@ import {
   type TilePaneRole,
 } from "@/stores/epics/canvas/tile-tree";
 import {
+  isChatOpeningTileRef,
   isUnsupportedEpicTerminalRef,
   isOpenableEpicNodeKind,
   makeOpenableNodeRef,
@@ -1436,6 +1437,7 @@ function captureClosedTilePayloads(
   const removed = Object.entries(before).flatMap(([instanceId, ref]) =>
     ref !== undefined &&
     (ref.type !== "chat-draft" || keepClosedDraftTile(ref.id)) &&
+    !isChatOpeningTileRef(ref) &&
     after[instanceId] === undefined &&
     !(ref.type === "browser-session" && ref.pending !== undefined)
       ? [ref]

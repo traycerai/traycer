@@ -302,11 +302,16 @@ describe("sandbox row operations", () => {
         "receipt-epic",
         useSurfaceHostSelectionStore.getState().selections,
         useStagedSandboxStore.getState().bySurface,
+        undefined,
       ),
     };
     useStoppedSandboxSendReceiptStore.setState({ receipts: { receipt } });
     await renderWithRunnerHost(
-      <StoppedSandboxSendReceiptStrip epicId="receipt-epic" tabId="tab" />,
+      <StoppedSandboxSendReceiptStrip
+        epicId="receipt-epic"
+        tabId="tab"
+        saidInTiles={[]}
+      />,
       client,
     );
     installHostDirectoryRows([sandboxHostEntry(main.hostId, null)]);

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { ownValue } from "@/lib/own-value";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 
 interface DashboardPreferencesStore {
@@ -35,7 +36,7 @@ export const useDashboardPreferencesStore = create<DashboardPreferencesStore>()(
           dismissedNotices: {
             ...state.dismissedNotices,
             [viewerId]: [
-              ...(state.dismissedNotices[viewerId] ?? []).filter(
+              ...(ownValue(state.dismissedNotices, viewerId) ?? []).filter(
                 (id) => id !== changeSetId,
               ),
               changeSetId,
