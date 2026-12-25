@@ -118,7 +118,10 @@ function recordedRequestOf(
     kind: "permission",
     subject:
       stamp.listening === undefined
-        ? answeredCallSubject(block)
+        ? answeredCallSubject({
+            ...block,
+            description: block.type === "approval" ? block.description : null,
+          })
         : listeningAsk(stamp.listening),
   };
 }

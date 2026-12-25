@@ -281,6 +281,8 @@ interface ServerState extends PlacesState {
   /** Every connected GitLab project; null is a server that cannot list them. */
   gitlabConnected: ConnectorGitlabConnected[] | null;
   githubRemoved: boolean;
+  /** False for a bot's owner who may not change what it is connected to. */
+  canEditMentions: boolean;
   mentionsFailure: BotConnectorSettingsFailure | null;
   mentionsUpdateFailure: BotConnectorSettingsFailure | null;
   /** Holds each mentions.update until it settles. */
@@ -963,6 +965,7 @@ function answerMentions(
             chatMentions: state.chatMentions,
             gitlabConnected: state.gitlabConnected,
             githubRemoved: state.githubRemoved,
+            canEdit: state.canEditMentions,
           },
         }
       );
@@ -1241,6 +1244,7 @@ export function createServer(init: Partial<ServerState>): Server {
     chatMentions: null,
     gitlabConnected: null,
     githubRemoved: false,
+    canEditMentions: true,
     mentionsFailure: null,
     mentionsUpdateFailure: null,
     mentionsUpdateGate: null,

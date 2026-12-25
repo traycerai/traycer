@@ -47,6 +47,7 @@ export function useRenamedBotMentionsQuery(
           chatMentions,
           gitlabConnected,
           githubRemoved,
+          canEdit,
         } = await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
         // A refresh drops this read, whose answer may predate a write.
         signal.throwIfAborted();
@@ -56,6 +57,7 @@ export function useRenamedBotMentionsQuery(
           chatMentions,
           gitlabConnected,
           githubRemoved,
+          canEdit,
         };
         client.setQueryData<MentionListing>(
           botConnectorQueryKeys.mentions(viewer, bot),

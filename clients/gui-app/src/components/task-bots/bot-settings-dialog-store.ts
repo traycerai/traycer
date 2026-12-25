@@ -1,5 +1,6 @@
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { create } from "zustand";
 import {
   useEpicCanvasStore,
@@ -57,6 +58,8 @@ export interface BotSettingsTarget {
   readonly initialTab?: "profile" | "channels" | "triggers";
   /** The service whose "Listening in" opens with Channels, until it has. */
   readonly listening?: ConnectorProviderId;
+  /** The service that Channels starts adding the bot to, until it has. */
+  readonly adding?: ConnectorProviderId;
   readonly webhook?: BotWebhookOpening;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
@@ -69,8 +72,9 @@ export interface BotSettingsTarget {
 export interface PendingUsage {
   readonly bot: ConnectorBotKey;
   readonly initialTab: "channels" | "triggers";
+  readonly adding: ConnectorProviderId | null;
   readonly webhook?: BotWebhookOpening;
-  readonly opener: HTMLElement;
+  readonly opener: HTMLElement | null;
 }
 
 interface BotSettingsDialogState {
@@ -103,7 +107,25 @@ export function openUsageBotSettings(
   initialTab: "channels" | "triggers",
   opener: HTMLElement,
 ): boolean {
-  return requestUsageBotSettings({ bot, initialTab, opener });
+  return requestUsage({ bot, initialTab, adding: null, opener });
+}
+
+/**
+ * The bot's Channels, adding it to `provider` as they open. As with
+ * `openUsageBotSettings` its task may still be opening. Null when settings are
+ * open already.
+ */
+export function openBotAdding(
+  bot: ConnectorUsageBot,
+  provider: ConnectorProviderId,
+): PendingUsage | null {
+  const request = {
+    bot,
+    initialTab: "channels",
+    adding: provider,
+    opener: null,
+  } as const;
+  return requestUsage(request) ? request : null;
 }
 
 /** {@link openBotWebhook} for a bot whose task may still be opening. */
@@ -112,15 +134,16 @@ export function openUsageBotWebhook(
   webhook: BotWebhookOpening,
   opener: HTMLElement,
 ): boolean {
-  return requestUsageBotSettings({
+  return requestUsage({
     bot,
     initialTab: "triggers",
+    adding: null,
     webhook,
     opener,
   });
 }
 
-function requestUsageBotSettings(pendingUsage: PendingUsage): boolean {
+function requestUsage(pendingUsage: PendingUsage): boolean {
   if (useBotSettingsDialogStore.getState().target !== null) return false;
   useBotSettingsDialogStore.setState({ pendingUsage });
   return true;
@@ -174,13 +197,14 @@ export function settleUsageBotSettings(
     useBotSettingsDialogStore.setState({ pendingUsage: null });
     return;
   }
-  const { bot, initialTab, webhook, opener } = request;
+  const { bot, initialTab, adding, webhook, opener } = request;
   openBotView({
     taskId: bot.taskId,
     botChatId: bot.botChatId,
     botOwnerKey: bot.botOwnerKey,
     usageTabId: tabId,
     initialTab,
+    ...(adding === null ? {} : { adding }),
     ...(webhook === undefined ? {} : { webhook }),
     opener,
     view: "settings",
@@ -280,6 +304,15 @@ export function settleBotListening(): void {
   });
 }
 
+/** Claims the add these settings were opened for. Only the first claim gets it. */
+export function takeBotAdding(): boolean {
+  const { target } = useBotSettingsDialogStore.getState();
+  if (target?.adding === undefined) return false;
+  const { adding: _taken, ...rest } = target;
+  useBotSettingsDialogStore.setState({ target: rest });
+  return true;
+}
+
 /** An opening of the bot's settings, or of one of their confirms alone. */
 interface BotViewRequest {
   readonly taskId: string;
@@ -287,6 +320,7 @@ interface BotViewRequest {
   readonly view: BotSettingsView;
   readonly initialTab?: "profile" | "channels" | "triggers";
   readonly listening?: ConnectorProviderId;
+  readonly adding?: ConnectorProviderId;
   readonly webhook?: BotWebhookOpening;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
@@ -327,6 +361,7 @@ function openBotView(request: BotViewRequest): void {
       ...(request.listening === undefined
         ? {}
         : { listening: request.listening }),
+      ...(request.adding === undefined ? {} : { adding: request.adding }),
       opener,
       anchor: anchorLease(
         request.usageTabId === undefined

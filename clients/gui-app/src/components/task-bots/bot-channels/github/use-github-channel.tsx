@@ -67,6 +67,8 @@ interface GithubChannelArgs {
   /** Null where the server has no GitHub. */
   readonly service: MentionService | null;
   readonly canEdit: boolean;
+  /** False for a bot's owner who may not change what it is connected to. */
+  readonly canChange: boolean;
   /** Something else about the bot is being saved. */
   readonly locked: boolean;
   /** Its computer is gone: it can still be taken off GitHub. */
@@ -85,7 +87,8 @@ interface GithubChannelArgs {
  * window is and not in a tab of it, whose end would lose the trip.
  */
 export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
-  const { bot, service, locked, canEdit, removalsOnly, leave } = args;
+  const { bot, service, locked, removalsOnly, leave } = args;
+  const canEdit = args.canEdit && args.canChange;
   const botId = botIdOf(bot);
   const [askingBot, setAskingBot] = useState<string | null>(null);
   const environment = useGithubInEnvironment(args.hostId, service !== null);
@@ -132,8 +135,10 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
       environment.retry();
       connected();
     });
-  const connect = (): void =>
-    (trips.add ?? connectInSettings)(add.whenConnected());
+  /** Taken at a press, for once an account is connected. */
+  const whenConnected = (): (() => void) =>
+    canEdit ? add.whenConnected() : () => void reread();
+  const connect = (): void => (trips.add ?? connectInSettings)(whenConnected());
   const trip = tripTold(trips, {
     works: githubWorks(environment.github),
     removed: stored.kind === "removed",
@@ -152,7 +157,7 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
   const onGoOn: ComponentProps<typeof GithubTripRow>["onGoOn"] = (
     refused,
     action,
-  ) => trips.goOn(refused, action, add.whenConnected());
+  ) => trips.goOn(refused, action, whenConnected());
   if (view.kind === "reading") return { ...NOTHING, windows };
   if (view.kind === "addable") {
     if (trip !== null)
@@ -173,17 +178,16 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
     const asks = !view.connected && connector === "other";
     return {
       ...addable({
-        canEdit,
+        may: { edit: args.canEdit, change: args.canChange },
+        connected: view.connected,
         locked,
         add,
-        ask:
-          asks && askingBot === botId
-            ? {
-                line: askLine(person, environment.name),
-                request: githubBotConnectRequest(environment.name),
-                onDismiss: () => setAskingBot(null),
-              }
-            : null,
+        ask: askShown(
+          asks && askingBot === botId,
+          person,
+          environment.name,
+          () => setAskingBot(null),
+        ),
         press: pressFor(view.connected, asks),
         held: !view.connected && trips.busy,
       }),
@@ -368,7 +372,9 @@ function reachShown(
 
 /** GitHub for a bot that isn't there: the press that adds it, or what came of one. */
 function addable(state: {
-  readonly canEdit: boolean;
+  readonly may: { readonly edit: boolean; readonly change: boolean };
+  /** Whether an account works already. */
+  readonly connected: boolean;
   readonly locked: boolean;
   readonly add: GithubBotAdd;
   readonly ask: ComponentProps<typeof GithubAskRow> | null;
@@ -377,7 +383,9 @@ function addable(state: {
   readonly held: boolean;
 }): Pick<GithubInChannels, "row" | "add"> {
   const { add, ask, press, held } = state;
-  if (!state.canEdit) return { row: null, add: null };
+  // Connecting GitHub, or asking for it, changes nothing about the bot.
+  const { edit, change } = state.may;
+  if (!edit || (state.connected && !change)) return { row: null, add: null };
   if (add.failed)
     return {
       row: (
@@ -391,6 +399,21 @@ function addable(state: {
     };
   if (ask !== null) return { row: <GithubAskRow {...ask} />, add: null };
   return { row: null, add: { press, held } };
+}
+
+/** Who can connect GitHub and what to ask them, once the person pressed for it. */
+function askShown(
+  pressed: boolean,
+  person: string | null,
+  environment: string | null,
+  onDismiss: () => void,
+): ComponentProps<typeof GithubAskRow> | null {
+  if (!pressed) return null;
+  return {
+    line: askLine(person, environment),
+    request: githubBotConnectRequest(environment),
+    onDismiss,
+  };
 }
 
 function askLine(person: string | null, environment: string | null): string {

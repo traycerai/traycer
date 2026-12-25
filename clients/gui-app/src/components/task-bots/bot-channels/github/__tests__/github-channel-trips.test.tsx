@@ -327,6 +327,36 @@ describe("connecting in the row", () => {
     );
   });
 
+  it("cancels on the server from Cancel again after a Cancel that failed", async () => {
+    world.state.accounts = [];
+    let fails = true;
+    const server = githubServer([], { githubRemoved: true });
+    const user = userEvent.setup();
+    const { wire } = await world.mountConnect(
+      server,
+      {},
+      {
+        attempt: (_call, operation) =>
+          operation === "cancel" && fails ? wireJson(500, {}) : null,
+      },
+    );
+    const cancels = () =>
+      wire.attemptCalls().filter(({ operation }) => operation === "cancel");
+    await user.click(await addPress());
+    const row = await rowSaying("Waiting for GitHub");
+
+    await user.click(within(row).getByRole("button", { name: "Cancel" }));
+    const again = await within(row).findByRole("button", {
+      name: "Cancel again",
+    });
+    const failed = cancels().length;
+    fails = false;
+    await user.click(again);
+
+    await addPress();
+    expect(cancels()).toHaveLength(failed + 1);
+  });
+
   it.each([
     {
       code: "connector_access_denied",

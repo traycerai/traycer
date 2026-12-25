@@ -326,17 +326,13 @@ describe("a repeated read that fails", () => {
   });
 });
 
-/** The usage read of the account's GitHub, with one bot until told otherwise. */
+/** The usage read of the account's GitHub, with one bot. */
 class OneGithubBot implements BotConnectorSettingsClient {
   private readonly signInValue: BotConnectorSignIn = {
     identity: TEAM_TEST_VIEWER,
     session: 1,
     credential: 1,
   };
-
-  hasBot = true;
-  /** Holds each usage read until it settles. */
-  gate: Promise<void> = Promise.resolve();
 
   constructor(private readonly account: GithubConnectorAccount) {}
 
@@ -348,18 +344,18 @@ class OneGithubBot implements BotConnectorSettingsClient {
     return () => undefined;
   }
 
-  async send(
+  send(
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
-    if (request.op !== "usage.list") return { kind: "not_found" };
-    await this.gate;
+    if (request.op !== "usage.list")
+      return Promise.resolve({ kind: "not_found" });
     const bot = {
       taskId: "github-task",
       botOwnerKey: "github-owner",
       botChatId: "github-chat",
       title: "Review bot",
     };
-    return {
+    return Promise.resolve({
       kind: "ok",
       answer: {
         op: "usage.list",
@@ -371,41 +367,34 @@ class OneGithubBot implements BotConnectorSettingsClient {
               installKey: this.account.installKey ?? "",
               ownershipGeneration: this.account.ownershipGeneration,
               complete: true,
-              total: this.hasBot ? 1 : 0,
-              bots: this.hasBot ? [bot] : [],
+              total: 1,
+              bots: [bot],
             },
           ],
         },
       },
-    };
+    });
   }
 }
 
-interface BotList {
-  readonly harness: TeamPageHarness;
-  readonly world: World;
-  readonly connected: GithubConnectorAccount;
-  readonly usage: OneGithubBot;
-  readonly github: HTMLElement;
-}
-
 /** GitHub's row with its bot listed, beside a request that goes on. */
-async function mountBotList(): Promise<BotList> {
+async function mountBotList(): Promise<TeamPageHarness> {
   const connected = githubAccount(2, {});
   const world = newWorld([WAITING_ACCOUNT, connected]);
-  const usage = new OneGithubBot(connected);
   const harness = mountGithub(world, "editor", [], []);
   render(
-    <BotConnectorSettingsClientContext value={usage}>
+    <BotConnectorSettingsClientContext value={new OneGithubBot(connected)}>
       <EnvironmentMcpServersPage />
     </BotConnectorSettingsClientContext>,
     { wrapper: harness.Wrapper },
   );
   const github = await githubItem();
   await settled(harness);
-  fireEvent.click(within(github).getByRole("button", { name: "1 bot" }));
-  expect(screen.getByText("Review bot")).toBeTruthy();
-  return { harness, world, connected, usage, github };
+  fireEvent.keyDown(within(github).getByRole("button", { name: "1 bot" }), {
+    key: "Enter",
+  });
+  expect(screen.getByRole("menuitem", { name: "Review bot" })).toBeTruthy();
+  return harness;
 }
 
 /** Holds the next services read until the returned answer lets it go. */
@@ -425,17 +414,17 @@ function holdServices(harness: TeamPageHarness): () => Promise<void> {
 }
 
 describe("while a repeated read is under way", () => {
-  it("leaves the open list of bots under GitHub's row", async () => {
-    const { harness } = await mountBotList();
+  it("leaves the open list of GitHub's bots", async () => {
+    const harness = await mountBotList();
     const before = servicesReads(harness);
     const answer = holdServices(harness);
 
     await act(() => vi.advanceTimersByTimeAsync(60_000));
 
     expect(servicesReads(harness)).toBe(before + 1);
-    expect(screen.getByText("Review bot")).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Review bot" })).toBeTruthy();
     await answer();
-    expect(screen.getByText("Review bot")).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Review bot" })).toBeTruthy();
   });
 
   it("keeps a Connect view's row and its button", async () => {
@@ -455,55 +444,6 @@ describe("while a repeated read is under way", () => {
     expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
     await answer();
   });
-});
-
-describe("an open list of bots while its usage is read again", () => {
-  it.each([
-    {
-      news: "the request ends",
-      arrive: async ({ world, connected }: BotList) => {
-        world.accounts = [githubAccount(1, {}), connected];
-        await act(() => vi.advanceTimersByTimeAsync(60_000));
-      },
-    },
-    {
-      news: "a notice for another environment comes",
-      arrive: async ({ harness }: BotList) => {
-        notice(harness, "env-b");
-        await act(() => vi.advanceTimersByTimeAsync(0));
-      },
-    },
-  ])(
-    "comes back when $news, and closes once no bot is left",
-    async ({ arrive }) => {
-      const list = await mountBotList();
-      const { harness, usage, github } = list;
-      const held = Promise.withResolvers<void>();
-      usage.gate = held.promise;
-
-      await arrive(list);
-      // The list can't be shown while its bots are being read.
-      expect(screen.queryByText("Review bot")).toBeNull();
-      held.resolve();
-      await settled(harness);
-      expect(screen.getByText("Review bot")).toBeTruthy();
-
-      usage.hasBot = false;
-      notice(harness, "env-b");
-      await pass(harness, 0);
-      expect(screen.queryByText("Review bot")).toBeNull();
-      usage.hasBot = true;
-      notice(harness, "env-b");
-      await pass(harness, 0);
-
-      expect(screen.queryByText("Review bot")).toBeNull();
-      expect(
-        within(github)
-          .getByRole("button", { name: "1 bot" })
-          .getAttribute("aria-expanded"),
-      ).toBe("false");
-    },
-  );
 });
 
 describe("when the page reads again by itself", () => {

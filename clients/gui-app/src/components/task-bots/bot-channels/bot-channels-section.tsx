@@ -76,6 +76,7 @@ import { SlackServiceRow } from "./slack-row";
 import { TelegramChannel } from "./telegram-channel";
 import type { GithubInChannels } from "./github/use-github-channel";
 import { useKeyboardStays } from "./use-keyboard-stays";
+import { useAskedSlackAdd } from "./use-asked-slack-add";
 import type { SlackRow } from "./use-slack-row";
 import { SandboxRemovedLine } from "../sandbox-removed-line";
 import { cn } from "@/lib/utils";
@@ -595,9 +596,15 @@ function MentionStatus({
 /** A removed sandbox locks every edit except removing a connection. */
 function channelLocks(props: ChannelSectionProps) {
   const sandboxRemoved = props.sandboxRemoved === true;
-  const removeLocked = !props.form.canEdit || props.disabled;
+  const addLocked = !props.form.canEdit || props.disabled;
+  const removeLocked = addLocked || !props.mentions.canEdit;
   return {
     sandboxRemoved,
+    /**
+     * Holds a service's tile. Slack's row and the Connectors page say who can
+     * connect it to somebody who can't.
+     */
+    addLocked,
     removeLocked,
     locked: removeLocked || sandboxRemoved,
   };
@@ -630,7 +637,8 @@ function ChannelList(
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const section = useRef<HTMLElement>(null);
   const keyboard = useKeyboardStays(section);
-  const { sandboxRemoved, removeLocked, locked } = channelLocks(props);
+  const { sandboxRemoved, addLocked, removeLocked, locked } =
+    channelLocks(props);
   // A press here waits for a running name check, or leaves it to finish.
   const mentionRowLocked = locked || mentions.pending;
   const mentionProps = {
@@ -726,7 +734,7 @@ function ChannelList(
       (provider !== "slack" && !mentions.answersChats)
     )
       return null;
-    return addable(provider, locked, () =>
+    return addable(provider, addLocked, () =>
       props.onConnect(provider, mentions.retry),
     );
   }
@@ -739,10 +747,10 @@ function ChannelList(
       const { add } = github;
       return add === null
         ? null
-        : addable(provider, locked || add.held, add.press);
+        : addable(provider, addLocked || add.held, add.press);
     }
     if (choice === null)
-      return addable(provider, mentionRowLocked, () =>
+      return addable(provider, addLocked || mentions.pending, () =>
         props.onConnect(provider, mentions.retry),
       );
     if (sandboxRemoved && !service.answers) return null;
@@ -754,7 +762,7 @@ function ChannelList(
         <ChannelRow
           provider={provider}
           menu={
-            on
+            on && mentions.canEdit
               ? {
                   expanded,
                   disabled: props.disabled,
@@ -788,20 +796,23 @@ function ChannelList(
   function ownSlack(): ListedService | AddableService | null {
     if (!chatsRead || !ownSlackShown(form, sandboxRemoved)) return null;
     if (slack.state === null)
-      return addable("slack", locked || slack.busy, () => slack.press("add"));
+      return addable("slack", addLocked || slack.busy, () =>
+        slack.press("add"),
+      );
     return {
       provider: "slack",
       row: (
         <SlackServiceRow
           slack={slack}
           state={slack.state}
-          locked={locked}
-          removeLocked={removeLocked}
+          locked={addLocked || sandboxRemoved}
+          removeLocked={addLocked}
           menu={listening.menu}
         />
       ),
     };
   }
+  useAskedSlackAdd(slack, form, chatsRead && !locked);
   const own = ownSlack();
   const services = [
     own,

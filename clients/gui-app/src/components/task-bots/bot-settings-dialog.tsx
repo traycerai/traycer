@@ -651,6 +651,7 @@ function ConnectorSections(props: {
         null)
       : null,
     canEdit: channels.canEdit,
+    canChange: mentions.canEdit,
     locked: props.busy,
     removalsOnly: sandboxRemoved,
     leave: (then) =>

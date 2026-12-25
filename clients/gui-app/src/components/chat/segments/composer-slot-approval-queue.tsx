@@ -6,6 +6,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import { RequestCommand } from "@/components/chat/segments/request-shell";
 import { ToolInputPanel } from "@/components/chat/segments/tool-input-panel";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
@@ -15,7 +16,9 @@ import {
 import { deriveToolInputSummary } from "@/lib/segment-summary";
 import {
   approvalCardText,
+  askedPost,
   type ApprovalCardText,
+  type AskedPost,
 } from "@traycer/protocol/host/agent/gui/approval-text";
 import {
   approvalIdsLeftOutOfApproveAll,
@@ -280,12 +283,8 @@ function ApprovalRow(props: ApprovalRowProps) {
     approval.toolName,
     approval.input,
   );
-  const text = approvalCardText(
-    approval.toolName,
-    derivedSummary,
-    approval.description,
-    deriveToolInputDetail(approval.toolName, approval.input),
-  );
+  const input = deriveToolInputDetail(approval.toolName, approval.input);
+  const post = askedPost(approval.toolName, approval.description);
   const reviewing = approval.reviewing;
   // The stage line this row shows itself: none while the card's header is
   // already showing it, and none once the judge has handed the row over.
@@ -311,7 +310,24 @@ function ApprovalRow(props: ApprovalRowProps) {
       {reviewing === null ? (
         <ApprovalWaitLine requestedAt={approval.requestedAt} />
       ) : null}
-      <ApprovalCallDetails toolName={approval.toolName} text={text} />
+      {post === null ? (
+        <ApprovalCallDetails
+          toolName={approval.toolName}
+          text={approvalCardText(
+            approval.toolName,
+            derivedSummary,
+            approval.description,
+            input,
+          )}
+        />
+      ) : (
+        <>
+          <p className="m-0 min-w-0 break-words text-foreground/85">
+            {post.question}
+          </p>
+          <PostApprovalDetails post={post} input={input} />
+        </>
+      )}
       {approval.displayFacts !== undefined &&
       approval.displayFacts.length > 0 ? (
         <ApprovalDisplayFacts facts={approval.displayFacts} />
@@ -424,6 +440,20 @@ export function ApprovalCallDetails(props: {
         </p>
       )}
       {inputDetail === null ? null : <ApprovalInput detail={inputDetail} />}
+    </>
+  );
+}
+
+/** What a post would send, whole, under its question. */
+export function PostApprovalDetails(props: {
+  readonly post: AskedPost;
+  readonly input: ToolInputDetail | null;
+}) {
+  const { post, input } = props;
+  return (
+    <>
+      {post.sends === null ? null : <RequestCommand command={post.sends} />}
+      {input === null ? null : <ApprovalInput detail={input} />}
     </>
   );
 }

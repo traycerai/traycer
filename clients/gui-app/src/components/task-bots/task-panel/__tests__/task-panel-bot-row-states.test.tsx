@@ -41,6 +41,10 @@ import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import {
+  setPausedServices,
+  usePausedServicesStore,
+} from "@/stores/task-bots/paused-services-store";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
@@ -235,6 +239,7 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   useInitialChatHandoffStore.getState().resetForTests();
+  usePausedServicesStore.setState({ byTask: new Map() });
   useAuthStore.setState(useAuthStore.getInitialState());
   act(() => {
     useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
@@ -243,6 +248,21 @@ afterEach(() => {
 
 function activityWord(row: HTMLElement): string {
   return activityWords(row);
+}
+
+/** The service holds this bot's messages back, as the task's read says. */
+function pause(chatId: string): void {
+  act(() => {
+    setPausedServices(EPIC_ID, new Map([[chatId, "Slack"]]));
+  });
+}
+
+function follows(first: Element, second: Element): boolean {
+  return (
+    (first.compareDocumentPosition(second) &
+      Node.DOCUMENT_POSITION_FOLLOWING) !==
+    0
+  );
 }
 
 describe("a bot's row for each activity, Needs you and Failed", () => {
@@ -311,10 +331,6 @@ describe("a bot's row for each activity, Needs you and Failed", () => {
     const word = onlyDrawn(row, "bot-activity-word");
     const label = onlyDrawn(row, "bot-needs-you-label");
     const chip = onlyDrawn(row, "side-tab-failed-chip");
-    const follows = (first: Element, second: Element): boolean =>
-      (first.compareDocumentPosition(second) &
-        Node.DOCUMENT_POSITION_FOLLOWING) !==
-      0;
     expect(follows(word, label)).toBe(true);
     expect(follows(label, chip)).toBe(true);
   });
@@ -372,6 +388,67 @@ describe("a bot's resting words", () => {
     });
 
     expect(activityWord(renderRow({}))).toMatch(/^Idle /);
+  });
+});
+
+describe("a bot whose service holds its messages back", () => {
+  it("reads Idle, its time and Slack paused, on its own row alone", () => {
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const other = chatProjection("row-states-other", {
+      title: "Other helper",
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "bot",
+      updatedAt: UPDATED_AT,
+    });
+    handle.store.setState((state) => ({
+      chats: {
+        allIds: [...state.chats.allIds, other.id],
+        byId: { ...state.chats.byId, [other.id]: other },
+      },
+    }));
+    pause(BOT_ID);
+    render(<Panel />, { wrapper: Providers });
+
+    const rows = screen.getAllByTestId("task-panel-bot-row");
+    const [paused, quiet] = ["Needle helper", "Other helper"].map((name) => {
+      const row = rows.find((candidate) =>
+        within(candidate).queryByRole("button", { name }),
+      );
+      if (row === undefined) throw new Error(`no row for ${name}`);
+      return row;
+    });
+
+    expect(activityWord(paused)).toMatch(/^Idle · \S+/);
+    expect(onlyDrawn(paused, "bot-paused-label").textContent).toBe(
+      "Slack paused",
+    );
+    expect(activityWord(quiet)).toMatch(/^Idle · \S+/);
+    expect(drawnByTestId(quiet, "bot-paused-label")).toHaveLength(0);
+  });
+
+  it("drops the label once the service has stopped holding them back", () => {
+    pause(BOT_ID);
+    const row = renderRow({});
+    expect(onlyDrawn(row, "bot-paused-label")).toBeTruthy();
+
+    act(() => {
+      setPausedServices(EPIC_ID, new Map());
+    });
+
+    expect(drawnByTestId(row, "bot-paused-label")).toHaveLength(0);
+  });
+
+  it("stands after Needs you and before Failed", () => {
+    pause(BOT_ID);
+    const row = renderRow({ needsYou: "reply", failed: true });
+
+    const label = onlyDrawn(row, "bot-needs-you-label");
+    const paused = onlyDrawn(row, "bot-paused-label");
+    const chip = onlyDrawn(row, "side-tab-failed-chip");
+    expect(follows(label, paused)).toBe(true);
+    expect(follows(paused, chip)).toBe(true);
   });
 });
 

@@ -125,18 +125,9 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       github: githubConnectTripSchema.optional(),
       /** Asks the server to go on to the events approval in the same browser. */
       continueTo: z.literal("events").optional(),
-      /** The bot whose Add started this. A person who cancels in Slack ends that
-       * bot's wait too. Send it once the server has answered that the bot waits:
-       * an older sign-in service refuses it. */
-      botChatId: z.string().min(1).max(255).optional(),
     })
     .refine((selection) => {
       const { catalogueId, part, offer, actionSnapshot, serverId } = selection;
-      if (
-        selection.botChatId !== undefined &&
-        (catalogueId !== "slack" || part === "person" || part === "tools")
-      )
-        return false;
       if (catalogueId === "github") {
         return (
           (part === "events"

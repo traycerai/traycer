@@ -141,12 +141,13 @@ export interface ConnectorPress {
         reconnect?: boolean;
         /** Only says who the person is in the workspace that is connected. */
         person?: boolean;
-        /** The bot whose wait ends if the person cancels on Slack's page. */
-        waitingBot?: string;
       }
     | { kind: "custom"; serverId: string; updatedAt: string };
-  /** Told once, while the page that pressed is still there. */
-  readonly ended?: (end: ReturnEnd) => void;
+  /**
+   * Told once, while the page that pressed is still there. `cancelledHere`: in
+   * the app, and not on the service's own page.
+   */
+  readonly ended?: (end: ReturnEnd, cancelledHere: boolean) => void;
 }
 
 /** What a connection was started for, so it can start again from a fresh read. */
@@ -654,12 +655,7 @@ async function selectStart(
   const selection: ConnectorReturnSelection =
     target.person === true
       ? { ...selectedPart(row, false), part: "person" }
-      : {
-          ...selectedPart(row, tools),
-          ...(target.waitingBot === undefined
-            ? {}
-            : { botChatId: target.waitingBot }),
-        };
+      : selectedPart(row, tools);
   return admission.continuesToEvents
     ? continuingToEvents(row, selection)
     : selection;
@@ -1173,7 +1169,7 @@ class Connection {
     const told = this.cancelling ? "cancelled" : how;
     this.remove();
     for (const press of [this.press, ...this.followers])
-      if (press.lifetime()) press.ended?.(told);
+      if (press.lifetime()) press.ended?.(told, this.cancelling);
   }
   remove(): void {
     if (owners.get(this.key) !== this) return;
@@ -1320,12 +1316,7 @@ class Connection {
     const challenge = await deriveCodeChallenge(verifier);
     if (!current()) throw new SetupRefusal("revision_conflict", null);
     // Older apps refuse their whole saved list over a field they don't know.
-    const {
-      continueTo,
-      github: _trip,
-      botChatId: _waiting,
-      ...saved
-    } = selection;
+    const { continueTo, github: _trip, ...saved } = selection;
     this.askedForEvents =
       continueTo !== undefined || selection.part === "events";
     const attempt: Attempt = {

@@ -87,6 +87,7 @@ function Harness(props: HarnessOptions): ReactNode {
     service:
       mentions.services.find(({ provider }) => provider === "github") ?? null,
     canEdit: form.canEdit,
+    canChange: mentions.canEdit,
     locked: props.saving,
     removalsOnly: removed,
     leave: (then) =>
