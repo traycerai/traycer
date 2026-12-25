@@ -117,6 +117,9 @@ export function useCancelRemovedRequests(input: {
       requestId: string,
       from: RequestTakenFrom,
     ): Promise<RemovalOutcome> => {
+      // Settled now: by a later try the agent may have the message.
+      if (from !== "emptiedDraft" && isQueued(epicId, requestId))
+        return "settled";
       if (client === null) return "unread";
       const { data, isSuccess } = await refetch();
       // Put back in a draft while the host was asked.

@@ -57,8 +57,11 @@ function emptyDraft(): void {
   });
 }
 
-/** The agent's chat is open, and this message waits in its queue. */
-function queueMessage(content: JsonContent): void {
+/**
+ * The agent's chat is open, and this message waits in its queue until the
+ * answer is called: then the agent has it.
+ */
+function queueMessage(content: JsonContent): () => void {
   const chat = holdChatSession({
     ...CHAT,
     connectionStatus: "open",
@@ -67,6 +70,8 @@ function queueMessage(content: JsonContent): void {
   chat.store.setState((state) => ({
     queue: { ...state.queue, items: [queuedMessage(content)] },
   }));
+  return () =>
+    chat.store.setState((state) => ({ queue: { ...state.queue, items: [] } }));
 }
 
 async function wait(ms: number): Promise<void> {
@@ -450,6 +455,32 @@ describe("cancelling a removed request", () => {
       await firstTry(EMPTIED_DRAFT_SETTLE_MS);
       recover();
       host.send(requestId);
+
+      await wait(REMOVED_REQUEST_RETRY_MS);
+      expect(host.request(requestId).state).toBe("sent");
+    });
+
+    it.each([
+      {
+        removal: "deleted from the edit of a queued message",
+        remove: () => type(TYPED),
+      },
+      {
+        removal: "in a queued message whose edit the host refused",
+        remove: () => {
+          emptyDraft();
+          takeRequestsFromQueue(DASHBOARD_EPIC_ID, drafted, TYPED);
+        },
+      },
+    ])("keeps one $removal, delivered by the next try", async ({ remove }) => {
+      watch();
+      host.send(requestId);
+      const deliver = queueMessage(drafted);
+      const recover = failing(READ);
+      remove();
+      await firstTry(REMOVED_REQUEST_SETTLE_MS);
+      recover();
+      deliver();
 
       await wait(REMOVED_REQUEST_RETRY_MS);
       expect(host.request(requestId).state).toBe("sent");
