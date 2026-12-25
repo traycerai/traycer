@@ -1,7 +1,8 @@
 import "../../../../../__tests__/test-browser-apis";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { toast } from "sonner";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
@@ -607,6 +608,33 @@ describe("Telegram in the list of connectors", () => {
     await page.reread("telegram");
     await settled(page.harness);
     expect(screen.queryByText(SCAN)).not.toBeNull();
+  });
+
+  it("says a Cancel pressed before the code failed, and keeps the row to try again", async () => {
+    const server = telegramServer();
+    await openPage(server, "editor");
+    const failed = vi.spyOn(toast, "error");
+    const gate = Promise.withResolvers<undefined>();
+    server.claimGate = gate.promise;
+    server.cancelFails = true;
+
+    await pickFrom(telegramTile(), /Build bot/u);
+    await waitFor(() => expect(server.sent("telegram.claim")).toHaveLength(1));
+    await pressCancel();
+    await act(async () => {
+      gate.resolve(undefined);
+      await gate.promise;
+    });
+    await waitFor(() =>
+      expect(failed).toHaveBeenCalledWith("Couldn’t cancel. Try again."),
+    );
+    expect(telegramLine()).toBe("Waiting for Telegram · Build bot");
+
+    server.cancelFails = false;
+    await pressCancel();
+    await waitFor(() => expect(isTile(connectorNamed("Telegram"))).toBe(true));
+    expect(server.sent("telegram.cancel")).toHaveLength(2);
+    failed.mockRestore();
   });
 
   it("reads the Telegram list again when the person comes back to the window", async () => {

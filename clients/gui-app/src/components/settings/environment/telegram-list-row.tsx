@@ -175,7 +175,7 @@ function TelegramSetupRow(props: {
     canEdit: true,
   });
   const press = useTelegramCodePress(telegram);
-  const { isFetchedAfterMount, unread } = telegram;
+  const { isFetchedAfterMount, unreadSinceMount: unread } = telegram;
   const standing = isFetchedAfterMount ? telegram.standing : null;
   const out = telegram.claiming || telegram.busy;
   const opened = useRef(false);

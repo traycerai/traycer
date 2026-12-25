@@ -153,6 +153,18 @@ function telegramReadOf(
   return { queryKey: botConnectorQueryKeys.telegram(scope, bot), exact: true };
 }
 
+const COULD_NOT_CANCEL = "Couldn’t cancel. Try again.";
+
+/** Cancel was pressed before the code came, and the setup it made still waits. */
+class LateCancelError extends Error {
+  constructor(
+    readonly made: TelegramClaimAnswer,
+    cause: unknown,
+  ) {
+    super("The claimed Telegram setup couldn't be cancelled.", { cause });
+  }
+}
+
 interface TelegramClaimPress {
   readonly kind: "person" | "plain";
   readonly overLimit: boolean;
@@ -185,7 +197,9 @@ async function sendTelegramClaim(
         write: { ...pressed.bot, setupId: code.setupId },
       },
       originOf(pressed),
-    );
+    ).catch((error: unknown) => {
+      throw new LateCancelError(code, error);
+    });
     return null;
   } finally {
     void refreshBotConnectorReads(
@@ -316,6 +330,16 @@ type TelegramStep =
   | { readonly kind: "no_code" }
   | { readonly kind: "limit"; readonly count: number };
 
+function heldCodeOf(made: TelegramClaimAnswer): TelegramCode {
+  return {
+    url: made.url,
+    setupId: made.setupId,
+    endsAt: made.codeEndsAt,
+    setupEndsAt: made.setupEndsAt,
+    claimedAt: Date.now(),
+  };
+}
+
 /** How the bot stands in Telegram, as its row draws it. */
 export type TelegramStanding =
   | Exclude<TelegramState, { readonly kind: "waiting" }>
@@ -437,7 +461,7 @@ function isTelegramBusy(
   return holder !== null || (claimsOut > 0 && idle);
 }
 
-/** The first read when it failed, and its Retry, which keeps its place. */
+/** The unanswered read when it failed, and its Retry, which keeps its place. */
 function useUnreadTelegram(
   read: UseQueryResult<TelegramChannelResponse>,
   offered: boolean,
@@ -477,11 +501,16 @@ export interface BotTelegram {
   readonly standing: TelegramStanding | null;
   /** A read made since this hook mounted has answered. */
   readonly isFetchedAfterMount: boolean;
-  /** The first read failed; null while it hasn't, and for a refusal. */
+  /**
+   * The read failed and there is nothing to show; null while it hasn't, and for
+   * a refusal.
+   */
   readonly unread: {
     readonly fetching: boolean;
     readonly retry: () => void;
   } | null;
+  /** The same until a read made since this hook mounted has answered. */
+  readonly unreadSinceMount: BotTelegram["unread"];
   readonly notices: TelegramChannelResponse["notices"];
   readonly canEdit: boolean;
   /** The code this window holds for the setup that waits. */
@@ -552,7 +581,12 @@ export function useBotTelegram(args: {
     readonly run: () => void;
   } | null>(null);
   const [removingQueued, setRemovingQueued] = useState<string | null>(null);
-  const unread = useUnreadTelegram(read, offered, isFetchedAfterMount);
+  const unread = useUnreadTelegram(read, offered, read.data !== undefined);
+  const unreadSinceMount = useUnreadTelegram(
+    read,
+    offered,
+    isFetchedAfterMount,
+  );
 
   const answer = offered ? read.data : undefined;
   const canEdit = args.canEdit && answer?.canEdit === true;
@@ -611,13 +645,7 @@ export function useBotTelegram(args: {
     // The setup waits, but nothing opens by itself once the editor closed or
     // shows another bot or account.
     if (made === null || !mayWrite()) return null;
-    const next: TelegramCode = {
-      url: made.url,
-      setupId: made.setupId,
-      endsAt: made.codeEndsAt,
-      setupEndsAt: made.setupEndsAt,
-      claimedAt: Date.now(),
-    };
+    const next = heldCodeOf(made);
     settle({ kind: "code", code: next });
     return next;
   };
@@ -638,6 +666,13 @@ export function useBotTelegram(args: {
     if (meanwhile !== null) hold(meanwhile);
     return takeCode(press, overLimit)
       .catch((error: unknown) => {
+        if (error instanceof LateCancelError) {
+          toast.error(COULD_NOT_CANCEL);
+          // Its code goes back up, so that Cancel can be pressed again.
+          const code = heldCodeOf(error.made);
+          setHeld((now) => now ?? { stamp, step: { kind: "code", code } });
+          return null;
+        }
         // A code that couldn't be renewed is good until it ends.
         if (!press.cancelled && meanwhile !== null)
           settle(stepAfter(failureOf(error)));
@@ -745,6 +780,7 @@ export function useBotTelegram(args: {
     notices: answer?.notices ?? [],
     canEdit,
     unread,
+    unreadSinceMount,
     code,
     claiming: waitsFor?.kind === "claiming",
     busy: isTelegramBusy(slot.holder, claimsOut, step === null),
@@ -778,7 +814,7 @@ export function useBotTelegram(args: {
       else
         toNone(
           { op: "telegram.cancel", write: { ...bot, setupId } },
-          "Couldn’t cancel. Try again.",
+          COULD_NOT_CANCEL,
           null,
           null,
         );

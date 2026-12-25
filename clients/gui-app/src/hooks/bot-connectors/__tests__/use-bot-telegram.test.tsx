@@ -228,6 +228,23 @@ describe("reading a bot's Telegram", () => {
   });
 });
 
+describe("a reread that fails over a remembered answer", () => {
+  it("counts as unread only until a read since mounting answers", async () => {
+    queryClient.setDefaultOptions({ queries: { retryDelay: 0 } });
+    const server = createServer({});
+    const first = await mountRead(server, EDITOR);
+    await idle();
+    first.unmount();
+
+    server.state.telegramReadFailure = { kind: "unavailable" };
+    const { result } = mountHook(server, EDITOR);
+    await waitFor(() => expect(result.current.unreadSinceMount).not.toBeNull());
+
+    expect(result.current.unread).toBeNull();
+    expect(result.current.standing).toEqual({ kind: "none" });
+  });
+});
+
 describe("codes", () => {
   it("stands as waiting before the server answers, then holds the code and reuses it", async () => {
     const gate = Promise.withResolvers<void>();
