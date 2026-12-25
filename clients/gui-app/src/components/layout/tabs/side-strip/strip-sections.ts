@@ -40,6 +40,7 @@ export const NEEDS_YOU_VERB: Readonly<Record<FiledNeedsYouReason, string>> = {
   secret: "Approve",
   credits: "Add credits",
   sign_in: "Sign in",
+  access_ended: "Reconnect",
 };
 
 /** How an unread task finished. */

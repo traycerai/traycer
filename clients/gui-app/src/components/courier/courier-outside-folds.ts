@@ -4,9 +4,11 @@ import {
   externalEventName,
   externalWriterAndPlace,
   isExternalNoteLine,
+  type ExternalEvent,
 } from "@/components/chat/external-sender-label";
 import { requestStampOf } from "@/components/chat/segments/request-answer-links";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
+import { courierIncidentsOf } from "@/components/courier/courier-incidents";
 import { isCourierLine } from "@/components/courier/courier-lines";
 import {
   courierAnsweredEvent,
@@ -76,7 +78,7 @@ interface Exchange {
  * the bot wrote to the person in it, and when it acted by itself on a message
  * it only heard. A row that is not loaded ends what stands before it.
  *
- * An issue a trigger brought folds instead once a message to the person names
+ * An issue a trigger brought ({@link issueOf}) folds instead once a message to the person names
  * it and something newer follows, so the latest answer is never folded away. A
  * message to the person that does not name it is never part of it. One the
  * reader has on the screen when it would fold gets its divider and stays open,
@@ -272,15 +274,15 @@ function foldableExchanges(
     if (row.kind !== "hydrated") continue;
     const external = row.model.externalMessage;
     if (external === undefined) continue;
-    const { event } = external;
-    if (event === undefined && external.ended !== true) continue;
+    const event = issueOf(external);
+    if (event === null && external.ended !== true) continue;
     const label =
-      event === undefined
+      event === null
         ? externalWriterAndPlace(external)
         : externalEventName(external.sender, event);
-    exchanges.set(row.model.id, {
+    const exchange: Exchange = {
       event: row,
-      issue: event !== undefined,
+      issue: event !== null,
       label,
       placeKey: JSON.stringify([
         external.sender.provider,
@@ -289,9 +291,31 @@ function foldableExchanges(
       ]),
       asked: external.place?.asked !== false,
       items: [],
-    });
+    };
+    // A card of many incidents is one exchange: the bot's work on any of them
+    // is part of it.
+    for (const id of messagesOf(row)) exchanges.set(id, exchange);
   }
   return exchanges;
+}
+
+/**
+ * The event a message brought when it folds as an issue does, once answered.
+ * A PagerDuty incident is not one: an open incident stays in full however often
+ * the bot has answered it, and folds when the work on it is over.
+ */
+function issueOf(
+  external: NonNullable<ChatMessage["externalMessage"]>,
+): ExternalEvent | null {
+  return external.sender.provider === "pagerduty"
+    ? null
+    : (external.event ?? null);
+}
+
+/** The messages a row stands for. */
+function messagesOf(row: HydratedRow): ReadonlyArray<string> {
+  const incidents = courierIncidentsOf(row.model);
+  return incidents === null ? [row.model.id] : [...incidents.messageIds];
 }
 
 /**
@@ -511,7 +535,7 @@ function drawGroup(
   const head = {
     events,
     label: group[0].label,
-    count: messages.length,
+    count: messages.flatMap(({ event }) => messagesOf(event)).length,
     written: group.some(
       ({ event: { model } }) =>
         !isExternalNoteLine(model) && !drawsExternalEvent(model),

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import {
   INCIDENT,
   incidentMessage,
@@ -8,7 +10,10 @@ import {
   courierIncidentsOf,
   joinIncidentsAcrossRows,
 } from "@/components/courier/courier-incidents";
+import { foldOutsideExchanges } from "@/components/courier/courier-outside-folds";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
+import { outsideTurnEvents } from "@/components/courier/outside-events";
+import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
 const MINUTE = 60_000;
@@ -120,5 +125,113 @@ describe("joinIncidentsAcrossRows", () => {
     );
     expect(grown.segments).not.toBe(held.segments);
     expect(courierIncidentsOf(grown)?.more).toMatch(/^3 more incidents, /);
+  });
+});
+
+/** `messages`, the first `ended` of them done with. */
+function endedFirst(
+  messages: ReadonlyArray<ChatMessage>,
+  ended: number,
+): ReadonlyArray<ChatMessage> {
+  return messages.map((message, index) =>
+    index < ended && message.externalMessage !== undefined
+      ? {
+          ...message,
+          externalMessage: { ...message.externalMessage, ended: true },
+        }
+      : message,
+  );
+}
+
+/** The incidents and the bot's work on the second, as the list folds them. */
+function folded(ended: number) {
+  const work: ChatMessage = {
+    ...makeMessageAt(9, "assistant", STORM_AT + 5 * MINUTE),
+    id: "assistant:work",
+    segments: [
+      {
+        ...sendTool("look", "Looking."),
+        answersEvent: { messageId: "message-2" },
+      },
+    ],
+  };
+  return foldedRows([...endedFirst(incidentsAt(1, [0, 1, 2, 3]), ended), work]);
+}
+
+function foldedRows(messages: ReadonlyArray<ChatMessage>) {
+  const joined = joinIncidentsAcrossRows(messages, whole);
+  return foldOutsideExchanges({
+    rows: transcriptListRows({
+      window: null,
+      rendered: joined,
+      projected: joined,
+      splitLongTurns: false,
+      oldHistory: null,
+    }),
+    turnEvents: outsideTurnEvents(messages),
+    waitingEvents: new Set(),
+    openEvents: new Set(),
+    closedEvents: new Set(),
+    before: null,
+    isOnScreen: () => false,
+    followsEnd: true,
+  }).rows;
+}
+
+describe("an incident the bot answered, with a newer one after it", () => {
+  const answer: ChatMessage = {
+    ...makeMessageAt(8, "assistant", STORM_AT + MINUTE),
+    id: "assistant:answer",
+    segments: [
+      {
+        ...sendTool("answer", "On it."),
+        answersEvent: { messageId: "message-1" },
+      },
+    ],
+  };
+  const newer = incidentsAt(2, [30]);
+
+  it("stays in full while it is open", () => {
+    expect(
+      foldedRows([...incidentsAt(1, [0]), answer, ...newer]).map(
+        (row) => row.kind === "hydrated" && row.outsideFold,
+      ),
+    ).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("folds once it is finished, named by the service", () => {
+    const rows = foldedRows([
+      ...endedFirst(incidentsAt(1, [0]), 1),
+      answer,
+      ...newer,
+    ]);
+
+    expect(rows).toHaveLength(2);
+    expect(
+      rows[0].kind === "hydrated" && rows[0].outsideFold?.head?.label,
+    ).toBe("PagerDuty");
+  });
+});
+
+describe("a card of many incidents and its fold", () => {
+  it("stays in full while only the first of four has ended", () => {
+    const [card] = joinIncidentsAcrossRows(
+      endedFirst(incidentsAt(1, [0, 1, 2, 3]), 1),
+      whole,
+    );
+
+    expect(card.externalMessage?.ended).toBeUndefined();
+    expect(
+      folded(1).map((row) => row.kind === "hydrated" && row.outsideFold),
+    ).toEqual([undefined, undefined]);
+  });
+
+  it("folds once all four have ended, with the bot's work, and counts four", () => {
+    const rows = folded(4);
+
+    expect(rows).toHaveLength(1);
+    expect(
+      rows[0].kind === "hydrated" && rows[0].outsideFold?.head?.count,
+    ).toBe(4);
   });
 });
