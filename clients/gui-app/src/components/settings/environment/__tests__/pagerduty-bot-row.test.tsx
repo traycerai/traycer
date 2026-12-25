@@ -160,6 +160,8 @@ interface Cloud {
   readonly computer: ConnectorUsageBot["computer"] | null;
   /** What a read of the bots waits for. */
   held: Promise<void>;
+  /** What adding a trigger waits for. */
+  readonly addHeld: Promise<void>;
 }
 
 const CLOUD: Cloud = {
@@ -171,6 +173,7 @@ const CLOUD: Cloud = {
   refuseCreate: false,
   computer: null,
   held: Promise.resolve(),
+  addHeld: Promise.resolve(),
 };
 
 function botClient(cloud: Cloud) {
@@ -211,6 +214,7 @@ function botClient(cloud: Cloud) {
             bots: [{ ...BOT, taskTitle: "Checkout" }],
           });
         case "bindings.create":
+          await cloud.addHeld;
           if (cloud.refuseCreate) return { kind: "forbidden" };
           added = { ...request.binding, paused: false, origin: "manual" };
           cloud.bots = [
@@ -940,6 +944,21 @@ describe("adding PagerDuty to a bot", () => {
 
     await waitFor(() => expect(screen.queryByText(BOT.title)).toBeNull());
     expect(screen.getByRole("button", { name: "Add to a bot" })).toBeTruthy();
+  });
+
+  it("waits on its button until the trigger is there", async () => {
+    const adding = Promise.withResolvers<void>();
+    await draw({ addHeld: adding.promise }, null);
+
+    await addToBot();
+
+    const button = screen.getByRole("button", { name: /^Add to a bot/u });
+    await within(button).findByTestId("add-to-bot-opening");
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.queryByText("Added")).toBeNull();
+
+    adding.resolve();
+    await screen.findByText("Added");
   });
 
   it("says a refused add failed, and leaves nothing behind", async () => {
