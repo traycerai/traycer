@@ -7,6 +7,7 @@ import {
   isSendToPerson,
   personMessageOf,
 } from "@traycer/protocol/persistence/chat-transcript/person-message";
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -121,6 +122,8 @@ export interface CourierTranscriptInput {
  *   lifted from subagents, with the live cards' original identities;
  * - connector and trigger proposals, including settled ones and those under
  *   a subagent, as requests at their original position;
+ * - a call that answered a dashboard request with a preview, for the card with
+ *   its Keep and Discard, those under a subagent too;
  * - a tool call stamped with a request (a question raised for the person),
  *   and a file change stamped with one (an edit's permission), open or
  *   settled, drawn by the request card.
@@ -1113,7 +1116,8 @@ function projectToolCard(
     unclaimed &&
     (segment.deferredTriggerProposal !== undefined ||
       segment.triggerProposal !== undefined ||
-      segment.connectorProposal !== undefined)
+      segment.connectorProposal !== undefined ||
+      dashboardPreviewRequestId(segment) !== null)
   ) {
     return [timed(segment, segment.startedAt)];
   }
@@ -1143,10 +1147,10 @@ function skillLine(
 
 /**
  * When each projected segment was sent or decided, for those whose data says:
- * sends, artifacts, proposals and sandbox cards by the call's start, a
- * documents or a skills line by its first change, and the person's file-edit
- * decision by its event. A segment without a time is absent, and its turn's
- * other times stand around it.
+ * sends, artifacts, proposals, dashboard previews and sandbox cards by the
+ * call's start, a documents or a skills line by its first change, and the
+ * person's file-edit decision by its event. A segment without a time is
+ * absent, and its turn's other times stand around it.
  */
 const segmentTimes = new WeakMap<MessageSegment, number>();
 
@@ -1321,8 +1325,8 @@ export function courierLiftedSendCard(segment: MessageSegment): string | null {
 }
 
 /**
- * A subagent's artifact calls, proposals, sandbox cards, skill cards and
- * clean sends to the person, at any depth, in block order, each send as
+ * A subagent's artifact calls, proposals, dashboard previews, sandbox cards,
+ * skill cards and clean sends to the person, at any depth, in block order, each send as
  * the text the person reads.
  * The subagent's card is dropped; these are the only part of it the person
  * sees. `cardId` is the turn's own subagent card they all sit under.

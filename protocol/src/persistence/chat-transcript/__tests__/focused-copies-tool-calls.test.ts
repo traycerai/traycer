@@ -1,5 +1,6 @@
 import type { DeferredTriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { beforeEach, describe, expect, it } from "vitest";
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import {
   focusedEncodedBytes,
   neutralToolCallCopy,
@@ -1041,6 +1042,28 @@ describe("focused-copies tool calls", () => {
     });
     expect(artifactWins.sandbox).toBeNull();
     expect(artifactWins.sandboxSetupProposal).toBeUndefined();
+  });
+
+  it("copies a dashboard preview as the request it answers and nothing else of the call", () => {
+    const preview = parseTool({
+      blockId: "t-dashboard-preview",
+      toolName: "mcp__traycer_a2a__traycer_dashboard",
+      inputSummary: "PRIVATE-RAW-SUMMARY",
+      inputDetail: {
+        kind: "fields",
+        entries: [
+          { key: "action", label: "Action", value: "change" },
+          { key: "requestId", label: "Request", value: "request-1" },
+          { key: "edits", label: "Edits", value: "PRIVATE-EDITS" },
+        ],
+      },
+    });
+
+    const copy = toolCallCopy(preview);
+
+    expect(JSON.stringify(copy)).not.toContain("PRIVATE-");
+    expect(dashboardPreviewRequestId(copy)).toBe("request-1");
+    expect(singleSliceModel(copy).drawnIds).toEqual(["t-dashboard-preview"]);
   });
 
   it("emits only the exact allowed top-level keys", () => {

@@ -8927,6 +8927,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [],
   );
 
+  const getFirstRowKey = useCallback(
+    (): string | null => chatRowsRef.current.at(0)?.key ?? null,
+    [],
+  );
   const drawnReplyQuote = useDrawnReplyQuoteReader();
   const isBotConversationRow = useCallback(
     (message: ChatMessageModel): boolean =>
@@ -8969,6 +8973,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     requestIndexJump: requestFindIndexJump,
     requestIndexRead: setFindIndexRead,
     rowIndexByKeyRef,
+    getFirstRowKey,
     revealRowInSlice,
     openFoldOverRow,
     getScroller,

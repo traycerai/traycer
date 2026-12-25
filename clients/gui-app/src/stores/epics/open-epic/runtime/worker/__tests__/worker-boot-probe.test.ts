@@ -284,7 +284,7 @@ describe("artifact record modes in the worker", () => {
     }
   });
 
-  it("clears the old row population and offers a cold cursor when the selected major changes", async () => {
+  it("offers a cold cursor when the selected major changes and replaces the old rows with the new snapshot's", async () => {
     const rig = await openRecordsWorker({ major: 1, statusMinor: 4 });
     try {
       const v1 = rig.latest(RECORDS);
@@ -306,8 +306,11 @@ describe("artifact record modes in the worker", () => {
         epicId: "worker-records-task",
         resume: null,
       });
-      expect(rig.view().artifacts?.allIds).toEqual([]);
-      expect(rig.view().deletedArtifacts?.allIds).toEqual([]);
+      // The shown task keeps its last known rows until the new snapshot lands.
+      expect(rig.view().snapshotLoaded).toBe(false);
+      expect(rig.view().reloading).toBe(true);
+      expect(rig.view().artifacts?.allIds).toEqual(["artifact"]);
+      expect(rig.view().deletedArtifacts?.allIds).toEqual(["retired"]);
       expect(rig.view().artifactRecordMode).toBeNull();
 
       openOn(v2, 2, 0);
@@ -322,6 +325,9 @@ describe("artifact record modes in the worker", () => {
         authorityEpoch: OTHER,
       });
       expect(rig.view().epic?.title).toBe("Only metadata");
+      expect(rig.view().snapshotLoaded).toBe(true);
+      expect(rig.view().artifacts?.allIds).toEqual([]);
+      expect(rig.view().deletedArtifacts?.allIds).toEqual([]);
 
       const back = "whole-tree-again";
       rig.status.emitFrame(statusSnapshot(back, "state1"), null);

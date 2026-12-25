@@ -387,6 +387,17 @@ export function useEnvironmentSecretsReachComputers(
   return reachOf(useSecretsCapabilitiesOf({ environmentId, resolved: true }));
 }
 
+/**
+ * {@link useEnvironmentSecretsReachComputers} for a screen that must not settle
+ * before the answer: `null` while the first read is still out.
+ */
+export function useEnvironmentSecretsReachComputersOnceRead(
+  environmentId: string,
+): boolean | null {
+  const read = useSecretsCapabilitiesOf({ environmentId, resolved: true });
+  return read.query.isLoading ? null : reachOf(read);
+}
+
 function reachOf({
   query,
   canAsk,
@@ -623,7 +634,7 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
               );
             }
             if (effect === "wrote" || effect === "listed") {
-              void handOver(envId).catch(ignoreError);
+              handOver(envId);
             }
           }
         },

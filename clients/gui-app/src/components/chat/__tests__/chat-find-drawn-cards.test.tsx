@@ -1,9 +1,5 @@
 import "../../../../__tests__/test-browser-apis";
-import {
-  QueryClient,
-  QueryClientProvider,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -13,8 +9,6 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEffect, type ReactNode } from "react";
-import { findTextMatches } from "@traycer/protocol/common/find-text";
-import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type {
   ChatRequestSettlement,
   ChatRequestStamp,
@@ -35,18 +29,7 @@ import {
 import { queryMountedChatFindUnit } from "@/components/chat/chat-find-highlighter";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
-import {
-  proposalFindUnitId,
-  type ProposedEventLabelReader,
-} from "@/components/chat/segments/proposal-card-text";
-import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
-import { useProposedEventLabels } from "@/components/chat/segments/use-proposed-event-labels";
-import { SENTRY_DESCRIPTOR } from "@/components/task-bots/__tests__/bot-settings-dialog-trigger-support";
-import {
-  useBotConnectorViewer,
-  type BotConnectorViewer,
-} from "@/hooks/bot-connectors/bot-connector-settings-read";
-import { botConnectorQueryKeys } from "@/lib/query-keys";
+import { proposalFindUnitId } from "@/components/chat/segments/proposal-card-text";
 import {
   approvalReasonFindUnitId,
   requestCardFindUnitId,
@@ -59,7 +42,6 @@ import {
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
 import { useSetChatFindForcedOpen } from "@/stores/chats/chat-find-force-store-context";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import type {
@@ -84,6 +66,7 @@ import { makeMessage } from "./chat-message-fixtures";
 import { sendTool } from "./chat-messages-old-history-helpers";
 import { PLAIN_FIND_RENDERING } from "./chat-find-rendering-fixture";
 import { answerRow } from "./request-answer-fixtures";
+import { expectUnits } from "./chat-find-drawn-units";
 
 const mockSession = vi.hoisted<{ handle: ChatSessionStoreHandle | null }>(
   () => ({ handle: null }),
@@ -213,28 +196,15 @@ function drawAssistant(
   draw(assistantBody(message), isBotConversation);
 }
 
-function unitsReading(
+function unitsOf(
   messages: ReadonlyArray<ChatMessageModel>,
   isBotConversation: boolean,
-  eventLabel: ProposedEventLabelReader,
 ): ReadonlyArray<ChatFindUnit> {
   return buildChatFindRows(messages, TILE_INSTANCE_ID, new Set(), {
     ...PLAIN_FIND_RENDERING,
     isBotConversationRow: () => isBotConversation,
     shownPath: (path) => path.replace(`${WORKSPACE}/`, ""),
-    eventLabel,
   }).flatMap((row) => row.units);
-}
-
-function unitsOf(
-  messages: ReadonlyArray<ChatMessageModel>,
-  isBotConversation: boolean,
-): ReadonlyArray<ChatFindUnit> {
-  return unitsReading(
-    messages,
-    isBotConversation,
-    PLAIN_FIND_RENDERING.eventLabel,
-  );
 }
 
 /** Opens what a match in any of `units` would open. */
@@ -244,43 +214,6 @@ function openForMatches(units: ReadonlyArray<ChatFindUnit>): void {
       for (const key of unit.owningChain) forceOpen(key, true);
     }
   });
-}
-
-/**
- * The counted units are exactly `expected`, each line of each is drawn in its
- * unit's element as often as it is counted, and `left` is neither.
- */
-function expectUnits(
-  units: ReadonlyArray<ChatFindUnit>,
-  expected: Readonly<Record<string, string>>,
-  left: ReadonlyArray<string>,
-): void {
-  expect(
-    Object.fromEntries(units.map((unit) => [unit.unitId, unit.text])),
-  ).toEqual(expected);
-  for (const [unitId, text] of Object.entries(expected)) {
-    const element = queryMountedChatFindUnit(document.body, unitId);
-    if (element === null) throw new Error(`no element for ${unitId}`);
-    for (const line of text.split("\n")) {
-      expect({
-        unitId,
-        line,
-        drawn: drawnTextMatches(element, line, false).length,
-      }).toEqual({
-        unitId,
-        line,
-        drawn: findTextMatches(text, line, false).length,
-      });
-    }
-    for (const words of left) {
-      expect({
-        unitId,
-        words,
-        counted: findTextMatches(text, words, false).length,
-        drawn: drawnTextMatches(element, words, false).length,
-      }).toEqual({ unitId, words, counted: 0, drawn: 0 });
-    }
-  }
 }
 
 const ALLOWED = settlement({ outcome: "allowedOnce" });
@@ -551,8 +484,6 @@ describe("a proposal card's counted words and its drawn ones", () => {
     `Sentry\n${scope}\nSentry issue created\nLevel · error, fatal`;
 
   it.each([
-    ["a trigger", trigger(false), false, triggerWords("Acme web")],
-    ["a trigger", trigger(false), true, triggerWords("Acme web")],
     [
       "a waiting trigger",
       deferredTrigger(false),
@@ -582,75 +513,22 @@ describe("a proposal card's counted words and its drawn ones", () => {
     ]);
   });
 
-  it("agree on a trigger the person can act on, in its provider's words", async () => {
-    const bot = {
-      taskId: REQUEST_IDS.epicId,
-      botOwnerKey: "owner-1",
-      botChatId: REQUEST_IDS.chatId,
-    };
-    const providerWords = "Comment naming the bot";
-    const genericWords = "Sentry issue created";
-    let live: {
-      readonly client: QueryClient;
-      readonly viewer: BotConnectorViewer;
-      readonly eventLabel: ProposedEventLabelReader;
-    } | null = null;
-    function LiveHandle(): null {
-      const client = useQueryClient();
-      const viewer = useBotConnectorViewer();
-      const eventLabel = useProposedEventLabels();
-      useEffect(() => {
-        live = { client, viewer, eventLabel };
-      });
-      return null;
-    }
-    const message = assistant([tool(trigger(false))]);
-    draw(
-      <TriggerProposalProvider bot={bot} hostId="host-a" canEdit>
-        <LiveHandle />
-        {assistantBody(message)}
-      </TriggerProposalProvider>,
-      false,
-    );
-    const drawn = () => {
-      if (live === null) throw new Error("the card was not drawn");
-      return live;
-    };
-    const [event] = SENTRY_DESCRIPTOR.bindingSchema.triggers;
+  // Only its provider knows what such a card calls the event.
+  it.each([false, true])(
+    "leave out the event of a trigger the person can act on (bot conversation: %o)",
+    (isBot) => {
+      const message = assistant([tool(trigger(false))]);
+      drawAssistant(message, isBot);
+      const units = unitsOf([message], isBot);
+      openForMatches(units);
 
-    act(() => {
-      drawn().client.setQueryData<ConnectorTriggerDescriptors>(
-        botConnectorQueryKeys.descriptors(drawn().viewer, bot),
-        {
-          providers: [
-            {
-              ...SENTRY_DESCRIPTOR,
-              bindingSchema: {
-                ...SENTRY_DESCRIPTOR.bindingSchema,
-                triggers: [
-                  { ...event, kind: rule.eventKind, label: providerWords },
-                ],
-              },
-            },
-          ],
-        },
+      expectUnits(
+        units,
+        { [unitId]: "Sentry\nAcme web\nLevel · error, fatal" },
+        ["Sentry issue created"],
       );
-    });
-    await screen.findByText(providerWords);
-
-    expectUnits(
-      unitsReading([message], false, drawn().eventLabel),
-      { [unitId]: `Sentry\nAcme web\n${providerWords}\nLevel · error, fatal` },
-      [genericWords],
-    );
-    // A dismissed card is no longer live, whatever the window holds.
-    const [dismissed] = unitsReading(
-      [assistant([tool(trigger(true))])],
-      true,
-      drawn().eventLabel,
-    );
-    expect(dismissed.text).toBe(triggerWords("Acme web"));
-  });
+    },
+  );
 
   it.each([
     ["trigger", trigger(true)],

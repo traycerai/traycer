@@ -219,6 +219,25 @@ describe("chat activity grouping", () => {
     ]);
   });
 
+  it("keeps a dashboard preview out of activity groups, and a look at the dashboard in them", () => {
+    const timeline = buildCompleteTimeline([
+      toolSegment("look", "traycer_dashboard", { action: "look" }),
+      toolSegment("preview", "traycer_dashboard", {
+        action: "change",
+        requestId: "request-1",
+      }),
+      toolSegment("read", "read_file", { path: "/repo/a.ts" }),
+    ]);
+
+    expect(
+      timeline.map((item) =>
+        item.kind === "activity_group"
+          ? item.group.segments.map((segment) => segment.id)
+          : item.id,
+      ),
+    ).toEqual([["look"], "preview", ["read"]]);
+  });
+
   it("keeps provider notices out of activity groups", () => {
     const timeline = buildCompleteTimeline([
       commandSegment("command-1", "pwd", false, null),
