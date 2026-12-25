@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import {
   createMemoryHistory,
@@ -81,6 +82,33 @@ const PICKS = vi.hoisted(() => [
     title: "Reviewer",
   },
 ]);
+
+// The New bot window's tasks and the one it holds; its first message is real.
+vi.mock("@/hooks/home/use-history-query", async () => {
+  const { historyTask } =
+    await import("@/components/epics/__tests__/history-item-fixture");
+  const task = historyTask("task-release", "Ship the release", {
+    permissionRole: "owner",
+  });
+  return {
+    useHistoryQuery: () => ({
+      data: { items: [task] },
+      hasNextPage: false,
+      isFetchingNextPage: false,
+      isPending: false,
+      cloudPagePending: false,
+      error: null,
+      fetchNextPage: vi.fn<() => void>(),
+      refetch: () => Promise.resolve(undefined),
+    }),
+  };
+});
+vi.mock("@/components/task-bots/use-usage-bot-status", () => ({
+  useHeldTaskStatus: () => "ready",
+}));
+vi.mock("../held-task-session", () => ({
+  HeldTaskSession: (props: { readonly children: ReactNode }) => props.children,
+}));
 
 // The bot's settings need its task; which bot opens, and on which tab, doesn't.
 vi.mock("../bot-over-settings", () => ({ BotOverSettings: () => null }));
@@ -612,6 +640,18 @@ describe("Teams with a sign-in missing", () => {
     expect(offeredBy(row())).toEqual(["Copy request", "Cancel request"]);
   });
 
+  it("adds no bot while a connected row misses a sign-in", async () => {
+    await ready({
+      connection: connected({
+        signIn: { reason: "ended", name: "Priya", request: request("sign_in") },
+      }),
+      bots: BOTS,
+    });
+
+    expect(rowButton(row(), "Add to a bot")).toBeUndefined();
+    expect(rowButton(row(), "Copy request")).toBeDefined();
+  });
+
   it.each<readonly [string, TeamsConnection, string]>([
     [
       "asked",
@@ -653,15 +693,38 @@ describe("Teams that is connected", () => {
     expect(beingAdded()).toEqual(REVIEWER_ADDING);
   });
 
-  it("offers New bot beside the environment's bots", async () => {
+  it("offers New bot beside the environment's bots, with a first message about Teams", async () => {
     await connectedRow({});
 
     await userEvent.click(rowButtonNamed("Add to a bot"));
-
     expect(
       await screen.findByRole("menuitem", { name: /Reviewer/ }),
     ).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "New bot" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("menuitem", { name: "New bot" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Ship the release" }),
+    );
+
+    expect(
+      await screen.findByRole<HTMLTextAreaElement>("textbox", {
+        name: "First message",
+      }),
+    ).toHaveProperty("value", "Answer questions in Microsoft Teams");
+  });
+
+  it("still adds a bot while full access is asked for", async () => {
+    await connectedRow({
+      connection: connected({
+        access: "each",
+        fullAsked: { answer: "waiting", request: request("full") },
+      }),
+      bots: BOTS,
+    });
+
+    await pickReviewer(rowButtonNamed("Add to a bot"));
+
+    expect(openedSettings).toEqual([{ bot: "Reviewer", tab: "channels" }]);
+    expect(beingAdded()).toEqual(REVIEWER_ADDING);
   });
 
   it("counts its bots, lists them, and adds another under the list", async () => {

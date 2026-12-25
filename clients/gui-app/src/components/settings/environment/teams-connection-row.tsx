@@ -44,6 +44,18 @@ interface TeamsRowProps {
   readonly connection: TeamsRowConnection;
 }
 
+/**
+ * Full access being asked for takes the bots' place, not the way to add one. A
+ * missing sign-in takes both.
+ */
+function addsWithoutCount(
+  connection: TeamsRowConnection,
+  addsIn: string | null,
+): string | null {
+  if (connection.state !== "connected") return null;
+  return connection.signIn === null ? addsIn : null;
+}
+
 /** Teams' row, where each bot has an app of its own there. */
 export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
   const { listing, page, connection } = props;
@@ -59,6 +71,7 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
   const [open, setOpen] = useRowPanel(usedBy);
   const listed = open === "bots" ? listedBots(usedBy) : null;
   const addsIn = connected && page.canEdit ? environmentId : null;
+  const addsInstead = counted ? null : addsWithoutCount(connection, addsIn);
   return (
     <>
       <ConnectorRowHead
@@ -76,6 +89,13 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
         }
         actions={
           <>
+            {addsInstead === null ? null : (
+              <AddTeamsToBot
+                environmentId={addsInstead}
+                variant="outline"
+                size="default"
+              />
+            )}
             <ConnectorBotsButton
               usedBy={usedBy}
               whenNone={
