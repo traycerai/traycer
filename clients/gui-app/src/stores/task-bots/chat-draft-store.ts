@@ -116,9 +116,21 @@ function publish(id: string, draft: ChatDraft | undefined): void {
   }, true);
 }
 
-export async function createChatDraft(
+export function createChatDraft(
   target: DraftTarget,
   quote: JsonContent | null,
+): Promise<ChatDraft> {
+  const empty: JsonContent = { type: "paragraph" };
+  return createWrittenChatDraft(target, {
+    type: "doc",
+    content: quote === null ? [empty] : [quote, empty],
+  });
+}
+
+/** A draft whose message is written already. */
+export async function createWrittenChatDraft(
+  target: DraftTarget,
+  content: JsonContent,
 ): Promise<ChatDraft> {
   const draft: ChatDraft = {
     ...target,
@@ -128,13 +140,7 @@ export async function createChatDraft(
     chatId: uuid(),
     messageId: uuid(),
     clientActionId: uuid(),
-    content: {
-      type: "doc",
-      content:
-        quote === null
-          ? [{ type: "paragraph" }]
-          : [quote, { type: "paragraph" }],
-    },
+    content,
     selection: null,
     browserAnnotations: [],
     crops: [],

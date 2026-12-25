@@ -6,16 +6,13 @@ import {
   type ReactNode,
 } from "react";
 import { toast } from "sonner";
-import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
 import {
   closeBotSettings,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { useUsageBotStatus } from "@/components/task-bots/use-usage-bot-status";
-import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
-import { holdEpicSession } from "@/lib/epics/epic-parking-open-tabs";
-import { EpicSessionProvider } from "@/providers/epic-session-provider";
+import { HeldTaskSession } from "./held-task-session";
 
 interface HeldBot {
   readonly taskId: string;
@@ -41,24 +38,15 @@ export function BotOverSettings(): ReactNode {
     return null;
   const { taskId, holderId, botChatId, botOwnerKey, opening } = target;
   return (
-    <HeldTask
+    <OpenedBot
       key={opening}
       bot={{ taskId, holderId, botChatId, botOwnerKey, opening }}
     />
   );
 }
 
-/** Holds the bot's task open, as its tab would, for as long as it is drawn. */
-function HeldTask({ bot }: { readonly bot: HeldBot }): ReactNode {
+function OpenedBot({ bot }: { readonly bot: HeldBot }): ReactNode {
   const { taskId, holderId, opening } = bot;
-  useLayoutEffect(() => {
-    const release = holdEpicSession(taskId, holderId);
-    setEpicSurfaceVisibility(taskId, holderId, true);
-    return () => {
-      setEpicSurfaceVisibility(taskId, holderId, false);
-      release();
-    };
-  }, [taskId, holderId]);
   const drawn = useRef(false);
   useLayoutEffect(() => {
     drawn.current = true;
@@ -72,11 +60,9 @@ function HeldTask({ bot }: { readonly bot: HeldBot }): ReactNode {
     };
   }, [opening]);
   return (
-    <EpicSessionProvider epicId={taskId} tabId={holderId}>
-      <EpicViewTabContext.Provider value={holderId}>
-        <BotOnceReady bot={bot} />
-      </EpicViewTabContext.Provider>
-    </EpicSessionProvider>
+    <HeldTaskSession taskId={taskId} holderId={holderId}>
+      <BotOnceReady bot={bot} />
+    </HeldTaskSession>
   );
 }
 

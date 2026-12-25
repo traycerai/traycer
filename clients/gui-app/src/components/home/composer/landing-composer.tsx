@@ -97,6 +97,7 @@ import {
   useComposerDictation,
 } from "@/hooks/composer/use-composer-dictation";
 import { useLandingComposerPaste } from "@/hooks/composer/use-landing-composer-paste";
+import { useSendOnceReady } from "@/hooks/composer/use-send-once-ready";
 import { useStagedTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
 import {
   composerAttachmentsHoldSend,
@@ -2670,6 +2671,13 @@ function ComputerLandingComposer(
     runtime,
     toolbarStore,
   ]);
+
+  useSendOnceReady({
+    draftId,
+    toolbarStore,
+    ready: canSubmit,
+    send: () => void handleSubmit(),
+  });
 
   useLayoutEffect(() => {
     if (runtime === null) return;

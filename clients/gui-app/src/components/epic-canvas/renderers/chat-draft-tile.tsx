@@ -64,6 +64,7 @@ import {
   composerAttachmentsHoldSend,
 } from "@/hooks/composer/use-composer-paste";
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
+import { useSendOnceReady } from "@/hooks/composer/use-send-once-ready";
 import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import type { ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
@@ -2453,6 +2454,12 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         release();
       });
   };
+  useSendOnceReady({
+    draftId: draft.id,
+    toolbarStore,
+    ready: canSendOpening,
+    send: submit,
+  });
   const banner = (
     <DraftNotice
       draft={draft}
