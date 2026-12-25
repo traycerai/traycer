@@ -17,7 +17,7 @@ import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV17,
   HostNotificationsCloudFeedRowV111,
-  HostNotificationsCloudFeedRowV114,
+  HostNotificationsCloudFeedRowV115,
   HostNotificationsCloudFeedSummary,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -42,6 +42,7 @@ import { selectCloudNotificationIndicators } from "@/stores/notifications/notifi
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { collabInviteRow } from "./collab-invite-row-fixture";
+import { CONNECTOR_APPROVED_ROW } from "./connector-approved-row-fixture";
 
 const reconnectEngine = createHostReconnectEngine();
 
@@ -105,7 +106,7 @@ function cloudFailureRow(
 /** A team's waiting review count: ended only by the cloud, never by a client. */
 function cloudReviewPendingRow(
   entryId: string,
-): HostNotificationsCloudFeedRowV114 {
+): HostNotificationsCloudFeedRowV115 {
   return {
     entryId,
     originHostId: "00000000-0000-0000-0000-000000000000",
@@ -833,6 +834,87 @@ describe("cloud notifications store", () => {
     close();
   });
 
+  it("keeps a snapshot's bot.service row without reconnecting", () => {
+    const client = new ControlledWsStreamClient();
+    const close = openCloudNotificationsStream(
+      reconnectEngine,
+      client,
+      "user-a",
+      null,
+      null,
+    );
+    const session = client.sessions[0];
+    const reconnect = vi.spyOn(session, "requestReconnect");
+    const botService: HostNotificationsCloudFeedRowV115 = {
+      entryId: "bot-service-1",
+      originHostId: "host-a",
+      coalesceKey: "bot.service:chat-1",
+      entry: {
+        id: "bot-service-1",
+        updatedAt: 4,
+        readAt: null,
+        kind: "bot.service",
+        sourceRef: null,
+        severity: "needs_action",
+        outcome: null,
+        resolvedAt: null,
+        epicId: "epic-1",
+        chatId: "chat-1",
+        payload: {
+          kind: "bot_service",
+          epicId: "epic-1",
+          chatId: "chat-1",
+          chatTitle: "Chat",
+          taskTitle: "Epic",
+          service: "slack",
+          cause: "credits",
+          account: null,
+        },
+      },
+      presentation: { epicTitle: "Epic", chatTitle: "Chat" },
+    };
+
+    session.emitServerFrame({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      connectionState: "connected",
+      version: 4,
+      rows: [botService],
+      summary,
+    });
+
+    expect(useCloudNotificationsStore.getState().rows).toEqual({
+      [cloudNotificationFeedId("bot-service-1")]: botService,
+    });
+    expect(reconnect).not.toHaveBeenCalled();
+    close();
+  });
+
+  it("keeps a V115 snapshot's approved connector row", () => {
+    const client = new ControlledWsStreamClient();
+    const close = openCloudNotificationsStream(
+      reconnectEngine,
+      client,
+      "user-a",
+      null,
+      null,
+    );
+
+    client.sessions[0].emitServerFrame({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      connectionState: "connected",
+      version: 4,
+      rows: [CONNECTOR_APPROVED_ROW],
+      summary,
+    });
+
+    expect(useCloudNotificationsStore.getState().rows).toEqual({
+      [cloudNotificationFeedId("connector-approved-1")]: CONNECTOR_APPROVED_ROW,
+    });
+    close();
+  });
+
   it("keeps a V111 snapshot's review decision row without reconnecting", () => {
     const client = new ControlledWsStreamClient();
     const close = openCloudNotificationsStream(
@@ -887,7 +969,7 @@ describe("cloud notifications store", () => {
   });
 
   describe("a team's waiting review count under an optimistic read", () => {
-    function seed(rows: HostNotificationsCloudFeedRowV114[]): number {
+    function seed(rows: HostNotificationsCloudFeedRowV115[]): number {
       useCloudNotificationsStore.getState().applySnapshot({
         rows,
         summary: {
@@ -1009,7 +1091,7 @@ describe("cloud notifications store", () => {
       entryId: string,
       pendingCount: number,
       updatedAt: number,
-    ): HostNotificationsCloudFeedRowV114 => ({
+    ): HostNotificationsCloudFeedRowV115 => ({
       entryId,
       originHostId: "00000000-0000-0000-0000-000000000000",
       coalesceKey: "a2a-review-queue:env-1",
@@ -1889,7 +1971,7 @@ describe("cloud notifications store", () => {
     it("keeps a team's waiting review count in rows and counts through a confirmed clear-all, while ordinary rows are hidden", () => {
       const store = useCloudNotificationsStore.getState();
       const rowA = cloudFailureRow("entry-a", 10);
-      const reviewPending: HostNotificationsCloudFeedRowV114 = {
+      const reviewPending: HostNotificationsCloudFeedRowV115 = {
         entryId: "review-pending-1",
         originHostId: "00000000-0000-0000-0000-000000000000",
         coalesceKey: "a2a-review-queue:env-1",

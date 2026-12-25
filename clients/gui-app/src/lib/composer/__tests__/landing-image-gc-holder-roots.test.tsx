@@ -15,6 +15,7 @@ import {
   fileNodeAttrs,
 } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import type { PendingSandboxSend } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * W-2: EVERY RENDERER HOLDER OF HASH-ONLY CONTENT THAT CAN OUTLIVE A DRAFT
@@ -386,7 +387,7 @@ describe("landing image GC: a PENDING SEND's restore roots its images", () => {
     // The send dispatches and the composer draft is cleared in the same tick;
     // from here the pending action's `restore` is the only local reference.
     const sent = harness.handle.store.getState().sendMessage({
-      content,
+      content: sendable(content),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: [],
@@ -627,7 +628,7 @@ const FILE_HOLDERS: ReadonlyArray<{
       const harness = createHarness(m.session);
       emitSnapshot(harness);
       const sent = harness.handle.store.getState().sendMessage({
-        content,
+        content: sendable({ type: "doc", content: [] }),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         attachments: [],

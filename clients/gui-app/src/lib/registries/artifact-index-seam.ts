@@ -24,7 +24,7 @@ import type { ArtifactIndexAccount } from "@/stores/epics/open-epic/runtime/proc
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import { ensureProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/task-state-selection";
 
 type TaskArtifactMode = Pick<OpenEpicState, "artifactRecordMode">;
 

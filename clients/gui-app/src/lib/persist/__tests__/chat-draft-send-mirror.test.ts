@@ -25,6 +25,8 @@ import {
   annotationRecord,
   confirmTaskMessage,
 } from "./chat-draft-send-recovery.fixture";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 const harness = createMirroredDraftDeliveryHarness();
 const { openRenderer } = harness;
@@ -278,7 +280,7 @@ it("rejects a changed payload reused with the already taken action", async () =>
   await main.flush();
   const original = {
     ...args,
-    content: MESSAGE_CONTENT,
+    content: sendable(MESSAGE_CONTENT),
     browserAnnotations: [annotationRecord("a".repeat(64))],
     ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
   };
@@ -311,7 +313,7 @@ it("rejects a changed payload reused with the already taken action", async () =>
     .getState()
     .sendSeededUserMessage({
       ...args,
-      content: later,
+      content: sendable(later),
       ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
     });
   const frames = renderer.session.sent.filter((frame) => frame.kind === "send");
@@ -333,7 +335,7 @@ it("rejects a changed payload reused with the already taken action", async () =>
       ...original,
       messageId: "new-message",
       clientActionId: "new-action",
-      content: MESSAGE_CONTENT,
+      content: sendable(MESSAGE_CONTENT),
       ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
     }),
   ).not.toBeNull();
@@ -631,6 +633,7 @@ it("keeps a Focused opening follow-up desktop draft sendable on after_safe_point
       chat,
       {
         content: focusedContent,
+        files: NO_FILES,
         contentText: "Steer or downgrade",
         attachments: [],
         settings: PICKED_SETTINGS,
@@ -660,7 +663,7 @@ it("keeps a Focused opening follow-up desktop draft sendable on after_safe_point
     draftDeliveries: [],
     messageId: focusedFollowUp.messageId,
     clientActionId: focusedFollowUp.clientActionId,
-    content: focusedContent,
+    content: sendable(focusedContent),
     sender: { type: "user" as const, userId: target.accountId },
     settings: PICKED_SETTINGS,
     accountContext: focusedFollowUp.accountContext,
@@ -691,7 +694,7 @@ it("keeps a Focused opening follow-up desktop draft sendable on after_safe_point
   expect(
     session.sendSeededUserMessage({
       ...baseDispatch,
-      content: composerDoc("Tampered text"),
+      content: sendable(composerDoc("Tampered text")),
       deliveryPolicy: "after_turn",
     }),
   ).toBeNull();
@@ -714,6 +717,7 @@ it("keeps a Focused opening follow-up desktop draft sendable on after_safe_point
       chat,
       {
         content: detailedContent,
+        files: NO_FILES,
         contentText: "Detailed queue only",
         attachments: [],
         settings: PICKED_SETTINGS,
@@ -739,7 +743,7 @@ it("keeps a Focused opening follow-up desktop draft sendable on after_safe_point
     draftDeliveries: [],
     messageId: detailedFollowUp.messageId,
     clientActionId: detailedFollowUp.clientActionId,
-    content: detailedContent,
+    content: sendable(detailedContent),
     sender: { type: "user" as const, userId: target.accountId },
     settings: PICKED_SETTINGS,
     accountContext: detailedFollowUp.accountContext,
