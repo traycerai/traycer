@@ -1,5 +1,5 @@
 import { ALL_METHODS, handlers } from "./environment-mcp-servers-test-support";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
@@ -24,15 +24,19 @@ import {
   teamEnvironmentList,
 } from "./team-configuration-test-support";
 
-const NOT_CONNECTED: EnvironmentConnectorSummary = {
-  catalogueId: "pagerduty",
-  tools: null,
-  events: { status: "disconnected", installs: [] },
-  actionSnapshot: EMPTY_ACTION_SNAPSHOT,
-};
+const INSTALL_URL = "https://app.pagerduty.com/oauth_apps/traycer";
 
-/** The window a press on PagerDuty opens, for a bot or from a card. */
-async function openWindow(wire: Partial<ConnectorReturnWireOptions>) {
+/** The window a press on a service opens, for a bot or from a card. */
+async function openWindow(
+  catalogueId: "pagerduty" | "slack" | "sentry",
+  wire: Partial<ConnectorReturnWireOptions>,
+) {
+  const service: EnvironmentConnectorSummary = {
+    catalogueId,
+    tools: null,
+    events: { status: "disconnected", installs: [] },
+    actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+  };
   negotiateMethods(ALL_METHODS);
   const harness = mountSignedInTeamPage(poolSource("editor"), {
     ...handlers({ servers: () => [], hostServers: [] }),
@@ -40,7 +44,7 @@ async function openWindow(wire: Partial<ConnectorReturnWireOptions>) {
   });
   harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
     status: 200,
-    text: JSON.stringify({ connectors: [NOT_CONNECTED] }),
+    text: JSON.stringify({ connectors: [service] }),
   }));
   const returns = await mountConnectorReturns(harness, wire);
   const onReturn = vi.fn<(connected: boolean) => void>();
@@ -48,7 +52,7 @@ async function openWindow(wire: Partial<ConnectorReturnWireOptions>) {
   render(
     <ConnectorSettingsVisit
       intent={{
-        catalogueId: "pagerduty",
+        catalogueId,
         returnTo: {
           kind: "chat",
           environmentId: "env-a",
@@ -64,13 +68,49 @@ async function openWindow(wire: Partial<ConnectorReturnWireOptions>) {
   return { harness, onReturn, ...returns };
 }
 
+/** The same window once the browser came back with `refusal`. */
+async function refusedWindow(
+  catalogueId: "pagerduty" | "slack" | "sentry",
+  refusal: Readonly<Record<string, unknown>>,
+) {
+  const visit = await openWindow(catalogueId, {
+    attempt: (call, operation) =>
+      operation === "redeem"
+        ? wireEnvelope(
+            call,
+            { kind: "refused", reason: null, ...refusal },
+            WIRE_PHASE_ID,
+          )
+        : null,
+  });
+  await waitFor(() => expect(visit.runtime.opened).toHaveLength(1));
+  act(() =>
+    visit.runtime.receive({
+      attemptId: visit.wire.prepares()[0].attemptId ?? "",
+      receipt: RECEIPT,
+    }),
+  );
+  await screen.findByRole("alert");
+  await settled(visit.harness);
+  return visit;
+}
+
+/** What the window offers beside Cancel, leaving out its own Back and Close. */
+function waysOn(): string[] {
+  const own = ["Back", "Close", "Cancel"];
+  return within(screen.getByRole("dialog"))
+    .getAllByRole("button")
+    .map((item) => item.textContent)
+    .filter((name) => !own.includes(name));
+}
+
 function button(name: string): HTMLElement {
   return screen.getByRole("button", { name });
 }
 
 describe("The window a press on PagerDuty opens", () => {
   it("opens PagerDuty's page at once and waits behind it, with Open again", async () => {
-    const { harness, runtime, onReturn } = await openWindow({});
+    const { harness, runtime, onReturn } = await openWindow("pagerduty", {});
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
 
     await screen.findByText("Waiting for PagerDuty");
@@ -91,7 +131,7 @@ describe("The window a press on PagerDuty opens", () => {
       .fn<() => Promise<void>>()
       .mockRejectedValueOnce(new Error("no browser"))
       .mockResolvedValue(undefined);
-    await openWindow({ launch });
+    await openWindow("pagerduty", { launch });
 
     await screen.findByText("Couldn't open your browser");
     expect(launch).toHaveBeenCalledTimes(1);
@@ -101,38 +141,78 @@ describe("The window a press on PagerDuty opens", () => {
     expect(launch).toHaveBeenCalledTimes(2);
   });
 
-  it("opens nothing more by itself once PagerDuty refused, only from its button", async () => {
-    const { harness, runtime, wire, onReturn } = await openWindow({
-      attempt: (call, operation) =>
-        operation === "redeem"
-          ? wireEnvelope(
-              call,
-              {
-                kind: "refused",
-                code: "connector_provider_refused",
-                reason: "service_permission",
-                accounts: { signedIn: "acme" },
-              },
-              WIRE_PHASE_ID,
-            )
-          : null,
+  it.each([
+    {
+      reason: "service_permission",
+      approvalUrl: undefined,
+      line: "A PagerDuty admin has to connect this",
+      message:
+        "Can you connect PagerDuty (acme) to Acme in Traycer? You need to be an admin in PagerDuty and able to change connectors in Traycer: ",
+      address: "/team/Acme/connectors",
+    },
+    {
+      reason: "app_not_installed",
+      approvalUrl: INSTALL_URL,
+      line: "A PagerDuty admin has to install Traycer first",
+      message:
+        "Can you install Traycer in our PagerDuty account (acme)? Then I can connect it: ",
+      address: INSTALL_URL,
+    },
+  ])(
+    "says who has to act, with the message for them and another try ($reason)",
+    async ({ reason, approvalUrl, line, message, address }) => {
+      const { runtime, onReturn } = await refusedWindow("pagerduty", {
+        code: "connector_provider_refused",
+        reason,
+        approvalUrl,
+        accounts: { signedIn: "acme" },
+      });
+
+      expect(screen.getByRole("alert").textContent).toBe(line);
+      const shown = screen.getByText(message, { exact: false });
+      expect(waysOn()).toEqual(["Copy message", "Try again"]);
+      await userEvent.click(button("Copy message"));
+      const copied = await navigator.clipboard.readText();
+      expect(copied.startsWith(`${message}https://`)).toBe(true);
+      expect(copied.endsWith(address)).toBe(true);
+      expect(shown.textContent).toBe(copied.replace("https://", ""));
+      expect(runtime.opened).toHaveLength(1);
+
+      await userEvent.click(button("Try again"));
+      await waitFor(() => expect(runtime.opened).toHaveLength(2));
+      expect(onReturn).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps its own button where nobody else has to act", async () => {
+    const { runtime } = await refusedWindow("pagerduty", {
+      code: "connector_access_denied",
     });
-    await waitFor(() => expect(runtime.opened).toHaveLength(1));
-    act(() =>
-      runtime.receive({
-        attemptId: wire.prepares()[0].attemptId ?? "",
-        receipt: RECEIPT,
-      }),
+
+    expect(screen.getByRole("alert").textContent).toBe(
+      "You cancelled in PagerDuty",
     );
-
-    const again = await screen.findByRole("button", {
-      name: "Continue in browser",
-    });
-    await settled(harness);
+    expect(waysOn()).toEqual(["Continue in browser"]);
     expect(runtime.opened).toHaveLength(1);
-    expect(onReturn).not.toHaveBeenCalled();
 
-    await userEvent.click(again);
+    await userEvent.click(button("Continue in browser"));
     await waitFor(() => expect(runtime.opened).toHaveLength(2));
   });
+});
+
+describe("The window of a service without words of its own there", () => {
+  it.each(["slack", "sentry"] as const)(
+    "keeps the plain line and its own button (%s)",
+    async (catalogueId) => {
+      await refusedWindow(catalogueId, {
+        code: "connector_provider_refused",
+        reason: "service_permission",
+      });
+
+      expect(screen.getByRole("alert").textContent).toBe(
+        "The service refused the connection. Check your access there, then try again.",
+      );
+      expect(waysOn()).toEqual(["Continue in browser"]);
+    },
+  );
 });
