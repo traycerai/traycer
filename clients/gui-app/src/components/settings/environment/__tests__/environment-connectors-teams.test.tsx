@@ -410,6 +410,7 @@ async function mount(over: Partial<PageOptions>) {
                   ? {
                       environmentId: "env-a",
                       catalogueId: "teams",
+                      claimStart: () => false,
                       onReturn: options.onReturn,
                     }
                   : undefined

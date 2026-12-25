@@ -385,6 +385,7 @@ export function renderServiceVisit(
       visit: {
         environmentId: "env-a",
         catalogueId,
+        claimStart: () => false,
         onReturn: vi.fn<(connected: boolean) => void>(),
         onConnected: vi.fn<(key: string | null) => void>(),
       },
