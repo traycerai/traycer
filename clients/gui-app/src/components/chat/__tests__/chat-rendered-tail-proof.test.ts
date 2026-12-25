@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createElement } from "react";
 import { render } from "@testing-library/react";
+import { HOSTED_TILE_INSTANCE_ID_ATTRIBUTE } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { AttachmentImageLoading } from "../segments/attachment-image";
 import {
   currentWindowCanProveRow,
@@ -80,6 +81,18 @@ describe("rendered tail proof", () => {
       ).toBe(proven);
     },
   );
+
+  it("proves no tail in a hidden chat, whose rows compute as visible", () => {
+    const { list, rows, node } = fixture();
+    onTestFinished(() => node.remove());
+    node.setAttribute(HOSTED_TILE_INSTANCE_ID_ATTRIBUTE, "chat-1");
+    const proven = () =>
+      renderedTailIsCurrent(list, rows, "reader", () => true);
+    node.setAttribute("aria-hidden", "false");
+    expect(proven()).toBe(true);
+    node.setAttribute("aria-hidden", "true");
+    expect(proven()).toBe(false);
+  });
 
   it("proves a measured unavailable tail projected from the current window", () => {
     const base = windowOf({

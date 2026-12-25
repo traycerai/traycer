@@ -170,6 +170,11 @@ const buttonVariants = cva(
         // hover underline says it can be followed.
         "plain-link":
           "text-current underline-offset-4 hover:underline active:underline",
+        // A small action beside a field's label or its problem: quiet next to
+        // what it belongs to, and underlined at rest, because nothing else
+        // there says it can be pressed.
+        "quiet-link":
+          "font-normal text-muted-foreground underline underline-offset-3 hover:text-foreground",
         // `plain-link` in a list of names and figures, at the list's own
         // weight. A finger has no hover to find it by, so touch keeps the
         // underline at rest.
@@ -220,6 +225,9 @@ const buttonVariants = cva(
         inline: "h-auto gap-1 p-0",
         "inline-xs":
           "h-auto gap-1 p-0 text-ui-xs [&_svg:not([class*='size-'])]:size-3",
+        // A `quiet-link` beside a field's label or line. The padding above and
+        // below is the room to press it.
+        "field-link": "h-auto gap-1 px-0 py-1 text-[0.8125rem]/4.75",
         // `inline-xs` for a label that is a SENTENCE: a transcript notice's
         // title-and-message toggle, which must wrap on a narrow tile rather
         // than run off it. Body weight and start-aligned, because it reads as
@@ -273,6 +281,9 @@ const buttonVariants = cva(
         // fixed height.
         "card-row":
           "h-auto min-w-0 justify-start gap-3 rounded-xl px-4 py-3 text-left",
+        // The last row of a table of fields, which adds one more.
+        "table-foot":
+          "h-auto w-full justify-start rounded-none px-2.5 py-2 text-[0.8125rem]/4.75 focus-visible:ring-inset",
         // `card-row` drawn as a chip under a message: the thread a bot's
         // conversation opened from it, two short lines in a tighter box.
         "thread-chip":
@@ -300,6 +311,9 @@ const buttonVariants = cva(
         // words, so it is their hover and their click.
         "activity-row":
           "h-auto min-w-0 max-w-full shrink justify-start gap-2 rounded-sm px-1 py-1 text-left text-ui-sm font-normal",
+        // How many things a list row holds, opening them under it: `default`
+        // that gives its padding back to the row's text in a narrow list.
+        "row-count": cn(DEFAULT_BUTTON_SIZE, "@max-[560px]:px-1.5"),
         // A multiline disclosure spanning one row of a divided settings list.
         "disclosure-row":
           "h-auto min-h-11 min-w-0 items-start justify-start gap-3 rounded-none px-4 py-4 text-left whitespace-normal",

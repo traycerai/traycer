@@ -1,3 +1,4 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { useMemo, useRef, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { createStore, useStore } from "zustand";
@@ -46,6 +47,8 @@ import {
 import { EpicSurfaceSheets } from "@/components/epic-tabs/epic-surface";
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
 import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-activity";
+import { SandboxFrame } from "@/components/sandbox/sandbox-frame";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
@@ -83,6 +86,7 @@ import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * KEPT THREAD SWITCH: two task tabs, each a REAL `EpicSurfaceSheets` holding a
@@ -1063,7 +1067,7 @@ function scrollNodeOf(name: ThreadName): HTMLElement | null {
   );
 }
 
-type LateContent = "picture" | "comparison" | "pair";
+type LateContent = "picture" | "comparison" | "pair" | "page";
 
 const LATE_PICTURE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240"><rect width="320" height="240" fill="teal"/></svg>')}`;
 const LATE_PATCH = buildSnapshotUnifiedPatch({
@@ -1078,6 +1082,20 @@ const LATE_PATCH = buildSnapshotUnifiedPatch({
   ).join(""),
   ignoreWhitespace: false,
 });
+
+/**
+ * A page that counts in `#count` by a timer, for as long as it runs, and keeps
+ * there whether the browser last told it that the number is in view.
+ */
+const LATE_PAGE = `<main><p id="count">0</p></main><script>
+  const counted = document.getElementById("count");
+  setInterval(() => {
+    counted.textContent = String(Number(counted.textContent) + 1);
+  }, 20);
+  new IntersectionObserver((entries) => {
+    counted.dataset.inView = String(entries.at(-1).isIntersecting);
+  }).observe(counted);
+</script>`;
 
 /**
  * Content that a row waits for and that sizes itself: an `<img>` with no
@@ -1103,7 +1121,7 @@ function putLateContent(
   const place = document.createElement("div");
   place.dataset.testid = "late-content";
   row.append(place);
-  if (kind !== "comparison") {
+  if (kind === "picture" || kind === "pair") {
     const picture = document.createElement("img");
     picture.style.display = "block";
     if (kind === "pair") {
@@ -1119,6 +1137,35 @@ function putLateContent(
     };
   }
   const root = createRoot(place);
+  if (kind === "page") {
+    return () => {
+      root.render(
+        <QueryClientProvider client={createPageQueryClient()}>
+          <TooltipProvider>
+            <SandboxFrame
+              source={{ kind: "html", html: LATE_PAGE }}
+              kind="page"
+              title="A page in the chat"
+              appName={null}
+              networkPolicy="open"
+              appCsp={null}
+              permissions={[]}
+              appRequests={null}
+              className=""
+              height={100}
+              onSize={() => undefined}
+              onStatus={() => undefined}
+              onRequestTeardown={() => undefined}
+              displayMode="inline"
+              pageNavigation={null}
+              onBridge={null}
+              ref={null}
+            />
+          </TooltipProvider>
+        </QueryClientProvider>,
+      );
+    };
+  }
   return () => {
     root.render(
       <ThemeProvider>
@@ -1297,6 +1344,8 @@ const container = document.querySelector("#root");
 if (container === null) throw new Error("kept thread switch root missing");
 createRoot(container).render(
   <ThemeProvider>
-    <Fixture />
+    <QueryClientProvider client={createPageQueryClient()}>
+      <Fixture />
+    </QueryClientProvider>
   </ThemeProvider>,
 );

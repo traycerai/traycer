@@ -39,10 +39,11 @@
  *   `ChatMessages` replays its saved anchor once against a list it never
  *   stopped measuring. The per-tab `chat-tab-state-cache` still backs a real
  *   remount (eviction past the cap, close, reopen).
- * - Retained chats conceal via `visibility` rather than `display:none`, for
- *   the same reason terminals do: a collapsed box reflows the concealed body
- *   at zero width and republishes bogus item sizes, which is precisely the
- *   churn this retention exists to remove.
+ * - A retained chat's layer conceals via `visibility` rather than
+ *   `display:none`, for the same reason terminals do: it holds the slot the
+ *   chat's hosted record takes its size from (`StableTileSurfaceHost`, which
+ *   hides the chat itself), and a chat laid out in a collapsed box republishes
+ *   bogus item sizes, precisely the churn this retention exists to remove.
  * - While the surrounding keep-alive pane is HIDDEN (background header tab,
  *   `usePaneVisible() === false`), the LRU collapses to the active tab only:
  *   background panes pay for at most one non-terminal body (+ terminals).

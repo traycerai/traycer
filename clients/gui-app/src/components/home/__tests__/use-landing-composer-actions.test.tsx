@@ -385,9 +385,11 @@ describe("useLandingComposerActions: the first message's files", () => {
     preparation.resolve();
     await waitFor(() => expect(methodsSent()).toContain("epic.create"));
 
-    expect(methodsSent().indexOf("drafts.findFiles")).toBeLessThan(
-      methodsSent().indexOf("epic.create"),
-    );
+    expect(
+      methodsSent().filter(
+        (method) => method === "drafts.findFiles" || method === "epic.create",
+      ),
+    ).toEqual(["drafts.findFiles", "epic.create"]);
     queryClient.clear();
   });
 

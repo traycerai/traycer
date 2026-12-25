@@ -14,7 +14,15 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { useLayoutEffect } from "react";
 import { useStore } from "zustand";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatRunSettings,
@@ -93,7 +101,11 @@ import {
   type DeviceFile,
 } from "@/lib/composer/__tests__/file-computer-fixtures";
 import type { ChatFilesSupply } from "@/hooks/composer/use-supply-message-files";
+import type { AuthService } from "@/lib/auth/auth-service";
+import { createRealSignInBinding } from "@/hooks/environment/__tests__/real-sign-in-binding";
 import { messageFiles } from "@/lib/composer/message-files";
+import { draftMirrorWriteSignal } from "@/lib/drafts/draft-mirror-write-lifetime";
+import { phoneDraftLifetimeKey } from "@/lib/persist/phone-draft-journal";
 import {
   installHostDirectoryRows,
   sandboxHostEntry,
@@ -112,6 +124,7 @@ vi.mock("sonner", () => ({
 
 const hostSpine = vi.hoisted(() => ({
   contextUserId: null as string | null,
+  auth: null as AuthService | null,
 }));
 
 /** Main's hand-back of a refused send, when a case stands one in. */
@@ -158,6 +171,7 @@ vi.mock("@/lib/persist/landing-sends-port", async (importOriginal) => {
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useHostBinding: () => ({
+    auth: hostSpine.auth,
     hostClient: { getRequestContextUserId: () => hostSpine.contextUserId },
   }),
 }));
@@ -177,7 +191,7 @@ const EPIC_ID = "epic-v3-resend";
 const CHAT_ID = "chat-v3-resend";
 const ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ID };
 const HOST_ID = "host-v3-resend";
-const USER_ID = "user-1";
+const USER_ID = "user-a";
 const ACK_SCOPE = {
   accountId: USER_ID,
   hostId: HOST_ID,
@@ -2676,14 +2690,15 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
 
   function mountSending(
     handle: ChatSessionStoreHandle,
+    nodeId: string,
     supplyFiles: ChatFilesSupply,
   ): void {
     const getDraftBlobBridgeSupported = (): boolean => false;
-    const draftTarget = plainRestoreTarget(handle.epicId, CHAT_ID);
+    const draftTarget = plainRestoreTarget(handle.epicId, nodeId);
     renderHook(() => {
       const paused = useInitialChatHandoffDriver({
         handle,
-        nodeId: CHAT_ID,
+        nodeId,
         draftTarget,
         scope: SCOPE,
         profileUserId: USER_ID,
@@ -2717,7 +2732,7 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
     registerWaitingChatHandoff(textWithFile("first message", file));
     const handle = actableHandle();
 
-    mountSending(handle, computer.supply);
+    mountSending(handle, CHAT_ID, computer.supply);
     const content = await dispatchedResendContent(handle);
 
     expect(computer.put).toHaveBeenCalledTimes(1);
@@ -2749,7 +2764,7 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
       const handle = actableHandle();
       handle.store.setState(state);
 
-      mountSending(handle, supply);
+      mountSending(handle, CHAT_ID, supply);
       expect(supply).not.toHaveBeenCalled();
 
       act(() => markSnapshotLoadedAndActable(handle, false));
@@ -2757,6 +2772,101 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
       expect(supply).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("sends the opening once when the same person signs in again during its upload", async () => {
+    const signIn = await createRealSignInBinding();
+    hostSpine.auth = signIn.auth;
+    onTestFinished(() => {
+      hostSpine.auth = null;
+      signIn.dispose();
+    });
+    const file = await deviceFile("a.csv");
+    const computer = fileComputer({
+      hostId: HOST_ID,
+      files: [file],
+      held: [file],
+    });
+    const uploading = Promise.withResolvers<void>();
+    const firstUpload = Promise.withResolvers<{ readonly ok: true }>();
+    computer.put.mockImplementationOnce(() => {
+      uploading.resolve();
+      return firstUpload.promise;
+    });
+    registerWaitingChatHandoff(textWithFile("first message", file));
+    const handle = actableHandle();
+
+    mountSending(handle, CHAT_ID, computer.supply);
+    await uploading.promise;
+    await act(() => signIn.reenter());
+    firstUpload.resolve({ ok: true });
+
+    const content = await dispatchedResendContent(handle);
+    expect(messageFiles(content).map(({ hash }) => hash)).toEqual([file.hash]);
+    expect(
+      handle.store
+        .getState()
+        .pendingUserMessages.map((message) => message.messageId),
+    ).toEqual(["msg-1"]);
+  });
+
+  it("sends the opening once when another tab clears the drafts during its upload", async () => {
+    const file = await deviceFile("a.csv");
+    const computer = fileComputer({
+      hostId: HOST_ID,
+      files: [file],
+      held: [file],
+    });
+    const uploading = Promise.withResolvers<void>();
+    const firstUpload = Promise.withResolvers<{ readonly ok: true }>();
+    computer.put.mockImplementationOnce(() => {
+      uploading.resolve();
+      return firstUpload.promise;
+    });
+    registerWaitingChatHandoff(textWithFile("first message", file));
+    const handle = actableHandle();
+
+    mountSending(handle, CHAT_ID, computer.supply);
+    await uploading.promise;
+    const before = draftMirrorWriteSignal();
+    act(() => {
+      window.localStorage.setItem(phoneDraftLifetimeKey, "cleared");
+      window.dispatchEvent(
+        new StorageEvent("storage", { key: phoneDraftLifetimeKey }),
+      );
+    });
+    // The next draft write of this window ends those from before the Clear.
+    draftMirrorWriteSignal();
+    expect(before.aborted).toBe(true);
+    firstUpload.resolve({ ok: true });
+
+    await dispatchedResendContent(handle);
+    expect(
+      handle.store
+        .getState()
+        .pendingUserMessages.map((message) => message.messageId),
+    ).toEqual(["msg-1"]);
+  });
+
+  it("asks nothing for the files of another chat's opening", async () => {
+    const file = await deviceFile("a.csv");
+    const computer = fileComputer({
+      hostId: HOST_ID,
+      files: [file],
+      held: [file],
+    });
+    const elsewhere = vi.fn(computer.supply);
+    registerWaitingChatHandoff(textWithFile("first message", file));
+    const other = buildHandle(false, "chat-other");
+    handles.push(other);
+    markSnapshotLoadedAndActable(other, false);
+    const handle = actableHandle();
+
+    mountSending(other, "chat-other", elsewhere);
+    mountSending(handle, CHAT_ID, computer.supply);
+    await dispatchedResendContent(handle);
+
+    expect(elsewhere).not.toHaveBeenCalled();
+  });
 
   it("puts a stopped opening and what was queued behind it back in the composer, in order", async () => {
     teamOwnsTheComputer();
@@ -2772,7 +2882,7 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
     const returned = vi.fn(handle.store.getState().returnSeededUserMessage);
     handle.store.setState({ returnSeededUserMessage: returned });
 
-    mountSending(handle, computer.supply);
+    mountSending(handle, CHAT_ID, computer.supply);
     await waitFor(() => expect(selectFollowUps()).toEqual([]));
 
     expect(returned).toHaveBeenCalledWith(
@@ -2803,7 +2913,7 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
     const handle = actableHandle();
     handle.store.setState({ messageDelivery: openingDelivery(2, STARTED) });
 
-    mountSending(handle, computer.supply);
+    mountSending(handle, CHAT_ID, computer.supply);
     await waitFor(() => expect(draftText()).toContain("queued last"));
 
     expect(
@@ -2836,7 +2946,7 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
       ]);
     const handle = actableHandle();
 
-    mountSending(handle, supply);
+    mountSending(handle, CHAT_ID, supply);
     await dispatchedResendContent(handle);
     await waitFor(() => expect(computer.put).toHaveBeenCalledTimes(1));
 

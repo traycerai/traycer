@@ -22,6 +22,8 @@ vi.mock("@/lib/mobile-app", async (importOriginal) => ({
 }));
 vi.mock("@/lib/composer/composer-host-snapshot", () => ({
   readComposerHostIdSnapshot: () => "host-a",
+  readComposerPickSnapshot: () => "host-a",
+  readComposerPlacementSnapshot: () => ({ hostId: "host-a", byRule: false }),
 }));
 // The new-draft intent, as the tab command coordinator answers it: the
 // installed mobile app has one stable composer, so it resumes the draft

@@ -73,6 +73,7 @@ import {
 import { resolveDesktopPlatform } from "@/lib/windows/desktop-capabilities";
 import { cn } from "@/lib/utils";
 import { useGuestFramePressRelay } from "@/hooks/ui/use-guest-frame-press-relay";
+import { holdTileSurfaceLiveFrame } from "@/components/epic-canvas/surface-host/tile-surface-holds";
 import { ReturnToVideoTileContext } from "@/components/epic-canvas/renderers/return-to-video-tile-context";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useThemeRevision } from "@/providers/use-theme-revision";
@@ -789,9 +790,18 @@ function SandboxFrameInstance(props: {
   );
 
   const setRef = useCallback(
-    (node: HTMLIFrameElement | null): void => {
-      frameRef.current = node;
-      if (gateRef.current) assignRef(forwardedRef, node);
+    (frame: HTMLIFrameElement | null): (() => void) | undefined => {
+      if (frame === null) return undefined;
+      const assign = (node: HTMLIFrameElement | null): void => {
+        frameRef.current = node;
+        if (gateRef.current) assignRef(forwardedRef, node);
+      };
+      assign(frame);
+      const release = holdTileSurfaceLiveFrame(frame);
+      return () => {
+        assign(null);
+        release();
+      };
     },
     [forwardedRef],
   );

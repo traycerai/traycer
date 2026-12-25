@@ -82,6 +82,7 @@ import {
   type SuppliedFiles,
 } from "@/lib/composer/message-files";
 import type { ChatFilesSupply } from "@/hooks/composer/use-supply-message-files";
+import { useSignInLifetimeWhile } from "@/hooks/auth/use-verified-session";
 import { useWritePress } from "@/hooks/use-write-press";
 import {
   hashOnlyImageHashes,
@@ -236,7 +237,7 @@ export function useInitialChatHandoffDriver(
   const supplySeedFiles = useSeedFilesSupply(
     supplyFiles,
     chatTakesMessages(chatSnapshot) &&
-      handoffTakesFiles(handoff, profileUserId, messageOut),
+      handoffTakesFiles(handoff, nodeId, profileUserId, messageOut),
   );
   const seededSend = useSeededSend(
     seed,
@@ -246,11 +247,7 @@ export function useInitialChatHandoffDriver(
   );
   // The request context every stream of this window dials with.
   const sender = useHostBinding()?.hostClient ?? null;
-  const lifetime = useSyncExternalStore(
-    subscribeDraftOwnerLifetime,
-    readDraftOwnerLifetimeSnapshot,
-    readDraftOwnerLifetimeSnapshot,
-  );
+  const lifetime = useDraftOwnerLifetime();
   const retryRevision = useDraftRestoreRetryRevision();
   const failedPersistRef = useRef<FailedOpeningPersist | null>(null);
 
@@ -348,6 +345,14 @@ export function useInitialChatHandoffDriver(
   );
 }
 
+function useDraftOwnerLifetime(): DraftOwnerLifetime | null {
+  return useSyncExternalStore(
+    subscribeDraftOwnerLifetime,
+    readDraftOwnerLifetimeSnapshot,
+    readDraftOwnerLifetimeSnapshot,
+  );
+}
+
 function ownMessageIsOut(
   handoff: InitialChatHandoff | null,
   chat: Pick<ChatSessionState, "messages"> & {
@@ -410,11 +415,13 @@ function chatTakesMessages(chat: {
 
 function handoffTakesFiles(
   handoff: InitialChatHandoff | null,
+  nodeId: string,
   profileUserId: string | null,
   messageOut: boolean,
 ): boolean {
   return (
     handoff !== null &&
+    handoff.chatId === nodeId &&
     handoff.userId === profileUserId &&
     (handoff.opening !== undefined ||
       messageOut ||
@@ -514,6 +521,12 @@ function useSeededSend(
     readonly send: SeededSend;
   } | null>(null);
   const supply = hasFiles ? supplyFiles : null;
+  // Signing in again as the same person ends an upload and changes nothing
+  // else here, and neither does a Clear of the drafts. The files are supplied
+  // again after each.
+  const signIn = useSignInLifetimeWhile(supply !== null);
+  const lifetime = useDraftOwnerLifetime();
+  const suppliedUnder = supply === null ? null : lifetime;
   useEffect(() => {
     if (content === null || identity === null || undecided !== null) return;
     let cancelled = false;
@@ -588,6 +601,8 @@ function useSeededSend(
     hostId,
     identity,
     nodeId,
+    signIn,
+    suppliedUnder,
     supply,
     undecided,
   ]);
