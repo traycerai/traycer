@@ -13,7 +13,10 @@ import {
   ServiceRowActions,
 } from "@/components/task-bots/bot-channels/service-row";
 import { TeamsAppChannel } from "@/components/task-bots/bot-channels/teams-app-channel";
-import { teamsRow } from "@/components/task-bots/bot-channels/teams-row";
+import {
+  addedTeams,
+  teamsRow,
+} from "@/components/task-bots/bot-channels/teams-row";
 import type { TeamsRowControl } from "@/components/task-bots/bot-channels/use-teams-row";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -275,6 +278,11 @@ function Editor(props: { readonly title: ReactNode }): ReactNode {
             <BotListeningPanel
               bot={BOT_KEY}
               provider="teams"
+              teams={
+                STATE.app.state === "connected"
+                  ? addedTeams(STATE.app).length
+                  : null
+              }
               anchor={listeningAnchor}
               locked={!CAN_EDIT}
               onClose={() => setListeningOpen(false)}

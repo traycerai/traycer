@@ -72,7 +72,7 @@ import {
   type BotChannelConnectOptions,
 } from "./slack-app-channel";
 import { TeamsAppChannel } from "./teams-app-channel";
-import { teamsAppInTeams } from "./teams-row";
+import { addedTeams, teamsAppInTeams } from "./teams-row";
 import { TelegramChannel } from "./telegram-channel";
 import { teamsRowShown, useTeamsRow } from "./use-teams-row";
 import { BotAddToTeam } from "@/components/settings/environment/add-to-team-button";
@@ -650,6 +650,7 @@ function useChatListening(args: {
     bot: form.bot,
     provider: "slack",
     connected: slackState === undefined ? null : slackState === "connected",
+    teams: null,
     disabled,
     locked,
     leaveOthers: (then) =>
@@ -658,13 +659,12 @@ function useChatListening(args: {
         then();
       }),
   });
+  const teamsApp = form.teamsApp.query.data?.teamsApp;
   const teams = useBotListening({
     bot: form.bot,
     provider: "teams",
-    connected: teamsAppInTeams(
-      form.teamsApp.query.data?.teamsApp,
-      form.teamsApp.pending,
-    ),
+    connected: teamsAppInTeams(teamsApp, form.teamsApp.pending),
+    teams: teamsApp?.state === "connected" ? addedTeams(teamsApp).length : null,
     disabled,
     locked,
     leaveOthers: (then) =>
@@ -727,7 +727,8 @@ function ChannelList(
   function setPanel(next: BotChannelProvider | null) {
     mentions.leave(() => {
       chatListening.close();
-      teams.closePanel();
+      // A panel that only closes leaves the list of teams as it is.
+      if (next !== null) teams.closePanel();
       form.setPanel(next);
     });
   }

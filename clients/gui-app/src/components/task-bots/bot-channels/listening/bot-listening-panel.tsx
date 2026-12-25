@@ -33,6 +33,8 @@ import { cn } from "@/lib/utils";
 export interface BotListeningPanelProps {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
+  /** How many teams the bot is in. Null for a service without teams. */
+  readonly teams: number | null;
   /** The row it hangs from; a phone's sheet needs none. */
   readonly anchor: HTMLElement | null;
   readonly locked: boolean;
@@ -49,7 +51,7 @@ function focusOnMount(node: HTMLElement | null): void {
  * somebody set, then every place and thread behind the count under them.
  */
 export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
-  const { bot, provider, anchor, locked, onClose } = props;
+  const { bot, provider, teams, anchor, locked, onClose } = props;
   const phone = useBotEditorSheet();
   const [view, setView] = useState<"opened" | "all" | "returned">("opened");
   const name = `Listening in ${connectorProviderLabel(provider)}`;
@@ -92,6 +94,7 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
       <SetPlaces
         bot={bot}
         provider={provider}
+        teams={teams}
         locked={locked}
         returned={view === "returned"}
         onAll={() => setView("all")}
@@ -250,11 +253,12 @@ function counted(count: number, one: string, many: string): string | null {
 
 function SetPlaces(
   props: PlacesProps & {
+    readonly teams: number | null;
     readonly returned: boolean;
     readonly onAll: () => void;
   },
 ): ReactNode {
-  const { bot, provider, locked } = props;
+  const { bot, provider, teams, locked } = props;
   const read = useBotSetPlacesQuery(bot, provider, true);
   useRefetchOnWindowFocus(read.refetch);
   const page = read.data;
@@ -267,9 +271,11 @@ function SetPlaces(
       />
     );
   const rows = [...page.places, ...page.threads];
+  const { counts } = page;
   const everything = [
-    counted(page.counts.places, "channel", "channels") ?? [],
-    counted(page.counts.threads, "thread", "threads") ?? [],
+    (counts.places === 0 ? null : counted(teams ?? 0, "team", "teams")) ?? [],
+    counted(counts.places, "channel", "channels") ?? [],
+    counted(counts.threads, "thread", "threads") ?? [],
   ].flat();
   return (
     <>

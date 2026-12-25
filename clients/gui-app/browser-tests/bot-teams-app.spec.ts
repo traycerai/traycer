@@ -128,7 +128,7 @@ for (const phone of [false, true])
     ).toBeVisible();
     await expect(panel.getByText("Everywhere")).toBeVisible();
     await expect(
-      panel.getByRole("button", { name: "6 channels" }),
+      panel.getByRole("button", { name: "2 teams, 6 channels" }),
     ).toBeVisible();
     const overflow = await panel.evaluate((root) =>
       Math.max(
