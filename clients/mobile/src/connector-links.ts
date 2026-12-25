@@ -7,7 +7,6 @@ import { sha256Utf8Hex } from "@traycer/protocol/environment/canonical-sha256";
 import {
   formatHistory,
   HISTORY_MS,
-  isLive,
   parseHistory,
   trimOldest,
 } from "./delivery-history";
@@ -25,7 +24,7 @@ interface Arrival {
  *
  * The OS announces a launch as an open link too, and announces both again to a
  * WebView it makes anew. Each press makes a link of its own, so one that was
- * handled before is such a repeat.
+ * handled before is such a repeat, however long ago that was.
  */
 export class MobileConnectorLinks {
   private pending: Arrival | null = null;
@@ -38,8 +37,7 @@ export class MobileConnectorLinks {
   offer(url: string): boolean {
     const link = parseConnectorLink(url, this.scheme);
     if (link === null) return false;
-    if (!isLive(this.handled.get(sha256Utf8Hex(url)), Date.now()))
-      this.accept({ url, link });
+    if (!this.handled.has(sha256Utf8Hex(url))) this.accept({ url, link });
     return true;
   }
 
