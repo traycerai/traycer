@@ -1,5 +1,4 @@
 import {
-  act,
   fireEvent,
   render,
   screen,
@@ -35,6 +34,8 @@ import {
   normalisedMintedIds,
   type SweepMount,
   type SweepWindow,
+  sweepAct,
+  sweepWrite,
 } from "@/components/layout-editor/__tests__/layout-sweep-fixtures";
 import {
   SweepColumn,
@@ -151,7 +152,7 @@ async function mountSweepTree(
   });
 
   const view: RenderResult = render(<RouterProvider router={router} />);
-  await act(async () => {
+  await sweepAct(async () => {
     await router.load();
   });
   if (windowKind === "panel") {
@@ -169,15 +170,11 @@ async function mountSweepTree(
     rawHtml: () => sweepRoot(container).innerHTML,
     signature: () => normalisedMintedIds(sweepRoot(container).innerHTML),
     apply: async (write) => {
-      act(() => {
-        write();
-      });
+      sweepWrite(write);
       await mount.settle();
     },
     poke: async (write) => {
-      act(() => {
-        write();
-      });
+      sweepWrite(write);
       await tick();
     },
     settle: async () => {

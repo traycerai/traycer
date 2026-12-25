@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act } from "@testing-library/react";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { finishTestFile, resetTestFileState } from "./test-file-reset";
 
 const KEY = "__testFileResetProbe";
@@ -161,6 +162,48 @@ describe("what one test file leaves for the next", () => {
     await finishTestFile();
 
     expect(imported).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the state Vitest set for the file that runs now", () => {
+    const key = "__vitest_worker__";
+    const descriptor = Reflect.getOwnPropertyDescriptor(globalThis, key);
+    if (descriptor === undefined) throw new Error("Vitest renamed its state");
+    onTestFinished(() => {
+      Object.defineProperty(globalThis, key, descriptor);
+    });
+    const state: unknown = descriptor.value;
+    if (typeof state !== "object") throw new Error("Vitest changed its state");
+    const next = { ...state };
+    Object.defineProperty(globalThis, key, { ...descriptor, value: next });
+
+    resetTestFileState();
+
+    expect(Reflect.get(globalThis, key)).toBe(next);
+  });
+
+  it("names the file that ends with an act still open, once", async () => {
+    let close = (): void => undefined;
+    const leftOpen = (async () => {
+      await act(
+        () =>
+          new Promise<void>((resolve) => {
+            close = resolve;
+          }),
+      );
+    })();
+    onTestFinished(() => {
+      close();
+      return leftOpen;
+    });
+
+    await expect(finishTestFile()).rejects.toThrow(
+      "test-file-reset.test.ts ended with an act() still open",
+    );
+    await expect(finishTestFile()).resolves.toBeUndefined();
+
+    close();
+    await leftOpen;
+    await expect(finishTestFile()).resolves.toBeUndefined();
   });
 
   it("answers hasFocus() false again after the file focused something", () => {

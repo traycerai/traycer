@@ -1,4 +1,5 @@
-import { cleanup } from "@testing-library/react";
+import { act, cleanup } from "@testing-library/react";
+import * as React from "react";
 import { afterAll, vi } from "vitest";
 
 /**
@@ -53,9 +54,12 @@ interface WorkerBaseline {
   /** A global's value where Vitest keeps it behind an accessor: `window.innerWidth = 400` changes no descriptor. */
   globalValues: ReadonlyMap<string, unknown>;
   focusedInThisFile: boolean;
+  /** The file whose `act` is still open, once it has been reported. */
+  actLeftOpenBy: string | null;
 }
 
 const BASELINE_KEY = Symbol.for("traycer.test-file-reset.baseline");
+/** Vitest's own, which it sets anew for each file: `__vitest_worker__`. */
 const VITEST_GLOBAL = /^__(?:vitest|vi_)/;
 
 type BaselineHolder = { [BASELINE_KEY]?: WorkerBaseline };
@@ -133,15 +137,19 @@ function sameDescriptor(a: PropertyDescriptor, b: PropertyDescriptor): boolean {
   );
 }
 
+function isVitestGlobal(key: PropertyKey): boolean {
+  return typeof key === "string" && VITEST_GLOBAL.test(key);
+}
+
 function restoreOwnProperties({ owner, descriptors }: OwnProperties): void {
   for (const key of Reflect.ownKeys(owner)) {
     const baseline = descriptors.get(key);
-    if (baseline !== undefined) continue;
-    if (typeof key === "string" && VITEST_GLOBAL.test(key)) continue;
+    if (baseline !== undefined || isVitestGlobal(key)) continue;
     if (key === BASELINE_KEY) continue;
     Reflect.deleteProperty(owner, key);
   }
   for (const [key, baseline] of descriptors) {
+    if (isVitestGlobal(key)) continue;
     const current = Reflect.getOwnPropertyDescriptor(owner, key);
     if (current !== undefined && sameDescriptor(current, baseline)) continue;
     // A non-configurable property (`window.location`) cannot have been replaced.
@@ -329,6 +337,7 @@ function readBaseline(): WorkerBaseline {
     listeners: [],
     globalValues: new Map(),
     focusedInThisFile: false,
+    actLeftOpenBy: null,
   };
   Object.defineProperty(holder, BASELINE_KEY, { value: created });
   // Before the tracking: these listeners are the worker's, not a file's to
@@ -415,6 +424,53 @@ export function resetTestFileState(): void {
   baseline.focusedInThisFile = false;
 }
 
+const REACT_INTERNALS =
+  "__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE";
+
+/**
+ * React closes its queue at the end of an outermost `act` and keeps it at the
+ * end of a nested one, so a queue left after this `act` means another is open.
+ */
+function isActOpen(): boolean {
+  act(() => undefined);
+  const internals: unknown = Reflect.get(React, REACT_INTERNALS);
+  if (
+    typeof internals !== "object" ||
+    internals === null ||
+    !("actQueue" in internals)
+  ) {
+    throw new Error(
+      "test-file-reset: React no longer exposes actQueue, so an act() a file left open would go unreported",
+    );
+  }
+  return internals.actQueue !== null;
+}
+
+/** Not `expect.getState().testPath`, which stays at the worker's first file. */
+function currentTestFile(): string {
+  const worker = (globalThis as { __vitest_worker__?: { filepath?: string } })
+    .__vitest_worker__;
+  return worker?.filepath ?? "A test file";
+}
+
+/**
+ * React is loaded once per worker and draws nothing while an `act` is open, so
+ * every later file would find an empty page. Nothing can close it from here: the
+ * file that left it is named, once.
+ */
+function reportOpenAct(): void {
+  if (!isActOpen()) {
+    baseline.actLeftOpenBy = null;
+    return;
+  }
+  if (baseline.actLeftOpenBy !== null) return;
+  const fileName = currentTestFile();
+  baseline.actLeftOpenBy = fileName;
+  throw new Error(
+    `${fileName} ended with an act() still open, so React draws nothing in the files this worker runs next. A test or hook that timed out inside act() leaves it so.`,
+  );
+}
+
 /**
  * How a file ends. The wait comes first: an import the file left in flight, such
  * as a `lazy()` it rendered, would otherwise finish after the next file's graph
@@ -425,6 +481,7 @@ export async function finishTestFile(): Promise<void> {
   vi.useRealTimers();
   await vi.dynamicImportSettled();
   resetTestFileState();
+  reportOpenAct();
 }
 
 afterAll(finishTestFile);

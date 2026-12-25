@@ -479,12 +479,53 @@ export interface SweepMount {
   readonly unmount: () => void;
 }
 
+let stopping = false;
+let openAct: Promise<void> = Promise.resolve();
+
+function throwIfStopping(): void {
+  if (stopping) throw new Error("the sweep was stopped");
+}
+
+/** A write inside `act`, unless the sweep is being stopped. */
+export function sweepWrite(write: () => void): void {
+  throwIfStopping();
+  act(() => {
+    write();
+  });
+}
+
+/** The only way the sweep awaits inside `act`, so `stopSweep` can wait for it. */
+export async function sweepAct(work: () => Promise<void>): Promise<void> {
+  throwIfStopping();
+  const running = (async () => {
+    await act(work);
+  })();
+  openAct = running.catch(() => undefined);
+  await running;
+}
+
+/**
+ * Ends whatever still sweeps. Vitest moves on from a hook or test that ran out
+ * of time without stopping it, and React draws nothing in this worker's later
+ * files while an `act` is open. The abandoned sweep throws at its next step,
+ * which it reaches without waiting for anything but its open `act`, so one
+ * macrotask after that it is over and the next test may sweep again.
+ */
+export async function stopSweep(): Promise<void> {
+  stopping = true;
+  await openAct;
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  stopping = false;
+}
+
 /**
  * Advances the sweep's fake clock inside `act`, so timers, animation frames
  * and the promises they release run, then puts `Date` back where it was held.
  */
 export async function advanceSweepTime(ms: number): Promise<void> {
-  await act(async () => {
+  await sweepAct(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
   if (frozenNowMs !== null) vi.setSystemTime(frozenNowMs);

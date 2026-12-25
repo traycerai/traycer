@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   advanceSweepTime,
   holdClocksStill,
@@ -10,6 +10,7 @@ import {
   SWEEP_CONFIGURED_PROVIDERS,
   type SweepMount,
   type SweepWindow,
+  stopSweep,
 } from "@/components/layout-editor/__tests__/layout-sweep-fixtures";
 import {
   mountSweepSettingsPanel,
@@ -318,7 +319,10 @@ beforeAll(async () => {
   }
 }, 120_000);
 
-afterAll(() => {
+afterEach(stopSweep);
+
+afterAll(async () => {
+  await stopSweep();
   releaseClocks?.();
   if (priorVoiceInputEnabled !== null) {
     useSettingsStore.getState().setVoiceInputEnabled(priorVoiceInputEnabled);
@@ -965,7 +969,8 @@ describe("the plan is held to the registries and to the real page", () => {
     }
   }, CENSUS_TIMEOUT_MS);
 
-  afterAll(() => {
+  afterAll(async () => {
+    await stopSweep();
     panel?.unmount();
   });
 
