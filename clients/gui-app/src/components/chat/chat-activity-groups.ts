@@ -1,4 +1,8 @@
 import {
+  isWorkerSkillSegment,
+  type WorkerSkillSegment,
+} from "@/components/chat/segments/worker-skills";
+import {
   isMonitorActivitySegment,
   type MonitorDeliverySegment,
 } from "./chat-monitor-delivery";
@@ -7,6 +11,7 @@ import {
   toolUseIdFromInterviewBlockId,
 } from "@traycer/protocol/host/agent/gui/interview-tools";
 import { drawnConnectorLine } from "@/components/courier/courier-connector-lines";
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { filePathFromInputDetail } from "@/lib/segment-summary";
 import {
   deniedCommandAttemptIds,
@@ -103,6 +108,15 @@ export type ChatActivityTimelineItem =
       readonly kind: "sandbox_group";
       readonly id: string;
       readonly segments: ReadonlyArray<SandboxCreatedSegment>;
+    }
+  | {
+      /**
+       * Skill changes the chat's workers made in one environment with nothing
+       * in between, oldest first, drawn as one row where they were made.
+       */
+      readonly kind: "worker_skills";
+      readonly id: string;
+      readonly segments: ReadonlyArray<WorkerSkillSegment>;
     }
   | {
       readonly kind: "promoted_subagent";
@@ -215,9 +229,8 @@ function buildChatActivityTimelineImpl(
   // The duplicate IS suppressed for a run that is nothing but one reasoning
   // block (`hidesSoleReasoningHeader`), where the group header's whole label is
   // that block's label. Everywhere else the block keeps its own header: that
-  // header carries its label, its collapse on completion and its find anchor,
-  // and a group reading "Thought for 2s, ran 3 commands" is NOT standing in for
-  // it.
+  // header carries its label and its collapse on completion, and a group
+  // reading "Thought for 2s, ran 3 commands" is NOT standing in for it.
   //
   // Runs SHRINK as well as grow - promotion and suppression both remove members
   // mid-turn, here and upstream in `buildAssistantSegments` - so that rule can
@@ -259,6 +272,11 @@ function buildChatActivityTimelineImpl(
       continue;
     }
     if (endsSandboxGroup(segment)) openSandboxGroup = null;
+    if (isWorkerSkillSegment(segment)) {
+      flushRun();
+      pushWorkerSkill(out, segment);
+      continue;
+    }
     if (isSandboxCreatedSegment(segment)) {
       // A later sandbox joins the card already drawn, so the run it interrupts
       // carries on.
@@ -289,22 +307,7 @@ function buildChatActivityTimelineImpl(
       });
       continue;
     }
-    // Either promotion can start returning true MID-TURN for a segment already
-    // sitting in a rendered group: the durable marker is fixed, but the host's
-    // `backgroundItems` set is transient and grows while the turn runs. The run
-    // then splits around a member it used to contain.
-    if (
-      segment.kind === "tool" &&
-      shouldPromoteToolSegment(segment, promotedToolBlockIds)
-    ) {
-      flushRun();
-      out.push({ kind: "segment", id: segment.id, segment });
-      continue;
-    }
-    if (
-      segment.kind === "command" &&
-      shouldPromoteCommandSegment(segment, promotedToolBlockIds)
-    ) {
+    if (isPromotedCall(segment, promotedToolBlockIds)) {
       flushRun();
       out.push({ kind: "segment", id: segment.id, segment });
       continue;
@@ -322,6 +325,42 @@ function buildChatActivityTimelineImpl(
 
   flushRun();
   return out;
+}
+
+/**
+ * Adds a worker's skill change to the row of them just drawn, or opens one:
+ * whatever stands in between ends it, and so does another environment.
+ */
+function pushWorkerSkill(
+  out: ChatActivityTimelineItem[],
+  segment: WorkerSkillSegment,
+): void {
+  const last = out.at(-1);
+  if (
+    last?.kind === "worker_skills" &&
+    last.segments[0].skillChange.environmentId ===
+      segment.skillChange.environmentId
+  )
+    out[out.length - 1] = { ...last, segments: [...last.segments, segment] };
+  else out.push({ kind: "worker_skills", id: segment.id, segments: [segment] });
+}
+
+/**
+ * A call drawn on its own although it is work. That can start MID-TURN for a
+ * segment already sitting in a rendered group: the durable marker is fixed, but
+ * the host's `backgroundItems` set is transient and grows while the turn runs.
+ * The run then splits around a member it used to contain.
+ */
+function isPromotedCall(
+  segment: MessageSegment,
+  promotedToolBlockIds: ReadonlySet<string>,
+): boolean {
+  if (segment.kind === "tool")
+    return shouldPromoteToolSegment(segment, promotedToolBlockIds);
+  return (
+    segment.kind === "command" &&
+    shouldPromoteCommandSegment(segment, promotedToolBlockIds)
+  );
 }
 
 export function activityGroupSummary(
@@ -401,10 +440,6 @@ function activitySummaryStepsOf(
  * a backgrounded command got the duplicate header back forever. The reverse flip
  * is a property of what a group has already SHOWN, so it is handled where that
  * outlives a render - `headedIds` on the activity-group open store.
- *
- * Shared with `chat-find-projection`, which emits a child header unit exactly
- * when this is false - so the units and the ANCHORS agree, and a match is never
- * counted where it cannot be painted.
  */
 export function hidesSoleReasoningHeader(
   segments: ReadonlyArray<ActivityGroupDetailSegment>,
@@ -575,6 +610,8 @@ function shouldPromoteToolSegment(
   if (isHostMadeCard(segment)) return true;
   // Its line about one of the bot's services stands under it.
   if (drawnConnectorLine(segment.connectorLine) !== null) return true;
+  // So does a dashboard preview, for its Keep and Discard.
+  if (dashboardPreviewRequestId(segment) !== null) return true;
   // So does a question the agent raised.
   if (segment.request !== undefined) return true;
   if (segment.agentMessageSend !== null) return true;
@@ -670,23 +707,20 @@ function activeChildStartedAt(
 function markTrailingActivityGroupActive(
   timeline: ReadonlyArray<ChatActivityTimelineItem>,
 ): ReadonlyArray<ChatActivityTimelineItem> {
-  if (timeline.length === 0) {
+  // A worker's change is not the agent's work: what the agent does goes on
+  // behind it.
+  const at = timeline.findLastIndex((item) => item.kind !== "worker_skills");
+  const last = timeline.at(at);
+  if (last?.kind !== "activity_group" || last.group.isActive) {
     return timeline;
   }
-  const last = timeline[timeline.length - 1];
-  if (last.kind !== "activity_group" || last.group.isActive) {
-    return timeline;
-  }
-  return [
-    ...timeline.slice(0, -1),
-    {
-      ...last,
-      group: {
-        ...last.group,
-        isActive: true,
-      },
+  return timeline.with(at, {
+    ...last,
+    group: {
+      ...last.group,
+      isActive: true,
     },
-  ];
+  });
 }
 
 function isActivitySegment(
@@ -772,9 +806,8 @@ function isSuppressedQuestionTool(
 
 /**
  * The label a reasoning block shows for itself. Lives here, next to the group
- * clause it has to agree with, and is imported by `ReasoningSegment` (the
- * rendered header) and by `chat-find-projection` (its find unit) so all three
- * spellings of "how long did it think" come from one place.
+ * clause it has to agree with, and is what `ReasoningSegment` draws in its
+ * header, so both spellings of "how long did it think" come from one place.
  *
  * `Math.max(1, ...)` is why: a block that started and finished inside the same
  * millisecond has a real, measured duration of 0 and reads "Thought for 1s",

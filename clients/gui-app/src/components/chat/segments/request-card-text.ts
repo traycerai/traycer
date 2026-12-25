@@ -9,7 +9,7 @@ import type {
   ChatRequestSecret,
   ChatRequestSettlement,
 } from "@traycer/protocol/persistence/epic/content-blocks";
-import type { ConnectorChange } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type { ChatRequestChange } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { searchableLine } from "@/lib/find-engine/searchable-text";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
 
@@ -147,7 +147,7 @@ export function permissionCardFindTexts(
 /** The question before a change in a service, as its card draws it. */
 export function changeCardFindTexts(
   requestId: string,
-  change: ConnectorChange,
+  change: ChatRequestChange,
 ): ReadonlyArray<FindUnitText> {
   return [
     {

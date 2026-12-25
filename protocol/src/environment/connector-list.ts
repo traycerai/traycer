@@ -245,12 +245,14 @@ const RELATIVE_PATH = /^[A-Z]?[a-z][a-z.-]*(?:\/[A-Z]?[a-z][a-z\d._-]*)+\/?$/;
 
 /**
  * Whether a one-letter option is followed by a password. Nearly anything can be
- * one after `-p`. The other letters often stand before a plain name.
+ * one after `-p`. The other letters often stand before a plain name. A separate
+ * word that starts with `-` is the next option; one in the option's own word,
+ * `-p=-x`, is its value.
  */
-function isPasswordOf(option: string, value: string): boolean {
+function isPasswordOf(option: string, value: string, inline: boolean): boolean {
   if (
     value === "" ||
-    value.startsWith("-") ||
+    (!inline && value.startsWith("-")) ||
     NOT_A_PASSWORD.test(value) ||
     RELATIVE_PATH.test(value) ||
     isPath(value)
@@ -261,9 +263,14 @@ function isPasswordOf(option: string, value: string): boolean {
   );
 }
 
-function shownValue(option: string, value: string, hide: Hide): string {
+function shownValue(
+  option: string,
+  value: string,
+  hide: Hide,
+  inline: boolean,
+): string {
   const bare = value.replace(/^["']|["']$/g, "");
-  return isPasswordOf(option, bare) ? hide(bare) : value;
+  return isPasswordOf(option, bare, inline) ? hide(bare) : value;
 }
 
 /** `npx --call=<script>`, the script in the option's own word. */
@@ -283,8 +290,8 @@ function shownWord(before: string, word: string, hide: Hide): string {
   const [, option = "", value = ""] =
     /^(-[akpPsw]=|-[pP](?![a-z-]+(?:=|$)))(.+)$/s.exec(word) ?? [];
   return option === ""
-    ? shownValue(before, word, hide)
-    : option + shownValue(option.slice(0, 2), value, hide);
+    ? shownValue(before, word, hide, false)
+    : option + shownValue(option.slice(0, 2), value, hide, true);
 }
 
 /** A shell's script, which is one word of the command and holds several. */
@@ -405,12 +412,23 @@ export function connectorFailureLine(
         : failed(`${name} refused the connection`);
     case "connector_scope_conflict":
       return failed(`${name} didn't give every permission Traycer asked for`);
+    case "connector_organisation_install":
+      return final(
+        "This Slack is part of an organisation-wide install, which isn't supported",
+      );
     case "connector_account_taken":
       return failed(`This ${name} ${noun} is connected in another environment`);
+    case "connector_identity_taken":
+      return failed(
+        `This ${name} account is linked to another Traycer account`,
+      );
+    case "connector_account_mismatch":
+      return failed(`Choose the ${noun} that is already connected`);
     case "jira_no_site":
       return failed("Your Jira account has no site you can connect");
     case "jira_site_unavailable":
     case "connector_install_changed":
+    case "connector_link_unavailable":
     case "revision_conflict":
       return changed;
     case "teams_admin_consent_required":

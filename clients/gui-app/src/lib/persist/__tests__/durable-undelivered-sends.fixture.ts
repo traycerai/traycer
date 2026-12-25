@@ -7,6 +7,7 @@ import type { ChatMessageDeliveryState } from "@traycer/protocol/host/agent/gui/
 import {
   nodeUndeliveredSendsFs,
   type UndeliveredSendsFs,
+  type WriteAtEnd,
 } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
 import { DesktopStateAdmissions } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions";
 import {
@@ -338,6 +339,14 @@ export class SwitchableFs implements UndeliveredSendsFs {
       throw Object.assign(new Error("EIO"), { code: "EIO" });
     }
     nodeUndeliveredSendsFs.writeFile(path, data);
+  }
+
+  writeUnforced(path: string, data: string): void {
+    nodeUndeliveredSendsFs.writeUnforced(path, data);
+  }
+
+  writeAt(path: string, at: number, data: string, end: WriteAtEnd): void {
+    nodeUndeliveredSendsFs.writeAt(path, at, data, end);
   }
 
   rename(from: string, to: string): void {

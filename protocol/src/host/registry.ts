@@ -9,8 +9,8 @@ import {
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
-  CHAT_SUBSCRIBE_CONNECTOR_LINE_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
@@ -467,6 +467,7 @@ import {
   agentGuiListHarnessesUpgradeV91ToV92,
   agentGuiListHarnessesUpgradeV92ToV100,
   agentGuiListHarnessesUpgradeV100ToV101,
+  agentGuiListHarnessesUpgradeV101ToV102,
   agentGuiListHarnessesV10,
   agentGuiListHarnessesV20,
   agentGuiListHarnessesV21,
@@ -482,6 +483,7 @@ import {
   agentGuiListHarnessesV92,
   agentGuiListHarnessesV100,
   agentGuiListHarnessesV101,
+  agentGuiListHarnessesV102,
   agentGuiListModelsV10,
   agentGuiListModelsV11,
   agentGuiListModelsV12,
@@ -815,6 +817,7 @@ import {
   draftsListDowngradeV22ToV10,
   draftsMutateWholeV10,
   draftsFindFilesV10,
+  draftsReadFileV10,
   draftsPutBlobUpgradeV10ToV11,
   draftsPutBlobUpgradeV11ToV12,
   draftsPutBlobV10,
@@ -953,6 +956,7 @@ import {
   chatFeedbackDraftDecideV10,
   chatFeedbackDraftPreviewV10,
 } from "@traycer/protocol/host/chat/feedback-draft";
+import { chatConnectorPostV10 } from "@traycer/protocol/host/chat/connector-post";
 import { chatConnectorProposalV10 } from "@traycer/protocol/host/chat/connector-proposal";
 import { chatTriggerProposalV10 } from "@traycer/protocol/host/chat/trigger-proposal";
 import {
@@ -1238,12 +1242,6 @@ import { hostTunnelOpenV10 } from "@traycer/protocol/host/tunnel-stream";
 import { loopbackTunnelOpenForSessionV10 } from "@traycer/protocol/host/loopback-tunnel";
 import { pageEgressOpenForSessionV10 } from "@traycer/protocol/host/page-egress";
 import {
-  nativeCaptureOpenV10,
-  nativeCaptureOpenV11,
-  nativeCaptureOpenV12,
-  nativeCaptureOpenV13,
-} from "@traycer/protocol/host/browser/native-capture";
-import {
   terminalCreateDowngradeV21ToV10,
   terminalCreateV10,
   terminalCreateV20,
@@ -1287,21 +1285,11 @@ import {
   browserScreencastV29,
   browserScreencastV210,
   browserScreencastV211,
-  browserSessionsV20,
-  browserSessionsV21,
-  browserSessionsV22,
-  browserSessionsV23,
-  browserSessionsV24,
-  browserSessionsV25,
-  browserSessionsV26,
-  browserSessionsV27,
-  browserSessionsV28,
-  browserSessionsV29,
-  browserSessionsV210,
-  browserSessionsV211,
-  browserSessionsV212,
 } from "@traycer/protocol/host/browser/contracts";
-import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
+import {
+  BROWSER_SESSIONS_STREAM_DEFINITION,
+  DESKTOP_MAIN_STREAM_DEFINITION,
+} from "@traycer/protocol/host/desktop-main-streams";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
 import {
   configSimulatorGetUpgradeV10ToV11,
@@ -1346,10 +1334,7 @@ import {
   sandboxRepairGuestConfigurationV11,
   sandboxRepairGuestConfigurationUpgradeV10ToV11,
 } from "@traycer/protocol/host/sandbox-egress";
-import {
-  browserScreencastV10,
-  browserSessionsV10,
-} from "@traycer/protocol/host/browser/contracts-v1";
+import { browserScreencastV10 } from "@traycer/protocol/host/browser/contracts-v1";
 import {
   terminalPlainCloseDowngradeV21ToV10,
   terminalPlainCloseUpgradeV10ToV21,
@@ -1406,7 +1391,9 @@ import {
   hostNotificationsListUpgradeV25ToV26,
   hostNotificationsListV27,
   hostNotificationsListUpgradeV26ToV27,
-  hostNotificationsListDowngradeV27ToV10,
+  hostNotificationsListV28,
+  hostNotificationsListUpgradeV27ToV28,
+  hostNotificationsListDowngradeV28ToV10,
   hostNotificationsMarkAllRead,
   hostNotificationsMarkAllReadUpgradeV10ToV11,
   hostNotificationsMarkAllReadV11,
@@ -1424,6 +1411,7 @@ import {
   hostNotificationsFeedSubscribeV19,
   hostNotificationsFeedSubscribeV110,
   hostNotificationsFeedSubscribeV111,
+  hostNotificationsFeedSubscribeV112,
   hostNotificationsCloudFeedSubscribeV10,
   hostNotificationsCloudFeedSubscribeV11,
   hostNotificationsCloudFeedSubscribeV12,
@@ -1439,6 +1427,7 @@ import {
   hostNotificationsCloudFeedSubscribeV112,
   hostNotificationsCloudFeedSubscribeV113,
   hostNotificationsCloudFeedSubscribeV114,
+  hostNotificationsCloudFeedSubscribeV115,
   hostNotificationsCloudFeedMarkRead,
   hostNotificationsCloudFeedMarkAllRead,
   hostNotificationsCloudFeedResolve,
@@ -1586,12 +1575,6 @@ import {
 } from "@traycer/protocol/host/epic/communication-graph";
 import { catalogSubscribeV10 } from "@traycer/protocol/host/catalog-stream";
 import { epicMoveSourceFactsV10 } from "@traycer/protocol/host/epic/task-move";
-import {
-  hostInventorySubscribeV10,
-  hostInventorySubscribeV11,
-  hostInventorySubscribeV12,
-  hostInventorySubscribeV13,
-} from "@traycer/protocol/host/host-inventory";
 import {
   hostChatRecordsSubscribeV16,
   hostChatRecordsSubscribeV17,
@@ -11956,6 +11939,21 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  // Try again and ✕ under a post that did not go out. A host without it draws
+  // no such line.
+  "chat.connectorPost": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: chatConnectorPostV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   "chat.connectorProposal": {
     1: {
       latestMinor: 0,
@@ -13648,7 +13646,7 @@ const HOST_RPC_NOTIFICATION_METHODS = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 7,
+      latestMinor: 8,
       versions: {
         0: {
           contract: hostNotificationsListV20,
@@ -13710,9 +13708,15 @@ const HOST_RPC_NOTIFICATION_METHODS = {
           upgradeFromPreviousVersion: hostNotificationsListUpgradeV26ToV27,
           responseGrowthProjectionGated: true,
         },
+        // 2.8 adds `bot.service` and `bot.told` under the same projection gate.
+        8: {
+          contract: hostNotificationsListV28,
+          upgradeFromPreviousVersion: hostNotificationsListUpgradeV27ToV28,
+          responseGrowthProjectionGated: true,
+        },
       },
       downgradePathsFromLatest: {
-        1: hostNotificationsListDowngradeV27ToV10,
+        1: hostNotificationsListDowngradeV28ToV10,
       },
     },
   },
@@ -14925,6 +14929,19 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "drafts.readFile": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: draftsReadFileV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
 } as const;
 
 /**
@@ -15105,7 +15122,7 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
     // Every minor of major 9 is frozen at the twenty-one ids that release
     // negotiated; the v10 bridges drop what a lower major cannot spell.
     10: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: agentGuiListHarnessesV100,
@@ -15118,6 +15135,13 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
         1: {
           contract: agentGuiListHarnessesV101,
           upgradeFromPreviousVersion: agentGuiListHarnessesUpgradeV100ToV101,
+        },
+        // `canJudge` on the row. A new KEY, stripped for a 10.0 or 10.1 peer
+        // by the within-major re-parse. 10.1 is frozen at
+        // `guiHarnessOptionSchemaV101`.
+        2: {
+          contract: agentGuiListHarnessesV102,
+          upgradeFromPreviousVersion: agentGuiListHarnessesUpgradeV101ToV102,
         },
       },
       downgradePathsFromLatest: {
@@ -16568,7 +16592,7 @@ type HostRpcNotificationMethodMap = {
       readonly downgradePathsFromLatest: Record<never, never>;
     };
     readonly 2: {
-      readonly latestMinor: 7;
+      readonly latestMinor: 8;
       readonly versions: {
         readonly 0: {
           readonly contract: typeof hostNotificationsListV20;
@@ -16607,9 +16631,14 @@ type HostRpcNotificationMethodMap = {
           readonly upgradeFromPreviousVersion: typeof hostNotificationsListUpgradeV26ToV27;
           readonly responseGrowthProjectionGated: true;
         };
+        readonly 8: {
+          readonly contract: typeof hostNotificationsListV28;
+          readonly upgradeFromPreviousVersion: typeof hostNotificationsListUpgradeV27ToV28;
+          readonly responseGrowthProjectionGated: true;
+        };
       };
       readonly downgradePathsFromLatest: {
-        readonly 1: typeof hostNotificationsListDowngradeV27ToV10;
+        readonly 1: typeof hostNotificationsListDowngradeV28ToV10;
       };
     };
   };
@@ -16876,64 +16905,115 @@ const HOST_STREAM_RPC_REGISTRY_ENVIRONMENT_ARM_DEFINITION = {
 } as const;
 
 /**
- * `host.notifications.feed.subscribe` on its own, for the TS7056
- * declaration-emit reason given on `HOST_RPC_PROVIDERS_REGISTRY_DEFINITION`:
- * eleven minors of full frame unions are more than the notifications literal
- * can hold under the ceiling beside its neighbours.
+ * Each slot named by hand, as `HostRpcNotificationMethodMap` is: the frame
+ * unions of this many minors are past TS7056's ceiling when written out. Every
+ * slot keeps its exact contract.
  */
-const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION = {
-  // `@1.2` shipped in cli-v1.3.0 and is frozen there. The `partitionSnapshot`
-  // frame this branch adds therefore lives at `@1.3`: a frame KIND is the one
-  // growth a released peer cannot absorb, since it strict-decodes the server
-  // union and fails closed on a kind it does not know. The host gates emission
-  // on the negotiated minor rather than assuming tolerance.
-  "host.notifications.feed.subscribe": {
-    1: {
-      latestMinor: 11,
-      versions: {
-        0: {
-          contract: hostNotificationsFeedSubscribeV10,
+type HostStreamNotificationsFeedMethodMap = {
+  readonly "host.notifications.feed.subscribe": {
+    readonly 1: {
+      readonly latestMinor: 12;
+      readonly versions: {
+        readonly 0: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV10;
+        };
+        readonly 1: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV11;
+        };
+        readonly 2: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV12;
+        };
+        readonly 3: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV13;
+        };
+        readonly 4: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV14;
+        };
+        readonly 5: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV15;
+        };
+        readonly 6: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV16;
+        };
+        readonly 7: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV17;
+        };
+        readonly 8: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV18;
+        };
+        readonly 9: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV19;
+        };
+        readonly 10: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV110;
+        };
+        readonly 11: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV111;
+        };
+        readonly 12: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV112;
+        };
+      };
+    };
+  };
+};
+
+const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION: HostStreamNotificationsFeedMethodMap =
+  {
+    // `@1.2` shipped in cli-v1.3.0 and is frozen there. The `partitionSnapshot`
+    // frame this branch adds therefore lives at `@1.3`: a frame KIND is the one
+    // growth a released peer cannot absorb, since it strict-decodes the server
+    // union and fails closed on a kind it does not know. The host gates emission
+    // on the negotiated minor rather than assuming tolerance.
+    "host.notifications.feed.subscribe": {
+      1: {
+        latestMinor: 12,
+        versions: {
+          0: {
+            contract: hostNotificationsFeedSubscribeV10,
+          },
+          1: {
+            contract: hostNotificationsFeedSubscribeV11,
+          },
+          2: {
+            contract: hostNotificationsFeedSubscribeV12,
+          },
+          3: {
+            contract: hostNotificationsFeedSubscribeV13,
+          },
+          // `@1.3` has shipped (`host-v1.5.1`), so the two secrets arms of the
+          // entry union ride `@1.4`. The host gates which rows a subscriber
+          // sees on the negotiated minor (`visibleHostNotificationKinds`).
+          4: {
+            contract: hostNotificationsFeedSubscribeV14,
+          },
+          // `@1.4` has shipped, so the `cloudLanePresence` client frame rides
+          // `@1.5`: negotiated, so a client never sends it to an older host.
+          5: {
+            contract: hostNotificationsFeedSubscribeV15,
+          },
+          // `@1.4` and `@1.5` are on staging hosts, so the five
+          // environments-redesign arms ride `@1.6`, gated the same way.
+          6: {
+            contract: hostNotificationsFeedSubscribeV16,
+          },
+          7: { contract: hostNotificationsFeedSubscribeV17 },
+          8: { contract: hostNotificationsFeedSubscribeV18 },
+          // `@1.8` is on staging hosts, so the `copyDelta` frame kind and
+          // `cloudLanePresence.copyVersion` ride `@1.9`. The host emits
+          // `copyDelta` only at or above `HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR`.
+          9: { contract: hostNotificationsFeedSubscribeV19 },
+          // `bySeverity` on every summary rides `@1.10`, gated on
+          // `HOST_NOTIFICATIONS_FEED_SEVERITY_SUMMARY_MINOR`.
+          10: { contract: hostNotificationsFeedSubscribeV110 },
+          // @1.11 widens the entry union with `request.opened`.
+          11: { contract: hostNotificationsFeedSubscribeV111 },
+          // @1.12 widens the entry union with `bot.service` and `bot.told`.
+          12: { contract: hostNotificationsFeedSubscribeV112 },
         },
-        1: {
-          contract: hostNotificationsFeedSubscribeV11,
-        },
-        2: {
-          contract: hostNotificationsFeedSubscribeV12,
-        },
-        3: {
-          contract: hostNotificationsFeedSubscribeV13,
-        },
-        // `@1.3` has shipped (`host-v1.5.1`), so the two secrets arms of the
-        // entry union ride `@1.4`. The host gates which rows a subscriber
-        // sees on the negotiated minor (`visibleHostNotificationKinds`).
-        4: {
-          contract: hostNotificationsFeedSubscribeV14,
-        },
-        // `@1.4` has shipped, so the `cloudLanePresence` client frame rides
-        // `@1.5`: negotiated, so a client never sends it to an older host.
-        5: {
-          contract: hostNotificationsFeedSubscribeV15,
-        },
-        // `@1.4` and `@1.5` are on staging hosts, so the five
-        // environments-redesign arms ride `@1.6`, gated the same way.
-        6: {
-          contract: hostNotificationsFeedSubscribeV16,
-        },
-        7: { contract: hostNotificationsFeedSubscribeV17 },
-        8: { contract: hostNotificationsFeedSubscribeV18 },
-        // `@1.8` is on staging hosts, so the `copyDelta` frame kind and
-        // `cloudLanePresence.copyVersion` ride `@1.9`. The host emits
-        // `copyDelta` only at or above `HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR`.
-        9: { contract: hostNotificationsFeedSubscribeV19 },
-        // `bySeverity` on every summary rides `@1.10`, gated on
-        // `HOST_NOTIFICATIONS_FEED_SEVERITY_SUMMARY_MINOR`.
-        10: { contract: hostNotificationsFeedSubscribeV110 },
-        // @1.11 widens the entry union with `request.opened`.
-        11: { contract: hostNotificationsFeedSubscribeV111 },
       },
     },
-  },
-} as const;
+  };
 
 const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   "notifications.subscribe": {
@@ -16965,7 +17045,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   },
   "host.notifications.cloudFeed.subscribe": {
     1: {
-      latestMinor: 14,
+      latestMinor: 15,
       versions: {
         0: {
           contract: hostNotificationsCloudFeedSubscribeV10,
@@ -17004,6 +17084,8 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         13: { contract: hostNotificationsCloudFeedSubscribeV113 },
         // `@1.14`: `setup.image.failed` and `setup.proposal.sent`.
         14: { contract: hostNotificationsCloudFeedSubscribeV114 },
+        // `@1.15`: `bot.service`, `bot.told` and `connector.approved`.
+        15: { contract: hostNotificationsCloudFeedSubscribeV115 },
       },
     },
   },
@@ -17419,23 +17501,6 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
   },
-  // Two majors each, and both served: `@1.0` is what the v1.3.0 release
-  // shipped, frozen in `browser/contracts-v1.ts` and addressed by `epicId`;
-  // `@2.0` is the live line in `browser/contracts.ts`, addressed by a scope so
-  // the Start Page can speak for the device's epic-less inventory, and
-  // carrying the placement handoff token, window-bound tabs and the
-  // `attachTab` / `moveTab` frames. A major rather than a minor because the
-  // open request changed shape and the released peer's `.strict()` frame
-  // schemas reject every added field - version-gated emission cannot reach a
-  // client that drops the frame. The GUI feature-detects browser support by
-  // these two NAMES in the host's openAck manifest, so a served major is the
-  // only way to evolve them (`released-stream-surface-compat.test.ts`).
-  "host.browserPreparation.subscribe": {
-    1: {
-      latestMinor: 0,
-      versions: { 0: { contract: browserDesktopControlV10 } },
-    },
-  },
   // A sandbox host's typed egress events (refusals, teardowns, holds,
   // unsupported modes). A new name, so it is implicitly optional: a peer that
   // does not advertise it is "unsupported" for this one feature, and the
@@ -17448,75 +17513,6 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       versions: {
         0: { contract: sandboxEgressSubscribeV10 },
         1: { contract: sandboxEgressSubscribeV11 },
-      },
-    },
-  },
-} as const;
-
-// Keep the browser session contracts in their own literal so declaration
-// emission can retain each version's precise type without hitting TS7056.
-const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
-  "browser.sessions": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: browserSessionsV10,
-        },
-      },
-    },
-    2: {
-      latestMinor: 12,
-      versions: {
-        0: {
-          contract: browserSessionsV20,
-        },
-        1: {
-          contract: browserSessionsV21,
-        },
-        2: {
-          contract: browserSessionsV22,
-        },
-        // Native capture of desktop-app tabs, history navigation, reload and
-        // dialog control. Emitted only at a negotiated 2.3; a sender projects
-        // for a 2.2 peer with `projectBrowserSessions*FrameToV22`.
-        3: {
-          contract: browserSessionsV23,
-        },
-        // Jar-free remote desktop lifecycle readiness, acceptance, and explicit
-        // `openTabOnWindow` placement. Emitted only at a negotiated 2.4; a
-        // sender projects for a 2.3 peer with `projectBrowserSessions*FrameToV23`.
-        4: {
-          contract: browserSessionsV24,
-        },
-        // Explicit "Continue here" / "Continue on phone" (`reopenTabHere`),
-        // `nativePlacement` on tab info and `openedBy` on session info.
-        // Emitted only at a negotiated 2.5; projected down via
-        // `projectBrowserSessions*FrameToV24`.
-        5: {
-          contract: browserSessionsV25,
-        },
-        // Per-account remote-partition cookie write-back. Emitted only at a
-        // negotiated 2.6; a sender projects for a 2.5 or older peer with
-        // `projectBrowserSessionsClientFrameToV25`.
-        6: {
-          contract: browserSessionsV26,
-        },
-        // A witnessed cookie removal carries the removed value's digest, so a
-        // home removes only the copy it ended, and a remote partition's
-        // removal is answered once the home holds it. Emitted only at a
-        // negotiated 2.7; a sender projects for a 2.6 or older peer with
-        // `projectBrowserSessions*FrameToV26`.
-        7: {
-          contract: browserSessionsV27,
-        },
-        8: {
-          contract: browserSessionsV28,
-        },
-        9: { contract: browserSessionsV29 },
-        10: { contract: browserSessionsV210 },
-        11: { contract: browserSessionsV211 },
-        12: { contract: browserSessionsV212 },
       },
     },
   },
@@ -17708,24 +17704,6 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
   },
-  // Binary JPEG frames of one desktop-app tab, desktop to host on the local
-  // link. Not a `browser.*` name: that namespace is frozen to its two
-  // streams. Rationale in `browser/native-capture.ts`'s file-level doc.
-  "nativeCapture.open": {
-    1: {
-      latestMinor: 3,
-      versions: {
-        0: {
-          contract: nativeCaptureOpenV10,
-        },
-        1: {
-          contract: nativeCaptureOpenV11,
-        },
-        2: { contract: nativeCaptureOpenV12 },
-        3: { contract: nativeCaptureOpenV13 },
-      },
-    },
-  },
 } as const;
 
 const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
@@ -17857,38 +17835,6 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
     1: {
       latestMinor: 0,
       versions: { 0: { contract: catalogSubscribeV10 } },
-    },
-  },
-  // Additive, post-v1.0.0 OPTIONAL stream method: the account's host registry,
-  // pushed by the viewer's own host instead of fetched by every window. The
-  // rows are the cloud's own `HostListItem`s, so a client keeps the projection
-  // it already runs. A host that predates it never advertises it and the
-  // client's subscription degrades to `unsupported`, whose contract is simply
-  // that the app's 60s `GET /api/v3/hosts` poll remains the directory's only
-  // refresh - one extra read per window, never a missing fleet. Never add it
-  // to the unary released floor - that list is fail-closed on the name set.
-  // @1.1 carries the live registry row (the sandbox fields, and `kind:
-  // sandbox` rows). @1.0 stays installed and FROZEN on the pre-sandbox row;
-  // the host strips the fields and drops sandbox rows for a 1.0 subscriber.
-  "host.hostInventory.subscribe": {
-    1: {
-      latestMinor: 3,
-      versions: {
-        0: {
-          contract: hostInventorySubscribeV10,
-        },
-        1: {
-          contract: hostInventorySubscribeV11,
-        },
-        // @1.2 may carry a team's own computer (`kind: machine`, Tracy Bots
-        // T141); the serving host drops those rows for a 1.1 subscriber.
-        2: {
-          contract: hostInventorySubscribeV12,
-        },
-        3: {
-          contract: hostInventorySubscribeV13,
-        },
-      },
     },
   },
   // Additive, post-v1.0.0 OPTIONAL stream method: the chat-RECORD delta push,
@@ -18174,19 +18120,22 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
 // Keep declaration inference below TypeScript's serialization limit without
 // widening any method contract. Each part has its own named inferred type.
 const HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION: typeof HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION &
-  typeof HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION &
+  typeof BROWSER_SESSIONS_STREAM_DEFINITION &
+  typeof DESKTOP_MAIN_STREAM_DEFINITION &
   typeof HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION &
   typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION &
   Record<
     AssertNever<
       | Extract<
           keyof typeof HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION,
-          | keyof typeof HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION
+          | keyof typeof BROWSER_SESSIONS_STREAM_DEFINITION
+          | keyof typeof DESKTOP_MAIN_STREAM_DEFINITION
           | keyof typeof HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION
           | keyof typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION
         >
       | Extract<
-          keyof typeof HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION,
+          | keyof typeof BROWSER_SESSIONS_STREAM_DEFINITION
+          | keyof typeof DESKTOP_MAIN_STREAM_DEFINITION,
           | keyof typeof HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION
           | keyof typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION
         >
@@ -18198,7 +18147,8 @@ const HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION: typeof HOST_STREAM_RPC_REGISTRY
     never
   > = {
   ...HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION,
-  ...HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION,
+  ...BROWSER_SESSIONS_STREAM_DEFINITION,
+  ...DESKTOP_MAIN_STREAM_DEFINITION,
   ...HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION,
   ...HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION,
 };
@@ -18210,7 +18160,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_CONNECTOR_LINE_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -18516,8 +18466,8 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         [CHAT_SUBSCRIBE_SECRET_SAVED_MINOR]: {
           contract: chatSubscribeV170,
         },
-        // @1.71: what a bot's connectors do, in its chat (`connectorLine` and `answersEvent` stripped, `connector_line.stamped` dropped below).
-        [CHAT_SUBSCRIBE_CONNECTOR_LINE_MINOR]: {
+        // @1.71: a tool call's `connectorPost`, `connectorLine` and `answersEvent`, and an approval's line (stripped below).
+        [CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR]: {
           contract: chatSubscribeV171,
         },
       },

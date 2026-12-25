@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ConnectorLine } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type { ConnectorLine } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
 import {

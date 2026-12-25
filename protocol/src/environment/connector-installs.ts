@@ -178,11 +178,34 @@ export const slackPersonLinkStartResponseReaderSchema =
 export type SlackPersonLinkStartResponse = z.infer<
   typeof slackPersonLinkStartResponseSchema
 >;
+/**
+ * Whether an address installs a Sentry app in one organization: that
+ * organization's own host, `<slug>.sentry.io`, and only its install page. authn
+ * gives it to its own launch page, to the return page and to a dashboard that
+ * asks with `?organizations=1`. An app gets the address on `https://sentry.io`,
+ * the only one an older app accepts.
+ */
+export function isSentryOrganizationInstall(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      url.protocol === "https:" &&
+      url.username === "" &&
+      url.password === "" &&
+      /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.sentry\.io$/.test(url.host) &&
+      /^\/sentry-apps\/[a-zA-Z0-9_-]+\/external-install\/$/.test(url.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
 const sentryAuthorizationRequiredSchema = lazySchema(() =>
   z.strictObject({
     kind: z.literal("authorization_required"),
-    url: authorizationUrl.refine((value) =>
-      hasOrigin(value, "https://sentry.io"),
+    url: authorizationUrl.refine(
+      (value) =>
+        hasOrigin(value, "https://sentry.io") ||
+        isSentryOrganizationInstall(value),
     ),
   }),
 );

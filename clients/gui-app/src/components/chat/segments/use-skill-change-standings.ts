@@ -4,6 +4,7 @@ import {
   useQueries,
   useQueryClient,
   type QueryClient,
+  type UseQueryResult,
 } from "@tanstack/react-query";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -118,42 +119,57 @@ export function useSkillChangeStandings(
       change,
       home,
       skillsFor(change),
-      histories.get(change.skillId) ?? null,
+      histories.get(change.skillId)?.data ?? null,
     ),
   );
 }
 
 /**
- * The History of each skill of `decided`, by skill id. Showing a skill's first
- * decided change reads it; each one that comes after has it read again, since
- * what was read holds nothing of that decision.
+ * The History of each skill of `decided`, by skill id, read until it tells them
+ * all. A read sent before a decision can land after it without holding it, so
+ * for each change that what has landed does not tell, it is read once more.
  */
 function useHistoriesOfDecided(
   environmentId: string | null,
-  decided: readonly ToolCallSkillChange[],
-): ReadonlyMap<string, SkillHistory> {
-  const queryClient = useQueryClient();
-  const { userId } = useSkillStoreViewer();
-  const histories = useSkillHistoriesQuery(environmentId, [
-    ...new Set(decided.map(({ skillId }) => skillId)),
-  ]);
-  const readFor = useRef(new Set<string>());
+  decided: readonly AgentSkillChange[],
+): ReadonlyMap<string, UseQueryResult<SkillHistory | null>> {
+  const histories = useSkillHistoriesQuery(
+    environmentId,
+    [...new Set(decided.map(({ skillId }) => skillId))],
+    (skillId, history) =>
+      decided
+        .filter((change) => change.skillId === skillId)
+        .every((change) => tellsDecision(history, change)),
+  );
+  const askedAgainFor = useRef(new Set<string>());
   useEffect(() => {
-    if (environmentId === null) return;
-    for (const { skillId, version } of decided) {
-      if (readFor.current.has(version)) continue;
-      readFor.current.add(version);
-      void queryClient.refetchQueries(
-        {
-          queryKey: skillStoreQueryKeys.history(userId, environmentId, skillId),
-          exact: true,
-        },
-        // The read the first one's mount has just sent is this one.
-        { cancelRefetch: false },
-      );
+    for (const change of decided) {
+      const read = histories.get(change.skillId);
+      const landed = read?.isFetching === false ? read.data : null;
+      if (
+        landed === null ||
+        landed === undefined ||
+        tellsDecision(landed, change) ||
+        askedAgainFor.current.has(change.version)
+      )
+        continue;
+      askedAgainFor.current.add(change.version);
+      // One read answers every change of the skill asked for here.
+      void read?.refetch({ cancelRefetch: false });
     }
   });
   return histories;
+}
+
+/** Whether `history` tells the decision on `change`, or the one it made: neither changes later. */
+function tellsDecision(
+  history: SkillHistory,
+  change: AgentSkillChange,
+): boolean {
+  const entry = history.versions.find(
+    ({ version }) => version === change.version,
+  );
+  return entry !== undefined && (!change.waiting || entry.decided !== null);
 }
 
 /**

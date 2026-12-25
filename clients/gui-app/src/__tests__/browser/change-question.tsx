@@ -3,9 +3,9 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { ConnectorStandingRow } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
-  ConnectorChange,
+  ChatRequestChange,
   ConnectorLine,
-} from "@traycer/protocol/persistence/epic/connector-proposal";
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
   BotConnectorSettingsRequest,
@@ -106,7 +106,7 @@ SESSION.store.setState({
 
 const CHANGES: Record<
   "resolve" | "post",
-  { readonly change: ConnectorChange; readonly done: string }
+  { readonly change: ChatRequestChange; readonly done: string }
 > = {
   resolve: {
     change: {
@@ -146,7 +146,7 @@ function changedLine(
 }
 
 interface Scene {
-  readonly change: ConnectorChange;
+  readonly change: ChatRequestChange;
   readonly settlement: ChatRequestSettlement | null;
   readonly line: ConnectorLine | undefined;
   readonly saved: readonly ConnectorStandingRow[];

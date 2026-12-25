@@ -65,6 +65,13 @@ function writeFor(
   return parsed.success ? parsed.data : null;
 }
 
+function answersName(reason: unknown): boolean {
+  return (
+    reason instanceof BotConnectorSettingsError &&
+    (reason.failure.kind === "mention_taken" || reason.failure.kind === "stale")
+  );
+}
+
 type NameTarget = Pick<NameEdit, "provider" | "workspace">;
 
 function targetService(edit: NameTarget, services: readonly MentionService[]) {
@@ -95,13 +102,14 @@ export interface MentionNames {
     workspace: MentionWorkspace,
   ) => void;
   readonly change: (text: string) => void;
-  readonly display: (
-    workspace: MentionWorkspace,
-    profile: string | null,
-  ) => string;
+  readonly display: (workspace: MentionWorkspace) => string;
   readonly accept: () => Promise<boolean>;
   readonly save: () => Promise<boolean>;
   readonly discardUnavailable: () => void;
+  /** Drops the accepted names; the one being edited stays. */
+  readonly revert: () => void;
+  /** Drops the one being edited. */
+  readonly giveUp: () => void;
   readonly discardProvider: (provider: MentionProvider) => void;
 }
 
@@ -339,7 +347,7 @@ export function useMentionNames(input: {
     mutationKey: botConnectorMutationKeys.checkMentionName(),
     mutationFn: validate,
   });
-  // A pointer press outside can both dismiss the popover and activate Save.
+  // A pointer press outside can both dismiss the popover and change tab.
   // Both actions must wait for the same answer to this exact edit.
   function accept(): Promise<boolean> {
     if (begin.isPending) return Promise.resolve(false);
@@ -352,10 +360,21 @@ export function useMentionNames(input: {
     return result;
   }
 
+  function retire(id: string) {
+    update((current) => {
+      const remaining = new Map(current.accepted);
+      remaining.delete(id);
+      return { ...current, accepted: remaining };
+    });
+  }
+
   async function save(): Promise<boolean> {
     for (const [id, edit] of edits) {
       const write = writeFor(bot, edit);
-      if (!write || !verified(edit)) return false;
+      if (!write || !verified(edit)) {
+        retire(id);
+        return false;
+      }
       try {
         const { name } = await sendBotConnectorRead(viewer, {
           op: "mention-name.update",
@@ -365,13 +384,12 @@ export function useMentionNames(input: {
           await refuse(edit, null);
           return false;
         }
-        update((current) => {
-          const remaining = new Map(current.accepted);
-          remaining.delete(id);
-          return { ...current, accepted: remaining };
-        });
+        recordName(edit.provider, name);
+        retire(id);
       } catch (error) {
-        await refuse(edit, error);
+        // Only an answer about the name opens it again, beside the reason.
+        if (answersName(error)) await refuse(edit, error);
+        else retire(id);
         return false;
       }
     }
@@ -401,17 +419,18 @@ export function useMentionNames(input: {
           ? { ...current, editing: { ...current.editing, text, error: null } }
           : current,
       ),
-    display: (workspace, profile) => {
+    display: (workspace) => {
       const draft = accepted.get(workspace.id);
-      if (draft && targetService(draft, services)) return draft.text;
-      return workspace.followsDisplayName && profile !== null
-        ? profile
+      return draft && targetService(draft, services)
+        ? draft.text
         : workspace.mentionName;
     },
     accept,
     save,
     discardUnavailable: () =>
       retain((edit) => targetService(edit, services) !== undefined),
+    revert: () => update((current) => ({ ...current, accepted: new Map() })),
+    giveUp: () => update((current) => ({ ...current, editing: null })),
     discardProvider: (provider) => retain((edit) => edit.provider !== provider),
   };
 }

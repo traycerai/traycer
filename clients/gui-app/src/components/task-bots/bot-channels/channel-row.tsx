@@ -12,7 +12,7 @@ import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { cn } from "@/lib/utils";
 import type { MentionProvider } from "./mention-model";
 
-type ChannelService = BotChannelProvider | MentionProvider;
+export type ChannelService = BotChannelProvider | MentionProvider;
 
 export function ChannelTitle(props: {
   readonly provider: ChannelService;

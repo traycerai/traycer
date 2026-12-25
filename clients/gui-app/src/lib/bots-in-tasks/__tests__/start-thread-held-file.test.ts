@@ -57,6 +57,7 @@ import {
   readChatDraft,
   useChatDrafts,
 } from "@/stores/task-bots/chat-draft-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
@@ -348,7 +349,14 @@ async function refusedThreadDraftSend() {
     flushLocalDraft: null,
     readPendingEdit: null,
     onFlushError: null,
-    dispatch: (request) => hook.result.current.mutateAsync(request),
+    dispatch: (request) =>
+      hook.result.current.mutateAsync({
+        ...request,
+        initialMessage: request.initialMessage && {
+          ...request.initialMessage,
+          content: sendable(request.initialMessage.content),
+        },
+      }),
   });
 
   await firstDispatched.promise;

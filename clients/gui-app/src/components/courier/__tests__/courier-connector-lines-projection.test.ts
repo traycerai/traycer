@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ConnectorLine } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type { ConnectorLine } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { courierConnectorLineOf } from "@/components/courier/courier-connector-lines";
 import { isCourierLine } from "@/components/courier/courier-lines";
@@ -127,7 +127,23 @@ describe("Focused connector line projection", () => {
     },
     {
       name: "a receiver line",
-      line: { kind: "receiver", provider: "sentry", receiver: "Triage" },
+      line: {
+        kind: "receiver",
+        provider: "sentry",
+        receiver: { chatId: "chat-triage", name: "Triage" },
+      },
+    },
+    {
+      name: "a place line",
+      line: {
+        kind: "place",
+        provider: "slack",
+        place: { id: "C1", name: "#sentry-alerts", kind: "public" },
+        thread: null,
+        threadTitle: null,
+        level: "mentions",
+        receiver: null,
+      },
     },
     { name: "no line", line: undefined },
   ])("draws nothing for a call with $name", ({ line }) => {

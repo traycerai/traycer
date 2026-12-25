@@ -1,5 +1,5 @@
 import {
-  type HostNotificationCloudEntryV214,
+  type HostNotificationCloudEntryV215,
   type HostNotificationOutcome,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import { NOTIFICATION_EVENT_TYPES } from "@traycer/protocol/notifications/notification-entry";
@@ -43,7 +43,7 @@ export interface HostNotificationPresentation {
  * generic copy instead of throwing or exposing untrusted raw error text.
  */
 export function formatHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV214,
+  entry: HostNotificationCloudEntryV215,
 ): HostNotificationPresentation {
   const known = parseKnownHostNotificationPayloadForKind(
     entry.kind,
@@ -65,7 +65,7 @@ export function formatHostNotificationPresentation(
  * kind. Use the same result for display and navigation, including null for
  * unknown or malformed payloads. */
 export function formatKnownHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV214,
+  entry: HostNotificationCloudEntryV215,
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
   common: HostOperationCommonPayload | null,
@@ -132,6 +132,11 @@ export function formatKnownHostNotificationPresentation(
       return {
         title,
         body: `${agentContext} • ${agentRequestStatus(entry.resolvedAt, known)}`,
+      };
+    case "bot.service":
+      return {
+        title,
+        body: `${agentContext} • ${botServiceStatus(entry.resolvedAt, known)}`,
       };
     case "host.operation.finished":
       return hostOperationFinishedPresentation(entry.outcome, common, known);
@@ -352,6 +357,17 @@ export function formatKnownHostNotificationPresentation(
     }
     case "setup.proposal.sent":
       return setupProposalSentPresentation(known);
+    case "bot.told":
+      return known?.kind === "bot_told"
+        ? { title: known.title, body: known.message }
+        : { title: "Your bot has an answer", body: "Open the chat to read it" };
+    case "connector.approved":
+      return known?.kind === "connector_approved"
+        ? { title: known.title, body: known.message }
+        : {
+            title: "A connector was approved",
+            body: "Connect it under Connectors in Settings",
+          };
   }
 }
 
@@ -980,6 +996,7 @@ export function hostOperationKnownCopy(
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
     // The browser park row's copy is composed above from the entry itself, not
     // from the payload arm: `reason` is the body's context, never a title.
@@ -1015,6 +1032,8 @@ export function hostOperationKnownCopy(
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return null;
     // The host no longer writes the worktree operations; readers drop them.
     case "worktree_deletion": {
@@ -1092,6 +1111,19 @@ function agentRequestStatus(
   );
 }
 
+function botServiceStatus(
+  resolvedAt: number | null,
+  known: HostNotificationKnownPayload | null,
+): string {
+  if (resolvedAt !== null) return "Answering again";
+  if (known?.kind !== "bot_service") return "Needs you";
+  if (known.cause === "credits") return "Out of credits";
+  const account = nonEmptyTitle(known.account);
+  return account === null
+    ? "Its sign-in ran out"
+    : `Sign-in to ${account} ran out`;
+}
+
 function knownPresentationContext(
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
@@ -1129,6 +1161,7 @@ function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
       return payload.taskTitle;
     case "worktree_deletion":
@@ -1170,6 +1203,8 @@ function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return null;
   }
 }
@@ -1184,6 +1219,7 @@ function knownAgentName(payload: HostNotificationKnownPayload): string | null {
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
@@ -1223,6 +1259,8 @@ function knownAgentName(payload: HostNotificationKnownPayload): string | null {
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return null;
   }
 }
@@ -1233,6 +1271,7 @@ function knownChatTitle(payload: HostNotificationKnownPayload): string | null {
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
       return payload.chatTitle;
     case "chat":
@@ -1276,6 +1315,8 @@ function knownChatTitle(payload: HostNotificationKnownPayload): string | null {
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return null;
   }
 }
@@ -1295,6 +1336,7 @@ function knownStoppedReason(
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
@@ -1334,6 +1376,8 @@ function knownStoppedReason(
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return null;
   }
 }
@@ -1352,6 +1396,7 @@ function knownProviderId(
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
@@ -1391,6 +1436,8 @@ function knownProviderId(
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return null;
   }
 }
@@ -1428,6 +1475,7 @@ function knownUnverified(payload: HostNotificationKnownPayload): boolean {
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
@@ -1467,6 +1515,8 @@ function knownUnverified(payload: HostNotificationKnownPayload): boolean {
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return false;
   }
 }
@@ -1487,6 +1537,7 @@ function knownAgentStoppedPending(
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
@@ -1526,6 +1577,8 @@ function knownAgentStoppedPending(
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return "none";
   }
 }

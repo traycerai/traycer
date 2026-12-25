@@ -1029,22 +1029,26 @@ leaves and a reader floor on affected publications, because a 1.27 reader
 rejects unknown fields or states in this known block. Preserve the
 standalone-card refinement when extending a live leaf with `.safeExtend()`.
 
-### Connector lines and outside events (chat-sync 1.28)
+### Conversations outside Traycer (chat-sync 1.28)
 
-A completed tool block and an approval block can carry `connectorLine`: what
-a bot did with one of its connectors, in one line. A tool block that sent a
-message can carry `answersEvent`, the outside message it answers. A request
-stamp can carry `change`, a trigger proposal `to` and `heldBecause`, and an
-outside message `event` and `deliveryId`.
+A tool block may carry `connectorPost` (the post the call made in a service,
+and whether it arrived), `connectorLine` (a quiet line, such as a changed
+listening level) and `answersEvent` (the outside message the call answers); a
+text or question block may carry `answersEvent` too. An external message may carry its `place`, a `note` of what happened there,
+the `event` a trigger brought and `ended`. A request stamp may carry `change`,
+`listening` and `answersEvent`, a settlement `byName`, a connector proposal
+`channel` or `place`, and a trigger proposal `to` and `heldBecause`.
 
-Every field is optional and an unreadable value reads as absent, so there is
-no reader floor. A 1.27 reader keeps the raw block or row and re-emits it
-verbatim. A block rebuilt from the 1.27 typed view loses the fields: the
-transcript then shows the tool call or the message without its line.
+`chat.subscribe` 1.71 carries them. Every line through 1.70 keeps its frozen
+tool, text and question leaves, blocks and events, and outbound projection
+removes the three keys for them. The other keys sit on objects those lines'
+readers already strip unknown keys from, so nothing is frozen or removed for
+them. A key whose value a reader does not know reads as absent.
 
-`connectorLine` never sits on a block with a `deferredTriggerProposal`,
-whose set of fields is closed.
+An approval block may carry `connectorLine` too, for a change whose request
+was settled before the change was made. Its leaf is frozen through 1.70, the
+projection removes the key, and `connector_line.stamped` is not sent below 1.71.
 
-Below `chat.subscribe@1.71` a host strips `connectorLine` and `answersEvent`
-from blocks and drops `connector_line.stamped`. The nested fields stay on the
-wire, and an older app ignores them.
+No new reader floor: an older chat-sync reader keeps the raw block, and an
+external message keeps the floor of 1.22. The deferred trigger proposal, which
+is closed, is unchanged.

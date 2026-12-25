@@ -172,6 +172,72 @@ describe("PriorityScheduler", () => {
     }
   });
 
+  /** A local queue whose socket takes each frame before `write` returns. */
+  function openSocketScheduler(): {
+    readonly scheduler: PriorityScheduler;
+    readonly written: number[];
+  } {
+    const written: number[] = [];
+    const scheduler = new PriorityScheduler({
+      localCarrier: true,
+      write: async (frame, _reportSent, reportWritten) => {
+        written.push(frame.streamId);
+        reportWritten();
+      },
+      onWriteError: (error) => {
+        throw error instanceof Error ? error : new Error(String(error));
+      },
+      initialBulkCredits: 8,
+      now: undefined,
+    });
+    return { scheduler, written };
+  }
+
+  it("writes all that one call sends before that call ends, in the order it was sent", () => {
+    const { scheduler, written } = openSocketScheduler();
+
+    scheduler.enqueue(messageSource(8, QosClass.INTERACTIVE));
+    scheduler.enqueue(messageSource(10, QosClass.BULK));
+    scheduler.enqueue(messageSource(12, QosClass.INTERACTIVE));
+
+    expect(written).toEqual([8, 10, 12]);
+  });
+
+  it("writes only the first chunk of a long message inside the call that sends it", async () => {
+    const { scheduler, written } = openSocketScheduler();
+    const long = chunkedSource(8, QosClass.BULK, 2);
+
+    scheduler.enqueue(long);
+
+    expect(written).toEqual([8]);
+    await flush();
+    expect(written).toHaveLength(
+      Math.ceil(long.totalBodyBytes / BULK_CHUNK_SIZE_BYTES),
+    );
+  });
+
+  it("tells a stream that its frame is written only after the call that sent it", async () => {
+    const { scheduler, written } = openSocketScheduler();
+    const order: string[] = [];
+    let left = 3;
+    // A tunnel sends the next piece it holds each time one is written.
+    const sendNext = (): void => {
+      left -= 1;
+      scheduler.enqueue(messageSource(8, QosClass.BULK));
+      order.push("sent");
+    };
+    scheduler.onFrameWritten = () => {
+      order.push("told");
+      if (left > 0) sendNext();
+    };
+
+    sendNext();
+    await flush();
+
+    expect(order).toEqual(["sent", "told", "sent", "told", "sent", "told"]);
+    expect(written).toEqual([8, 8, 8]);
+  });
+
   it("sends interactive frames without consuming credits", async () => {
     const written: number[] = [];
     const scheduler = new PriorityScheduler({

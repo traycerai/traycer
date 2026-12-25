@@ -25,7 +25,7 @@ import type {
   ExternalReplyStamp,
   ToolCallPersonReaction,
 } from "@traycer/protocol/persistence/epic/content-blocks";
-import type { ConnectorLine } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type { ConnectorLine } from "@traycer/protocol/persistence/epic/outside-conversation";
 import type {
   ChatActiveTurn,
   ChatApprovalState,
@@ -94,7 +94,7 @@ import {
 import { isRenderableSubAgentBlock } from "@/lib/chat/subagent-blocks";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { isSkillChangeToolName } from "@/lib/chat/skill-change-tools";
-import { traycerToolName } from "@/lib/chat/traycer-tool-name";
+import { traycerToolName } from "@traycer/protocol/host/agent/gui/traycer-tool-name";
 import { skillCallDisplayInput } from "@/lib/chat/skill-tool-call";
 import { groupArtifactFolderChanges } from "@/lib/chat/artifact-folder-bundles";
 import {

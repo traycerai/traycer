@@ -793,6 +793,7 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
     },
     composer: {
       sessionSettingsSeed: SETTINGS,
+      supplyFiles: () => null,
       fallbackSettingsSeed: SETTINGS,
       nodeId: CHAT_ID,
       isActive: true,

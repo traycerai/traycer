@@ -21,9 +21,9 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
-  ConnectorChange,
+  ChatRequestChange,
   ConnectorLine,
-} from "@traycer/protocol/persistence/epic/connector-proposal";
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -97,7 +97,7 @@ const SCOPE = {
 
 const REQUEST_ID = "change-1";
 const URL = "https://sentry.io/issues/42";
-const CHANGE: ConnectorChange = {
+const CHANGE: ChatRequestChange = {
   provider: "sentry",
   question: "Resolve this issue in Sentry?",
   subject: "CHECKOUT-42 · checkout-web",
@@ -131,7 +131,7 @@ afterEach(() => {
 });
 
 interface Drawing {
-  readonly change: ConnectorChange;
+  readonly change: ChatRequestChange;
   readonly settlement: ChatRequestSettlement | null;
   readonly line: ConnectorLine | undefined;
   readonly canEdit: boolean;
@@ -179,7 +179,7 @@ function card(drawing: Drawing): ReactNode {
   );
 }
 
-function request(change: ConnectorChange): PermissionRequest {
+function request(change: ChatRequestChange): PermissionRequest {
   const base = permissionRequest(REQUEST_ID, {});
   return { ...base, payload: { ...base.payload, change } };
 }

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { ArrowUpRight, Plug } from "lucide-react";
-import type { ConnectorLine } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type { ConnectorLine } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
 import { Button } from "@/components/ui/button";
 import { useOpenLink } from "@/lib/links/open-link";

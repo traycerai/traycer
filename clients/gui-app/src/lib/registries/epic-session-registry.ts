@@ -15,7 +15,6 @@ import { getEpicRuntimeWorkerFactoryOverride } from "./epic-runtime-worker-facto
 import {
   OpenEpicSessionRegistry,
   type RetainedHandleIdentity,
-  type UnsyncedEditsEntry,
 } from "@/stores/epics/open-epic/session-registry";
 import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
 import { heldBodyJournal } from "@/lib/persist/held-body-journal";
@@ -891,20 +890,6 @@ export function useEpicLocalHomeReading(epicId: string): EpicLocalHomeReading {
  */
 export function epicHasUnsyncedEdits(epicId: string): boolean {
   return registry.hasUnsyncedEdits(epicId);
-}
-
-/**
- * The epics holding work that can NEVER reach a server.
- *
- * Distinct from {@link epicHasUnsyncedEdits}, which asks whether there is
- * unsynced work at all. This asks whether that work is still SAVEABLE, and it
- * is the only honest basis for destroying it without asking: a dirty live
- * session drains through its transport, a buffer retained across a host
- * re-point had `detachTransport()` called on it and no epic `Y.Doc` has local
- * persistence anywhere, so the transport was its only route out.
- */
-export function unsyncableWork(): ReadonlyArray<UnsyncedEditsEntry> {
-  return registry.unsyncableWork();
 }
 
 /**

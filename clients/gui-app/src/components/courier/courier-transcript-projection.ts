@@ -7,7 +7,12 @@ import {
   isSendToPerson,
   personMessageOf,
 } from "@traycer/protocol/persistence/chat-transcript/person-message";
-import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
+import {
+  assistantRowId,
+  assistantRowTurnKey,
+  chatTranscriptEventRowId,
+} from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   skeletonOrdinalByRowId,
@@ -19,8 +24,8 @@ import type {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
+import { agentSkillChange } from "@/components/chat/segments/worker-skills";
 import { isRepeatWaitingOnRequest } from "@/lib/chat/denied-command-attempts";
-import { isSkillSettlingToolName } from "@/lib/chat/skill-change-tools";
 import { isBotGreetingRow } from "@/lib/bots-in-tasks/bot-greeting-row";
 import {
   courierExchangeOf,
@@ -131,6 +136,8 @@ export interface CourierTranscriptInput {
  *   lifted from subagents, with the live cards' original identities;
  * - connector and trigger proposals, including settled ones and those under
  *   a subagent, as requests at their original position;
+ * - a call that answered a dashboard request with a preview, for the card with
+ *   its Keep and Discard, those under a subagent too;
  * - a tool call stamped with a request (a question raised for the person),
  *   and a file change stamped with one (an edit's permission), open or
  *   settled, drawn by the request card.
@@ -286,6 +293,8 @@ function courierDayStarts(
  * name yet takes its place from its block. A live row neither names is drawn
  * after every row they do, so it follows one of those rows when every row
  * after that one is loaded; nothing is known to be next to anything after it.
+ * While the index is replaced, a place past the old one that has no name yet is
+ * such a live row too: the new count already has it.
  * Asked only for rows that could join, so the loaded rows are listed once, at
  * the first question.
  */
@@ -294,7 +303,9 @@ export function courierRowsAdjacent(
   transcriptWindow: TranscriptWindow | null,
 ): (earlier: ChatMessage, later: ChatMessage) => boolean {
   if (transcriptWindow === null) return () => true;
-  const { rowCount } = transcriptWindow;
+  const { rowCount, carriedSkeleton } = transcriptWindow;
+  const addedSince = (ordinal: number): boolean =>
+    carriedSkeleton.length > 0 && ordinal >= carriedSkeleton.length;
   let loaded: ReadonlySet<string> | null = null;
   const { ordinalOf, rowIdAt } = courierRowPlaces(transcriptWindow);
   return (earlier, later) => {
@@ -306,7 +317,8 @@ export function courierRowsAdjacent(
     loaded ??= new Set(messages.map((message) => message.id));
     for (let ordinal = from + 1; ordinal < to; ordinal += 1) {
       const rowId = rowIdAt(ordinal);
-      if (rowId === undefined || !loaded.has(rowId)) return false;
+      if (rowId === undefined ? !addedSince(ordinal) : !loaded.has(rowId))
+        return false;
     }
     return true;
   };
@@ -318,19 +330,43 @@ export interface CourierRowPlaces {
   readonly rowIdAt: (ordinal: number) => string | undefined;
 }
 
-/** By the index, and by the loaded blocks for a row it does not name yet. */
+/**
+ * By the index, and by the loaded blocks for a row it does not name yet. While
+ * the index is replaced, a place neither names is still what the old one says,
+ * as the list draws it: else every line over several turns would fall apart
+ * until the new index arrives.
+ */
 export function courierRowPlaces(
   transcriptWindow: TranscriptWindow,
 ): CourierRowPlaces {
-  const { skeleton, spans } = transcriptWindow;
+  const { skeleton, carriedSkeleton, spans } = transcriptWindow;
   let blocks: LoadedBlockRows | null = null;
   const blockRows = (): LoadedBlockRows => (blocks ??= loadedBlockRows(spans));
+  const rowIdAt = (ordinal: number): string | undefined =>
+    skeleton[ordinal]?.rowId ??
+    blockRows().rowIdByOrdinal.get(ordinal) ??
+    carriedSkeleton[ordinal]?.rowId;
+  const carriedOrdinalOf = (rowId: string): number | undefined => {
+    const ordinal = skeletonOrdinalByRowId(carriedSkeleton).get(rowId);
+    return ordinal !== undefined && rowIdAt(ordinal) === rowId
+      ? ordinal
+      : undefined;
+  };
+  const namedAt = (rowId: string): number | undefined =>
+    skeletonOrdinalByRowId(skeleton).get(rowId) ??
+    blockRows().ordinalByRowId.get(rowId) ??
+    carriedOrdinalOf(rowId);
   return {
-    ordinalOf: (rowId) =>
-      skeletonOrdinalByRowId(skeleton).get(rowId) ??
-      blockRows().ordinalByRowId.get(rowId),
-    rowIdAt: (ordinal) =>
-      skeleton[ordinal]?.rowId ?? blockRows().rowIdByOrdinal.get(ordinal),
+    ordinalOf: (rowId) => {
+      const turnKey = assistantRowTurnKey(rowId);
+      return (
+        namedAt(rowId) ??
+        // A message that steers a running turn cuts it at once, and only the
+        // next index names the pieces: until then they stand where it stood.
+        (turnKey === null ? undefined : namedAt(assistantRowId(turnKey)))
+      );
+    },
+    rowIdAt,
   };
 }
 
@@ -1106,7 +1142,8 @@ function projectToolCard(
     unclaimed &&
     (segment.deferredTriggerProposal !== undefined ||
       segment.triggerProposal !== undefined ||
-      segment.connectorProposal !== undefined)
+      segment.connectorProposal !== undefined ||
+      dashboardPreviewRequestId(segment) !== null)
   ) {
     return [timed(segment, segment.startedAt)];
   }
@@ -1127,18 +1164,17 @@ function stampedLine(segment: ToolSegment): ToolSegment | null {
   return line === null ? null : connectorLine(segment, line);
 }
 
-/** A copy of a skill card's segment, marked to draw as a line, at its call's start. */
+/**
+ * A copy of a skill card's segment, marked to draw as a line, at its call's
+ * start. The line does not say which worker made a change, so neither does it.
+ */
 function skillLine(
   segment: ToolSegment,
   change: ToolCallSkillChange,
 ): ToolSegment {
   return timed(
-    markCourierSkillChanges({ ...segment }, [
-      {
-        ...change,
-        settles: isSkillSettlingToolName(segment.toolName),
-        blockId: segment.id,
-      },
+    markCourierSkillChanges({ ...segment, skillChangeBy: undefined }, [
+      { ...agentSkillChange(segment, change, null), blockId: segment.id },
     ]),
     segment.startedAt,
   );
@@ -1157,10 +1193,10 @@ function connectorLine(
 
 /**
  * When each projected segment was sent or decided, for those whose data says:
- * sends, artifacts, proposals and sandbox cards by the call's start, a
- * documents or a skills line by its first change, and the person's file-edit
- * decision by its event. A segment without a time is absent, and its turn's
- * other times stand around it.
+ * sends, artifacts, proposals, dashboard previews and sandbox cards by the
+ * call's start, a documents or a skills line by its first change, and the
+ * person's file-edit decision by its event. A segment without a time is
+ * absent, and its turn's other times stand around it.
  */
 const segmentTimes = new WeakMap<MessageSegment, number>();
 
@@ -1336,8 +1372,9 @@ export function courierLiftedSendCard(segment: MessageSegment): string | null {
 }
 
 /**
- * A subagent's artifact calls, proposals, sandbox cards, skill cards, lines
- * about a service and clean sends to the person, at any depth, in block order, each send as
+ * A subagent's artifact calls, proposals, dashboard previews, sandbox cards,
+ * skill cards, lines about a service and clean sends to the person, at any
+ * depth, in block order, each send as
  * the text the person reads.
  * The subagent's card is dropped; these are the only part of it the person
  * sees. `cardId` is the turn's own subagent card they all sit under.

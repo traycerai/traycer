@@ -1,4 +1,4 @@
-import type { ConnectorLine } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type { ConnectorLine } from "@traycer/protocol/persistence/epic/outside-conversation";
 
 /** The kinds of line this app draws. */
 export type DrawnConnectorLine = Extract<ConnectorLine, { kind: "changed" }>;

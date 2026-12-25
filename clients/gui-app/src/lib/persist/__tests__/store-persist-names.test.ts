@@ -11,6 +11,7 @@ import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { usePrPanelStore } from "@/stores/epics/pr-panel-store";
+import { useDashboardPreferencesStore } from "@/stores/epics/dashboard-preferences-store";
 import { usePrPresenceStore } from "@/stores/epics/pr-presence-store";
 import { useFileTreeStore } from "@/stores/file-tree/file-tree-store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
@@ -84,6 +85,11 @@ const STORE_PERSIST_NAME_CASES: ReadonlyArray<
   ["useGitPanelStore", useGitPanelStore, "traycer-gui-app:git-panel"],
   ["usePrPanelStore", usePrPanelStore, "traycer-gui-app:pr-panel"],
   ["usePrPresenceStore", usePrPresenceStore, "traycer-gui-app:pr-presence"],
+  [
+    "useDashboardPreferencesStore",
+    useDashboardPreferencesStore,
+    "traycer-gui-app:dashboard-preferences",
+  ],
   [
     "useInitialChatHandoffStore",
     useInitialChatHandoffStore,

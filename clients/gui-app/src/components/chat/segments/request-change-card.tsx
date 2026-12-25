@@ -2,9 +2,9 @@ import { useState, type ReactNode } from "react";
 import { ArrowUpRight, Check } from "lucide-react";
 import { connectorProviderIdSchema } from "@traycer/protocol/environment/connector-bindings";
 import type {
-  ConnectorChange,
+  ChatRequestChange,
   ConnectorLine,
-} from "@traycer/protocol/persistence/epic/connector-proposal";
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import { connectorCatalogueName } from "@/components/chat/segments/connector-proposal-policy";
@@ -40,7 +40,7 @@ import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
  */
 export function RequestChangeCard(props: {
   readonly requestId: string;
-  readonly change: ConnectorChange;
+  readonly change: ChatRequestChange;
   readonly line: ConnectorLine | undefined;
   readonly settlement: ChatRequestSettlement | null;
   readonly session: RequestSession<"permission">;
@@ -83,7 +83,7 @@ export function RequestChangeCard(props: {
 
 function ChangeFooter(props: {
   readonly requestId: string;
-  readonly change: ConnectorChange;
+  readonly change: ChatRequestChange;
   readonly line: ConnectorLine | undefined;
   readonly settlement: ChatRequestSettlement | null;
   readonly session: RequestSession<"permission">;
@@ -142,7 +142,7 @@ interface ChangeAlways {
  * them, or this person may not edit the bot.
  */
 function useChangeAlways(
-  change: ConnectorChange,
+  change: ChatRequestChange,
   wanted: boolean,
 ): ChangeAlways | null {
   const canEdit = useCanEditProposals();

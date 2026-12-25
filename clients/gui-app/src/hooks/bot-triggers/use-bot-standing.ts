@@ -3,6 +3,7 @@ import {
   queryOptions,
   useQuery,
   useQueryClient,
+  type Mutation,
   type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -23,6 +24,7 @@ import {
   sendBotConnectorCall,
   sendBotConnectorRead,
   useBotConnectorViewer,
+  type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { isBotKey } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
@@ -47,7 +49,8 @@ export interface BotStanding {
   readonly pending: (action: ConnectorStandingAction) => boolean;
   /**
    * Both settle with the server's answer and reject when the write failed. A
-   * second press while the first waits joins it and sends nothing.
+   * press that repeats the action's newest waiting one joins it and sends
+   * nothing; the opposite press goes out once that one has ended.
    */
   readonly allow: (action: ConnectorStandingAction) => Promise<void>;
   readonly askAgain: (action: ConnectorStandingAction) => Promise<void>;
@@ -60,9 +63,14 @@ interface StandingWrite extends ConnectorStandingAction {
 interface PressedStanding {
   readonly queryClient: QueryClient;
   readonly client: BotConnectorSettingsClient;
-  readonly origin: BotConnectorSignIn;
+  readonly drawn: BotConnectorSignIn;
   readonly bot: ConnectorBotKey;
+  /** The write on the same action this one goes out after; null for none. */
+  readonly earlier: Promise<unknown> | null;
 }
+
+/** Null where the server keeps no such list. */
+type StandingRows = readonly ConnectorStandingRow[] | null;
 
 const UNKEYED_BOT: ConnectorBotKey = {
   taskId: "unkeyed",
@@ -80,16 +88,10 @@ export function useBotStanding(bot: ConnectorBotKey | null): BotStanding {
   const keyed = bot !== null && isBotKey(bot);
   const shownBot = bot ?? UNKEYED_BOT;
   const query = useQuery(
-    queryOptions<readonly ConnectorStandingRow[]>({
+    queryOptions<StandingRows>({
       queryKey: botConnectorQueryKeys.standing(viewer, shownBot),
       meta: signInReadMeta(viewer.userId, null),
-      queryFn: async () =>
-        (
-          await sendBotConnectorRead(viewer, {
-            op: "standing.list",
-            bot: shownBot,
-          })
-        ).standing,
+      queryFn: () => readStanding(viewer, shownBot),
       enabled: keyed && viewer.ready,
       retry: retryBotConnectorRead,
     }),
@@ -99,18 +101,40 @@ export function useBotStanding(bot: ConnectorBotKey | null): BotStanding {
     { mutationKey, status: "pending" },
     selectMutationVariables,
   );
+  // The cache holds a press from the moment it is made, on every surface.
+  const newestWaiting = (
+    action: ConnectorStandingAction,
+  ): Mutation | undefined =>
+    queryClient
+      .getMutationCache()
+      .findAll({
+        mutationKey,
+        status: "pending",
+        predicate: ({ state }) => kindOf(state.variables, action) !== undefined,
+      })
+      .at(-1);
   const mutation = usePressCapturedMutation<
     void,
     Error,
     StandingWrite,
     PressedStanding
   >(
-    () => {
-      const origin = liveSignIn(viewer.client, viewer.signIn);
-      if (!keyed || origin === null) {
+    (write) => {
+      const drawn = viewer.signIn;
+      if (
+        !keyed ||
+        drawn === null ||
+        liveSignIn(viewer.client, drawn) === null
+      ) {
         throw new BotConnectorSettingsError({ kind: "unauthorized" });
       }
-      return { queryClient, client: viewer.client, origin, bot: shownBot };
+      return {
+        queryClient,
+        client: viewer.client,
+        drawn,
+        bot: shownBot,
+        earlier: newestWaiting(write)?.continue() ?? null,
+      };
     },
     { mutationKey, mutationFn: sendStandingWrite },
   );
@@ -119,13 +143,11 @@ export function useBotStanding(bot: ConnectorBotKey | null): BotStanding {
     { provider, action }: ConnectorStandingAction,
   ): Promise<void> => {
     const write = { kind, provider, action };
-    // The cache holds a press from the moment it is made, on every surface.
-    const sent = queryClient.getMutationCache().find({
-      mutationKey,
-      status: "pending",
-      predicate: ({ state }) => isWrite(state.variables, write),
-    });
-    await (sent === undefined ? mutation.mutateAsync(write) : sent.continue());
+    const newest = newestWaiting(write);
+    await (newest !== undefined &&
+    kindOf(newest.state.variables, write) === kind
+      ? newest.continue()
+      : mutation.mutateAsync(write));
   };
   const status = standingStatus(keyed, query);
   return {
@@ -137,39 +159,63 @@ export function useBotStanding(bot: ConnectorBotKey | null): BotStanding {
             void query.refetch({ cancelRefetch: false });
           }
         : null,
-    pending: ({ provider, action }) =>
-      sending.some(
-        (variables) =>
-          isWrite(variables, { kind: "allow", provider, action }) ||
-          isWrite(variables, { kind: "ask_again", provider, action }),
-      ),
+    pending: (action) =>
+      sending.some((variables) => kindOf(variables, action) !== undefined),
     allow: (action) => send("allow", action),
     askAgain: (action) => send("ask_again", action),
   };
 }
 
+async function readStanding(
+  viewer: BotConnectorViewer,
+  bot: ConnectorBotKey,
+): Promise<StandingRows> {
+  try {
+    return (await sendBotConnectorRead(viewer, { op: "standing.list", bot }))
+      .standing;
+  } catch (error: unknown) {
+    // An answer rather than a failure, so asking again never reads as loading.
+    if (isBotConnectorNotFound(error)) return null;
+    throw error;
+  }
+}
+
 function standingStatus(
   keyed: boolean,
-  query: UseQueryResult<readonly ConnectorStandingRow[]>,
+  query: UseQueryResult<StandingRows>,
 ): BotStanding["status"] {
-  if (!keyed || isBotConnectorNotFound(query.error)) return "unsupported";
+  if (!keyed || query.data === null) return "unsupported";
   if (query.data !== undefined) return "ready";
   return query.isError ? "failed" : "loading";
 }
 
-function isWrite(variables: unknown, write: StandingWrite): boolean {
-  return hashKey([variables]) === hashKey([write]);
+/** Which press on `action` a cached write is; undefined for any other write. */
+function kindOf(
+  variables: unknown,
+  { provider, action }: ConnectorStandingAction,
+): StandingWrite["kind"] | undefined {
+  const held = hashKey([variables]);
+  return (["allow", "ask_again"] as const).find(
+    (kind) => held === hashKey([{ kind, provider, action }]),
+  );
 }
 
 async function sendStandingWrite(
   { kind, provider, action }: StandingWrite,
-  { queryClient, client, origin, bot }: PressedStanding,
+  { queryClient, client, drawn, bot, earlier }: PressedStanding,
 ): Promise<void> {
   const queryKey = botConnectorQueryKeys.standing(
-    { client, signIn: origin },
+    { client, signIn: drawn },
     bot,
   );
   const write = { ...bot, provider, action };
+  // Sent together, the two could reach the server the other way round.
+  await earlier?.catch(() => undefined);
+  // The same sign-in's token may have been replaced meanwhile.
+  const origin = liveSignIn(client, drawn);
+  if (origin === null) {
+    throw new BotConnectorSettingsError({ kind: "unauthorized" });
+  }
   try {
     let row: ConnectorStandingRow | null = null;
     if (kind === "allow") {
@@ -181,7 +227,7 @@ async function sendStandingWrite(
     }
     // A read begun before the write must not put the old rows back.
     await queryClient.cancelQueries({ queryKey, exact: true });
-    queryClient.setQueryData<readonly ConnectorStandingRow[]>(
+    queryClient.setQueryData<StandingRows>(
       queryKey,
       (rows) => rows && withStanding(rows, write, row),
     );
@@ -197,13 +243,17 @@ function withStanding(
   action: ConnectorStandingAction,
   row: ConnectorStandingRow | null,
 ): readonly ConnectorStandingRow[] {
-  const key = actionKey(action);
-  if (row === null) return rows.filter((held) => actionKey(held) !== key);
-  return rows.some((held) => actionKey(held) === key)
-    ? rows.map((held) => (actionKey(held) === key ? row : held))
+  const key = standingKey(action);
+  if (row === null) return rows.filter((held) => standingKey(held) !== key);
+  return rows.some((held) => standingKey(held) === key)
+    ? rows.map((held) => (standingKey(held) === key ? row : held))
     : [...rows, row];
 }
 
-function actionKey({ provider, action }: ConnectorStandingAction): string {
+/** Names an action, such as a row of the list or its last failure. */
+export function standingKey({
+  provider,
+  action,
+}: ConnectorStandingAction): string {
   return hashKey([provider, action]);
 }

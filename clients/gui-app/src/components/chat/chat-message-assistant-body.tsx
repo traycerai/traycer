@@ -1,3 +1,4 @@
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import {
   buildChatActivityTimeline,
@@ -15,6 +16,7 @@ import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-
 import { RequestPermissionCard } from "./segments/request-permission-card";
 import { ExternalReplyStatus } from "./segments/external-reply-status";
 import { ReplyNextSteps } from "./segments/reply-next-steps";
+import { DashboardPreviewRequest } from "./segments/dashboard-preview-card";
 import { DeferredTriggerProposal } from "./segments/deferred-trigger-proposal";
 import { TriggerProposalLive } from "./segments/trigger-proposal-live";
 import { ConnectorProposalLive } from "./segments/connector-proposal-live";
@@ -24,6 +26,10 @@ import {
 } from "./segments/request-shell";
 import { RequestQuestionCard } from "./segments/request-question-card";
 import { RequestSecretCard } from "./segments/request-secret-card";
+import {
+  isWorkerSkillSegment,
+  workerSkillChanges,
+} from "./segments/worker-skills";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
 import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
 import { useScrollToChatBlock } from "@/components/chat/chat-scroll-to-block";
@@ -148,6 +154,7 @@ import { PlanSegment } from "./segments/plan-segment";
 import { ProviderNoticeSegment } from "./segments/provider-notice-segment";
 import { ReasoningSegment } from "./segments/reasoning-segment";
 import { SandboxGroupSegment } from "./segments/sandbox-group-segment";
+import { SkillsLine } from "./segments/skills-line";
 import { SubagentSegment } from "./segments/subagent-segment";
 import { TextSegment } from "./segments/text-segment";
 import { TodoSegment } from "./segments/todo-segment";
@@ -555,6 +562,15 @@ export function AssistantMessageBody({
           if (item.kind === "sandbox_group") {
             return <SandboxGroupSegment key={key} segments={item.segments} />;
           }
+          if (item.kind === "worker_skills") {
+            return (
+              <SkillsLine
+                key={key}
+                lineId={item.id}
+                changes={workerSkillChanges(item.segments)}
+              />
+            );
+          }
           if (item.kind === "promoted_subagent") {
             return (
               <PromotedSubagentItem
@@ -779,6 +795,16 @@ function courierRequestItem(
           environmentResolver={undefined}
           connect={undefined}
           dismiss={undefined}
+          renderRequest={renderRequest}
+        />
+      );
+    }
+    const previewed = dashboardPreviewRequestId(segment);
+    if (previewed !== null) {
+      return (
+        <DashboardPreviewRequest
+          key={itemKey}
+          requestId={previewed}
           renderRequest={renderRequest}
         />
       );
@@ -1202,13 +1228,17 @@ function shouldShowElapsedFooter(
  * error's card paints - is skipped too. A routing settlement appends its
  * notice AFTER the failed turn's error block, so the raw last block gave a
  * failed turn a success footer: under the settled card, and under the
- * failed-turn card once the user's own refusal wrote its (hidden) notice.
+ * failed-turn card once the user's own refusal wrote its (hidden) notice. A
+ * worker's skill change that stands after the error says nothing of the turn.
  */
 function lastSegmentDrawnOnItsOwn(
   segments: ReadonlyArray<MessageSegment>,
   absorbedNoticeId: string | null,
 ): MessageSegment | undefined {
-  return segments.findLast((segment) => segment.id !== absorbedNoticeId);
+  return segments.findLast(
+    (segment) =>
+      segment.id !== absorbedNoticeId && !isWorkerSkillSegment(segment),
+  );
 }
 
 /**
@@ -2121,7 +2151,6 @@ export function AssistantSegment({
       // taxonomy, and for direct renders in tests.
       return (
         <ReasoningSegment
-          findUnitId={findUnitId}
           markdown={segment.markdown}
           isStreaming={segment.isStreaming}
           durationMs={segment.durationMs}
@@ -2178,6 +2207,7 @@ export function AssistantSegment({
             managedCommand={segment.managedCommand}
             agentMessageReceipt={segment.agentMessageReceipt}
             agentMessageDelivery={segment.agentMessageDelivery}
+            status={segment.status}
             isStreaming={segment.isStreaming || isBackgroundRunning}
             endState={isBackgroundRunning ? null : segment.endState}
             stopped={segment.stopped}
@@ -2245,7 +2275,6 @@ export function AssistantSegment({
           artifacts={segment.artifacts}
           checkpointManifest={segment.checkpointManifest}
           hasLaterOverlappingChanges={segment.hasLaterOverlappingChanges}
-          findUnitId={findUnitId}
         />
       );
     case "command": {

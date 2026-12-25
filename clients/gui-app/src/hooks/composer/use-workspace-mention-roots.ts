@@ -67,7 +67,7 @@ function useLandingFoldersAndIntent(draftId: string | null): {
       state.drafts.find((draft) => draft.id === draftId)?.workspace ?? null
     );
   });
-  // The landing composer's placement is its surface pin (pin ?? effective),
+  // The landing composer's placement is its surface pin (pin ?? `newBotHost`),
   // or the host its draft was opened for, so the global folder fallback reads
   // the bucket of the host it will actually create on.
   const namedHostId = useLandingDraftNamedHostId(draftId);

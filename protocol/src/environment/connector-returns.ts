@@ -6,6 +6,7 @@ import {
   connectorServiceActionSnapshotReaderSchema,
   githubCommittedLinkSchema,
   githubRefusalNames,
+  isSentryOrganizationInstall,
   validGithubRefusal,
 } from "./connector-installs";
 
@@ -118,9 +119,18 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       githubLinkId: z.uuid().optional(),
       /** Asks the server to go on to the events approval in the same browser. */
       continueTo: z.literal("events").optional(),
+      /** The bot whose Add started this. A person who cancels in Slack ends that
+       * bot's wait too. Send it once the server has answered that the bot waits:
+       * an older sign-in service refuses it. */
+      botChatId: z.string().min(1).max(255).optional(),
     })
     .refine((selection) => {
       const { catalogueId, part, offer, actionSnapshot, serverId } = selection;
+      if (
+        selection.botChatId !== undefined &&
+        (catalogueId !== "slack" || part === "person" || part === "tools")
+      )
+        return false;
       if (catalogueId === "github") {
         return (
           (part === "events" ||
@@ -135,10 +145,18 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       }
       if (
         selection.selectionVersion !== undefined ||
-        selection.githubLinkId !== undefined ||
-        part === "person"
+        selection.githubLinkId !== undefined
       )
         return false;
+      if (part === "person") {
+        // Slack's own page says who a person is in the connected workspace.
+        return (
+          catalogueId === "slack" &&
+          serverId === null &&
+          offer.events === "connected" &&
+          actionSnapshot.install !== null
+        );
+      }
       const combined =
         catalogueId === "slack" &&
         offer.tools !== null &&
@@ -284,23 +302,31 @@ export type ConnectorReturnChooseBody = z.infer<
   typeof connectorReturnChooseBodySchema
 >;
 
+function isHttpsUrl(value: string, allowFragment: boolean): boolean {
+  const disallowed = allowFragment ? /[\s\\]/ : /[\s\\#]/;
+  const hostTail = allowFragment
+    ? /^https:\/\/[^/?#@]+(?:[/?#]|$)/i
+    : /^https:\/\/[^/?#@]+(?:[/?]|$)/i;
+  if (!hostTail.test(value) || disallowed.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
 const httpsUrl = lazySchema(() =>
   z
     .string()
     .max(8192)
-    .refine((value) => {
-      if (
-        !/^https:\/\/[^/?#@]+(?:[/?]|$)/i.test(value) ||
-        /[\s\\#]/.test(value)
-      )
-        return false;
-      try {
-        const url = new URL(value);
-        return url.protocol === "https:" && !url.username && !url.password;
-      } catch {
-        return false;
-      }
-    }),
+    .refine((value) => isHttpsUrl(value, false)),
+);
+const httpsUrlWithFragment = lazySchema(() =>
+  z
+    .string()
+    .max(8192)
+    .refine((value) => isHttpsUrl(value, true)),
 );
 const refusalKey = lazySchema(() =>
   z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),
@@ -383,8 +409,8 @@ function resultSchema(reader: boolean) {
       workspaceLabel: shownLabel,
       /** What an admin opens to approve Traycer, for a person to send on. */
       approvalUrl: reader
-        ? httpsUrl.optional().catch(undefined)
-        : httpsUrl.optional(),
+        ? httpsUrlWithFragment.optional().catch(undefined)
+        : httpsUrlWithFragment.optional(),
     }).refine((value) => reader || validGithubRefusal(value.code, value)),
     object({
       kind: z.literal("connected"),
@@ -527,7 +553,7 @@ function browserAnswerShapes(reader: boolean) {
     /** What a person quotes to support, such as `7F3A-91C2`. */
     reference: shown(z.string().regex(/^[0-9A-F]{4}-[0-9A-F]{4}$/)),
     /** Where the service's own admin can approve Traycer. */
-    approvalUrl: shown(httpsUrl),
+    approvalUrl: shown(httpsUrlWithFragment),
     message: z.string().optional(),
     /** The way back to the app. Only for the browser bound to the attempt. */
     scheme: scheme.nullable().optional(),
@@ -651,7 +677,10 @@ export type ConnectorReturnOutcomeAnswer = z.infer<
 >;
 
 const destinations = {
-  slack: { origin: "https://slack.com", path: /^\/oauth\/v2\/authorize$/ },
+  slack: {
+    origin: "https://slack.com",
+    path: /^\/(?:oauth\/v2|openid\/connect)\/authorize$/,
+  },
   discord: { origin: "https://discord.com", path: /^\/oauth2\/authorize$/ },
   linear: { origin: "https://linear.app", path: /^\/oauth\/authorize$/ },
   gitlab: { origin: "https://gitlab.com", path: /^\/oauth\/authorize$/ },
@@ -694,7 +723,8 @@ export function matchesConnectorReturnAuthorization(
   const destination = destinations[provider];
   return (
     result.authorizationEndpoint === undefined &&
-    url.origin === destination.origin &&
-    destination.path.test(url.pathname)
+    ((url.origin === destination.origin &&
+      destination.path.test(url.pathname)) ||
+      (provider === "sentry" && isSentryOrganizationInstall(result.url)))
   );
 }
