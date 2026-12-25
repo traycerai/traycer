@@ -34,8 +34,7 @@ import {
   unconfirmedAccessNotice,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
-import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
-import { hostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
+import { useHostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 import {
@@ -2478,9 +2477,7 @@ function ChatLiveMoveFailedNotice(props: {
   readonly onChangeHost: () => void;
 }): ReactNode {
   const { banner, epicId, chatId } = props;
-  const target = useHostOptions().hosts.find(
-    (host) => host.hostId === banner.targetHostId,
-  );
+  const targetAnswers = useHostAnswersNow(banner.targetHostId);
   const failedHeadline =
     banner.targetLabel !== null && banner.targetLabel.length > 0
       ? `Couldn't move to ${banner.targetLabel}.`
@@ -2501,11 +2498,7 @@ function ChatLiveMoveFailedNotice(props: {
           type="button"
           variant="outline"
           size="xs"
-          onClick={
-            target !== undefined && hostAnswersNow(target)
-              ? banner.retry
-              : props.onChangeHost
-          }
+          onClick={targetAnswers ? banner.retry : props.onChangeHost}
           data-testid="chat-live-move-retry"
         >
           Retry

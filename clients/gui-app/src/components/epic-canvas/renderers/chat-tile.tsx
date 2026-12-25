@@ -3981,6 +3981,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                                       epicId={view.currentEpicId}
                                       viewTabId={view.viewTabId}
                                       tabHostId={view.tabHostId}
+                                      ownerUserId={
+                                        view.lower.access.ownerUserId
+                                      }
                                       workspaceRoots={view.linkResolutionRoots}
                                       messages={view.messages}
                                       activeTurnId={view.activeTurnId}
@@ -8104,6 +8107,8 @@ export interface ChatSessionMessagesSurfaceProps {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly tabHostId: string | null;
+  /** The chat's owner, when the tile knows it. */
+  readonly ownerUserId?: string | null;
   readonly workspaceRoots: ReadonlyArray<string>;
   readonly messages: ReadonlyArray<ChatMessageModel>;
   /**
@@ -8178,8 +8183,12 @@ export function ChatSessionMessagesSurface(
     props.activeTurnId,
   );
   const preContentSession = useChatMovePreContentSession(
-    props.epicId,
-    props.node.id,
+    {
+      epicId: props.epicId,
+      tabId: props.viewTabId,
+      chatId: props.node.id,
+      sourceOwnerUserId: props.ownerUserId ?? undefined,
+    },
     props.tabHostId,
     {
       fatalClose: props.fatalClose,
