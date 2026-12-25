@@ -49,7 +49,12 @@ export function ChangedSkillsMenu(props: {
         <DropdownMenuGroup>
           <DropdownMenuLabel>Waiting for approval</DropdownMenuLabel>
           {waiting.map((skill) => (
-            <ChangedSkillItem key={skill.skillId} skill={skill} home={home} />
+            <ChangedSkillItem
+              key={skill.skillId}
+              skill={skill}
+              home={home}
+              underWaiting
+            />
           ))}
         </DropdownMenuGroup>
       )}
@@ -57,7 +62,12 @@ export function ChangedSkillsMenu(props: {
         <DropdownMenuSeparator />
       )}
       {others.map((skill) => (
-        <ChangedSkillItem key={skill.skillId} skill={skill} home={home} />
+        <ChangedSkillItem
+          key={skill.skillId}
+          skill={skill}
+          home={home}
+          underWaiting={false}
+        />
       ))}
     </>
   );
@@ -66,6 +76,8 @@ export function ChangedSkillsMenu(props: {
 function ChangedSkillItem(props: {
   readonly skill: ChangedSkill;
   readonly home: SkillHome | null;
+  /** It stands under the heading that says it waits. */
+  readonly underWaiting: boolean;
 }): ReactNode {
   const { skill } = props;
   const open = skillOpener(props.home, skill);
@@ -76,11 +88,11 @@ function ChangedSkillItem(props: {
       <span
         className={cn(
           "shrink-0 text-ui-xs text-muted-foreground",
-          skill.applied === "created" &&
+          skill.done === "created" &&
             "font-semibold text-success-foreground",
         )}
       >
-        {changedSkillTag(skill)}
+        {changedSkillTag(skill, props.underWaiting)}
       </span>
       {skill.reviewable ? (
         <span className="shrink-0 text-ui-xs font-medium">Review</span>

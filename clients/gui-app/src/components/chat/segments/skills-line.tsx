@@ -1,6 +1,5 @@
 import { useState, type ReactNode } from "react";
 import { ChevronRight, Sparkles } from "lucide-react";
-import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -17,7 +16,7 @@ import {
 } from "./changed-skills";
 import { ChangedSkillsMenu } from "./changed-skills-menu";
 import { countedSkillNames, useKeepDrawnText } from "./skills-line-find";
-import type { SkillHome } from "./skill-change-standing";
+import type { AgentSkillChange, SkillHome } from "./skill-change-standing";
 import {
   skillOpener,
   useSkillChangeStandings,
@@ -38,7 +37,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  */
 export function SkillsLine(props: {
   /** In order, and all made in one environment. */
-  readonly changes: readonly ToolCallSkillChange[];
+  readonly changes: readonly AgentSkillChange[];
   readonly findUnitId: string;
 }): ReactNode {
   const home = useSkillHome(props.changes);
@@ -53,7 +52,7 @@ export function SkillsLine(props: {
 }
 
 function SkillsLineAt(props: {
-  readonly changes: readonly ToolCallSkillChange[];
+  readonly changes: readonly AgentSkillChange[];
   readonly home: SkillHome | null;
   readonly findUnitId: string;
 }): ReactNode {
@@ -80,8 +79,9 @@ function SkillsLineAt(props: {
       <div
         data-chat-find-unit={props.findUnitId}
         // A match on a skill the row only counts marks the whole row.
-        {...(counts && { [FIND_BLOCK_ATTR]: "skills" })}
-        className="group/skills relative flex max-w-full min-w-0 rounded-sm"
+        {...{ [FIND_BLOCK_ATTR]: "skills" }}
+        // The mark stays inside the row, which clips what is drawn further out.
+        className="group/skills relative flex max-w-full min-w-0 rounded-sm data-find-hit:bg-primary/9 data-[find-hit=active]:bg-primary/16 data-[find-hit=active]:outline-2 data-[find-hit=active]:outline-primary/75"
       >
         {counts ? (
           <SkillsMenuButton
@@ -135,7 +135,6 @@ function SkillsMenuButton(props: {
           className="absolute inset-0"
         />
       </DropdownMenuTrigger>
-      {/* As wide as its entries need, not as the row happens to be. */}
       <DropdownMenuContent
         align="start"
         className="w-max max-w-[min(90vw,28rem)] min-w-(--radix-dropdown-menu-trigger-width)"
