@@ -16,6 +16,7 @@ import {
   DISCORD_ACCOUNT_USER_PATH,
   DISCORD_ADMIN_LINK_USER_PATH,
 } from "@traycer/protocol/environment/connector-discord-pages";
+import type { DiscordBot } from "@traycer/protocol/environment/connector-discord-bots";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { ConnectorListDiscord } from "@/__tests__/browser/connector-list-discord";
 import {
@@ -608,6 +609,67 @@ describe("a server that Traycer was removed from", () => {
         "botChatId" in write ? write.botChatId : null,
       ),
     ).toEqual(["chat-0", "chat-0", "chat-1", "chat-2"]);
+  });
+
+  it("stores each bot's picture before its add, for bots whose tasks are not open", async () => {
+    const lost = ["#123456", "#654321"].map((color, index): DiscordBot => {
+      const bot = discord.bots[index];
+      return {
+        ...bot,
+        id: `77777777-0000-4000-8000-00000000000${String(index + 1)}`,
+        canEdit: true,
+        state: "live",
+        name: bot.title,
+        refusal: null,
+        appearance: { ...savedChatAppearance(bot.botChatId, null), color },
+      };
+    });
+    discord.join(ACME, 2, { bots: lost });
+    discord.lose(ACME);
+    const uploads = await Promise.all(
+      lost.map(async ({ taskId, botOwnerKey, botChatId, appearance }) => ({
+        upload: {
+          taskId,
+          botOwnerKey,
+          botChatId,
+          pngBase64: encodeBase64(
+            mascotPng(chatMascot(botChatId, appearance ?? null)),
+          ),
+          source: await botPictureSourceOf(appearance ?? null),
+        },
+      })),
+    );
+    const pictures = createServer({});
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    pictures.state.pictureUpdateGate = first.promise;
+    const client = await mountPage("editor");
+    client.pictures = pictures;
+    const added = () =>
+      client.writes.map(({ write }) =>
+        "botChatId" in write ? write.botChatId : null,
+      );
+
+    choose(await rowSaying("Removed from Acme HQ"), "Add again");
+
+    await waitFor(() =>
+      expect(opsOf(pictures, "picture.update")).toHaveLength(1),
+    );
+    expect(opsOf(pictures, "picture.stage")).toMatchObject([uploads[0]]);
+    expect(added()).toEqual([]);
+    pictures.state.pictureUpdateGate = second.promise;
+    act(() => first.resolve());
+    await finishPage(ACME);
+
+    await waitFor(() =>
+      expect(opsOf(pictures, "picture.update")).toHaveLength(2),
+    );
+    expect(opsOf(pictures, "picture.stage")).toMatchObject(uploads);
+    expect(added()).toEqual(["chat-0", "chat-0"]);
+    act(() => second.resolve());
+
+    await rowSaying("Connected · Acme HQ · 2 bots");
+    expect(added()).toEqual(["chat-0", "chat-0", "chat-1"]);
   });
 });
 
