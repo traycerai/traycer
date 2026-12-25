@@ -180,6 +180,20 @@ export class PassOutput {
     return kept.length === 1 ? kept[0] : Y.mergeUpdates(kept);
   }
 
+  /**
+   * The last of `parts` that holds any of the first `received` chunks, or -1
+   * for none. A difference left out of the parts is held by another one,
+   * wherever that stands, so every chunk is counted then.
+   */
+  lastPart(received: number): number {
+    const left = (chunk: Chunk) =>
+      chunk instanceof AuthorityDiff && this.covered.has(chunk);
+    const head = this.chunks.slice(0, received);
+    return head.some(left)
+      ? this.chunks.filter((chunk) => !left(chunk)).length - 1
+      : head.length - 1;
+  }
+
   private add(chunk: Chunk): void {
     if (this.delivered.has(chunk)) return;
     this.delivered.add(chunk);

@@ -145,17 +145,45 @@ const TABLES: Typing = (_world, index) => (fragment) => {
 };
 
 /**
+ * What the pool answers when it is asked what it took of earlier documents.
+ * `record of the first`: its list has the document that ended first and
+ * lacks the one it rebuilt for it.
+ */
+type Says = "no answer" | "none" | "record of the first" | "record";
+
+/** The pool ends the document. Where it keeps records, it has one of all it saved. */
+async function poolEnds(world: World, says: Says): Promise<void> {
+  if (says === "record") world.rig.serversRecordWhatArrived("answered");
+  await world.rig.poolEndsDocument();
+}
+
+/**
  * A word typed and unanswered, the pool ends the document, `count` large
  * edits are typed, the connection comes back and the pool serves a rebuilt
  * document.
  */
-async function endedThenRebuilt(typing: Typing, count: number): Promise<World> {
-  const world = await startWorld({ name: nextName(), userId: FIRST_ACCOUNT });
+async function endedThenRebuiltWhere(
+  says: Says,
+  typing: Typing,
+  count: number,
+): Promise<World> {
+  const world = await startWorld({
+    name: nextName(),
+    userId: FIRST_ACCOUNT,
+    // A record of a document nobody asks about makes the pool answer "none".
+    ...(says === "none"
+      ? {
+          sessionRecords: new Map([
+            ["no-such-document", Y.snapshot(new Y.Doc())],
+          ]),
+        }
+      : {}),
+  });
   await world.rig.type(world.edits.append(0, WORDS));
   await waitFor(async () =>
     expect((await journalKeys()).length).toBeGreaterThan(0),
   );
-  await world.rig.poolEndsDocument();
+  await poolEnds(world, says === "record of the first" ? "record" : says);
   for (let index = 0; index < count; index += 1)
     await world.rig.type(typing(world, index));
   await world.rig.send();
@@ -165,6 +193,30 @@ async function endedThenRebuilt(typing: Typing, count: number): Promise<World> {
   expect(await world.rig.poolServesAgainRebuilt(81)).toBe(true);
   return world;
 }
+
+/** The same, the pool giving no answer about earlier documents. */
+const endedThenRebuilt = (typing: Typing, count: number): Promise<World> =>
+  endedThenRebuiltWhere("no answer", typing, count);
+
+/** The pool serves a document rebuilt once more from what it saved. */
+async function rebuiltOnceMore(world: World): Promise<void> {
+  await world.rig.poolConnectionDrops();
+  await world.rig.poolConnectionComesBack();
+  expect(await world.rig.poolServesAgainRebuilt(150)).toBe(true);
+}
+
+/** How often each of twelve edits of `TEXT` stands in `paragraphs`. */
+function timesEach(paragraphs: readonly string[]): readonly number[] {
+  const text = paragraphs.join("\n");
+  return Array.from({ length: 12 }, (_edit, index) =>
+    Math.round(
+      (text.split(String.fromCharCode("a".charCodeAt(0) + index)).length - 1) /
+        (100 * 1024),
+    ),
+  );
+}
+
+const EACH_ONCE = Array.from({ length: 12 }, () => 1);
 
 const ALL_SAVED = {
   room: "ready",
@@ -279,6 +331,123 @@ describe("edits held over the limit, and the document rebuilt after it ended", (
       afterShown: 1,
     });
     expect(world.rig.snapshot().pool.at(0)?.endsWith(` ${AFTER}`)).toBe(true);
+  }, 120_000);
+});
+
+const WORLDS = [
+  ["gives no answer about earlier documents", "no answer"],
+  ["answers that it has no record of them", "none"],
+  [
+    "answers with a list that lacks the document it rebuilt",
+    "record of the first",
+  ],
+  ["answers with a record of what it saved", "record"],
+] as const;
+
+describe("the document is rebuilt once more after the first write of the train", () => {
+  it.each(WORLDS)(
+    "the pool %s, the first write was answered: every edit stands once",
+    async (_name, says) => {
+      const world = await endedThenRebuiltWhere(says, TEXT, 12);
+      // The pool answers the first write and ends the document on the second.
+      expect(await sendsWithin(world, 0, 10_000)).toBe(true);
+      await world.rig.poolAnswers(100, 1);
+      expect(await sendsWithin(world, 1, 10_000)).toBe(true);
+      await poolEnds(world, says);
+      await rebuiltOnceMore(world);
+
+      const rest = await poolTakes(world, EVERY_WRITE, 0, 160);
+      expect(rest.refused).toBeNull();
+      expect(rest).toMatchObject(ONE_AT_A_TIME_IN_ORDER);
+      expect(await see(world)).toMatchObject(ALL_SAVED);
+      const { pool, shown } = world.rig.snapshot();
+      expect(timesEach(pool)).toEqual(EACH_ONCE);
+      expect(timesEach(shown ?? [])).toEqual(EACH_ONCE);
+    },
+    120_000,
+  );
+
+  /** The first write is saved, its answer lost, and the document is rebuilt from it. */
+  async function firstWriteSavedUnanswered(says: Says) {
+    const world = await endedThenRebuiltWhere(says, TEXT, 12);
+    await world.rig.poolSavesWithoutAnswering();
+    const inFirstWrite = timesEach(world.rig.snapshot().pool);
+    expect(inFirstWrite).toContain(1);
+    expect(inFirstWrite).toContain(0);
+    await poolEnds(world, says);
+    await rebuiltOnceMore(world);
+
+    const rest = await poolTakes(world, EVERY_WRITE, 0, 160);
+    expect(rest.refused).toBeNull();
+    expect(await see(world)).toMatchObject(ALL_SAVED);
+    const { pool, shown } = world.rig.snapshot();
+    return {
+      inFirstWrite,
+      onPool: timesEach(pool),
+      shown: timesEach(shown ?? []),
+    };
+  }
+
+  it("the pool answers with a record of what it saved, the first write's answer was lost: every edit stands once", async () => {
+    const { onPool, shown } = await firstWriteSavedUnanswered("record");
+    expect(onPool).toEqual(EACH_ONCE);
+    expect(shown).toEqual(EACH_ONCE);
+  }, 120_000);
+
+  // The pool took the write and cannot say so: the window places it again.
+  // One write of that size, as sent before the limit, is placed again too.
+  it.each(WORLDS.slice(0, 3))(
+    "the pool %s, the first write's answer was lost: nothing is lost, and what that write carried stands twice",
+    async (_name, says) => {
+      const { inFirstWrite, onPool, shown } =
+        await firstWriteSavedUnanswered(says);
+      const twiceWhatItCarried = inFirstWrite.map((times) => times + 1);
+      expect(onPool).toEqual(twiceWhatItCarried);
+      expect(shown).toEqual(twiceWhatItCarried);
+    },
+    120_000,
+  );
+});
+
+describe("a computer with an older copy takes over after the first write of the train", () => {
+  it("the pool saved that write and never answered: every edit stands once on the computer, which is told what is placed of both earlier documents", async () => {
+    const world = await endedThenRebuilt(TEXT, 12);
+    // The computer's copy: what the pool had before the first write.
+    const older = [...world.rig.snapshot().pool];
+    await world.rig.poolSavesWithoutAnswering();
+    expect(world.rig.poolWriteSizes()).toHaveLength(1);
+    expect(world.rig.poolWriteSizes()[0]).toBeLessThanOrEqual(LIMIT);
+    await world.rig.poolLeaves();
+    await world.rig.computerSeeds({ paragraphs: older, position: 90 });
+    // The computer answers each write until the window sends no more.
+    for (let turn = 0; turn < 40; turn += 1) {
+      await world.rig.drive();
+      const before = world.rig.writeStatements().computer.length;
+      const more = await waitFor(
+        () =>
+          expect(world.rig.writeStatements().computer.length).toBeGreaterThan(
+            before,
+          ),
+        { timeout: 2_000 },
+      ).then(
+        () => true,
+        () => false,
+      );
+      if (!more) break;
+    }
+    await world.rig.drive();
+    await world.journalSettles();
+
+    const toComputer = world.rig.writeStatements().computer;
+    expect(toComputer.length).toBeGreaterThan(1);
+    expect(toComputer.filter(({ bytes }) => bytes > LIMIT)).toEqual([]);
+    const { shown, unsynced } = world.rig.snapshot();
+    expect(timesEach(world.rig.computerSaved())).toEqual(EACH_ONCE);
+    expect(timesEach(shown ?? [])).toEqual(EACH_ONCE);
+    expect(unsynced).toBe(false);
+    expect((await journalKeys()).length).toBe(0);
+    // The ended document and the one the pool rebuilt for it.
+    expect(Object.keys(toComputer.at(-1)?.placed ?? {})).toHaveLength(2);
   }, 120_000);
 });
 

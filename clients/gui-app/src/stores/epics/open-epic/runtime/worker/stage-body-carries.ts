@@ -47,6 +47,13 @@ export interface StagedBodyCarryBatch<Placement> {
   readonly parts?: readonly Uint8Array[];
   readonly placedCarries: readonly Placement[];
   readonly unplacedCarries: Placement[];
+  /**
+   * The last of `parts` that holds any of a placed carry, -1 where it wrote
+   * nothing, undefined for a carry this batch did not place. Given with
+   * `parts`: once every part up to that one is answered, the server has the
+   * whole carry.
+   */
+  readonly lastPartOf?: (carry: Placement) => number | undefined;
   /** What can be stated of the earlier documents with this batch. */
   readonly readPlaced?: () => PlacedSessions;
 }
@@ -111,6 +118,11 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
   /** The server's document already has these: nothing to write. */
   private readonly arrivedCarries: Placement[] = [];
   private readonly placedCarries: Placement[] = [];
+  /** How many chunks and sequence updates the pass held once each was placed. */
+  private readonly reached = new Map<
+    Placement,
+    { readonly chunks: number; readonly sequences: number }
+  >();
   private readonly works = new Set<OwedBodyWork>();
   private readonly unplacedCarries: Placement[] = [];
   private tail: { readonly last: Placement; readonly phase: RunPhase } | null =
@@ -169,10 +181,22 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
   result(): StagedBodyCarryBatch<Placement> {
     const writes = this.accounted.wrote || this.sequenceBytes.length > 0;
     const parts = writes ? this.output.parts(this.sequenceBytes) : [];
+    const chunks = parts.length - this.sequenceBytes.length;
+    const last = new Map<Placement, number>();
+    for (const carry of this.arrivedCarries) last.set(carry, -1);
+    for (const [carry, at] of this.reached)
+      last.set(
+        carry,
+        at.sequences > 0
+          ? chunks + at.sequences - 1
+          : this.output.lastPart(at.chunks),
+      );
     return {
       seedSnapshot: this.seedSnapshot,
       update: writes ? this.output.merged(this.sequenceBytes) : null,
-      ...(parts.length > 1 ? { parts } : {}),
+      ...(parts.length > 1
+        ? { parts, lastPartOf: (carry: Placement) => last.get(carry) }
+        : {}),
       placedCarries: [...this.arrivedCarries, ...this.placedCarries],
       unplacedCarries: [...this.unplacedCarries],
       readPlaced: () => {
@@ -185,6 +209,14 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
         );
       },
     };
+  }
+
+  private notePlaced(carry: Placement): void {
+    this.placedCarries.push(carry);
+    this.reached.set(carry, {
+      chunks: this.output.size,
+      sequences: this.sequenceBytes.length,
+    });
   }
 
   private holdEdits(offered: readonly Placement[]): void {
@@ -222,7 +254,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       this.unplacedCarries.push(carry);
       return;
     }
-    this.placedCarries.push(carry);
+    this.notePlaced(carry);
     this.accounted.wrote ||= placed.wrote;
   }
 
@@ -321,7 +353,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       return false;
     this.accounted.wrote = true;
     for (let index = 0; index < run.length; index++)
-      this.placedCarries.push(carries[index]);
+      this.notePlaced(carries[index]);
     return true;
   }
 
@@ -352,9 +384,10 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       },
     );
     if (bytes === null) return 0;
-    for (const update of bytes) this.sequenceBytes.push(update);
-    for (let index = 0; index < bytes.length; index++)
-      this.placedCarries.push(carries[at + index]);
+    for (const [index, update] of bytes.entries()) {
+      this.sequenceBytes.push(update);
+      this.notePlaced(carries[at + index]);
+    }
     return bytes.length;
   }
 
@@ -383,7 +416,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       this.accounted.wrote ||= native;
       if (native) {
         for (let index = start; index < end; index++)
-          this.placedCarries.push(carries[index]);
+          this.notePlaced(carries[index]);
         this.tail = { last: carries[end - 1], phase: "native" };
         return end;
       }

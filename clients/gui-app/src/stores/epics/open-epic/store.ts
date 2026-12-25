@@ -6240,17 +6240,119 @@ export function createOpenEpicStore(
     }
   }
 
+  /**
+   * Lets held edits go as the writes that hold them are answered, not only
+   * when the whole carry is. A document that ends in the middle of a train is
+   * rebuilt from what was saved, and an edit in an answered write must not be
+   * placed in it again. An edit goes once every part up to its last is
+   * answered and no earlier edit of its document still waits: letting a later
+   * one go first would let the earlier one go with it.
+   */
+  function releaseAnsweredCarries(
+    request: RuntimeWorkerCallRequest<"body/accept-carry">,
+    staged: StagedBodyCarries,
+    isCurrent: () => boolean,
+  ) {
+    const { artifactId, binding, target, docGuid, generation, seedSnapshot } =
+      request;
+    const { parts } = request;
+    const { lastPartOf } = staged;
+    const released = new Set<OpenEpicBodyCarryPlacement>();
+    const answered = new Set<number>();
+    const release = () => {
+      let through = -1;
+      while (answered.has(through + 1)) through += 1;
+      if (
+        through < 0 ||
+        !isCurrent() ||
+        writableCarryGeneration(artifactId, docGuid) !== generation
+      )
+        return;
+      const waits = (carry: OpenEpicBodyCarryPlacement) => {
+        const last = lastPartOf?.(carry);
+        return last === undefined || last > through;
+      };
+      const earliest = new Map<string, number>();
+      for (const carry of [
+        ...staged.placedCarries,
+        ...staged.unplacedCarries,
+      ]) {
+        if (released.has(carry) || !waits(carry)) continue;
+        const { sourceDocGuid, includedLocalSequence } = carry.source;
+        earliest.set(
+          sourceDocGuid,
+          Math.min(
+            includedLocalSequence,
+            earliest.get(sourceDocGuid) ?? Number.POSITIVE_INFINITY,
+          ),
+        );
+      }
+      for (const carry of staged.placedCarries) {
+        const { sourceDocGuid, includedLocalSequence } = carry.source;
+        if (
+          released.has(carry) ||
+          waits(carry) ||
+          includedLocalSequence >=
+            (earliest.get(sourceDocGuid) ?? Number.POSITIVE_INFINITY)
+        )
+          continue;
+        released.add(carry);
+        carry.covered();
+      }
+    };
+    return {
+      released,
+      /** After the carry went to the body: the last part's answer is the carry's. */
+      watch: () => {
+        if (parts === undefined || lastPartOf === undefined) return;
+        for (const [index, update] of parts.slice(0, -1).entries())
+          void callOrNullOnTeardown(() =>
+            runtime.port.call(
+              "body/accept-carry",
+              {
+                artifactId,
+                binding,
+                target,
+                docGuid,
+                generation,
+                seedSnapshot,
+                admission: "coverage",
+                update,
+              },
+              NO_TRANSFER,
+            ),
+          )
+            .then((answer) => {
+              if (answer?.covered !== true) return;
+              answered.add(index);
+              release();
+            })
+            .catch((cause: unknown) => {
+              // The whole carry's answer still lets its edits go.
+              appLogger.error(
+                "[open-epic] could not follow a carried write's answer",
+                { artifactId },
+                cause,
+              );
+            });
+      },
+    };
+  }
+
   async function dispatchBodyProgressCarry(
     request: RuntimeWorkerCallRequest<"body/accept-carry">,
     staged: StagedBodyCarries,
     isCurrent: () => boolean,
     onCovered: () => void,
   ): Promise<BodyProgressResult> {
+    const answeredWrites = releaseAnsweredCarries(request, staged, isCurrent);
     const answer = await callOrNullOnTeardown(() => {
       const placement = bodyProgressDestinations.get(request.artifactId);
       if (placement !== undefined) placement.placed = true;
       if (request.admission === "commit") staged.attempt?.offered();
-      return runtime.port.call("body/accept-carry", request, NO_TRANSFER);
+      const call = runtime.port.call("body/accept-carry", request, NO_TRANSFER);
+      if (request.admission !== undefined) answeredWrites.watch();
+      return call;
     }).catch((cause: unknown) => {
       appLogger.error(
         "[open-epic] carried artifact edits remain pending",
@@ -6266,7 +6368,8 @@ export function createOpenEpicStore(
         request.generation;
     if (covered) {
       if (request.admission === undefined) staged.attempt?.offered();
-      for (const carry of staged.placedCarries) carry.covered();
+      for (const carry of staged.placedCarries)
+        if (!answeredWrites.released.has(carry)) carry.covered();
       onCovered();
       if (staged.unplacedCarries.length > 0) {
         // A covered worker-only cut retires no renderer ref. Recapture the

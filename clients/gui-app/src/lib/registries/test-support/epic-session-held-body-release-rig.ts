@@ -23,6 +23,7 @@ import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/e
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
+  decodeBase64,
   encodeBase64,
   encodeDocStateVectorBase64,
 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
@@ -419,6 +420,18 @@ export interface ReleaseRig {
   readonly poolWriteSizes: () => readonly number[];
   /** For each of those writes, whether it stated what it places of earlier documents. */
   readonly poolWriteStatements: () => readonly boolean[];
+  /**
+   * For each write on the pool's and on the computer's current line: its
+   * size, and how far its statement says each earlier document it names is
+   * placed, as the sum of the clocks it gives; null where it stated nothing.
+   */
+  readonly writeStatements: () => Record<
+    "pool" | "computer",
+    readonly {
+      readonly bytes: number;
+      readonly placed: Readonly<Record<string, number>> | null;
+    }[]
+  >;
   /** That computer's lane drops. */
   readonly sameComputerAway: () => void;
   /** Its lane comes back and serves the same document, as it is there now. */
@@ -633,6 +646,7 @@ export async function openReleaseRig(
   const companionArtifactId =
     options.companionParagraphs === undefined ? null : `spec-${name}-companion`;
   const base = 3000;
+  let rebuilds = 0;
   const userId = options.userId ?? "synthetic-user";
   useAuthStore.setState({
     status: "signed-in",
@@ -1779,8 +1793,14 @@ export async function openReleaseRig(
       );
       if (reopened === undefined) return false;
       const guid = `${current.guid}-rebuilt`;
-      // Built from the saved content under a client id nobody held before.
-      poolDoc = served(base + 31, paragraphTexts(bodyOf(poolDoc)), undefined);
+      // Built from the saved content under a client id nobody held before,
+      // another one for each rebuild.
+      rebuilds += 1;
+      poolDoc = served(
+        base + 30 + rebuilds,
+        paragraphTexts(bodyOf(poolDoc)),
+        undefined,
+      );
       const sessionsBefore = spy.sessions.length;
       await act(async () => {
         sendDoc(reopened, guid, poolDoc, { position, receipt: undefined });
@@ -1847,6 +1867,29 @@ export async function openReleaseRig(
       pool().lane.updates.map(({ update }) => update.byteLength),
     poolWriteStatements: () =>
       pool().lane.updates.map(({ placed }) => placed !== null),
+    writeStatements: () => {
+      const read = (lane: CapturedPoolBodyLane | null) =>
+        (lane?.updates ?? []).map(({ update, placed }) => ({
+          bytes: update.byteLength,
+          placed:
+            placed === null
+              ? null
+              : Object.fromEntries(
+                  placed.sessions.map(({ docGuid, snapshotBase64 }) => [
+                    docGuid,
+                    Array.from(
+                      Y.decodeSnapshot(
+                        decodeBase64(snapshotBase64),
+                      ).sv.values(),
+                    ).reduce((sum, clock) => sum + clock, 0),
+                  ]),
+                ),
+        }));
+      return {
+        pool: read(poolSession === null ? null : poolSession.lane),
+        computer: read(computerRef.lane),
+      };
+    },
     poolEndsNewestSubscription: async () => {
       const current = pool();
       const newest = current.session.bodyLanes.findLast(
@@ -2043,7 +2086,8 @@ export async function openReleaseRig(
     computerSeeds: async (seed) => {
       const computer = await openHost(
         "host-a",
-        startsOnPool ? 1 : 2,
+        // Each rebuilt document made the app open a session of its own for it.
+        (startsOnPool ? 1 : 2) + rebuilds,
         `${name}-computer`,
       );
       computerSession = computer.session;
