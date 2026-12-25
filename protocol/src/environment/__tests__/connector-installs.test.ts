@@ -612,6 +612,57 @@ describe("credential-free combined environment connector response", () => {
   });
 });
 
+describe("an install whose sign-in the service ended", () => {
+  it("keeps the ended access on the row, still connected", () => {
+    const connector = {
+      ...slackConnector,
+      events: {
+        status: "connected",
+        installs: [{ ...slackInstall, access: "ended" }],
+      },
+    } as const;
+
+    expect(
+      environmentConnectorsResponseReaderSchema.parse({
+        connectors: [connector],
+      }),
+    ).toEqual({ connectors: [connector] });
+    const list = { installs: connector.events.installs };
+    expect(connectorInstallListResponseReaderSchema.parse(list)).toEqual(list);
+  });
+
+  it("drops a later server's access, which the writer refuses, and keeps the list", () => {
+    const later = { ...slackInstall, access: "revoked" };
+    const list = { installs: [later] };
+    const services = {
+      connectors: [
+        {
+          ...slackConnector,
+          events: { status: "connected", installs: [later] },
+        },
+      ],
+    };
+
+    expect(connectorInstallListResponseSchema.safeParse(list).success).toBe(
+      false,
+    );
+    expect(
+      environmentConnectorsResponseSchema.safeParse(services).success,
+    ).toBe(false);
+    expect(connectorInstallListResponseReaderSchema.parse(list)).toEqual({
+      installs: [slackInstall],
+    });
+    expect(environmentConnectorsResponseReaderSchema.parse(services)).toEqual({
+      connectors: [
+        {
+          ...slackConnector,
+          events: { status: "connected", installs: [slackInstall] },
+        },
+      ],
+    });
+  });
+});
+
 describe("the Teams row's add-to-team link", () => {
   const row = {
     catalogueId: "teams",

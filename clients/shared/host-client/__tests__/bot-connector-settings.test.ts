@@ -1742,3 +1742,112 @@ describe("botConnectorSettingsViaHttp a bot's own Slack app", () => {
     expect(await call(transport, get)).toEqual({ kind: "unavailable" });
   });
 });
+
+describe("botConnectorSettingsViaHttp a bot on GitLab", () => {
+  const VERSION = "550e8400-e29b-41d4-a716-446655440000";
+  const ANSWER = { connection: null, bot: null };
+  const add = { ...BOT, installKey: VERSION };
+  const rename = { ...BOT, base: "reviewer", version: VERSION };
+  const mentions = { ...BOT, scopes: ["42"] };
+  const renameRequest: BotConnectorSettingsRequest = {
+    op: "gitlab.rename",
+    write: rename,
+  };
+
+  it.each<{
+    request: BotConnectorSettingsRequest;
+    method: string;
+    path: string;
+    query: Record<string, string>;
+    body: unknown;
+  }>([
+    {
+      request: { op: "gitlab.get", bot: BOT },
+      method: "GET",
+      path: "gitlab",
+      query: BOT_QUERY,
+      body: null,
+    },
+    {
+      request: { op: "gitlab.add", write: add },
+      method: "POST",
+      path: "gitlab",
+      query: {},
+      body: add,
+    },
+    {
+      request: renameRequest,
+      method: "PUT",
+      path: "gitlab/name",
+      query: {},
+      body: rename,
+    },
+    {
+      request: { op: "gitlab.mentions", write: mentions },
+      method: "PUT",
+      path: "gitlab/mentions",
+      query: {},
+      body: mentions,
+    },
+    {
+      request: { op: "gitlab.remove", bot: BOT },
+      method: "DELETE",
+      path: "gitlab",
+      query: BOT_QUERY,
+      body: null,
+    },
+  ])(
+    "sends $request.op as $method $path and reads the bot",
+    async ({ request, method, path, query, body }) => {
+      const { transport, sent } = transportAnswering(
+        json(200, { ...ANSWER, later: true }),
+      );
+
+      expect(await call(transport, request)).toStrictEqual({
+        kind: "ok",
+        answer: { op: request.op, gitlab: ANSWER },
+      });
+      expect(sent[0]?.request.method).toBe(method);
+      expect(sent[0]?.url.pathname).toBe(`/api/connector-bindings/${path}`);
+      expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(
+        query,
+      );
+      expect(sent[0]?.request.body).toEqual(body);
+    },
+  );
+
+  it.each([
+    {
+      status: 409,
+      body: {
+        code: "GITLAB_NAME_TAKEN",
+        details: { username: "reviewer-acme" },
+      },
+      failure: { kind: "gitlab_name_taken", username: "reviewer-acme" },
+    },
+    {
+      status: 409,
+      body: { code: "CONNECTOR_MENTION_STALE" },
+      failure: { kind: "stale" },
+    },
+    {
+      status: 422,
+      body: { code: "GITLAB_NAME_INVALID" },
+      failure: { kind: "gitlab_name_invalid" },
+    },
+    {
+      status: 503,
+      body: { code: "GITLAB_UNAVAILABLE" },
+      failure: { kind: "gitlab_unavailable" },
+    },
+    // A server without the route.
+    { status: 404, body: {}, failure: { kind: "not_found" } },
+  ])(
+    "reads a rename's $status as $failure.kind",
+    async ({ status, body, failure }) => {
+      const { transport } = transportAnswering(json(status, body));
+
+      expect(await call(transport, renameRequest)).toEqual(failure);
+    },
+  );
+});
