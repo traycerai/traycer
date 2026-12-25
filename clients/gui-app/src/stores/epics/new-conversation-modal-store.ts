@@ -703,6 +703,11 @@ export function restorePhoneNewChat(
     true,
   );
   notifyDraftLocalEdit(draftId);
+  const pickedId = picked?.draftId ?? null;
+  if (pickedId === null || pickedId === draftId) return;
+  // The message has another id than the pick, which would stay on its computer.
+  retireNewChatDraftId(pickedId);
+  notifyDraftLocalDelete({ draftId: pickedId, epicId }, null);
 }
 
 export function setNewConversationAnnotations(
@@ -1140,6 +1145,21 @@ function isOlderNewChatHostRevision(
   );
 }
 
+/**
+ * Another draft of the task that holds no text, such as a model picked in the
+ * box while its message was away: it never takes the place of a message.
+ */
+function isEmptyBesideText(
+  current: NewConversationModalDraftPatch,
+  document: NewChatHostDocument,
+): boolean {
+  return (
+    current.draftId !== document.draftId &&
+    isEmptyLandingDraftContent(document.portable.content) &&
+    isNewConversationDraftOccupied(current, signedInUserId())
+  );
+}
+
 function canAcceptNewChatHostDocument(
   document: DraftDocument,
   sessionOwner: string | null | undefined,
@@ -1189,6 +1209,7 @@ function applyNewChatHostDocumentChecked(
     useNewConversationModalStore.getState().draftPatchesByEpicId[epicId] ??
     EMPTY_DRAFT_PATCH;
   if (isOlderNewChatHostRevision(current, document)) return false;
+  if (isEmptyBesideText(current, document)) return false;
   // A dirty row keeps its text, so the incoming document's image hashes
   // stay unrooted. Report that only its identity was applied.
   const contentLands = current.generation <= current.syncedGeneration;

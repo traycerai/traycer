@@ -3560,24 +3560,33 @@ function recordOnceShown(
   record: RecordReturn,
 ): void {
   if (returned.kind === "task" && typeof returned.draftId === "string")
-    onceMainPutBack(returned.epicId, returned.draftId, () => record(returned));
+    onceMainPutBack(returned.epicId, returned.draftId, undefined, () =>
+      record(returned),
+    );
   else record(returned);
 }
 
 /**
  * Runs `then` once the task's New bot draft here is main's `draftId`, with the
- * draft that main's copy replaced.
+ * draft that main's copy replaced. `own` is what this window held before: main
+ * can go on in that draft's row, and its copy then has another edit's id.
  */
 function onceMainPutBack(
   epicId: string,
   draftId: string,
+  own: NewConversationModalDraftPatch | undefined,
   then: (replaced: NewConversationModalDraftPatch | undefined) => void,
 ): void {
   const lifetime = readDraftOwnerLifetimeSnapshot();
   const draftNow = (): NewConversationModalDraftPatch | undefined =>
     useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
-  const shown = (): boolean =>
-    draftId === newChatDraftSlotId(lifetime?.owner ?? null, epicId, draftNow());
+  const shown = (): boolean => {
+    const draft = draftNow();
+    return (
+      draftId === newChatDraftSlotId(lifetime?.owner ?? null, epicId, draft) &&
+      (own?.draftId !== draftId || own.draftEditId !== draft?.draftEditId)
+    );
+  };
   if (shown()) {
     then(draftNow());
     return;
@@ -4113,6 +4122,7 @@ function restorePendingModal(
 ): void {
   const { epicId, userId } = send;
   const modal = useNewConversationModalStore.getState();
+  const own = modal.draftPatchesByEpicId[epicId];
   // Drafts lists the draft by the computer that keeps it, also while the box
   // is closed.
   const keeper = send.draftDeliveries?.[0]?.target.hostId ?? null;
@@ -4133,7 +4143,7 @@ function restorePendingModal(
     setNewConversationAnnotations(epicId, userId, request.browserAnnotations);
   addChoices();
   if (back.draftId === undefined) return;
-  onceMainPutBack(epicId, back.draftId, (replaced) => {
+  onceMainPutBack(epicId, back.draftId, own, (replaced) => {
     // What was typed here since is on its way back from main, with the choices.
     // An edit of this copy, which does not have it yet, would take its place.
     if (!jsonValuesEqual(replaced?.content, placed)) return;

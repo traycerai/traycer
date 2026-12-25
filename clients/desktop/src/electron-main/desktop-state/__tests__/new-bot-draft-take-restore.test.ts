@@ -1,7 +1,14 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import {
@@ -112,7 +119,27 @@ describe("putting a taken message back into a New bot box", () => {
     await service.flush();
   }
 
-  async function savedBox(): Promise<unknown> {
+  /** A window's write of its own row: a field edit, as the drafts store sends. */
+  async function writeRow(row: string): Promise<void> {
+    writes += 1;
+    await service.setItem({
+      requestId: `row-${writes}`,
+      id: { key: draftTakeRecordKey(address), accountId: null },
+      edit: {
+        version: 1,
+        fields: [
+          {
+            kind: "set",
+            path: ["draftPatchesByEpicId", address.key],
+            value: row,
+          },
+        ],
+      },
+    });
+    await service.flush();
+  }
+
+  async function savedRows(): Promise<Readonly<Record<string, unknown>>> {
     await service.flush();
     const file: unknown = JSON.parse(
       await readFile(join(directory, "new-conversation-drafts.json"), "utf8"),
@@ -120,7 +147,12 @@ describe("putting a taken message back into a New bot box", () => {
     const body = isFieldRecord(file) ? file.body : null;
     const state = isFieldRecord(body) ? body.state : null;
     const rows = isFieldRecord(state) ? state.draftPatchesByEpicId : null;
-    const row = isFieldRecord(rows) ? rows[address.key] : null;
+    if (!isFieldRecord(rows)) throw new Error("expected saved rows");
+    return rows;
+  }
+
+  async function savedBox(): Promise<unknown> {
+    const row = (await savedRows())[address.key];
     if (typeof row !== "string") throw new Error("expected a saved row");
     return JSON.parse(row);
   }
@@ -167,7 +199,7 @@ describe("putting a taken message back into a New bot box", () => {
     expect(service.restoreChatDraftTake(take, false)).toBe(true);
 
     expect(await savedBox()).toMatchObject({
-      draftId: take.freshId,
+      draftId,
       content: typed("the sent message"),
       ...kept,
     });
@@ -196,5 +228,127 @@ describe("putting a taken message back into a New bot box", () => {
     expect(service.restoreChatDraftTake(take, false)).toBe(false);
 
     expect(await savedBox()).toEqual(JSON.parse(emptied));
+  });
+
+  it("goes on in the pick's row, with its place on its computer and past its edits", async () => {
+    const place = {
+      ownerHostId: "host-a",
+      hostRevision: 4,
+      syncedGeneration: 2,
+      origin: "own",
+      publication: { status: "unpublished" },
+      supersedes: null,
+    };
+    await saveBox(
+      boxRow(PICKED_HERE, {
+        ...pickedChoices,
+        ...place,
+        generation: 3,
+        selection: { from: 1, to: 1 },
+      }),
+    );
+    const sent: DraftTake = {
+      ...take,
+      submitted: JSON.stringify({
+        draftId: "submitted",
+        content: typed("the sent message"),
+        ...sentChoices,
+        ownerHostId: "host-b",
+        hostRevision: 9,
+        syncedGeneration: 7,
+        generation: 7,
+      }),
+    };
+
+    expect(service.restoreChatDraftTake(sent, false)).toBe(true);
+
+    expect(await savedBox()).toMatchObject({
+      ...place,
+      draftId: PICKED_HERE,
+      draftEditId: "returned:fresh",
+      generation: 1_007,
+      selection: null,
+      content: typed("the sent message"),
+    });
+  });
+
+  it("answers the id it goes back under, before the restore and after it", async () => {
+    await saveBox(boxRow(PICKED_HERE, pickedChoices));
+
+    expect(service.chatDraftReturnId(take)).toBe(PICKED_HERE);
+    expect(service.restoreChatDraftTake(take, false)).toBe(true);
+    await service.flush();
+    // The box has moved on; the answer for this take has not.
+    await saveBox(boxRow("next-box", { draftEditId: "returned:fresh" }));
+
+    expect(service.chatDraftReturnId(take)).toBe(PICKED_HERE);
+  });
+
+  it.each([
+    { box: "no row", row: null },
+    {
+      box: "text",
+      row: boxRow(PICKED_HERE, { content: typed("another draft") }),
+    },
+  ])("answers the take's own id for a box with $box", async ({ row }) => {
+    if (row !== null) await saveBox(row);
+
+    expect(service.chatDraftReturnId(take)).toBe(take.freshId);
+  });
+
+  it("refuses the window's late write of the pick, and admits one that has seen the return", async () => {
+    // Main holds a window's row writes to its own edits once it tracks these.
+    onTestFinished(
+      service.trackMirroredDraftRetirements({
+        retiredState: () => "live",
+        retirementReady: () => true,
+        onRetirementChange: () => () => undefined,
+      }),
+    );
+    await saveBox(boxRow(PICKED_HERE, pickedChoices));
+    expect(service.restoreChatDraftTake(take, false)).toBe(true);
+    await service.flush();
+
+    await writeRow(boxRow(PICKED_HERE, pickedChoices));
+    expect(await savedBox()).toMatchObject({
+      draftEditId: "returned:fresh",
+      content: typed("the sent message"),
+    });
+
+    await writeRow(
+      boxRow(PICKED_HERE, {
+        draftEditId: "returned:fresh",
+        content: typed("typed after the return"),
+      }),
+    );
+    expect(await savedBox()).toMatchObject({
+      content: typed("typed after the return"),
+    });
+  });
+
+  it("brings along a pick in the row saved before the account was known, and retires that row", async () => {
+    await service.setItem({
+      requestId: "unstamped-box",
+      id: { key: draftTakeRecordKey(address), accountId: null },
+      value: {
+        version: 1,
+        state: {
+          draftPatchesByEpicId: {
+            "epic-1": boxRow(PICKED_HERE, pickedChoices),
+          },
+        },
+      },
+    });
+    await service.flush();
+
+    expect(service.chatDraftReturnId(take)).toBe(PICKED_HERE);
+    expect(service.restoreChatDraftTake(take, false)).toBe(true);
+
+    expect(await savedBox()).toMatchObject({
+      draftId: PICKED_HERE,
+      content: typed("the sent message"),
+      ...pickedChoices,
+    });
+    expect(Object.keys(await savedRows())).toEqual([address.key]);
   });
 });

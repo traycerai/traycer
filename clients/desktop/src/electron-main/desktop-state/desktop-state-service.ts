@@ -16,6 +16,7 @@ import {
   prepareDraftTake,
   type DraftRestoreConflict,
   type DraftTakeSlot,
+  returnBesidePick,
 } from "./draft-takes";
 import type { DraftRestoreExpectation } from "@traycer-clients/shared/landing-send-operations";
 import { hasLegacySendPayload } from "@traycer-clients/shared/undelivered-sends-operations";
@@ -599,8 +600,11 @@ export class DesktopStateService {
   // the pre-update slot. The winning write must still retire that raw ID.
   private readonly pendingDraftSlots = new Map<string, string | null>();
   private readonly takenDraftAddresses = new Map<string, DraftTakeAddress>();
-  /** Takes put back already: text deleted from one since stays deleted. */
-  private readonly returnedTakeIds = new Set<string>();
+  /**
+   * By the id a take left its box, the draft that took it back: text deleted
+   * from that one since stays deleted.
+   */
+  private readonly returnedTakes = new Map<string, string>();
   /**
    * By slot key, the draft id a host delete took off that address's row in a
    * window's renderer. The row in the record can still carry it until that
@@ -1957,7 +1961,7 @@ export class DesktopStateService {
     this.draftTakeSlots.clear();
     this.pendingDraftSlots.clear();
     this.takenDraftAddresses.clear();
-    this.returnedTakeIds.clear();
+    this.returnedTakes.clear();
     this.releasedDraftIds.clear();
     this.admittedDraftEdits.clear();
     this.ledger.blocked = false;
@@ -4600,7 +4604,7 @@ export class DesktopStateService {
     // A pick made in the box since is saved under an id of the window's own.
     return (
       take.address.kind === "new-chat" &&
-      !this.returnedTakeIds.has(take.freshId) &&
+      !this.returnedTakes.has(take.freshId) &&
       holdsChoicesOnly(slot.row)
     );
   }
@@ -4609,26 +4613,44 @@ export class DesktopStateService {
     if (!this.canRestoreChatDraftTake(take, newAddress)) return false;
     const submitted = parseMirroredDraftRow(take.submitted);
     if (submitted === null) return false;
-    const picked = parseMirroredDraftRow(
-      this.draftTakeSlot(take.address)?.row ?? null,
-    );
-    this.returnedTakeIds.add(take.freshId);
+    const stamped = this.draftTakeSlot(take.address);
+    const unstamped =
+      stamped === null ? this.unstampedPreClaimSlot(take.address) : null;
+    const slot = stamped ?? unstamped;
+    const picked = slot === null ? null : parseMirroredDraftRow(slot.row);
+    const draftId =
+      slot === null || picked === null ? take.freshId : slot.draftId;
+    const editId = picked === null ? null : `returned:${take.freshId}`;
+    this.returnedTakes.set(take.freshId, draftId);
     this.installDraftTakeSlot(
       take.address,
       {
-        draftId: take.freshId,
-        row: moveDraftPayload(
-          picked === null ? submitted : withPickedChoices(submitted, picked),
-          take.freshId,
-          take.address.kind,
-        ),
-        editId: null,
+        draftId,
+        row:
+          picked === null || editId === null
+            ? moveDraftPayload(submitted, draftId, take.address.kind)
+            : returnBesidePick(submitted, { ...picked, draftId }, editId),
+        editId,
         leased: true,
         used: true,
       },
-      null,
+      unstamped === null ? null : unstamped.draftId,
     );
     return true;
+  }
+
+  /** The draft a take went back to, or would go back to now. */
+  chatDraftReturnId(take: DraftTake): string {
+    const returned = this.returnedTakes.get(take.freshId);
+    if (returned !== undefined) return returned;
+    const slot =
+      this.draftTakeSlot(take.address) ??
+      this.unstampedPreClaimSlot(take.address);
+    return take.address.kind === "new-chat" &&
+      slot !== null &&
+      holdsChoicesOnly(slot.row)
+      ? slot.draftId
+      : take.freshId;
   }
 
   private draftTakeSlot(address: DraftTakeAddress): DraftTakeSlot | null {
@@ -5403,23 +5425,6 @@ function holdsChoicesOnly(serialized: string | null): boolean {
     captures === null &&
     ((row.content ?? null) === null || isEmptyComposerDocument(row.content))
   );
-}
-
-/** The submitted row with each choice of `picked` that it holds. */
-function withPickedChoices(
-  submitted: Readonly<Record<string, unknown>>,
-  picked: Readonly<Record<string, unknown>>,
-): Record<string, unknown> {
-  const { accountFollowsDefault, ...message } = submitted;
-  const settings = picked.settings ?? null;
-  const follows =
-    settings === null ? accountFollowsDefault : picked.accountFollowsDefault;
-  return {
-    ...message,
-    settings: settings ?? message.settings,
-    workspace: picked.workspace ?? message.workspace,
-    ...(follows === undefined ? {} : { accountFollowsDefault: follows }),
-  };
 }
 
 /** Exactly the document an empty composer holds: one empty paragraph. */

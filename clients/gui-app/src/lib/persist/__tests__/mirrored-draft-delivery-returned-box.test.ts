@@ -1,75 +1,22 @@
-import { waitingSandboxSend } from "./mirrored-draft-delivery.fixture";
+import { cleanup, waitingSandboxSend } from "./mirrored-draft-delivery.fixture";
 import { expect, it } from "vitest";
-import type { DesktopStateTestMain } from "./desktop-state-test-bridge";
-import type { ReturnedPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import {
+  boxDraft,
+  boxOnDisk,
+  mainCopyArrives,
+  openBoxSend,
+  type OpenSend,
+  SANDBOX,
+  stopOntoSandbox,
+} from "./mirrored-draft-delivery-returned-box.fixture";
 import {
   MESSAGE_CONTENT,
+  pendingSend,
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { address, target } from "./mirrored-draft-delivery-test-support";
-
-const SANDBOX = {
-  target: {
-    kind: "existing",
-    hostId: "sandbox-host",
-    sandboxId: "sandbox-1",
-    name: "box",
-    configuration: { kind: "personal" },
-    verb: "start",
-  },
-  clientRequestId: null,
-} as const;
-
-/** What the steps below need of a waiting send. */
-interface OpenSend {
-  readonly main: DesktopStateTestMain;
-  readonly sendId: string;
-  readonly firstLine: Promise<void>;
-  readonly record: (returned: ReturnedPendingSandboxSend) => void;
-  readonly notices: {
-    readonly hold: () => void;
-    readonly release: () => void;
-    readonly count: () => number;
-  };
-  readonly newBot: typeof import("@/stores/epics/new-conversation-modal-store").useNewConversationModalStore;
-  readonly returns: typeof import("@/lib/sandboxes/pending-sandbox-send");
-}
-
-/** A waiting send whose task composer is open, so the person can pick in it. */
-async function openBoxSend() {
-  const o = await waitingSandboxSend();
-  o.renderer.mirror.bindNewChatDraftHost(address.epicId, target.hostId);
-  // Main's word of the emptied box would take a pick made before it lands.
-  await o.main.flush();
-  return o;
-}
-
-/**
- * Stop the send onto its sandbox, holding back main's copy of the draft. Main
- * is not flushed first: that drops a pick from this window.
- */
-function stopOntoSandbox(o: OpenSend) {
-  o.notices.hold();
-  const returned = o.returns.returnPendingSandboxSendToSandbox(o.sendId, {
-    kind: "stage",
-    ...SANDBOX,
-  });
-  expect(returned).toMatchObject({ kind: "task" });
-  o.returns.afterSandboxReturn(o.sendId, returned, o.record);
-}
-
-/** Let main's copy reach the window; the record is written once it has. */
-async function mainCopyArrives(o: OpenSend) {
-  await o.main.flush();
-  expect(o.notices.count()).toBeGreaterThan(0);
-  o.notices.release();
-  await o.main.flush();
-  await o.firstLine;
-}
-
-function boxDraft(o: OpenSend) {
-  return o.newBot.getState().draftPatchesByEpicId[address.epicId];
-}
+import type { DesktopDraftDelivery } from "@traycer-clients/shared/landing-send-operations";
 
 it("puts a stopped message with its settings and sandbox into a closed, empty box", async () => {
   const o = await waitingSandboxSend();
@@ -225,4 +172,157 @@ it("writes the line once, naming the draft the box holds at the end", async () =
       stillPending: false,
     },
   ]);
+});
+
+const SECOND_MESSAGE = {
+  type: "doc",
+  content: [
+    { type: "paragraph", content: [{ type: "text", text: "the next one" }] },
+  ],
+};
+
+interface BoxSend {
+  readonly sendId: string;
+  readonly drafts: readonly DesktopDraftDelivery[];
+}
+
+/** Type a second message in the emptied box and send it to a sandbox too. */
+async function sendFromBox(o: OpenSend): Promise<BoxSend> {
+  const modal = await import("@/stores/epics/new-conversation-modal-store");
+  o.newBot.getState().setContent(address.epicId, SECOND_MESSAGE);
+  modal.recordNewChatAuthoredEdit(address.epicId);
+  await o.main.flush();
+  const patch = boxDraft(o);
+  if (patch === undefined || patch.draftId === null)
+    throw new Error("expected the second message's draft");
+  const source = modal.newChatDraftTakeSource(address.epicId, patch);
+  if (source === undefined) throw new Error("expected desktop draft admission");
+  await o.main.flush();
+  const sendId = crypto.randomUUID();
+  const drafts = [
+    { draftId: patch.draftId, target, source, sandboxSendId: sendId },
+  ];
+  expect(
+    o.renderer.port.reserveDesktopSandboxDraft(
+      sendId,
+      address.epicId,
+      target.accountId,
+      drafts,
+    ),
+  ).toBe(true);
+  const { usePendingSandboxSendStore } =
+    await import("@/stores/sandboxes/pending-sandbox-send-store");
+  usePendingSandboxSendStore.getState().add(
+    pendingSend({
+      id: sendId,
+      userId: target.accountId,
+      epicId: address.epicId,
+      request: { kind: "chat", parentId: null, placement: null },
+      content: SECOND_MESSAGE,
+      draftDeliveries: drafts,
+    }),
+  );
+  o.newBot.getState().clearDraft(address.epicId, null);
+  await o.main.flush();
+  return { sendId, drafts };
+}
+
+/** The second send's chat was created and its first turn started. */
+async function deliver(o: OpenSend, second: BoxSend): Promise<void> {
+  const scope = {
+    hostId: target.hostId,
+    epicId: address.epicId,
+    chatId: "second-chat",
+    accountId: target.accountId,
+  };
+  const messageId = crypto.randomUUID();
+  expect(
+    o.renderer.port.trackDesktopChatDraftSend(scope, messageId, second.drafts, {
+      clientActionId: crypto.randomUUID(),
+      content: SECOND_MESSAGE,
+      settings: PICKED_SETTINGS,
+      worktreeIntent: null,
+    }),
+  ).toBe(true);
+  o.renderer.port.settleDesktopChatDraftSend(scope, messageId, true);
+  const { usePendingSandboxSendStore } =
+    await import("@/stores/sandboxes/pending-sandbox-send-store");
+  usePendingSandboxSendStore.getState().remove(second.sendId);
+  await o.main.flush();
+}
+
+it.each([
+  { second: "delivered", settle: deliver },
+  { second: "still waiting", settle: () => Promise.resolve() },
+])(
+  "puts the first of two messages back beside a pick, with the second $second",
+  async ({ settle }) => {
+    const o = await openBoxSend();
+    const second = await sendFromBox(o);
+    await settle(o, second);
+    const picked = { ...PICKED_SETTINGS, model: "picked-after-both" };
+    o.newBot.getState().setSettings(address.epicId, picked);
+    await o.main.flush();
+
+    stopOntoSandbox(o);
+    await mainCopyArrives(o);
+
+    const returned = {
+      content: MESSAGE_CONTENT,
+      settings: picked,
+      returnedSandbox: SANDBOX,
+    };
+    expect(boxDraft(o)).toMatchObject(returned);
+    await o.main.flush();
+    expect(boxDraft(o)).toMatchObject(returned);
+    expect(await boxOnDisk(o.main)).toMatchObject({
+      content: MESSAGE_CONTENT,
+      settings: { model: picked.model },
+    });
+  },
+);
+
+it("brings the message's folder back beside a model picked since", async () => {
+  const o = await openBoxSend();
+  const { emptyLandingDraftWorkspaceSnapshot } =
+    await import("@/stores/home/landing-draft-store");
+  o.newBot
+    .getState()
+    .addResolvedFolders(address.epicId, emptyLandingDraftWorkspaceSnapshot(), [
+      {
+        path: "/work/sent",
+        name: "sent",
+        repoIdentifier: null,
+        hostId: target.hostId,
+      },
+    ]);
+  const second = await sendFromBox(o);
+  const picked = { ...PICKED_SETTINGS, model: "picked-after-send" };
+  o.newBot.getState().setSettings(address.epicId, picked);
+  await o.main.flush();
+  expect(boxDraft(o)?.workspace ?? null).toBeNull();
+
+  const { holdPendingSandboxSendOwnership } =
+    await import("@/lib/sandboxes/pending-sandbox-send-ownership");
+  // The fixture's locks are one queue, which the first send holds.
+  const locks = installFakeWebLocks();
+  cleanup.push(() => locks.restore());
+  const owner = holdPendingSandboxSendOwnership(second.sendId);
+  cleanup.push(owner.release);
+  await owner.ready;
+  const sent = { ...o, sendId: second.sendId };
+  stopOntoSandbox(sent);
+  await mainCopyArrives(sent);
+  await o.main.flush();
+
+  const whole = {
+    content: SECOND_MESSAGE,
+    settings: picked,
+    workspace: { folders: ["/work/sent"] },
+  };
+  expect(boxDraft(o)).toMatchObject(whole);
+  expect(await boxOnDisk(o.main)).toMatchObject({
+    content: SECOND_MESSAGE,
+    workspace: { folders: ["/work/sent"] },
+  });
 });
