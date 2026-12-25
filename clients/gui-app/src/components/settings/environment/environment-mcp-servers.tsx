@@ -9,6 +9,10 @@ import {
   type GithubChoice,
 } from "@/hooks/environment/use-github-connect";
 import { GithubAccountsStatus, GithubVisitRow } from "./github-connector-row";
+import {
+  CANCEL_APPROVAL_FAILED,
+  useCancelConnectorApproval,
+} from "@/hooks/environment/use-cancel-connector-approval";
 import { useConnectorUsageQuery } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useEnvironmentReachLine } from "./environment-reach-line";
@@ -106,6 +110,10 @@ import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { StoppingBots } from "./connector-bots";
 import { ConnectorList, ConnectorListControls } from "./connector-list";
 import {
+  connectorApprovalWait,
+  type ConnectorApprovalWait,
+} from "./connector-approval";
+import {
   botsStopping,
   attemptFailure,
   availableConnectorName,
@@ -167,6 +175,17 @@ interface ConnectorVisit {
   ) => void;
 }
 
+function waitsForSomeoneElse(row: EnvironmentConnectorSummary): boolean {
+  const wait = connectorApprovalWait(row);
+  if (wait !== null) return wait.phase !== "approved";
+  return (
+    "github" in row &&
+    row.github.accounts.some(
+      (account) => githubAccountStart(account)?.kind === "open",
+    )
+  );
+}
+
 export function EnvironmentMcpServersPage(props: {
   readonly visit?: ConnectorVisit;
 }): ReactNode {
@@ -175,13 +194,12 @@ export function EnvironmentMcpServersPage(props: {
   const services = useConnectorServices(
     source.kind === "pool" ? source.environmentId : null,
   );
-  // An owner lifts a suspension on GitHub, so the row changes behind this page.
+  // An owner lifts a suspension on GitHub, and an admin approves in the
+  // service, so the row changes behind this page.
   // A Connect view doesn't reread: its Connect is out of reach during a read.
-  const suspended = services.data?.connectors
-    .flatMap((row) => ("github" in row ? row.github.accounts : []))
-    .some((account) => githubAccountStart(account)?.kind === "open");
+  const changesElsewhere = services.data?.connectors.some(waitsForSomeoneElse);
   useRereadOnReturn(
-    props.visit === undefined && suspended === true,
+    props.visit === undefined && changesElsewhere === true,
     services.refetch,
   );
   if (props.visit?.catalogueId === "github") {
@@ -443,19 +461,20 @@ function changingConnectors(
     readonly isPending: boolean;
     readonly variables: ConnectorAction | undefined;
   },
-  direct: {
+  endings: ReadonlyArray<{
     readonly isPending: boolean;
     readonly variables: { readonly catalogueId: string } | undefined;
-  },
+  }>,
 ): {
   readonly writing: boolean;
   readonly disconnectingKey: string | null;
   readonly addingKey: string | null;
 } {
-  if (direct.isPending)
+  const ending = endings.find(({ isPending }) => isPending);
+  if (ending !== undefined)
     return {
       writing: true,
-      disconnectingKey: direct.variables?.catalogueId ?? null,
+      disconnectingKey: ending.variables?.catalogueId ?? null,
       addingKey: null,
     };
   const running = action.isPending ? action.variables : undefined;
@@ -840,12 +859,13 @@ function EnvironmentMcpServers({
     rememberConnectRefusal(connectRefusalLine(reason), origin),
   );
   const direct = useDirectConnectorDisconnect();
+  const cancelApproval = useCancelConnectorApproval();
   const openLink = useOpenLink();
   const [findingCreatedServer, setFindingCreatedServer] = useState(false);
-  const { writing, disconnectingKey, addingKey } = changingConnectors(
-    action,
+  const { writing, disconnectingKey, addingKey } = changingConnectors(action, [
     direct,
-  );
+    cancelApproval,
+  ]);
   const actionsHeld = writing || findingCreatedServer;
   const environmentId = source.kind === "pool" ? source.environmentId : null;
   const latestPress = useRef(0);
@@ -1490,6 +1510,27 @@ function EnvironmentMcpServers({
     ): void => {
       if (environmentId !== null)
         disconnectService(service, environmentId, opener);
+    },
+    onReconnect: (service: EnvironmentConnectorSummary): void =>
+      reconnectService(
+        service,
+        CONNECTOR_CATALOGUE.find((item) => item.id === service.catalogueId),
+      ),
+    onCancelApproval: (
+      catalogueId: string,
+      { cancel }: ConnectorApprovalWait,
+    ): void => {
+      if (environmentId === null) return;
+      const release = disconnectSlot.take("disconnect");
+      if (release === null) return;
+      startPress();
+      void cancelApproval
+        .mutateAsync({ environmentId, catalogueId, cancel })
+        .then(() => setIssue(null))
+        .catch(() =>
+          setIssue({ kind: "refused", line: CANCEL_APPROVAL_FAILED }),
+        )
+        .finally(release);
     },
     onEdit: (
       server: ConfigurationConnectorServer,

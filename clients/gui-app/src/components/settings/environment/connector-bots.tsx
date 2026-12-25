@@ -29,7 +29,7 @@ import { useUsageBotLinks } from "./use-usage-bot-links";
 export function ConnectorBotsButton(props: {
   readonly usedBy: ConnectorBots;
   readonly catalogueId: string | null;
-  /** Whether this person may change the connectors here. */
+  /** Whether this person may give the connector to a bot from here. */
   readonly canEdit: boolean;
   readonly expanded: boolean;
   readonly onToggle: () => void;
@@ -89,7 +89,7 @@ export function StoppingBots(props: {
 export function ConnectorBotList(props: {
   readonly usedBy: ConnectorUse;
   readonly catalogueId: string | null;
-  /** Whether this person may change the connectors here. */
+  /** Whether this person may give the connector to a bot from here. */
   readonly canEdit: boolean;
 }): ReactNode {
   const { usedBy, catalogueId } = props;

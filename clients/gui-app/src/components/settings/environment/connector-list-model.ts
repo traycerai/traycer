@@ -37,6 +37,11 @@ import {
   ownedCatalogueId,
   unifiedConnectStep,
 } from "./connector-selection";
+import {
+  connectorAccessEnded,
+  connectorApprovalEnded,
+  connectorApprovalWait,
+} from "./connector-approval";
 import type { ReturnView } from "./connector-return-broker";
 
 export interface ListedConnectorModel {
@@ -194,7 +199,8 @@ function catalogueConnection(
   if (service === undefined || catalogueLabel(server) === null) return null;
   if (connectorSwitchedOff(server)) return "off";
   return connectorSignedIn(server) ||
-    connectorServiceConnection(service) !== "not_connected"
+    connectorServiceConnection(service) !== "not_connected" ||
+    connectorAccessEnded(service)
     ? "on"
     : null;
 }
@@ -396,6 +402,10 @@ type ConnectorStanding =
   /** Somebody's own server that is on and needs no sign-in. */
   | "plain"
   | "unfinished"
+  /** The service ended the connection. */
+  | "lost"
+  /** It waits for the service's own admin. */
+  | "approval"
   | "signed-out"
   | "off"
   /** The two reads don't agree on it, or one of them failed. */
@@ -428,6 +438,8 @@ function serverStanding(
   managed: boolean,
 ): ConnectorStanding {
   if (model.uncertain) return "unsure";
+  const interrupted = interruptedStanding(model.service);
+  if (interrupted !== null) return interrupted;
   if (connectorSwitchedOff(server)) return "off";
   if (model.owned !== undefined && (model.connected || model.partly))
     return model.connected ? "connected" : "unfinished";
@@ -435,10 +447,20 @@ function serverStanding(
   return connectorSignedIn(server) ? "plain" : "signed-out";
 }
 
+/** A connection somebody has to act on before it works, whatever its tools have. */
+function interruptedStanding(
+  service: EnvironmentConnectorSummary | undefined,
+): "lost" | "approval" | null {
+  if (connectorApprovalWait(service) !== null) return "approval";
+  return connectorAccessEnded(service) ? "lost" : null;
+}
+
 function serviceStanding(
   service: EnvironmentConnectorSummary | undefined,
 ): ConnectorStanding {
   if (service === undefined) return "absent";
+  const interrupted = interruptedStanding(service);
+  if (interrupted !== null) return interrupted;
   const connection = connectorServiceConnection(service);
   // Its connection is a server's, and that server isn't in the list yet.
   if (ownedCatalogueId(service.catalogueId) === null)
@@ -591,13 +613,21 @@ export function rowUnsure(
   );
 }
 
+function accountShown(
+  standing: ConnectorStanding,
+  service: EnvironmentConnectorSummary | undefined,
+): string | null {
+  if (standing === "approval")
+    return connectorApprovalWait(service)?.place ?? null;
+  return standing === "connected" ? connectorShownAccount(service) : null;
+}
+
 /** An account is found by its name only while the row shows it. */
 function accountWords(
   standing: ConnectorStanding,
   service: EnvironmentConnectorSummary | undefined,
 ): readonly string[] {
-  const account =
-    standing === "connected" ? connectorShownAccount(service) : null;
+  const account = accountShown(standing, service);
   return account === null ? [] : [account];
 }
 
@@ -680,17 +710,39 @@ function usageInstalls(
   );
 }
 
+/** Whether a bot can be given it: not while its connection needs a repair. */
+export function takesBots(
+  service: EnvironmentConnectorSummary | undefined,
+): boolean {
+  return (
+    service?.events?.status === "connected" && !connectorApprovalEnded(service)
+  );
+}
+
 export function connectorBots(
   service: EnvironmentConnectorSummary | undefined,
   usage: ConnectorUsageRead,
 ): ConnectorBots {
-  if (service?.events?.status !== "connected" || usage === "loading")
-    return null;
+  if (service === undefined || usage === "loading") return null;
+  const connected = service.events?.status === "connected";
+  if (!connected && interruptedStanding(service) === null) return null;
   const bots = connectorUsageBots(service, usage);
-  if (usage === undefined || bots === null) return "unread";
+  if (usage === undefined || bots === null) return connected ? "unread" : null;
+  return connectorUse(service, usage, bots);
+}
+
+function connectorUse(
+  service: EnvironmentConnectorSummary,
+  usage: ConnectorUsageResponse,
+  bots: readonly ConnectorUsageBot[],
+): ConnectorUse | null {
   const installs = usageInstalls(service, usage);
-  // Bots this person may not see use it too, so "none" would be wrong.
-  if (bots.length === 0 && installs.some(({ moreBots }) => moreBots))
+  // "None" offers the connector to a bot. Bots this person may not see can use
+  // it too, and then "none" would be wrong.
+  if (
+    bots.length === 0 &&
+    (!takesBots(service) || installs.some(({ moreBots }) => moreBots))
+  )
     return null;
   const only = installs.length === 1 ? installs[0] : undefined;
   return {
@@ -727,6 +779,17 @@ export function botsStopping(
   return usageInstalls(service, usage).some(({ moreBots }) => moreBots)
     ? null
     : connectorUsageBots(service, usage);
+}
+
+/** The bots a row keeps while its connection is being repaired. */
+export function repairedBots(
+  service: EnvironmentConnectorSummary | undefined,
+  usage: ConnectorUsageRead,
+): ConnectorBots {
+  return interruptedStanding(service) !== null ||
+    connectorApprovalEnded(service)
+    ? connectorBots(service, usage)
+    : null;
 }
 
 /** Whether a GitHub account's tools can be listed and switched. */

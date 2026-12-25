@@ -1656,6 +1656,75 @@ function recordFrom<T>(map: ReadonlyMap<string, T>): Record<string, T> {
   return out;
 }
 
+/**
+ * One of a state's list maps with a change's edits over it. The prior record is
+ * read in place, copied whole at the first edit and returned itself when there
+ * was none: it is a committed state, which later folds read again.
+ */
+class CopyOnEditLists {
+  private copy: Map<string, string[]> | null = null;
+
+  constructor(
+    private readonly prior: Readonly<Record<string, readonly string[]>>,
+  ) {}
+
+  get(key: string): readonly string[] {
+    return this.copy === null
+      ? listOf(this.prior, key)
+      : (this.copy.get(key) ?? []);
+  }
+
+  add(key: string, value: string): void {
+    if (!this.get(key).includes(value)) addToList(this.edited(), key, value);
+  }
+
+  remove(key: string, value: string): void {
+    if (this.get(key).includes(value)) {
+      removeFromList(this.edited(), key, value);
+    }
+  }
+
+  record(): Readonly<Record<string, readonly string[]>> {
+    return this.copy === null ? this.prior : recordFrom(this.copy);
+  }
+
+  private edited(): Map<string, string[]> {
+    this.copy ??= listsFrom(this.prior);
+    return this.copy;
+  }
+}
+
+/**
+ * How many turns one fold looks up by scanning every steer target before it
+ * indexes them all. An index costs about two scans in a chat steered thousands
+ * of times and allocates several times more, and most changes ask about one or
+ * two turns; one scan a turn would make a change of many turns quadratic.
+ */
+const STEER_TARGET_SCANS_BEFORE_INDEX = 2;
+
+/** Each turn key to the user message ids whose steer blocks it holds. */
+function steerTargetsByTurn(
+  steerTargets: TranscriptFoldState["steerTargets"],
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const byTurn = new Map<string, Set<string>>();
+  for (const messageId of Object.keys(steerTargets)) {
+    for (const turnKey of steerTargets[messageId]) {
+      const held = byTurn.get(turnKey);
+      if (held === undefined) byTurn.set(turnKey, new Set([messageId]));
+      else held.add(messageId);
+    }
+  }
+  return byTurn;
+}
+
+/** A key is an id from a record, so it may be the name of an inherited property. */
+function listOf(
+  record: Readonly<Record<string, readonly string[]>>,
+  key: string,
+): readonly string[] {
+  return Object.hasOwn(record, key) ? record[key] : [];
+}
+
 function maxPosition(held: number | null, position: number): number {
   return held === null ? position : Math.max(held, position);
 }
@@ -1817,14 +1886,11 @@ export function* foldTranscriptRows(
   }
 
   // --- Events: every event-side fold continues from its persisted value. ---
-  const steerLifecycle: SteerLifecycleFold = {
-    steeredMessageIds: new Set(prior.completedSteer.messageIds),
-    steerRequestMessageIdsByQueueItemId: new Map(
-      Object.entries(prior.completedSteer.requestMessageIdByQueueItemId),
-    ),
-  };
+  // `null` until an event can move it: the copy is as large as the chat's
+  // steers, and few changes hold such an event.
+  let steerLifecycle: SteerLifecycleFold | null = null;
   const openTurns = new Set(prior.openTurnKeys);
-  const stopTriggers = listsFrom(prior.stopTriggers);
+  const stopTriggers = new CopyOnEditLists(prior.stopTriggers);
   const pauseTurnsInChange = new Map<string, string>();
   const eventRowTurnKeys = new Map<string, string>();
   const changeEventsByTurn = new Map<string, OpenPositionedEvent[]>();
@@ -1859,7 +1925,15 @@ export function* foldTranscriptRows(
     eventsThrough = maxPosition(eventsThrough, touch.position);
     const event = touch.event;
 
-    applySteerLifecycleEvent(steerLifecycle, event);
+    if (STEER_LIFECYCLE_EVENT_TYPES.has(event.type)) {
+      steerLifecycle ??= {
+        steeredMessageIds: new Set(prior.completedSteer.messageIds),
+        steerRequestMessageIdsByQueueItemId: new Map(
+          Object.entries(prior.completedSteer.requestMessageIdByQueueItemId),
+        ),
+      };
+      applySteerLifecycleEvent(steerLifecycle, event);
+    }
 
     if (event.turnId !== null) {
       if (event.type === "turn.started") {
@@ -1910,7 +1984,7 @@ export function* foldTranscriptRows(
       event.turnId !== null &&
       event.messageId !== null
     ) {
-      addToList(stopTriggers, event.messageId, event.turnId);
+      stopTriggers.add(event.messageId, event.turnId);
     }
     if (event.type === "checkpoint.captured" && event.turnId !== null) {
       changedCheckpoints.set(event.turnId, {
@@ -1927,13 +2001,15 @@ export function* foldTranscriptRows(
 
   // A completed-steer badge that appeared or was retracted moves exactly the
   // user row it names.
-  const priorSteered = new Set(prior.completedSteer.messageIds);
-  for (const messageId of steerLifecycle.steeredMessageIds) {
-    if (!priorSteered.has(messageId)) touchedUsers.add(messageId);
-  }
-  for (const messageId of priorSteered) {
-    if (!steerLifecycle.steeredMessageIds.has(messageId)) {
-      touchedUsers.add(messageId);
+  if (steerLifecycle !== null) {
+    const priorSteered = new Set(prior.completedSteer.messageIds);
+    for (const messageId of steerLifecycle.steeredMessageIds) {
+      if (!priorSteered.has(messageId)) touchedUsers.add(messageId);
+    }
+    for (const messageId of priorSteered) {
+      if (!steerLifecycle.steeredMessageIds.has(messageId)) {
+        touchedUsers.add(messageId);
+      }
     }
   }
 
@@ -2013,20 +2089,36 @@ export function* foldTranscriptRows(
   // touched user is steered into or stopped by is re-described with it -
   // those rows render the user record. Expanding one can expand the other, so
   // run to a fixpoint. A turn whose records did not move keeps its targets.
-  const steerTargets = listsFrom(prior.steerTargets);
+  const steerTargets = new CopyOnEditLists(prior.steerTargets);
   const targetsByTurn = new Map<string, ReadonlySet<string>>();
-  for (const [messageId, turnKeys] of steerTargets) {
-    for (const turnKey of turnKeys) {
-      targetsByTurn.set(
-        turnKey,
-        new Set([...(targetsByTurn.get(turnKey) ?? []), messageId]),
+  let priorTargetsByTurn: ReadonlyMap<string, ReadonlySet<string>> | null =
+    null;
+  let targetScans = 0;
+  const priorTargetsOf = (turnKey: string): ReadonlySet<string> => {
+    if (targetScans < STEER_TARGET_SCANS_BEFORE_INDEX) {
+      targetScans += 1;
+      return new Set(
+        Object.keys(prior.steerTargets).filter((messageId) =>
+          prior.steerTargets[messageId].includes(turnKey),
+        ),
       );
     }
-  }
+    priorTargetsByTurn ??= steerTargetsByTurn(prior.steerTargets);
+    return priorTargetsByTurn.get(turnKey) ?? new Set<string>();
+  };
+  // The user records a turn's steer blocks name. A turn the loop below has not
+  // reached still has the prior's, since only the loop edits a turn's entries.
+  const targetsOf = (turnKey: string): ReadonlySet<string> => {
+    const held = targetsByTurn.get(turnKey);
+    if (held !== undefined) return held;
+    const stored = priorTargetsOf(turnKey);
+    targetsByTurn.set(turnKey, stored);
+    return stored;
+  };
   const isNested = (messageId: string): boolean =>
-    (steerTargets.get(messageId)?.length ?? 0) > 0;
+    steerTargets.get(messageId).length > 0;
   const wasNested = (messageId: string): boolean =>
-    (prior.steerTargets[messageId]?.length ?? 0) > 0;
+    listOf(prior.steerTargets, messageId).length > 0;
   const retargeted = new Set<string>();
   const nestingCandidates = new Set<string>();
   const expandedUsers = new Set<string>();
@@ -2036,15 +2128,15 @@ export function* foldTranscriptRows(
       if (retargeted.has(turnKey)) continue;
       retargeted.add(turnKey);
       const next = turnFacts.get(turnKey)?.steerTargets ?? new Set<string>();
-      const before = targetsByTurn.get(turnKey) ?? new Set<string>();
+      const before = targetsOf(turnKey);
       for (const messageId of before) {
         if (next.has(messageId)) continue;
-        removeFromList(steerTargets, messageId, turnKey);
+        steerTargets.remove(messageId, turnKey);
         nestingCandidates.add(messageId);
       }
       for (const messageId of next) {
         if (before.has(messageId)) continue;
-        addToList(steerTargets, messageId, turnKey);
+        steerTargets.add(messageId, turnKey);
         nestingCandidates.add(messageId);
       }
       targetsByTurn.set(turnKey, next);
@@ -2061,9 +2153,9 @@ export function* foldTranscriptRows(
       if (expandedUsers.has(messageId)) continue;
       expandedUsers.add(messageId);
       const related = [
-        ...(prior.steerTargets[messageId] ?? []),
-        ...(steerTargets.get(messageId) ?? []),
-        ...(stopTriggers.get(messageId) ?? []),
+        ...listOf(prior.steerTargets, messageId),
+        ...steerTargets.get(messageId),
+        ...stopTriggers.get(messageId),
       ];
       for (const turnKey of related) {
         if (touchedTurns.has(turnKey)) continue;
@@ -2425,7 +2517,7 @@ export function* foldTranscriptRows(
   {
     const neededUsers: string[] = [];
     for (const turnKey of touchedTurns) {
-      neededUsers.push(...(targetsByTurn.get(turnKey) ?? []));
+      neededUsers.push(...targetsOf(turnKey));
       const lastStop = stopsOf(turnKey).at(-1);
       if (lastStop !== undefined && lastStop.event.messageId !== null) {
         neededUsers.push(lastStop.event.messageId);
@@ -2433,6 +2525,17 @@ export function* foldTranscriptRows(
     }
     yield* loadUsers(neededUsers);
   }
+
+  let storedSteered: ReadonlySet<string> | null = null;
+  const hasCompletedSteer = (messageId: string): boolean => {
+    if (steerLifecycle !== null) {
+      return steerLifecycle.steeredMessageIds.has(messageId);
+    }
+    // One set for the fold: a list search per user row would make a change of
+    // many user rows quadratic.
+    storedSteered ??= new Set(prior.completedSteer.messageIds);
+    return storedSteered.has(messageId);
+  };
 
   // --- Re-describe every touched unit. ---
   const units: OpenFoldUnit[] = [];
@@ -2466,7 +2569,7 @@ export function* foldTranscriptRows(
         return notContinued("an assistant turn has no stored walk state");
       }
       const usersById = new Map<string, OpenUserMessage>();
-      for (const messageId of targetsByTurn.get(turnKey) ?? []) {
+      for (const messageId of targetsOf(turnKey)) {
         const record = liveUsers.get(messageId);
         if (record !== undefined && record.message.role === "user") {
           usersById.set(messageId, record.message);
@@ -2572,7 +2675,7 @@ export function* foldTranscriptRows(
             rowId: messageId,
             createdAt: record.message.timestamp,
             source: { kind: "user", messageId },
-            context: steerLifecycle.steeredMessageIds.has(messageId)
+            context: hasCompletedSteer(messageId)
               ? COMPLETED_STEER_CONTEXT
               : EMPTY_ROW_CONTEXT,
           },
@@ -2769,14 +2872,17 @@ export function* foldTranscriptRows(
       eventsThrough,
       region: nextRegion,
       openTurnKeys: [...nextOpenTurns],
-      steerTargets: recordFrom(steerTargets),
-      completedSteer: {
-        messageIds: [...steerLifecycle.steeredMessageIds],
-        requestMessageIdByQueueItemId: recordFrom(
-          steerLifecycle.steerRequestMessageIdsByQueueItemId,
-        ),
-      },
-      stopTriggers: recordFrom(stopTriggers),
+      steerTargets: steerTargets.record(),
+      completedSteer:
+        steerLifecycle === null
+          ? prior.completedSteer
+          : {
+              messageIds: [...steerLifecycle.steeredMessageIds],
+              requestMessageIdByQueueItemId: recordFrom(
+                steerLifecycle.steerRequestMessageIdsByQueueItemId,
+              ),
+            },
+      stopTriggers: stopTriggers.record(),
       setup: setupState,
     },
     units,

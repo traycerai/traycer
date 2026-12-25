@@ -17,6 +17,8 @@ import {
   createBrowserSessionsHostDirectory,
   type BrowserSessionsHostDirectory,
 } from "../browser-sessions-transport";
+// Loaded with this file: a directory answering with a remote row waits for it.
+import "../personal-remote-transport";
 import { hostListResultForOwner } from "./browser-sessions-stream-fixture";
 
 /**

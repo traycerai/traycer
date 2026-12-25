@@ -1261,7 +1261,7 @@ describe("chat find projection", () => {
     expect(joined).not.toContain(descriptionOnly);
   });
 
-  it("counts a started background command's command, under its own card, and no header text", () => {
+  it("counts a started background command's name and, under its own card, its command", () => {
     const assistant: ChatMessageModel = {
       ...makeMessage(21, "assistant"),
       segments: [startedCommand("shell-1", null)],
@@ -1277,6 +1277,10 @@ describe("chat find projection", () => {
 
     expect(row.units).toEqual([
       expect.objectContaining({
+        unitId: chatFindSegmentUnitId("shell-1"),
+        text: "deploy watcher",
+      }),
+      expect.objectContaining({
         unitId,
         text: "tail -f deploy.log",
         owningChain: [deriveInterviewCollapsibleKey(TILE_INSTANCE_ID, unitId)],
@@ -1284,7 +1288,7 @@ describe("chat find projection", () => {
     ]);
   });
 
-  it("counts the command a restart ran, under its own card", () => {
+  it("counts a restart's name and, under its own card, the command it ran", () => {
     const assistant: ChatMessageModel = {
       ...makeMessage(21, "assistant"),
       segments: [
@@ -1314,6 +1318,10 @@ describe("chat find projection", () => {
     const unitId = chatFindBackgroundCommandUnitId("shell-2");
 
     expect(row.units).toEqual([
+      expect.objectContaining({
+        unitId: chatFindSegmentUnitId("shell-2"),
+        text: "deploy watcher",
+      }),
       expect.objectContaining({
         unitId,
         text: "tail -F deploy.log",

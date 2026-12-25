@@ -8,21 +8,14 @@ export interface BotConnectorOptionsScope {
   readonly scopeKind: string;
 }
 
-/** One or more places' numbers in a counts read. */
-export type BotConnectorCountsScope =
-  | {
-      readonly provider: string;
-      readonly installKey: string;
-      readonly want: string;
-      readonly scopeKey: string;
-    }
-  | {
-      readonly provider: string;
-      readonly installKey: string;
-      readonly scopeKeys: readonly string[];
-      readonly want: string;
-      readonly levels?: readonly string[] | undefined;
-    };
+/** What a counts read asks: one number for some scopes of one install. */
+export interface BotConnectorCountsScope {
+  readonly provider: string;
+  readonly installKey: string;
+  readonly scopeKeys: readonly string[];
+  readonly want: string;
+  readonly levels?: readonly string[] | undefined;
+}
 
 function compareText(left: string, right: string): number {
   if (left < right) return -1;
@@ -116,31 +109,19 @@ export const botConnectorQueryKeys = {
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
     asked: BotConnectorCountsScope,
-  ): readonly unknown[] =>
-    "scopeKey" in asked
-      ? [
-          "bot-connector-settings",
-          "counts",
-          ...scopeParts(scope),
-          ...botParts(bot),
-          asked.provider,
-          asked.installKey,
-          asked.want,
-          asked.scopeKey,
-        ]
-      : [
-          "bot-connector-settings",
-          "counts",
-          ...scopeParts(scope),
-          ...botParts(bot),
-          asked.provider,
-          asked.installKey,
-          asked.want,
-          asked.scopeKeys,
-          asked.levels === undefined || asked.levels.length === 0
-            ? null
-            : [...new Set(asked.levels)].sort(compareText),
-        ],
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "counts",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    asked.provider,
+    asked.installKey,
+    asked.want,
+    asked.scopeKeys,
+    asked.levels === undefined || asked.levels.length === 0
+      ? null
+      : [...new Set(asked.levels)].sort(compareText),
+  ],
   mentions: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,

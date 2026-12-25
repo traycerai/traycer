@@ -91,6 +91,7 @@ import {
   type ChatTileHarness,
 } from "./chat-tile-test-support";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 type Harness = ChatTileHarness;
 
@@ -115,7 +116,7 @@ function toastText(message: unknown): string {
  */
 function sendTestMessage(harness: Harness, content: JsonContent): void {
   harness.handle.store.getState().sendMessage({
-    content,
+    content: sendable(content),
     sender: { type: "user", userId: OWNER_ID },
     settings: {
       ultracode: false,
@@ -381,7 +382,7 @@ describe("useChatSetupFailureRestoreDriver", () => {
 
     act(() => {
       harness.handle.store.getState().sendMessage({
-        content: failedContent,
+        content: sendable(failedContent),
         sender: { type: "user", userId: OWNER_ID },
         settings: {
           ultracode: false,

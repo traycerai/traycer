@@ -146,26 +146,133 @@ test("bots that couldn't be read show as Unknown", async ({ page }) => {
   ).toBeVisible();
 });
 
+/** How far the page scrolls sideways, and what of a connector sticks out. */
+function beyondViewport(page: Page) {
+  return page.evaluate(() => ({
+    page:
+      document.documentElement.scrollWidth -
+      document.documentElement.clientWidth,
+    connectors: [...document.querySelectorAll("li[data-connector] *")]
+      .filter((element) => {
+        const box = element.getBoundingClientRect();
+        return (
+          box.width > 0 &&
+          (box.left < -0.5 || box.right > window.innerWidth + 0.5)
+        );
+      })
+      .map((element) => element.textContent),
+  }));
+}
+
 for (const width of [320, 390, 768, 1280]) {
   test(`nothing scrolls sideways at ${String(width)} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await open(page, "settled");
     await expect(buttonIn(page, "slack", "3 bots")).toBeVisible();
 
-    const beyond = await page.evaluate(() => ({
-      page:
-        document.documentElement.scrollWidth -
-        document.documentElement.clientWidth,
-      connectors: [...document.querySelectorAll("li[data-connector] *")]
-        .filter((element) => {
-          const box = element.getBoundingClientRect();
-          return box.width > 0 && box.right > window.innerWidth + 0.5;
-        })
-        .map((element) => element.textContent),
-    }));
-    expect(beyond).toEqual({ page: 0, connectors: [] });
+    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
   });
 }
+
+/** Sentry's row in each of its states, with the buttons that row must show. */
+const SENTRY_SCENES = [
+  {
+    scene: "sentryAsked",
+    line: "Waiting for a Sentry admin · Acme",
+    buttons: ["Copy message", "Cancel"],
+  },
+  {
+    scene: "sentryAsked&asked=teammate",
+    line: "Waiting for a Sentry admin · Acme",
+    buttons: ["Cancel"],
+  },
+  {
+    scene: "sentryAsked&role=viewer",
+    line: "Waiting for a Sentry admin · Acme",
+    buttons: [],
+  },
+  {
+    scene: "sentryLinkEnded",
+    line: "The link has ended · Acme",
+    buttons: ["Copy new message", "Cancel"],
+  },
+  {
+    scene: "sentryApproved",
+    line: "A Sentry admin approved Acme",
+    buttons: ["Connect", "Cancel"],
+  },
+  { scene: "sentryLost", line: "Not connected", buttons: ["Reconnect"] },
+  {
+    scene: "sentryApprovalEnded",
+    line: "Sentry approval ended",
+    buttons: ["Reconnect"],
+  },
+];
+
+for (const { scene, line, buttons } of SENTRY_SCENES) {
+  test(`${scene}: Sentry stands above Slack and fits at 390 px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 900 });
+    await open(page, scene);
+    await expect(
+      connector(page, "sentry").getByText(line, { exact: true }),
+    ).toBeVisible();
+    for (const name of buttons)
+      await expect(buttonIn(page, "sentry", name)).toBeInViewport({ ratio: 1 });
+
+    const order = await ids(rows(page));
+    expect(order.filter((id) => id === "sentry" || id === "slack")).toEqual([
+      "sentry",
+      "slack",
+    ]);
+    for (const button of await connector(page, "sentry")
+      .getByRole("button")
+      .all())
+      await expect(button).toBeInViewport({ ratio: 1 });
+    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+  });
+}
+
+test("focus stays in Sentry's row when it turns out an admin has to approve", async ({
+  page,
+}) => {
+  await open(page, "empty");
+  await connectByKeyboard(page, "sentry", "Sentry");
+
+  await page.evaluate(() => {
+    window.__connectorList?.answer("status", {
+      kind: "result",
+      result: { kind: "awaiting_approval" },
+    });
+    window.dispatchEvent(new Event("focus"));
+  });
+
+  await expect(
+    connector(page, "sentry").getByText("Waiting for a Sentry admin · Acme", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expectFocusIn(page, "sentry");
+  await expect(connector(page, "sentry")).toBeInViewport();
+});
+
+test("Copy new message keeps focus on its button", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await open(page, "sentryLinkEnded");
+
+  await buttonIn(page, "sentry", "Copy new message").press("Enter");
+
+  await expect(
+    connector(page, "sentry").getByText("Waiting for a Sentry admin · Acme", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(buttonIn(page, "sentry", "Copied")).toBeFocused();
+});
 
 test("focus goes from a pressed tile to its row, and back on Cancel", async ({
   page,

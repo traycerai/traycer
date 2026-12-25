@@ -4,6 +4,7 @@ import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/
 import {
   CONNECTOR_LIST_COPY as COPY,
   connectorAddress,
+  connectorShortName,
 } from "@traycer/protocol/environment/connector-list";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -13,6 +14,10 @@ import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-us
 import type { GuardedConnectorFence } from "@/hooks/environment/team/use-mcp-servers";
 import { AddToTeamButton } from "./add-to-team-button";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
+import {
+  connectorApprovalEnded,
+  type ConnectorApprovalWait,
+} from "./connector-approval";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import {
   botsStopping,
@@ -21,10 +26,12 @@ import {
   disconnectRemovesServer,
   listedBots,
   serverActionOffered,
+  takesBots,
   type ConnectorListing,
   type RenderedConnectorRows,
 } from "./connector-list-model";
 import {
+  ConnectorLine,
   ConnectorMenu,
   ConnectorRowHead,
   ConnectorRowPanel,
@@ -68,6 +75,13 @@ export interface ConnectorListPage extends ConnectorRowPage {
     service: EnvironmentConnectorSummary,
     opener: HTMLElement,
   ) => void;
+  /** Signs in again to one that still works. It keeps working meanwhile. */
+  readonly onReconnect: (service: EnvironmentConnectorSummary) => void;
+  /** Withdraws the request to a service's own admin. */
+  readonly onCancelApproval: (
+    catalogueId: string,
+    wait: ConnectorApprovalWait,
+  ) => void;
   readonly onEdit: (
     server: ConfigurationConnectorServer,
     opener: HTMLElement,
@@ -94,6 +108,8 @@ function standingLine(
       };
     case "unfinished":
       return { tone: "waiting", line: COPY.unfinished };
+    case "lost":
+      return { tone: "failed", line: COPY.notConnected };
     case "signed-out":
       return { tone: "waiting", line: COPY.notLoggedIn(address ?? "") };
     case "off":
@@ -101,6 +117,8 @@ function standingLine(
     case "plain":
     case "unsure":
       return address === null ? null : { tone: "plain", line: address };
+    // It has a row of its own.
+    case "approval":
     case "absent":
       return null;
   }
@@ -334,6 +352,7 @@ function SettledRow(
   // A connector that is off still offers Tools; its panel says none are listed.
   const hasTools = toolsServer !== null;
   const editable = page.canEdit && listing.standing !== "unsure";
+  const givesBots = page.canEdit && takesBots(service);
   return (
     <>
       <ConnectorRowHead
@@ -360,7 +379,7 @@ function SettledRow(
             <ConnectorBotsButton
               usedBy={usedBy}
               catalogueId={catalogueId}
-              canEdit={page.canEdit}
+              canEdit={givesBots}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
@@ -408,7 +427,7 @@ function SettledRow(
           <ConnectorBotList
             usedBy={listed}
             catalogueId={catalogueId}
-            canEdit={page.canEdit}
+            canEdit={givesBots}
           />
         )}
         {open === "tools" && hasTools ? (
@@ -430,15 +449,19 @@ function SettledRow(
 
 function Standing(props: { readonly listing: ConnectorListing }): ReactNode {
   const { listing } = props;
+  const { name, catalogueId } = listing;
   const standing = standingLine(listing);
   return standing === null ? null : (
-    <ConnectorStatus
-      name={listing.name}
-      tone={standing.tone}
-      line={standing.line}
-    >
-      {null}
-    </ConnectorStatus>
+    <>
+      <ConnectorStatus name={name} tone={standing.tone} line={standing.line}>
+        {null}
+      </ConnectorStatus>
+      {connectorApprovalEnded(listing.service) ? (
+        <ConnectorLine tone="waiting">
+          {COPY.approvalEnded(connectorShortName(catalogueId, name))}
+        </ConnectorLine>
+      ) : null}
+    </>
   );
 }
 
@@ -499,19 +522,19 @@ function TurnOnButton(props: {
   );
 }
 
-/** Finishes a connection, or signs in to somebody's own connector. */
+/** Finishes or repairs a connection, or signs in to somebody's own connector. */
 function ConnectButton(
   props: SettledRowProps & { readonly variant: "default" | "outline" },
 ): ReactNode {
   const { listing, page } = props;
-  const { standing } = listing;
+  const { standing, service } = listing;
+  const live = service !== undefined && connectorApprovalEnded(service);
+  const reconnects = standing === "unfinished" || standing === "lost" || live;
   if (
     !page.canEdit ||
     page.environmentId === null ||
-    !(
-      standing === "unfinished" ||
-      (standing === "signed-out" && serverActionOffered(listing))
-    )
+    standing === "unsure" ||
+    !(reconnects || (standing === "signed-out" && serverActionOffered(listing)))
   )
     return null;
   return (
@@ -519,9 +542,12 @@ function ConnectButton(
       type="button"
       variant={props.variant}
       disabled={page.held || listing.blocked}
-      onClick={(event) => page.onPress(listing, event.currentTarget)}
+      onClick={(event) => {
+        if (live) page.onReconnect(service);
+        else page.onPress(listing, event.currentTarget);
+      }}
     >
-      {standing === "unfinished" ? COPY.reconnect : COPY.connect}
+      {reconnects ? COPY.reconnect : COPY.connect}
     </Button>
   );
 }

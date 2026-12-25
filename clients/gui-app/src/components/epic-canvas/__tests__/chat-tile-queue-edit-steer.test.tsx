@@ -48,6 +48,7 @@ import {
   negotiateCreateChat,
   projectTileChatAs,
 } from "./chat-tile-side-chat-support";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 function unrelatedCreateChatError(): HostRpcError {
   return new HostRpcError({
@@ -120,6 +121,7 @@ describe("chat-tile queue edit save-and-steer routing (decision 14)", () => {
     act(() => {
       const accepted = onSubmitMessage({
         content: QUEUED_CONTENT,
+        files: NO_FILES,
         contentText: "edited queue item",
         attachments: [],
         settings: QUEUED_SETTINGS,
@@ -183,6 +185,7 @@ describe("chat-tile queue edit save-and-steer routing (decision 14)", () => {
     act(() => {
       const accepted = onSubmitMessage({
         content: QUEUED_CONTENT,
+        files: NO_FILES,
         contentText: "edited queue item",
         attachments: [],
         settings: { ...QUEUED_SETTINGS, model: "claude-opus" },
@@ -246,6 +249,7 @@ describe("chat-tile queue edit save-and-steer routing (decision 14)", () => {
     act(() => {
       const accepted = onSubmitMessage({
         content: QUEUED_CONTENT,
+        files: NO_FILES,
         contentText: "edited queue item",
         attachments: [],
         settings: QUEUED_SETTINGS,
@@ -288,6 +292,7 @@ describe("chat-tile queue edit in a bot's Detailed view", () => {
     act(() => {
       const accepted = onSubmitMessage({
         content: QUEUED_CONTENT,
+        files: NO_FILES,
         contentText: "edited queue item",
         attachments: [],
         settings: QUEUED_SETTINGS,
@@ -347,6 +352,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       const accepted = onSideChat({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        files: NO_FILES,
         settings: QUEUED_SETTINGS,
       });
       // Accepted: a promise of the create, which the composer waits on.
@@ -400,6 +406,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       const accepted = onSideChat({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        files: NO_FILES,
         settings: QUEUED_SETTINGS,
       });
       // Accepted: a promise of the create, which the composer waits on.
@@ -452,6 +459,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       const accepted = onSideChat({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        files: NO_FILES,
         settings: QUEUED_SETTINGS,
       });
       // Accepted: a promise of the create, which the composer waits on.
@@ -511,6 +519,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       const accepted = onSideChatForA({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        files: NO_FILES,
         settings: QUEUED_SETTINGS,
       });
       // Accepted: a promise of the create, which the composer waits on.
@@ -716,6 +725,7 @@ describe("chat-tile composer folders while a queued message is edited", () => {
       void onSideChat({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        files: NO_FILES,
         settings: QUEUED_SETTINGS,
       });
     });
