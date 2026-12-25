@@ -1100,38 +1100,27 @@ describe("<SharingPanel /> My agents", () => {
       expect(text).not.toContain("threads and workers");
     });
 
-    it("opens on a tap on a touch screen, and closes on a tap elsewhere", async () => {
+    it("opens on a finger's tap, and closes on a tap elsewhere", async () => {
       testState.sharingDefaultSupported = true;
-      const shim = window.matchMedia.bind(window);
-      const matchMedia = vi
-        .spyOn(window, "matchMedia")
-        .mockImplementation((query) => ({
-          ...shim(query),
-          matches: query === "(pointer: coarse)",
-        }));
-      try {
-        renderSharingPanel();
-        const user = userEvent.setup();
+      renderSharingPanel();
+      const user = userEvent.setup();
 
-        await user.pointer({
-          keys: "[TouchA]",
-          target: screen.getByTestId("epic-sharing-my-agents-hint"),
-        });
-        // Read once the whole tap is over: the click it ends in must not close it.
-        expect(screen.getByRole("tooltip").textContent).toContain(
-          "your agents on this task",
-        );
+      await user.pointer({
+        keys: "[TouchA]",
+        target: screen.getByTestId("epic-sharing-my-agents-hint"),
+      });
+      // Read once the whole tap is over: the click it ends in must not close it.
+      expect(screen.getByRole("tooltip").textContent).toContain(
+        "your agents on this task",
+      );
 
-        await user.pointer({
-          keys: "[TouchA]",
-          target: screen.getByText("Share my agents"),
-        });
-        await waitFor(() => {
-          expect(screen.queryByRole("tooltip")).toBeNull();
-        });
-      } finally {
-        matchMedia.mockRestore();
-      }
+      await user.pointer({
+        keys: "[TouchA]",
+        target: screen.getByText("Share my agents"),
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("tooltip")).toBeNull();
+      });
     });
   });
 
