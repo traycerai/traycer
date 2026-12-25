@@ -10,7 +10,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import type { ChatRequestStamp } from "@traycer/protocol/persistence/epic/content-blocks";
-import type { ChatRequestListening } from "@traycer/protocol/persistence/epic/outside-conversation";
+import type {
+  ChatRequestListening,
+  ExternalMessageNote,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import {
   accumulateTurnContent,
   createTurnContentState,
@@ -45,7 +48,9 @@ const mockSession = vi.hoisted<{ handle: ChatSessionStoreHandle | null }>(
   () => ({ handle: null }),
 );
 const openSettings = vi.hoisted(() => vi.fn());
+const openLink = vi.hoisted(() => vi.fn());
 
+vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => openLink }));
 vi.mock("@/lib/registries/chat-session-registry", () => ({
   useExistingChatSessionHandle: () => mockSession.handle,
 }));
@@ -80,6 +85,7 @@ beforeEach(() => {
   mockSession.handle = session.handle;
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
   openSettings.mockClear();
+  openLink.mockClear();
 });
 
 afterEach(() => {
@@ -950,5 +956,90 @@ describe("RequestPermissionCard asking to hear more in a place", () => {
 
     const toggle = screen.getByRole("button", { expanded: false });
     expect(within(toggle).getByText(verdict)).toBeDefined();
+  });
+});
+
+describe("RequestPermissionCard for something asked for outside", () => {
+  const PAGE = "https://discord.com/channels/1001/2/3";
+
+  /** An open request that answers what Priya K wrote, or did, in #web. */
+  function openAskedOutside(asked: {
+    readonly provider: "discord" | "slack";
+    readonly url: string | null;
+    readonly note: ExternalMessageNote | null;
+  }): void {
+    seatRequests(session, OWNER_ACCESS, [permissionRequest("outside", {})]);
+    session.handle.store.setState({
+      messages: [
+        {
+          role: "user",
+          messageId: "message-1",
+          sender: { type: "user", userId: REQUEST_IDS.userId },
+          message: {
+            kind: "external",
+            content: { type: "doc", content: [] },
+            sender: { displayName: "Priya K", provider: asked.provider },
+            replyable: true,
+            late: false,
+            place: {
+              id: "2",
+              name: "#web",
+              kind: "public",
+              shared: false,
+              thread: null,
+              threadTitle: null,
+              message: "3",
+              asked: true,
+              url: asked.url,
+              botsInARow: null,
+            },
+            ...(asked.note === null ? {} : { note: asked.note }),
+          },
+          timestamp: 1,
+          sessionAnchor: null,
+        },
+      ],
+    });
+    render(
+      card({
+        ...stampOf("outside", null, null),
+        answersEvent: { messageId: "message-1" },
+      }),
+    );
+  }
+
+  function asker(): string | null {
+    return screen.getByText(/asked for it in/).textContent;
+  }
+
+  it("says who asked and where, and opens the message there", () => {
+    openAskedOutside({ provider: "discord", url: PAGE, note: null });
+
+    expect(asker()).toBe("Priya K asked for it in #web");
+    fireEvent.click(press("#web"));
+    expect(openLink.mock.calls).toEqual([[PAGE, "app", expect.anything()]]);
+  });
+
+  it("names the place without a link where the message has none", () => {
+    openAskedOutside({ provider: "discord", url: null, note: null });
+
+    expect(asker()).toBe("Priya K asked for it in #web");
+    expect(screen.queryByRole("button", { name: "#web" })).toBeNull();
+  });
+
+  it("says nobody asked where the bot was only told that something happened", () => {
+    openAskedOutside({
+      provider: "discord",
+      url: PAGE,
+      note: { kind: "added" },
+    });
+
+    expect(screen.queryByText(/asked for it/)).toBeNull();
+  });
+
+  it("leaves the card of a request from Slack as it was", () => {
+    openAskedOutside({ provider: "slack", url: PAGE, note: null });
+
+    expect(screen.queryByText(/asked for it/)).toBeNull();
   });
 });

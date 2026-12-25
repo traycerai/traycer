@@ -119,7 +119,8 @@ function partsInChat(args: {
   const { teams } = args;
   const { row, trip, unread } = teams;
   const leads = args.look === "card";
-  if (trip !== null) return tripParts(teams, trip, args.code, leads);
+  if (trip !== null)
+    return tripParts(teams, trip, args.code, { leads, locked: args.locked });
   if (row === null) return unread === null ? null : unreadParts(unread);
   if (args.added !== null && isFine(row)) return null;
   // A line has room for one thing to do. The request to copy stays in Edit bot.

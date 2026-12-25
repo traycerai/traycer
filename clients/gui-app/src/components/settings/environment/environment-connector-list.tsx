@@ -25,6 +25,7 @@ import {
   connectorAddress,
   connectorShortName,
 } from "@traycer/protocol/environment/connector-list";
+import type { ConnectorServicesResult } from "@/hooks/environment/use-connector-services";
 import {
   webhookUsageBots,
   type ConnectorUsageBot,
@@ -60,6 +61,10 @@ import {
   ConnectorStatus,
   ConnectorTile,
 } from "./connector-list-row";
+import { DiscordBotPicker } from "./discord-bot-picker";
+import { DISCORD, type DiscordShown } from "./discord-connection-model";
+import { DiscordUnread } from "./discord-connection-row";
+import { discordEntryRows } from "./discord-entries";
 import {
   followContents,
   pressPart,
@@ -91,6 +96,7 @@ import {
 } from "./connector-settled-row";
 import { useLastUsage } from "./use-row-panel";
 import { GithubListRow } from "./github-list-row";
+import { useDiscordListing } from "./use-discord-listing";
 import {
   onlySharedTeams,
   ownTeamsConnection,
@@ -124,6 +130,8 @@ interface EntryRowState {
 /** One connector as the list places it. */
 interface Entry {
   readonly key: string;
+  /** Names it for focus. The rows of one service share it. */
+  readonly connector: string;
   readonly category: string | null;
   readonly words: readonly string[];
   /** Null while it is a tile. */
@@ -141,6 +149,7 @@ const SETTLED = 2;
 
 export function EnvironmentConnectorList(props: {
   readonly page: ConnectorListPage;
+  readonly services: ConnectorServicesResult;
   readonly listings: readonly ConnectorListing[];
   readonly github: GithubListing;
   /** A service that is added without a browser trip, while it is added. */
@@ -158,6 +167,7 @@ export function EnvironmentConnectorList(props: {
 }): ReactNode {
   const { page, search } = props;
   const { environmentId } = page;
+  const discord = useDiscordListing(page, props.services);
   const returns = useSyncExternalStore(subscribeReturns, () =>
     environmentId === null ? NO_RETURNS : environmentReturns(environmentId),
   );
@@ -171,14 +181,16 @@ export function EnvironmentConnectorList(props: {
   );
   const entries = [
     githubEntry(props.github, page),
-    ...props.listings.map((listing) =>
-      listingEntry(listing, page, {
-        attempt: page.canEdit
-          ? listingAttempt(listing, environmentId, returns)
-          : null,
-        adding: props.addingKey === listing.key,
-        usage,
-      }),
+    ...props.listings.flatMap((listing) =>
+      discord.kind !== "ordinary" && listing.key === DISCORD
+        ? discordEntries(listing, discord, page)
+        : listingEntry(listing, page, {
+            attempt: page.canEdit
+              ? listingAttempt(listing, environmentId, returns)
+              : null,
+            adding: props.addingKey === listing.key,
+            usage,
+          }),
     ),
     webhookEntry(webhook.bots, page, webhookPicker),
   ].filter((entry) => entry !== null);
@@ -188,7 +200,7 @@ export function EnvironmentConnectorList(props: {
     {
       read: listRead(
         props.offersServices,
-        webhook.settled && !props.teamsUnread,
+        ownListsRead(webhook.settled, discord, props.teamsUnread),
         entries,
       ),
       offersServices: props.offersServices,
@@ -212,7 +224,7 @@ export function EnvironmentConnectorList(props: {
           rows.length === 0 ? null : (
             <YourConnectors count={switched ? null : rows.length}>
               {rows.map((row) => (
-                <EntryRow key={row.key} connector={row.key} row={row} />
+                <EntryRow key={row.key} connector={row.connector} row={row} />
               ))}
             </YourConnectors>
           )
@@ -241,6 +253,7 @@ export function EnvironmentConnectorList(props: {
         />
       ) : null}
       <UnseenRows entries={entries} found={found} of={touched} />
+      {page.canEdit ? <DiscordPicker discord={discord} /> : null}
     </>
   );
 }
@@ -255,9 +268,9 @@ function UnseenRows(props: {
   readonly of: readonly string[];
 }): ReactNode {
   const shown = new Set(props.found.map(({ key }) => key));
-  return props.entries.map(({ key, row }) =>
-    row === null || shown.has(key) || !props.of.includes(key) ? null : (
-      <div key={key} hidden data-connector={key}>
+  return props.entries.map(({ key, connector, row }) =>
+    row === null || shown.has(key) || !props.of.includes(connector) ? null : (
+      <div key={key} hidden data-connector={connector}>
         {row.content}
       </div>
     ),
@@ -330,9 +343,9 @@ function useRevealedPart(
   const [shown, setShown] = useState<SettingsRevealRequest | null>(null);
   if (reveal === null || reveal === shown || open.part === null) return;
   const entry = entries.find(
-    ({ key }) =>
+    ({ connector }) =>
       reveal.section === "mcp-servers" &&
-      reveal.anchor === connectorAnchor(key),
+      reveal.anchor === connectorAnchor(connector),
   );
   if (entry === undefined) return;
   setShown(reveal);
@@ -360,9 +373,9 @@ function ServiceTiles(props: {
               ? null
               : (pressed) => {
                   // Its row must be in sight, whatever was searched for. Where
-                  // a key is asked for first there is no row yet, and
+                  // a key or a bot is asked for first there is no row yet, and
                   // cancelling goes back to this tile.
-                  if (key !== "square") props.onSearch("");
+                  if (key !== "square" && key !== DISCORD) props.onSearch("");
                   connect(pressed);
                 }
           }
@@ -438,27 +451,49 @@ function useWebhookBots(usage: ConnectorUsageRead): {
 /** The connectors this visit has connected or tried to, the latest first. */
 function useTouchedConnectors(entries: readonly Entry[]): readonly string[] {
   const [touched, setTouched] = useState<readonly string[]>([]);
-  const fresh = entries.flatMap(({ key, row }) =>
-    row !== null && row.attempt !== null && !touched.includes(key) ? [key] : [],
+  const fresh = entries.flatMap(({ connector, row }) =>
+    row !== null && row.attempt !== null && !touched.includes(connector)
+      ? [connector]
+      : [],
   );
   if (fresh.length > 0) setTouched([...fresh, ...touched]);
   return touched;
 }
 
 /**
- * A webhook or Teams may be the one connector of one's own, so with none yet
- * the list counts as read only once the bots that have a webhook are, and
- * Teams' connection has been read or has failed.
+ * Whether what says if there is a webhook, a Discord server or a Teams
+ * connection has answered, or Teams' read has failed.
+ */
+function ownListsRead(
+  webhooksRead: boolean,
+  discord: DiscordShown,
+  teamsUnread: boolean,
+): boolean {
+  return (
+    webhooksRead &&
+    (discord.kind !== "servers" || discord.listing.answered) &&
+    !teamsUnread
+  );
+}
+
+function DiscordPicker(props: { readonly discord: DiscordShown }): ReactNode {
+  const { discord } = props;
+  return discord.kind === "servers" ? (
+    <DiscordBotPicker picker={discord.listing.picker} />
+  ) : null;
+}
+
+/**
+ * A webhook, a Discord server or Teams may be the one connector of one's own,
+ * so with none yet the list counts as read only once `ownListsRead` says they
+ * are.
  */
 function listRead(
   offersServices: boolean,
-  webhookSettled: boolean,
+  ownRead: boolean,
   entries: readonly Entry[],
 ): boolean {
-  return (
-    offersServices &&
-    (webhookSettled || entries.some(({ row }) => row !== null))
-  );
+  return offersServices && (ownRead || entries.some(({ row }) => row !== null));
 }
 
 function visibleTiles(
@@ -478,7 +513,7 @@ function visibleTiles(
 function sortedRows(
   found: readonly Entry[],
   touched: readonly string[],
-): readonly ({ readonly key: string } & EntryRowState)[] {
+): readonly (Pick<Entry, "key" | "connector"> & EntryRowState)[] {
   const place = new Map(
     [
       ...touched,
@@ -488,12 +523,14 @@ function sortedRows(
     ].map((key, index) => [key, index]),
   );
   return found
-    .flatMap(({ key, row }) => (row === null ? [] : [{ key, ...row }]))
+    .flatMap(({ key, connector, row }) =>
+      row === null ? [] : [{ key, connector, ...row }],
+    )
     .sort(
       (first, second) =>
         first.rank - second.rank ||
-        (place.get(first.key) ?? place.size) -
-          (place.get(second.key) ?? place.size),
+        (place.get(first.connector) ?? place.size) -
+          (place.get(second.connector) ?? place.size),
     );
 }
 
@@ -552,6 +589,7 @@ function webhookEntry(
   };
   return {
     key: id,
+    connector: id,
     name,
     category,
     words: [name, category ?? ""],
@@ -667,6 +705,7 @@ function listingEntry(
     failed && standsWithoutAttempt(attempt, settled, slack) ? null : attempt;
   const entry = {
     key,
+    connector: key,
     name,
     category: serviceCategory(catalogueId),
     words: listing.words,
@@ -758,6 +797,61 @@ function settledRow(
   };
 }
 
+/** Discord's servers, or its tile while there are none. */
+function discordEntries(
+  listing: ConnectorListing,
+  discord: Exclude<DiscordShown, { readonly kind: "ordinary" }>,
+  page: ConnectorListPage,
+): readonly Entry[] {
+  const shared = {
+    connector: DISCORD,
+    name: listing.name,
+    category: serviceCategory(DISCORD),
+    words: listing.words,
+    connect: null,
+    tile: null,
+  };
+  if (discord.kind === "unread")
+    return [
+      {
+        ...shared,
+        key: DISCORD,
+        row: {
+          rank: SETTLED,
+          attempt: null,
+          awaitsAdmin: false,
+          connected: false,
+          content: (
+            <DiscordUnread fetching={discord.fetching} retry={discord.retry} />
+          ),
+        },
+      },
+    ];
+  const { addBot, answered } = discord.listing;
+  const rows = discordEntryRows(discord.listing, page);
+  // It has a server, so it is no tile. Which one isn't known yet.
+  if (rows.length === 0 && !answered && listing.standing !== "absent")
+    return [];
+  if (rows.length === 0)
+    return [
+      {
+        ...shared,
+        key: DISCORD,
+        row: null,
+        connect:
+          page.canEdit && page.environmentId !== null
+            ? (opener) => addBot(null, opener)
+            : null,
+      },
+    ];
+  return rows.map(({ key, serverName, needsThePerson, ...row }) => ({
+    ...shared,
+    key,
+    words: serverName === null ? listing.words : [...listing.words, serverName],
+    row: { ...row, rank: needsThePerson ? NEEDS_THE_PERSON : SETTLED },
+  }));
+}
+
 /** Whether a failed attempt has nothing to add to how its connector stands. */
 function standsWithoutAttempt(
   attempt: ReturnView,
@@ -832,6 +926,7 @@ function githubEntry(
   const category = serviceCategory(GITHUB);
   return {
     key: GITHUB,
+    connector: GITHUB,
     name: "GitHub",
     category,
     words: [

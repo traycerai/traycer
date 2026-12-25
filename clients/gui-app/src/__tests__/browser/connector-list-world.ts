@@ -903,6 +903,7 @@ export class ConnectorListWorld {
           (entry) => entry.signIn === "browser_fixed_client",
         ).map((entry) => entry.id),
         continuesToEvents: this.oneTrip,
+        discordBots: true,
         teamsOwnApps: this.teams !== null,
       });
     const [subject, operation] = route;

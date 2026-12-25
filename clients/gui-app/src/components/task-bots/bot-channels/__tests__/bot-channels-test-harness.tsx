@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react";
 import { vi } from "vitest";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
+import { useDiscordRows } from "@/components/task-bots/bot-channels/discord/use-discord-rows";
 import { useSlackRow } from "@/components/task-bots/bot-channels/use-slack-row";
 import { useBotMentions } from "@/components/task-bots/bot-channels/use-bot-mentions";
 import {
@@ -19,11 +20,15 @@ import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-co
 import { BLUE_SAVED } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 
-// The row's way to Slack's own page needs the host runtime, which this tree
-// does not mount.
+// The rows' way to a service's own page needs the host runtime, which this
+// tree does not mount.
 vi.mock(
   "@/hooks/bot-connectors/use-slack-page",
   () => import("./slack-page-mock"),
+);
+vi.mock(
+  "@/hooks/bot-connectors/use-discord-page",
+  () => import("./discord-page-mock"),
 );
 
 /** Runs each write in order; answers what landed, as `Field:true,Other:false`. */
@@ -70,6 +75,11 @@ function Harness(props: HarnessOptions): ReactNode {
     onRename: () => undefined,
     onHandle: () => form.setPanel("slack"),
   });
+  const discord = useDiscordRows({
+    bot: form.bot,
+    botName: props.botName,
+    canEdit: form.canEdit,
+  });
   const allWrites = [...form.writes, ...mentions.writes];
   const read = readOf(form);
   async function onSave(): Promise<void> {
@@ -84,6 +94,7 @@ function Harness(props: HarnessOptions): ReactNode {
       <BotChannelsSection
         hostId={props.hostId}
         slack={slack}
+        discord={discord}
         form={form}
         mentions={mentions}
         profile={props.botName}

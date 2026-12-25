@@ -21,6 +21,12 @@ import {
 export function useBotListening(args: {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
+  /** One of the Discord servers a bot is in. Null: all of the service. */
+  readonly installKey: string | null;
+  /** Discord keeps messages that mention no bot from Traycer. */
+  readonly mentionsOnly: boolean;
+  /** Opens when somebody asks for the service, where it has several rows. */
+  readonly first: boolean;
   /** Whether the bot is in the service; null while that loads. */
   readonly connected: boolean | null;
   /** How many teams the bot is in. Null for a service without teams. */
@@ -37,16 +43,21 @@ export function useBotListening(args: {
   readonly everythingIn: readonly string[];
   readonly close: () => void;
 } {
-  const { bot, provider, connected } = args;
+  const { bot, provider, installKey, connected, first } = args;
   const requested = useBotSettingsDialogStore(
-    (state) => state.target?.listening === provider,
+    (state) => first && state.target?.listening === provider,
   );
   const [open, setOpen] = useState(requested);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   useEffect(() => {
     if (requested) settleBotListening();
   }, [requested]);
-  const places = useBotSetPlacesQuery(bot, provider, connected === true);
+  const places = useBotSetPlacesQuery(
+    bot,
+    provider,
+    installKey,
+    connected === true,
+  );
   // Jira's panel holds who can message and where, list or no list. Somebody
   // who may not edit the bot is refused all of it, so there is none to open.
   const absent =
@@ -54,6 +65,8 @@ export function useBotListening(args: {
     (provider === "jira"
       ? botConnectorRefusal(places.error) !== null
       : places.data === null);
+  // Asked for while the row was already here, say once it reconnected.
+  if (requested && !absent && !open) setOpen(true);
   // A service the bot leaves and joins again does not bring the panel back.
   if (absent && open) setOpen(false);
   const close = () => setOpen(false);
@@ -75,6 +88,8 @@ export function useBotListening(args: {
       ? {
           bot,
           provider,
+          installKey,
+          mentionsOnly: args.mentionsOnly,
           teams: args.teams,
           anchor,
           locked: args.locked,

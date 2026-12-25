@@ -39,6 +39,7 @@ import {
   offeredBy,
   standingOf,
 } from "./connector-list-test-support";
+import { CONNECTOR_SERVICES_PATH } from "./environment-connectors-support";
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { menus } from "./environment-connectors-flat-menus";
@@ -556,6 +557,32 @@ describe("a row the services read can't confirm", () => {
       expectUnsure(connectorNamed("Slack"));
     },
   );
+
+  // A second reader under the list would ask again each time the list shows.
+  it("asks for the services twice where that fails, and shows the list", async () => {
+    const harness = mountEnvPage({
+      servers: () => [slack],
+      hostServers: [],
+      revision: () => "1",
+      mcpServers: () => ({ servers: [connectedOAuthAuthnServer(slack)] }),
+      services: () => ({ connectors: [] }),
+    });
+    harness.queryClient.setQueryDefaults(
+      connectorServicesEnvironmentKey("env-a"),
+      { retryDelay: 0 },
+    );
+    let reads = 0;
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => {
+      reads += 1;
+      return { status: 500, text: "{}" };
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await screen.findByRole("region", { name: "Connectors" });
+    await settled(harness);
+
+    expect(screen.queryByRole("region", { name: "Connectors" })).not.toBeNull();
+    expect(reads).toBe(2);
+  });
 
   it("stands by the server list while the two reads disagree", async () => {
     const harness = mountEnvPage({

@@ -22,6 +22,7 @@ import {
   tripParts,
   unreadParts,
   type TeamsRowEnd,
+  type TeamsTripOptions,
 } from "./teams-row-parts";
 import { useCodeEntry } from "./use-slack-row";
 import type { TeamsRowControl } from "./use-teams-row";
@@ -44,7 +45,14 @@ interface TeamsAppChannelProps {
 export function TeamsAppChannel(props: TeamsAppChannelProps): ReactNode {
   const { teams } = props;
   const { row, trip, unread } = teams;
-  if (trip !== null) return <TeamsTrip teams={teams} view={trip} />;
+  if (trip !== null)
+    return (
+      <TeamsTrip
+        teams={teams}
+        view={trip}
+        options={{ leads: true, locked: props.disabled }}
+      />
+    );
   if (row !== null) return <TeamsStanding {...props} row={row} />;
   if (unread === null) return null;
   const { status, buttons } = unreadParts(unread);
@@ -63,10 +71,16 @@ export function TeamsAppChannel(props: TeamsAppChannelProps): ReactNode {
 function TeamsTrip(props: {
   readonly teams: TeamsRowControl;
   readonly view: ReturnView;
+  readonly options: TeamsTripOptions;
 }): ReactNode {
   const { teams, view } = props;
   const code = useCodeEntry(view);
-  const { status, buttons, end, below } = tripParts(teams, view, code, true);
+  const { status, buttons, end, below } = tripParts(
+    teams,
+    view,
+    code,
+    props.options,
+  );
   return (
     <TeamsRowFrame
       status={status}

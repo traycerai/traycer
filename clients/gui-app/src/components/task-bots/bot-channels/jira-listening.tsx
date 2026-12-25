@@ -270,7 +270,7 @@ function Hears(props: {
   readonly locked: boolean;
 }): ReactNode {
   const { bot } = props;
-  const read = useBotSetPlacesQuery(bot, "jira", true);
+  const read = useBotSetPlacesQuery(bot, "jira", null, true);
   useRefetchOnWindowFocus(read.refetch);
   const triggers = useJiraAppTriggerBindings(bot, props.installKey);
   const { bindings } = triggers;

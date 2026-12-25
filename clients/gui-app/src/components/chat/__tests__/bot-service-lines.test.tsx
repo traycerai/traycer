@@ -21,6 +21,7 @@ import {
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { HostNotificationBotServicePayload } from "@traycer/protocol/host/notifications/payloads";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
+import { BotDiscordWorld } from "@/__tests__/browser/bot-discord-world";
 import { jiraAppOf } from "@/__tests__/browser/jira-app-world";
 import type { TeamsAppState } from "@traycer/protocol/environment/connector-teams-app";
 import {
@@ -46,6 +47,7 @@ import {
   statusLine,
   withoutPictureRoutes,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { resetDiscordPage } from "@/components/task-bots/bot-channels/__tests__/discord-page-mock";
 import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
@@ -156,6 +158,11 @@ vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => openLink }));
 vi.mock(
   "@/hooks/bot-connectors/use-slack-page",
   () => import("@/components/task-bots/bot-channels/__tests__/slack-page-mock"),
+);
+vi.mock(
+  "@/hooks/bot-connectors/use-discord-page",
+  () =>
+    import("@/components/task-bots/bot-channels/__tests__/discord-page-mock"),
 );
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings }),
@@ -387,14 +394,23 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
   afterEach(() => {
     signOut();
     resetSlackPage();
+    resetDiscordPage();
     coolAllEpics();
     useBotServiceNeedsStore.setState({ byTask: new Map() });
   });
 
   function keptOut(chatId: string, reason: "removed" | "permissions"): void {
+    keptOutOf("slack", chatId, reason);
+  }
+
+  function keptOutOf(
+    provider: "slack" | "discord",
+    chatId: string,
+    reason: "removed" | "permissions",
+  ): void {
     act(() => {
       setBotServiceNeeds(EPIC_ID, [
-        { epicId: EPIC_ID, chatId, provider: "slack", reason },
+        { epicId: EPIC_ID, chatId, provider, reason },
       ]);
     });
   }
@@ -542,6 +558,35 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
         server.base.requests.filter(({ op }) => op === "slack-app.connect"),
       ).toHaveLength(1);
     });
+    act(() => gate.resolve());
+    await waitFor(() => {
+      expect(screen.queryByRole("button")).toBeNull();
+    });
+  });
+
+  it("keeps a bot's Discord line through Add again until it is in the server", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = new SlackChatServer(NONE);
+    const discord = new BotDiscordWorld(
+      "removed",
+      { taskId: EPIC_ID, botOwnerKey: "user-1", botChatId: BOT },
+      "Reviewer",
+    );
+    server.base.state.onDiscord = async (request) => {
+      if (request.op === "discord.add") await gate.promise;
+      return discord.answer(request) ?? { kind: "not_found" };
+    };
+    keptOutOf("discord", BOT, "removed");
+    const lines = mountBotLines(server, {});
+    await screen.findByText("Removed from Acme HQ");
+    expect(lines.querySelectorAll(".lucide-circle-alert")).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Add again" }));
+    act(() => {
+      setBotServiceNeeds(EPIC_ID, []);
+    });
+
+    await screen.findByText("Adding @Reviewer");
     act(() => gate.resolve());
     await waitFor(() => {
       expect(screen.queryByRole("button")).toBeNull();

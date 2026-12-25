@@ -68,11 +68,11 @@ function showsSettings(
 }
 
 /**
- * Gives a bot that was put on Slack before pictures were sent its picture,
- * once per sign-in, when its row first shows. While the bot's settings are
- * open their Save sends it, and a picture named under them would move the
- * version they save against, so this waits for them to close, and asks again
- * then when they opened while it was being sent.
+ * Gives a bot with no stored picture its picture, once per sign-in, when its
+ * row first shows, so a service it joins from anywhere already has it. While
+ * the bot's settings are open their Save sends it, and a picture named under
+ * them would move the version they save against, so this waits for them to
+ * close, and asks again then when they opened while it was being sent.
  */
 export function useMissingBotPicture(
   epicId: string,

@@ -179,8 +179,32 @@ export async function sendBotPicture(args: BotPictureSend): Promise<void> {
 }
 
 /**
- * Sends the picture of the look its record shows for a bot that is on Slack
- * and has none stored. A stored picture is left as it is, whatever look it was
+ * The picture a Connect sends first, of the look the bot's record shows, or of
+ * `listed` while its task is not open. Undefined `listed` is a look nobody
+ * here knows, and leaves the stored picture.
+ */
+export async function sendConnectPicture(args: {
+  readonly viewer: BotConnectorViewer;
+  readonly bot: ConnectorBotKey;
+  readonly listed: ChatAppearance | null | undefined;
+}): Promise<void> {
+  const { viewer, bot, listed } = args;
+  const recorded = recordedLook(bot);
+  const appearance = recorded === undefined ? listed : recorded;
+  if (appearance === undefined) return;
+  const look = chatMascot(bot.botChatId, appearance);
+  await sendBotPicture({
+    viewer,
+    bot,
+    saved: { appearance, look },
+    wanted: () => true,
+  });
+}
+
+/**
+ * Sends the picture of the look its record shows for a bot that has none
+ * stored, whether or not it is in a chat service yet: it can be connected
+ * outside the app. A stored picture is left as it is, whatever look it was
  * drawn from. Nobody pressed for it, so a failure is not reported and nothing
  * is sent again. Answers false when the picture was no longer wanted, so the
  * bot may be asked about again.
@@ -198,17 +222,6 @@ export async function sendMissingPicture(
       bot,
     });
     if (picture.pictureId !== null) return true;
-    const { channels } = await sendBotConnectorRead(viewer, {
-      op: "channels.list",
-      bot,
-    });
-    const onSlack = channels.some(
-      (channel) =>
-        channel.provider === "slack" &&
-        channel.state === "connected" &&
-        channel.enabled,
-    );
-    if (!onSlack) return true;
     const source = await botPictureSourceOf(appearance);
     return await nameSavedLook(
       {
@@ -220,7 +233,7 @@ export async function sendMissingPicture(
       picture,
     );
   } catch {
-    // An older server, no access or an outage: Slack keeps the app's icon.
+    // An older server, no access or an outage: the services keep their own icon.
     return true;
   }
 }

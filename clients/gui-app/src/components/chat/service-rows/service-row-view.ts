@@ -11,6 +11,12 @@ export interface ServiceRowBot {
   readonly saved: SavedBotLook;
 }
 
+/** The server a bot asks to join, in a service where it can be in several. */
+export interface ServiceRowServer {
+  readonly id: string;
+  readonly name: string;
+}
+
 /** How a bot stands with a chat service, for a card or a line in its chat. */
 export interface ServiceRowView {
   /**
@@ -51,5 +57,7 @@ export interface ServiceRowProps {
    * bot's messages, which all have the same text and outlined buttons.
    */
   readonly look: "card" | "line";
+  /** Null for a line, and for a card that names no server. */
+  readonly server: ServiceRowServer | null;
   readonly children: (row: ServiceRowView) => ReactNode;
 }
