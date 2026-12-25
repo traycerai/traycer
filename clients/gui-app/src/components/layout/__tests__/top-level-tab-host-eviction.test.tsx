@@ -98,7 +98,6 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import type { TabRef } from "@/stores/tabs/types";
 
-const stableTileSurfaceHostTestState = vi.hoisted(() => ({ enabled: true }));
 const hostedSurfaceBodyTestState = vi.hoisted(() => ({
   render: null as
     | ((environment: ReadyTileSurfaceEnvironment) => ReactNode)
@@ -124,15 +123,6 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
     }) => options.select?.({ location: { pathname: "/", search: {} } }) ?? "/",
   };
 });
-
-vi.mock(
-  "@/components/epic-canvas/surface-host/stable-tile-surface-host-switch",
-  () => ({
-    get STABLE_TILE_SURFACE_HOST_ENABLED() {
-      return stableTileSurfaceHostTestState.enabled;
-    },
-  }),
-);
 
 // A test sets how long a hidden epic waits before it parks, so a park can fall
 // before or after the frame that follows an eviction.
@@ -575,7 +565,6 @@ describe("opening a sixth tab evicts the least recently used one", () => {
     vi.useFakeTimers({ now: 0 });
     resetEverything();
     __setAgentActivityPlaneAnsweringForTests();
-    stableTileSurfaceHostTestState.enabled = true;
     epicSurfaceExtraTestState.render = (tabId) => (
       <EpicChatPublisher viewTabId={tabId} />
     );

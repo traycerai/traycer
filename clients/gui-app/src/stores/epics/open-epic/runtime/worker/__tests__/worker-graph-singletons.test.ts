@@ -4,6 +4,7 @@ import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 
 /**
  * No module owning PROCESS-SCOPED state may be value-reachable from the worker
@@ -60,6 +61,12 @@ const CLIENTS_DIR = path.join(
   "..",
   "..",
 );
+
+const PROTOCOL_DIR = path.join(CLIENTS_DIR, "..", "protocol");
+const PROTOCOL_PACKAGE = "@traycer/protocol";
+
+/** The list of every host method, with every method's schemas behind it. */
+const HOST_REGISTRY = path.join(PROTOCOL_DIR, "src", "host", "registry.ts");
 
 const ENTRY = path.join(WORKER_DIR, "epic-runtime-worker-entry.ts");
 
@@ -140,7 +147,83 @@ function valueImportSpecs(source: string): string[] {
   return specs;
 }
 
+/**
+ * The sources of `export … from`, which load a module as an import does.
+ * `export type` and a braced clause of only `type` names emit nothing.
+ */
+function valueReexportSpecs(source: string): string[] {
+  const clause =
+    /^\s*export\s+(\*(?:\s+as\s+\w+)?|\{[^}]*\})\s*from\s*["']([^"']+)["']/gm;
+  return [...source.matchAll(clause)]
+    .filter(([, names]) => {
+      const listed = names
+        .replace(/[{}]/g, "")
+        .split(",")
+        .map((name) => name.trim())
+        .filter((name) => name.length > 0);
+      return listed.some((name) => !name.startsWith("type "));
+    })
+    .map((match) => match[2]);
+}
+
+const PROTOCOL_EXPORTS: ReadonlyMap<string, string> = new Map(
+  Object.entries(
+    z
+      .object({ exports: z.record(z.string(), z.string()) })
+      .parse(
+        JSON.parse(
+          readFileSync(path.join(PROTOCOL_DIR, "package.json"), "utf8"),
+        ),
+      ).exports,
+  ),
+);
+
+function isProtocolSpec(spec: string): boolean {
+  return spec === PROTOCOL_PACKAGE || spec.startsWith(`${PROTOCOL_PACKAGE}/`);
+}
+
+/**
+ * The file `protocol/package.json` exports as `spec`. An exact entry wins, then
+ * the pattern with the longest text before its `*`, as Node picks them.
+ *
+ * Throws where there is none: a protocol import that is silently not followed
+ * would make the registry check pass by seeing nothing.
+ */
+function resolveProtocolSpec(spec: string): string {
+  const subpath = `.${spec.slice(PROTOCOL_PACKAGE.length)}`;
+  const exact = PROTOCOL_EXPORTS.get(subpath);
+  const pattern = [...PROTOCOL_EXPORTS]
+    .flatMap(([key, target]) => {
+      const star = key.indexOf("*");
+      const prefix = key.slice(0, star);
+      const suffix = key.slice(star + 1);
+      return star !== -1 &&
+        subpath.length > prefix.length + suffix.length &&
+        subpath.startsWith(prefix) &&
+        subpath.endsWith(suffix)
+        ? [
+            {
+              prefix,
+              target: target.replace(
+                "*",
+                subpath.slice(prefix.length, subpath.length - suffix.length),
+              ),
+            },
+          ]
+        : [];
+    })
+    .sort((a, b) => b.prefix.length - a.prefix.length)
+    .at(0);
+  const target = exact ?? pattern?.target;
+  const file =
+    target === undefined ? undefined : path.join(PROTOCOL_DIR, target);
+  if (file === undefined || !existsSync(file))
+    throw new Error(`protocol/package.json exports no file for ${spec}`);
+  return file;
+}
+
 function resolveSpec(spec: string, from: string): string | null {
+  if (isProtocolSpec(spec)) return resolveProtocolSpec(spec);
   let base: string;
   if (spec.startsWith("@/"))
     base = path.join(CLIENTS_DIR, "gui-app/src", spec.slice(2));
@@ -189,6 +272,48 @@ interface GraphWalk {
   readonly resolvedAliasCount: number;
 }
 
+/** The imports from the entry of a walk to `file`, one per line. */
+function chainTo(
+  file: string,
+  parent: ReadonlyMap<string, string>,
+  root: string,
+): string {
+  const chain: string[] = [];
+  let cursor: string | undefined = file;
+  while (cursor !== undefined) {
+    chain.push(path.relative(root, cursor));
+    cursor = parent.get(cursor);
+  }
+  return chain.reverse().join("\n      -> ");
+}
+
+/**
+ * Every module that loads with `entry`, protocol's included, valued by the
+ * module that brings it in.
+ *
+ * Apart from {@link walk}, which leaves protocol out: a few protocol modules
+ * keep module-level state, and whether each thread may have its own copy is
+ * another question than how much code a worker loads.
+ */
+function loadedWith(entry: string): ReadonlyMap<string, string> {
+  const parent = new Map<string, string>();
+  const queue: string[] = [entry];
+  for (const file of queue) {
+    const source = readFileSync(file, "utf8");
+    for (const spec of [
+      ...valueImportSpecs(source),
+      ...valueReexportSpecs(source),
+    ]) {
+      const resolved = resolveSpec(spec, file);
+      if (resolved === null || resolved === entry || parent.has(resolved))
+        continue;
+      parent.set(resolved, file);
+      queue.push(resolved);
+    }
+  }
+  return parent;
+}
+
 function walk(entry: string): GraphWalk {
   const parent = new Map<string, string>();
   const seen = new Set<string>([entry]);
@@ -198,6 +323,7 @@ function walk(entry: string): GraphWalk {
     const file = queue.shift();
     if (file === undefined || !existsSync(file)) continue;
     for (const spec of valueImportSpecs(readFileSync(file, "utf8"))) {
+      if (isProtocolSpec(spec)) continue;
       const resolved = resolveSpec(spec, file);
       // Counted per SPECIFIER, not per newly-seen module: a module reached
       // twice still proves its alias resolved both times, and counting only
@@ -214,15 +340,9 @@ function walk(entry: string): GraphWalk {
   for (const file of seen) {
     if (file.includes("__tests__") || file.includes("test-support")) continue;
     if (!ownsProcessState(readFileSync(file, "utf8"))) continue;
-    const chain: string[] = [];
-    let cursor: string | undefined = file;
-    while (cursor !== undefined) {
-      chain.push(path.relative(CLIENTS_DIR, cursor));
-      cursor = parent.get(cursor);
-    }
     stateful.set(
       path.relative(CLIENTS_DIR, file),
-      chain.reverse().join("\n      -> "),
+      chainTo(file, parent, CLIENTS_DIR),
     );
   }
   return { stateful, resolvedAliasCount };
@@ -329,5 +449,29 @@ describe("the worker entry's value-import graph", () => {
     for (const file of ALLOWED.keys()) {
       expect(found.has(file)).toBe(true);
     }
+  });
+});
+
+describe("the code a task's worker loads", () => {
+  it("leaves out the list of every host method", () => {
+    const parent = loadedWith(ENTRY);
+    // The walk is worth nothing if it cannot see the registry at all.
+    expect(existsSync(HOST_REGISTRY)).toBe(true);
+    expect(
+      [...parent.keys()].filter((file) => file.startsWith(PROTOCOL_DIR)),
+    ).not.toEqual([]);
+
+    const chain = parent.has(HOST_REGISTRY)
+      ? chainTo(HOST_REGISTRY, parent, path.join(CLIENTS_DIR, ".."))
+      : "";
+    expect(chain).toBe("");
+  });
+
+  it("finds that list where a module does import it", () => {
+    const importer = path.join(
+      CLIENTS_DIR,
+      "shared/host-transport/task-state-selection.ts",
+    );
+    expect(loadedWith(importer).get(HOST_REGISTRY)).toBe(importer);
   });
 });

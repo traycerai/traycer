@@ -128,9 +128,9 @@ export interface BrowserViewportPresentation {
   readonly agentActing: boolean;
   /**
    * An agent is acting on a tab this viewer does not hold. The page keeps the
-   * agent's size, scaled into this pane, and this viewer claims nothing until
-   * the agent's step ends; its input still reaches the page. A native pane
-   * leaves the agent only a size it chose, and claims a default one at once.
+   * agent's size, scaled into this pane, until the agent's step ends or the
+   * host gives this viewer the tab; its input still reaches the page. A native
+   * pane leaves the agent only a size it chose, and claims a default one at once.
    */
   readonly agentHoldsSize: boolean;
   /**
@@ -222,9 +222,10 @@ export function useBrowserViewport(
     resumeOpening,
     keepOpening,
     holdBackOpening,
+    isOpeningHeldBack,
     dropLostOpening,
     owedOpening,
-  } = useHeldOpening(state, viewerId, openedByAgent(sessions, input.sessionId));
+  } = useHeldOpening(state, openedByAgent(sessions, input.sessionId));
   const {
     afterLoss,
     readHold,
@@ -238,6 +239,13 @@ export function useBrowserViewport(
   const canChange = !input.disabled && lifecycle === "live";
   const coarsePointer = useCoarsePointer();
   const inDesktopApp = useDesktopWindowId() !== null;
+  const asksDuringStep = asksFitDuringStep(inDesktopApp, agentHoldsSize, state);
+  const { noteStepFit, wasFitAskedInStep } = useStepFit({
+    viewerId,
+    input,
+    agentHoldsSize,
+    connectionGeneration,
+  });
   const { takingFit, noteReport } = useNativeFitClaim({
     paneFocused,
     input,
@@ -277,15 +285,19 @@ export function useBrowserViewport(
   useEffect(() => {
     geometryRef.current = null;
     lastShapeReportRef.current = null;
-  }, [viewerId, input.hostId, input.sessionId, input.tabId]);
+    setOpening(false);
+  }, [viewerId, input.hostId, input.sessionId, input.tabId, setOpening]);
 
   const startOpening = useEffectEvent((opens: boolean) => {
+    // A Fit held back by the agent's step stays owed while the person moves on
+    // to another pane beside this one, such as the chat.
+    if (!opens && input.visible && isOpeningHeldBack()) return;
     if (afterLoss) resumeOpening(opens ? readHold() : null);
     else setOpening(opens);
   });
   // The agent's size only qualifies an activation: a change of it is not one.
   const holdBackActivation = useEffectEvent(() => {
-    if (input.native && agentHoldsSize) holdBackOpening();
+    if (agentHoldsSize) holdBackOpening();
   });
   useEffect(() => {
     // Activation can precede the first nonzero measurement. Keep it pending
@@ -332,6 +344,7 @@ export function useBrowserViewport(
           generation: connectionGeneration,
           geometry,
         };
+      if (claim === "fit") noteStepFit();
       const { width, height, dpr } = geometry;
       report({
         sessionId: input.sessionId,
@@ -352,6 +365,8 @@ export function useBrowserViewport(
       nativeShape,
       connectionGeneration,
       noteReport,
+      noteStepFit,
+      setCaptureArea,
       report,
       viewerId,
       endRebuild,
@@ -434,13 +449,7 @@ export function useBrowserViewport(
       const previous = nativeShape
         ? lastShapeReportRef.current?.geometry
         : lastReported;
-      if (
-        previous?.width === geometry.width &&
-        previous.height === geometry.height &&
-        previous.dpr === geometry.dpr &&
-        previous.touch === geometry.touch
-      )
-        return;
+      if (sameShape(previous, geometry)) return;
       lastReported = geometry;
       sendMeasurement(geometry, false);
     };
@@ -463,11 +472,17 @@ export function useBrowserViewport(
     };
     const endOpening = (): void => {
       if (!reporting) return;
-      // A native pane's Fit held back by the agent's size waits for it.
-      if (input.native && agentHoldsSize) holdBackOpening();
+      // A Fit held back by the agent's size waits for it.
+      if (agentHoldsSize) holdBackOpening();
       else setOpening(false);
       endBrowserLinkOpening(input.instanceId);
     };
+    const isOpening = (): boolean =>
+      activationPending.current &&
+      browserWindowHasFocus(input.instanceId) &&
+      !isWindowBackWithoutInput() &&
+      (!agentHoldsSize || asksDuringStep);
+    const canAskFit = (): boolean => reporting && !wasFitAskedInStep();
     const publish = (
       geometry: ViewportShape,
       reason: MeasureReason,
@@ -477,7 +492,7 @@ export function useBrowserViewport(
       const previous = lastShapeReportRef.current;
       endOpening();
       cancelMeasurement();
-      if (reporting && opening) {
+      if (opening && canAskFit()) {
         lastReported = geometry;
         sendMeasurement(geometry, "fit");
         noteOpeningClaim(geometry);
@@ -519,11 +534,7 @@ export function useBrowserViewport(
       if (width <= 0 || height <= 0) return;
       const previous = lastShapeReportRef.current?.geometry;
       dropLostOpening();
-      const opening =
-        activationPending.current &&
-        browserWindowHasFocus(input.instanceId) &&
-        !isWindowBackWithoutInput() &&
-        !agentHoldsSize;
+      const opening = isOpening();
       // Only a screen rotation can start a new phone measurement after open.
       // ResizeObserver also sees split views, keyboard insets and browser chrome.
       const settling =
@@ -622,10 +633,12 @@ export function useBrowserViewport(
     supported,
     canChange,
     noteOpeningClaim,
+    wasFitAskedInStep,
     connectionGeneration,
     paneFocused,
     input.instanceId,
     agentHoldsSize,
+    asksDuringStep,
     hostSizesPage,
     activationPending,
     setOpening,
@@ -638,8 +651,8 @@ export function useBrowserViewport(
       if (agentHoldsSize) {
         // The person used the page: it fits this pane once the agent's step
         // ends, with no second press.
-        if (input.native) keepOpening();
-        return;
+        const isOwedAnew = keepOpening();
+        if (!isOwedAnew || !asksDuringStep) return;
       }
       const geometry = geometryRef.current;
       if (geometry === null || (nativeShape && ownedHere)) return;
@@ -647,7 +660,7 @@ export function useBrowserViewport(
     },
     [
       agentHoldsSize,
-      input.native,
+      asksDuringStep,
       nativeShape,
       ownedHere,
       keepOpening,
@@ -656,10 +669,10 @@ export function useBrowserViewport(
   );
   const claim = useCallback(() => claimFor("fit"), [claimFor]);
 
-  useNativeFitReclaim({
-    native: input.native,
+  useFitReclaim({
     ownedHere,
     takingFit,
+    claimPending: openingClaim.pending,
     agentActing,
     agentHoldsSize,
     state,
@@ -708,6 +721,7 @@ export function useBrowserViewport(
       // Invalid drafts must never take Fit ownership or reflow the page.
       setPreviewOrigin(action.origin);
       startChoice(intent, nativeShape && !ownedHere && !takingFit);
+      setOpening(false);
       claimFor(intent.mode);
       await sessions.setViewport(input.sessionId, input.tabId, intent);
     },
@@ -941,6 +955,40 @@ function openingNativeFit(
 }
 
 /**
+ * Remembers the Fit asked for during the agent's step that is running. Nothing
+ * answers a refusal, so it is asked for once per step and connection.
+ */
+function useStepFit({
+  viewerId,
+  input,
+  agentHoldsSize,
+  connectionGeneration,
+}: {
+  readonly viewerId: string;
+  readonly input: BrowserViewportInput;
+  readonly agentHoldsSize: boolean;
+  readonly connectionGeneration: number | undefined;
+}) {
+  const asked = useRef<{
+    readonly generation: number | undefined;
+  } | null>(null);
+  useEffect(() => {
+    asked.current = null;
+  }, [viewerId, input.hostId, input.sessionId, input.tabId, agentHoldsSize]);
+  const noteStepFit = useCallback(() => {
+    if (agentHoldsSize) asked.current = { generation: connectionGeneration };
+  }, [agentHoldsSize, connectionGeneration]);
+  const wasFitAskedInStep = useCallback(
+    (): boolean =>
+      agentHoldsSize &&
+      asked.current !== null &&
+      asked.current.generation === connectionGeneration,
+    [agentHoldsSize, connectionGeneration],
+  );
+  return { noteStepFit, wasFitAskedInStep };
+}
+
+/**
  * A new guest can already fill this pane while the inventory still describes
  * the old window. Keep its Fit local from the claim through the holder echo.
  * This affects presentation only. Access follows the host.
@@ -1023,11 +1071,7 @@ function useNativeFitClaim({
  * remembers who held the tab then, and a viewer that took it since keeps it.
  * Nothing here changes identity: the pane's measuring must not restart.
  */
-function useHeldOpening(
-  state: BrowserViewportState | null,
-  viewerId: string,
-  agentTab: boolean,
-) {
+function useHeldOpening(state: BrowserViewportState | null, agentTab: boolean) {
   const openingPending = useRef(false);
   // `undefined` for an opening nothing held back: it takes the tab from anyone.
   const heldFrom = useRef<string | null | undefined>(undefined);
@@ -1035,16 +1079,20 @@ function useHeldOpening(
   const resumed = useRef<BrowserTileHold>(null);
   const latest = useRef<{
     readonly holderId: string | null;
-    readonly viewerId: string;
     readonly keepsSize: boolean;
-  }>({ holderId: null, viewerId, keepsSize: false });
+  }>({ holderId: null, keepsSize: false });
   const holderId = state?.fitOwnerId ?? null;
   // The host returns an agent's tab to the agent's size when its holder goes.
   // On a person's tab a fixed size was chosen meanwhile, and stays.
   const keepsSize = state?.intent.mode === "fixed" && !agentTab;
   useLayoutEffect(() => {
-    latest.current = { holderId, viewerId, keepsSize };
-  }, [holderId, viewerId, keepsSize]);
+    latest.current = { holderId, keepsSize };
+    // Another viewer took the tab, or the host gave it to this one. Seen as it
+    // happens: that viewer can be gone again before the step ends.
+    const isHeldBack = heldFrom.current !== undefined;
+    if (isHeldBack && holderId !== null && holderId !== heldFrom.current)
+      openingPending.current = false;
+  }, [holderId, keepsSize]);
   const setOpening = useCallback((pending: boolean) => {
     openingPending.current = pending;
     heldFrom.current = undefined;
@@ -1055,17 +1103,25 @@ function useHeldOpening(
     heldFrom.current = undefined;
     resumed.current = hold;
   }, []);
-  const keepOpening = useCallback(() => {
+  /** Returns whether it was not owed yet, or by the viewer that held the tab then. */
+  const keepOpening = useCallback((): boolean => {
+    const { holderId: holder } = latest.current;
+    const isNew = !openingPending.current || heldFrom.current !== holder;
     openingPending.current = true;
-    heldFrom.current = latest.current.holderId;
+    heldFrom.current = holder;
     resumed.current = null;
+    return isNew;
   }, []);
   const holdBackOpening = useCallback(() => {
     if (heldFrom.current === undefined)
       heldFrom.current = latest.current.holderId;
   }, []);
+  const isOpeningHeldBack = useCallback(
+    (): boolean => openingPending.current && heldFrom.current !== undefined,
+    [],
+  );
   const dropLostOpening = useCallback(() => {
-    const { holderId: holder, viewerId: viewer } = latest.current;
+    const { holderId: holder } = latest.current;
     // The first state after a loss decides: nobody may hold the tab now.
     if (
       resumed.current !== null &&
@@ -1073,11 +1129,7 @@ function useHeldOpening(
         (resumed.current === "held" && latest.current.keepsSize))
     ) {
       openingPending.current = false;
-      return;
     }
-    if (heldFrom.current === undefined || holder === null) return;
-    if (holder !== viewer && holder !== heldFrom.current)
-      openingPending.current = false;
   }, []);
   const owedOpening = useCallback(
     (): BrowserTileHold =>
@@ -1090,6 +1142,7 @@ function useHeldOpening(
     resumeOpening,
     keepOpening,
     holdBackOpening,
+    isOpeningHeldBack,
     dropLostOpening,
     owedOpening,
   };
@@ -1138,11 +1191,11 @@ function useNoteTileHold({
   );
 }
 
-/** Sends a native pane's Fit again where the first claim could not hold. */
-function useNativeFitReclaim({
-  native,
+/** Sends a pane's Fit again where the first claim could not hold. */
+function useFitReclaim({
   ownedHere,
   takingFit,
+  claimPending,
   agentActing,
   agentHoldsSize,
   state,
@@ -1150,29 +1203,37 @@ function useNativeFitReclaim({
   claim,
   keepOpening,
 }: {
-  readonly native: boolean;
   readonly ownedHere: boolean;
   readonly takingFit: boolean;
+  readonly claimPending: boolean;
   readonly agentActing: boolean;
   readonly agentHoldsSize: boolean;
   readonly state: BrowserViewportState | null;
   readonly boundWindowId: string | null;
   readonly claim: () => void;
-  readonly keepOpening: () => void;
+  readonly keepOpening: () => boolean;
 }): void {
-  // A size the agent chooses can end this native pane's own Fit. The pane
-  // takes it back once the agent's step ends, unless another viewer holds it.
-  const fittedHere = useRef(false);
+  // An agent's step can end this pane's own Fit with a size the agent chooses,
+  // or begin before the host took its claim. The pane takes the Fit back once
+  // the step ends, unless another viewer took the tab.
+  const fitted = useRef<{ readonly from: string | null } | null>(null);
   const holderId = state?.fitOwnerId ?? null;
   useEffect(() => {
-    if (!native) return;
-    if (ownedHere || takingFit) {
-      fittedHere.current = true;
+    if (ownedHere || takingFit || claimPending) {
+      fitted.current = { from: ownedHere ? null : holderId };
       return;
     }
-    if (agentHoldsSize && fittedHere.current) keepOpening();
-    if (agentHoldsSize || holderId !== null) fittedHere.current = false;
-  }, [native, ownedHere, takingFit, agentHoldsSize, holderId, keepOpening]);
+    const isTaken = holderId !== null && holderId !== fitted.current?.from;
+    if (agentHoldsSize && fitted.current !== null && !isTaken) keepOpening();
+    if (agentHoldsSize || holderId !== null) fitted.current = null;
+  }, [
+    ownedHere,
+    takingFit,
+    claimPending,
+    agentHoldsSize,
+    holderId,
+    keepOpening,
+  ]);
 
   // The host can refuse a native pane's claim while the tab's window is not
   // bound yet, and an older host while an agent acts. The claim stays unanswered,
@@ -1387,6 +1448,30 @@ function nearSize(
     right !== null &&
     Math.abs(left.width - right.width) <= 1 &&
     Math.abs(left.height - right.height) <= 1
+  );
+}
+
+/**
+ * The desktop app asks for a size nobody chose while the agent still acts. A
+ * host that refuses then is asked again once the step ends.
+ */
+function asksFitDuringStep(
+  inDesktopApp: boolean,
+  agentHoldsSize: boolean,
+  state: BrowserViewportState | null,
+): boolean {
+  return inDesktopApp && agentHoldsSize && state?.intent.mode === "fit";
+}
+
+function sameShape(
+  one: ViewportShape | undefined,
+  other: ViewportShape,
+): boolean {
+  return (
+    one?.width === other.width &&
+    one.height === other.height &&
+    one.dpr === other.dpr &&
+    one.touch === other.touch
   );
 }
 

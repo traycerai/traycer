@@ -2,6 +2,7 @@
 
 import { build, loadConfigFromFile, normalizePath, type Rolldown } from "vite";
 import { describe, expect, it } from "vitest";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,6 +15,11 @@ const RENDERER_ROOT = path.join(DESKTOP_ROOT, "src", "renderer-shell");
 const RENDERER_APP = normalizePath(
   path.resolve(RENDERER_ROOT, "renderer-app.tsx"),
 );
+const guiModule = (name: string) =>
+  normalizePath(path.resolve(DESKTOP_ROOT, "../gui-app/src", name));
+const TASK_PAGE = guiModule("components/epic-tabs/epic-surface.tsx");
+const START_PAGE = guiModule("components/home/landing-draft-surface.tsx");
+const START_PAGE_PROVIDER = guiModule("providers/draft-surface-provider.tsx");
 const FIXTURE_ROOT = normalizePath(
   path.join(RENDERER_ROOT, "__launch_fixture__"),
 );
@@ -48,23 +54,17 @@ describe("desktop renderer launch chunks", () => {
     // Use two real group roots and one ordinary module. The two lazy
     // features share different dependencies with the startup app, which gets
     // one of the roots only through the other.
-    const sharedA = normalizePath(
-      path.resolve(
-        DESKTOP_ROOT,
-        "../gui-app/src/components/chat/composer/chat-composer.tsx",
-      ),
-    );
-    const throughA = normalizePath(
-      path.resolve(
-        DESKTOP_ROOT,
-        "../gui-app/src/markdown/traycer-markdown.tsx",
-      ),
-    );
+    const sharedA = guiModule("components/chat/composer/chat-composer.tsx");
+    const throughA = guiModule("markdown/traycer-markdown.tsx");
     const sharedB = file("shared-b.ts");
     const lazyA = file("lazy-a.ts");
     const lazyB = file("lazy-b.ts");
     const appStyle = file("app.css");
     const lazyStyle = file("lazy.css");
+    // Shared with a lazy feature, so the task page needs it from a file of its
+    // own.
+    const pagePart = file("page-part.ts");
+    const pageStyle = file("page.css");
     // The entry reaches the first two and the app the last two, as in the real
     // build.
     const entryTable = file("node_modules/posthog-js/index.js");
@@ -77,6 +77,9 @@ describe("desktop renderer launch chunks", () => {
 Reflect.set(globalThis, "launchLazy", {
   a: () => import(${JSON.stringify(lazyA)}),
   b: () => import(${JSON.stringify(lazyB)}),
+  page: () => import(${JSON.stringify(TASK_PAGE)}),
+  start: () => import(${JSON.stringify(START_PAGE)}),
+  provider: () => import(${JSON.stringify(START_PAGE_PROVIDER)}),
 });
 void import(${JSON.stringify(RENDERER_APP)}).then(({ start }) => start());`,
       ],
@@ -107,7 +110,24 @@ void import(${JSON.stringify(RENDERER_APP)}).then(({ start }) => start());`,
       ],
       [
         lazyB,
-        `import { b } from ${JSON.stringify(sharedB)}; Reflect.set(globalThis, "lazyB", b);`,
+        `import { b } from ${JSON.stringify(sharedB)}; import { part } from ${JSON.stringify(pagePart)}; Reflect.set(globalThis, "lazyB", [b, part]);`,
+      ],
+      [
+        pagePart,
+        'export const part = "part"; Reflect.set(globalThis, "pagePart", part);',
+      ],
+      [
+        TASK_PAGE,
+        `import { a } from ${JSON.stringify(sharedA)}; import { part } from ${JSON.stringify(pagePart)}; import ${JSON.stringify(pageStyle)}; Reflect.set(globalThis, "taskPage", [a, part]);`,
+      ],
+      [pageStyle, ".task-page { color: green; }"],
+      [
+        START_PAGE,
+        `import ${JSON.stringify(TASK_PAGE)}; Reflect.set(globalThis, "startPage", "start");`,
+      ],
+      [
+        START_PAGE_PROVIDER,
+        'Reflect.set(globalThis, "startPageProvider", "provider");',
       ],
     ]);
     const loaded = await loadConfigFromFile(
@@ -202,7 +222,13 @@ export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
     expect([sharedA, sharedB].every((id) => inClosure(appClosure, id))).toBe(
       true,
     );
-    expect([lazyA, lazyB].some((id) => inClosure(appClosure, id))).toBe(false);
+    const pages = [TASK_PAGE, START_PAGE, START_PAGE_PROVIDER];
+    expect(pages.filter((id) => !existsSync(id))).toEqual([]);
+    expect(
+      [lazyA, lazyB, pagePart, ...pages].some((id) =>
+        inClosure(appClosure, id),
+      ),
+    ).toBe(false);
     // What the app needs beyond the page's own files, read from the build.
     const startup = [...appClosure].filter((chunk) => !entryClosure.has(chunk));
     expect(new Set(startup)).toEqual(
@@ -241,21 +267,28 @@ export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
         .toSorted(),
     );
     expect(linked(page, "preload")).toEqual([]);
-    // Its script fetches the rest of what the app needs, each file once.
-    expect(linked(held, "modulepreload").toSorted()).toEqual(
-      [chunkFor(sharedA), chunkFor(throughA), chunkFor(appTable)]
-        .map((chunk) => chunk.fileName)
-        .toSorted(),
+    // Its script fetches the rest of what the app needs, then what the pages a
+    // window can start on need, each file once, and nothing only another lazy
+    // feature needs.
+    const sortedNames = (modules: string[]) =>
+      [...new Set(modules.map((id) => chunkFor(id).fileName))].toSorted();
+    const pageNames = sortedNames([...pages, pagePart]);
+    expect(pageNames).toHaveLength(4);
+    const scripts = linked(held, "modulepreload");
+    expect(scripts.slice(0, 3).toSorted()).toEqual(
+      sortedNames([sharedA, throughA, appTable]),
     );
-    const appStyles = outputs.filter(
+    expect(scripts.slice(3).toSorted()).toEqual(pageNames);
+    const styles = outputs.filter(
       (output) =>
-        output.type === "asset" && String(output.source).includes(".app"),
+        output.type === "asset" &&
+        /\.(?:app|task-page)\b/.test(String(output.source)),
     );
-    expect(appStyles).toHaveLength(1);
-    expect(linked(held, "preload")).toEqual(
-      appStyles.map((output) => output.fileName),
+    expect(styles).toHaveLength(2);
+    expect(linked(held, "preload").toSorted()).toEqual(
+      styles.map((output) => output.fileName).toSorted(),
     );
-    expect(held.match(/ as="style"/g)).toHaveLength(1);
+    expect(held.match(/ as="style"/g)).toHaveLength(2);
     // The app asks for them in this mode: a link without it fetches in vain.
     for (const [link] of held.matchAll(/<link\b[^>]*>/g))
       expect(link).toMatch(/ crossorigin\b/);

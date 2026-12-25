@@ -94,6 +94,7 @@ Two rules for a stacked page:
 - **A group holds at least two rows.** A heading and a border around one row
   is a container, not a group, and a page of them reads as nested boxes with
   small titles. Danger Zone is the exception, because its tone is the point.
+  Beta is another, because its heading is what marks the row as unfinished.
   So are the Skills page's Settings tab's groups, whose rows come and go with
   the repositories, and whose "Traycer's skills" says its count in its heading.
 - **Detail appears when a setting is being changed.** A long choice is a
@@ -2327,6 +2328,13 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       its in-flight save. The client never schedules archiving: the
       host's sweep does, and a task nothing holds open is swept when a host
       next opens it, which is why the copy makes no wall-clock promise.
+  - **Beta** (anchor `general-beta`): one row, **Tracy** (anchor
+    `general-tracy`, `tracyEnabled` in `useSettingsStore`, per device, off by
+    default). Off, her row is drawn only while a tab of hers is open
+    (`useTracyDrawn`), and the layout form, its search, Find and its previews
+    leave the `tracyTab` region out (`isTracyTabRowAvailable`) while keeping the
+    choice made for it. Turning it off closes her open tab in every window
+    (`TracyTabCloser`).
   - **Danger Zone** (`DangerZoneSection`, `SettingsGroup` with `tone:
 "danger"`, `data-testid="settings-danger-zone"`, kept last): **Local app state
     only** (reset tabs/layout/drafts/settings/view prefs + reload) - the one

@@ -22,8 +22,8 @@ import {
   admitsLocalPlane,
   authorizesCloudCapability,
 } from "@/stores/auth/auth-store";
-import { EpicsIndexRoute } from "../epics-index-route-components";
 
+/** No component: `TopLevelTabHost` draws History, from the tab kind. */
 export const Route = createFileRoute("/epics/")({
   validateSearch: (search: Record<string, unknown>) =>
     historySearchParamsSchema.parse(search),
@@ -101,5 +101,4 @@ export const Route = createFileRoute("/epics/")({
     );
     return { historyNowMs };
   },
-  component: EpicsIndexRoute,
 });

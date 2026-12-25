@@ -89,6 +89,7 @@ const AVAILABILITY: SettingsAvailabilityContext = {
   soundtrackRecordingOffered: false,
   soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
+  tracyOn: true,
 };
 
 const WINDOWS: ReadonlyArray<SweepWindow> = ["sample", "epic"];
@@ -313,6 +314,7 @@ beforeAll(async () => {
   releaseClocks = holdClocksStill();
   priorVoiceInputEnabled = useSettingsStore.getState().voiceInputEnabled;
   useSettingsStore.getState().setVoiceInputEnabled(true);
+  useSettingsStore.getState().setTracyEnabled(true);
   for (const windowKind of WINDOWS) {
     runs.set(windowKind, await sweepWindow(windowKind));
   }
@@ -320,6 +322,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   releaseClocks?.();
+  useSettingsStore.getState().setTracyEnabled(false);
   if (priorVoiceInputEnabled !== null) {
     useSettingsStore.getState().setVoiceInputEnabled(priorVoiceInputEnabled);
   }

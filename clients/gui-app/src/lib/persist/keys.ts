@@ -641,6 +641,12 @@ export const PERSIST_STORES = [
     leaf: "claim-notices-told",
     kind: "static",
   },
+  // Each finished task move is told once per device (`task-move-told-store.ts`).
+  {
+    camelName: "taskMovesTold",
+    leaf: "task-moves-told",
+    kind: "static",
+  },
   // Per device, per signed-in person, per thread chat: whether the person
   // follows it and when they last saw it (`thread-read-store.ts`).
   {

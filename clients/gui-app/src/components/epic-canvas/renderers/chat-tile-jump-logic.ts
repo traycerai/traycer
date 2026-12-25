@@ -99,21 +99,41 @@ function messageHoldingBlock(
  * The held row a jump to a block lands on, or `null` for the host to say.
  *
  * A helper that outlives its turn is held under one block id by every turn it
- * reported in, and the first of them is the one to land on. A Focused window
- * lists neither the turns Focused hides nor the cards it leaves out of a turn
- * it draws, so the first helper card held there can be a later turn's.
+ * reported in, and the first of them is the one to land on. Only a window of
+ * every row with no unloaded row before the held one can tell that it is: a
+ * Focused window leaves out hidden turns and finished turns' cards. The card
+ * cannot tell either, since a helper given more work has a task there too.
  */
 export function heldRowOfBlock(
   messages: ReadonlyArray<ChatMessageModel>,
   blockId: string,
-  inFocusedIndex: boolean,
+  transcriptWindow: TranscriptWindow | null,
 ): string | null {
   const owner = messageHoldingBlock(messages, blockId);
   if (owner === undefined) return null;
   const isHelperCard = owner.segments.some((segment) =>
     holdsHelperCard(segment, blockId),
   );
-  return inFocusedIndex && isHelperCard ? null : owner.id;
+  if (!isHelperCard || transcriptWindow === null) return owner.id;
+  return everyEarlierRowSeated(transcriptWindow, owner.id) ? owner.id : null;
+}
+
+function everyEarlierRowSeated(
+  transcriptWindow: TranscriptWindow,
+  rowId: string,
+): boolean {
+  if (transcriptWindow.focused !== null) return false;
+  const bound =
+    skeletonOrdinalOf(transcriptWindow, rowId) ?? transcriptWindow.rowCount;
+  let cursor = 0;
+  for (const span of [...transcriptWindow.spans].sort(
+    (left, right) => left.fromOrdinal - right.fromOrdinal,
+  )) {
+    if (cursor >= bound) return true;
+    if (span.fromOrdinal > cursor) return false;
+    cursor = Math.max(cursor, span.fromOrdinal + span.rowIds.length);
+  }
+  return cursor >= bound;
 }
 
 function holdsHelperCard(node: SegmentBlockNode, blockId: string): boolean {
@@ -331,17 +351,30 @@ function landingRowIdForJumpTarget(input: {
     default:
       if (blockId === null) return null;
       return (
-        heldRowOfBlock(
-          messages,
-          blockId,
-          transcriptWindow !== null && transcriptWindow.focused !== null,
-        ) ??
+        heldRowOfBlock(messages, blockId, transcriptWindow) ??
         landed?.rowId ??
+        locatedDetailedRowId(input.located, transcriptWindow, held) ??
         (input.locateGivenUp || input.located.status === "missing"
           ? messageIdForBlock(messages, blockId)
           : null)
       );
   }
+}
+
+function locatedDetailedRowId(
+  located: ChatLocateRowAnswer,
+  transcriptWindow: TranscriptWindow | null,
+  held: (rowId: string) => boolean,
+): string | null {
+  if (
+    located.status !== "found" ||
+    transcriptWindow === null ||
+    transcriptWindow.focused !== null
+  ) {
+    return null;
+  }
+  const rowId = transcriptWindow.skeleton.at(located.ordinal)?.rowId ?? null;
+  return rowId !== null && held(rowId) ? rowId : null;
 }
 
 /**
@@ -798,7 +831,7 @@ export function hostLocatorForJumpTarget(input: {
       messages,
       pendingInterviewBlockId,
       blockId: target.blockId,
-      inFocusedIndex: transcriptWindow.focused !== null,
+      transcriptWindow,
     });
   }
   if (target.kind === "sent-message") {
@@ -845,16 +878,17 @@ function hostLocatorForBlockTarget(input: {
   readonly messages: ReadonlyArray<ChatMessageModel>;
   readonly pendingInterviewBlockId: string | null;
   readonly blockId: string;
-  readonly inFocusedIndex: boolean;
+  readonly transcriptWindow: TranscriptWindow;
 }): TranscriptRowLocator | null {
-  const { blockId, inFocusedIndex, messages, pendingInterviewBlockId } = input;
+  const { blockId, messages, pendingInterviewBlockId, transcriptWindow } =
+    input;
   if (
     pendingInterviewBlockId === blockId ||
     isStreamingInterviewBlock(messages, blockId)
   ) {
     return null;
   }
-  return heldRowOfBlock(messages, blockId, inFocusedIndex) === null
+  return heldRowOfBlock(messages, blockId, transcriptWindow) === null
     ? { kind: "block", blockId }
     : null;
 }
