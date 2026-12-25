@@ -196,11 +196,12 @@ function isBehind(
 }
 
 /**
- * Asks again the entries that need it. A read under way is never cancelled: a
- * caller waiting on it would get the data from before it as its answer. With
- * data on screen it is restarted, and that caller gets the new answer. Without
- * data an invalidation would only join it, and off screen its answer would
- * clear the mark, so those are asked again when it has settled.
+ * Asks again the entries that need it. A read under way may hold the list from
+ * before the change. With data on screen it is restarted, and the caller that
+ * began it gets the new read's answer. Any other finishes first and is asked
+ * again once it has settled: without data an invalidation would only join it,
+ * and off screen its answer would clear the mark. None is cancelled without a
+ * new read in its place, which would give that caller the data from before it.
  */
 export function askAgain(
   queries: QueryClient,

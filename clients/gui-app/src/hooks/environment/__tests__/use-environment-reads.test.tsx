@@ -7,7 +7,7 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
+import { useConfigurationRevision } from "@/hooks/environment/use-configuration-revision";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
@@ -39,11 +39,12 @@ afterEach(() => {
   resetNegotiatedManifests();
 });
 
-/** The Personal page's reader of the status, beside the cloud reads it shows. */
+/** The Personal page's readers of the status and of the revision, beside a list it shows. */
 function PersonalReaders(props: {
   readonly client: HostClient<HostRpcRegistry>;
 }): ReactNode {
   const status = useEnvironmentStatusRead(props.client, HOST_ID, true);
+  useConfigurationRevision(PERSONAL.environmentId, "personal");
   useHostQuery<HostRpcRegistry, "environment.configuration.mcpServers.list">({
     cacheKeyIdentity: undefined,
     client: props.client,
@@ -57,76 +58,85 @@ function PersonalReaders(props: {
 }
 
 describe("a Personal revision change", () => {
-  it("rereads the Personal MCP servers a change elsewhere moved", async () => {
-    let status: EnvironmentStatusResponseV14 = environmentStatusFixture({
-      principal: { kind: "personal" },
-      receivedRevision: 1,
-      appliedRevision: 1,
-    });
-    let listAsked = 0;
-    let mcpAsked = 0;
-    const handlers: MockHandlerMap<HostRpcRegistry> = {
-      "environment.status": () => status,
-      "environment.configuration.revision": () => ({
-        revision: String(status.receivedRevision),
-      }),
-      "environment.list": () => {
-        listAsked += 1;
-        return {
-          environments: [
-            {
-              environmentId: "env-personal",
-              ownerKind: "user" as const,
-              ownerId: "user-me",
-              roomId: "room-personal",
-              label: "Personal",
-              effectiveRole: "owner" as const,
-              kind: "personal" as const,
-              hostCount: 1,
-              providerHandle: null,
-            },
-          ],
-        };
-      },
-      "environment.configuration.mcpServers.list": () => {
-        mcpAsked += 1;
-        return { servers: [] };
-      },
-    };
-    const { client } = buildEnvironmentClient({ hostId: HOST_ID, handlers });
-    const harness = mountTeamPage(personalPoolSource(), handlers);
-    recordNegotiatedHostManifest(HOST_ID, {
-      "environment.status": { major: 1, minor: 1 },
-    });
-    render(
-      <harness.Wrapper>
-        <PersonalReaders client={client} />
-      </harness.Wrapper>,
-    );
-    await waitFor(() => {
-      expect(screen.getByTestId("revision").textContent).toBe("1");
-      expect(mcpAsked).toBe(1);
-      // Personal's id has been read, so the next revision can name it.
-      expect(listAsked).toBe(1);
-    });
+  it.each([
+    { moved: "the revision alone", reported: 1, reads: 1 },
+    { moved: "the revision and the computer's report", reported: 2, reads: 2 },
+  ])(
+    "rereads the Personal MCP servers $reads times for $moved",
+    async ({ reported, reads }) => {
+      let reportedRevision = 1;
+      let configurationRevision = 1;
+      let listAsked = 0;
+      let mcpAsked = 0;
+      const handlers: MockHandlerMap<HostRpcRegistry> = {
+        "environment.status": () =>
+          environmentStatusFixture({
+            principal: { kind: "personal" },
+            receivedRevision: reportedRevision,
+            appliedRevision: reportedRevision,
+          }),
+        "environment.configuration.revision": () => ({
+          revision: String(configurationRevision),
+        }),
+        "environment.list": () => {
+          listAsked += 1;
+          return {
+            environments: [
+              {
+                environmentId: "env-personal",
+                ownerKind: "user" as const,
+                ownerId: "user-me",
+                roomId: "room-personal",
+                label: "Personal",
+                effectiveRole: "owner" as const,
+                kind: "personal" as const,
+                hostCount: 1,
+                providerHandle: null,
+              },
+            ],
+          };
+        },
+        "environment.configuration.mcpServers.list": () => {
+          mcpAsked += 1;
+          return { servers: [] };
+        },
+      };
+      const { client } = buildEnvironmentClient({ hostId: HOST_ID, handlers });
+      const harness = mountTeamPage(personalPoolSource(), handlers);
+      recordNegotiatedHostManifest(HOST_ID, {
+        "environment.status": { major: 1, minor: 1 },
+      });
+      render(
+        <harness.Wrapper>
+          <PersonalReaders client={client} />
+        </harness.Wrapper>,
+      );
+      await waitFor(() => {
+        expect(screen.getByTestId("revision").textContent).toBe("1");
+        expect(mcpAsked).toBeGreaterThan(0);
+        // Personal's id has been read, so the next revision can name it.
+        expect(listAsked).toBe(1);
+        expect(harness.queryClient.isFetching()).toBe(0);
+      });
+      const opening = mcpAsked;
 
-    // The host reports a newer revision on its next status poll.
-    status = environmentStatusFixture({
-      principal: { kind: "personal" },
-      receivedRevision: 2,
-      appliedRevision: 2,
-    });
-    await harness.queryClient.invalidateQueries({
-      queryKey: hostQueryKeys.methodScope(HOST_ID, "environment.status"),
-    });
+      // The next poll of each.
+      configurationRevision = 2;
+      reportedRevision = reported;
+      await harness.queryClient.invalidateQueries({
+        predicate: ({ queryKey }) =>
+          ["environment.status", "environment.configuration.revision"].some(
+            (method) => hostQueryKeys.matchesMethodOnAnyHost(queryKey, method),
+          ),
+      });
 
-    await waitFor(() => {
-      expect(screen.getByTestId("revision").textContent).toBe("2");
-    });
-    // Read for the computer's report, and again for the new revision.
-    await waitFor(() => {
-      expect(mcpAsked).toBe(3);
-      expect(harness.queryClient.isFetching()).toBe(0);
-    });
-  });
+      await waitFor(() => {
+        expect(screen.getByTestId("revision").textContent).toBe(
+          String(reported),
+        );
+        expect(mcpAsked - opening).toBe(reads);
+        expect(harness.queryClient.isFetching()).toBe(0);
+      });
+    },
+  );
 });
