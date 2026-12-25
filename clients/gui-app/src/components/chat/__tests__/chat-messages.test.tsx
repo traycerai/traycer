@@ -1,5 +1,6 @@
 import { appLogger } from "@/lib/logger";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { currentWindowCanProveRow } from "@/components/chat/chat-follow-window-proof";
 import * as followLatchModule from "@/components/chat/chat-timeline-follow-latch";
 import * as namedHostHooks from "@/hooks/host/use-host-client-for-host-id";
@@ -83,7 +84,10 @@ import {
   restoreChatTabState,
   saveChatTabState,
 } from "@/stores/chats/chat-tab-state-cache";
-import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
+import {
+  chatViewPersistenceIdentity,
+  type ChatTabPersistenceIdentity,
+} from "@/stores/chats/chat-tab-persistence-key";
 import { flushChatTabViewportHandoff } from "@/stores/chats/chat-tab-viewport-handoff";
 import type {
   OrdinalRange,
@@ -1080,6 +1084,8 @@ async function selectLastChatTurnMinimapItem(): Promise<void> {
 }
 
 interface RenderChatMessagesOptions {
+  /** Draw the chat as the Focused view does. */
+  readonly courierSkin?: boolean;
   readonly messages: ReadonlyArray<ChatMessageModel>;
   /**
    * Tab-key half of the dual-key identity. Prefer this over a
@@ -1279,34 +1285,36 @@ function renderChatMessages(options: RenderChatMessagesOptions) {
         style={{ height: VIEWPORT_HEIGHT_PX, width: VIEWPORT_WIDTH_PX }}
       >
         <ElementHeightCapOverrideContext value={options.heightCap ?? null}>
-          <ChatMessagesWithDrillIn
-            taskTitle={state.taskTitle}
-            taskId={taskId}
-            epicId={epicId}
-            hostId={hostId}
-            readerSession={state.readerSession}
-            payerHostId={null}
-            messages={state.messages}
-            baselineEpoch={state.baselineEpoch}
-            hydrationSequence={state.hydrationSequence}
-            backgroundItems={state.backgroundItems}
-            getMessageActions={() => null}
-            nextStepActions={null}
-            instanceId={instanceId}
-            visible={state.visible}
-            systemOverlayActive={state.systemOverlayActive}
-            scrollRequest={state.scrollRequest}
-            onScrollRequestSettled={state.onScrollRequestSettled}
-            onReaderMoved={null}
-            layoutHandleRef={layoutHandleRef}
-            composerOverlayHeight={state.composerOverlayHeight}
-            transcriptWindow={state.transcriptWindow}
-            holdTranscriptOrdinal={options.holdTranscriptOrdinal}
-            transcriptJumpPending={state.transcriptJumpPending}
-            onVisibleOrdinalRangeChange={state.onVisibleOrdinalRangeChange}
-            onFindReadOrdinalChange={noOpOnFindReadOrdinalChange}
-            coldRewrittenMessageIds={state.coldRewrittenMessageIds}
-          />
+          <CourierSkinContext value={options.courierSkin === true}>
+            <ChatMessagesWithDrillIn
+              taskTitle={state.taskTitle}
+              taskId={taskId}
+              epicId={epicId}
+              hostId={hostId}
+              readerSession={state.readerSession}
+              payerHostId={null}
+              messages={state.messages}
+              baselineEpoch={state.baselineEpoch}
+              hydrationSequence={state.hydrationSequence}
+              backgroundItems={state.backgroundItems}
+              getMessageActions={() => null}
+              nextStepActions={null}
+              instanceId={instanceId}
+              visible={state.visible}
+              systemOverlayActive={state.systemOverlayActive}
+              scrollRequest={state.scrollRequest}
+              onScrollRequestSettled={state.onScrollRequestSettled}
+              onReaderMoved={null}
+              layoutHandleRef={layoutHandleRef}
+              composerOverlayHeight={state.composerOverlayHeight}
+              transcriptWindow={state.transcriptWindow}
+              holdTranscriptOrdinal={options.holdTranscriptOrdinal}
+              transcriptJumpPending={state.transcriptJumpPending}
+              onVisibleOrdinalRangeChange={state.onVisibleOrdinalRangeChange}
+              onFindReadOrdinalChange={noOpOnFindReadOrdinalChange}
+              coldRewrittenMessageIds={state.coldRewrittenMessageIds}
+            />
+          </CourierSkinContext>
         </ElementHeightCapOverrideContext>
       </div>
       {options.withSiblingChrome === true ? siblingChrome() : null}
@@ -9295,6 +9303,143 @@ describe("ChatMessages scroll policy", () => {
         handle.dispose();
       }
     });
+
+    it.each([
+      {
+        ends: "a row that left the view",
+        hiddenClass: "none" as const,
+        withheld: false,
+      },
+      // This one can come back, so only the view knows not to wait for it.
+      {
+        ends: "an exchange with no bot or thread of the task",
+        hiddenClass: "exchange" as const,
+        withheld: true,
+      },
+    ])(
+      "settles a saved part under a Focused index that ends in $ends",
+      async ({ hiddenClass, withheld }) => {
+        const rows = makeCompletedTranscript(24);
+        const owner = rows[1];
+        const hidden = rows.length - 1;
+        const lastDrawn = hidden - 1;
+        const tail = rows[lastDrawn];
+        const instanceId = `saved-part-hidden-tail-${hiddenClass}`;
+        // The Focused view keeps its reader's place under its own key.
+        const identity = chatViewPersistenceIdentity(
+          makeDefaultTestIdentity(instanceId),
+          true,
+        );
+        saveChatTabState({
+          identity,
+          mode: "free-scrolling",
+          anchorMessageId: `${owner.id}#missing-segment`,
+          anchorRowKey: owner.id,
+          anchorIndex: 1,
+          offset: -24,
+        });
+        setLegendListScrollContainerScrollHeightOverride(
+          LEGEND_LIST_HEADER_PX + rows.length * TICKET_13_ROW_HEIGHT_PX + 40,
+        );
+        tileLiveness.live = true;
+        const requests: ChatLoadRangeRequest[] = [];
+        const handle = createChatSessionStore({
+          environment: CHAT_STORE_TEST_ENVIRONMENT,
+          hostId: "proof-host",
+          epicId: "epic-1",
+          chatId: "task-1",
+          userId: "proof-reader",
+          onAuthError: null,
+          onProviderAuthError: null,
+          wakeTransport: null,
+          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+          streamClientFactory: () => ({
+            sendAction: () => undefined,
+            sameTurnSteeringProtocolSupported: () => true,
+            draftBlobBridgeSupported: () => true,
+            requestTranscriptRange: (request) => requests.push(request),
+            requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
+            close: () => undefined,
+          }),
+        });
+        const registry = vi
+          .spyOn(chatSessionRegistry, "useExistingChatSessionHandle")
+          .mockReturnValue(handle);
+        try {
+          const span = (ordinal: number, id: string) => ({
+            fromOrdinal: ordinal,
+            rowIds: [id],
+            rowContext: {},
+            messageIds: [],
+            eventIds: [],
+            contextBytes: 0,
+          });
+          const complete = completeWindow(rows);
+          const window: TranscriptWindow = {
+            ...complete,
+            focused: { ruleVersion: 1 },
+            skeleton: complete.skeleton.map((entry, ordinal) =>
+              entry === undefined
+                ? undefined
+                : {
+                    ...entry,
+                    focusedClass: ordinal === hidden ? hiddenClass : "drawn",
+                    focusedExchangeAgentIds: ["an-agent-outside-the-task"],
+                  },
+            ),
+            // With the last drawn row withheld, every other row is loaded, so
+            // only the restore has a reason to read.
+            spans: withheld
+              ? rows
+                  .slice(0, lastDrawn)
+                  .map((row, ordinal) => span(ordinal, row.id))
+              : [span(1, owner.id), span(lastDrawn, tail.id)],
+            unavailableRowProofWithheld: new Map(
+              withheld ? [[lastDrawn, tail.id]] : [],
+            ),
+          };
+          // Ordinary loading reads the last drawn row too, so record which
+          // row the restore itself asks to have proven.
+          const proofOrdinals: number[] = [];
+          const requestProof =
+            handle.store.getState().requestPassiveFollowBodyProof;
+          handle.store.setState({
+            requestPassiveFollowBodyProof: (ordinal, readerId) => {
+              if (readerId.endsWith(":parked-restore"))
+                proofOrdinals.push(ordinal);
+              requestProof(ordinal, readerId);
+            },
+            transcriptWindow: window,
+            connectionStatus: "open",
+            snapshotLoaded: true,
+            connectionEpoch: 0,
+            transcriptBaselineEpoch: 0,
+          });
+          const view = renderChatMessages({
+            messages: withheld ? rows.slice(0, lastDrawn) : [owner, tail],
+            instanceId,
+            courierSkin: true,
+            transcriptWindow: window,
+            baselineEpoch: 0,
+          });
+          await waitForNavigationSettle();
+          if (withheld) {
+            // The hidden row after the last drawn one is never asked for.
+            expect([...new Set(proofOrdinals)]).toEqual([lastDrawn]);
+            expect(pendingHydrationRestore(identity)).not.toBeNull();
+          } else {
+            expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+            expect(pendingHydrationRestore(identity)).toBeNull();
+            expect(requests).toHaveLength(0);
+          }
+          view.unmount();
+        } finally {
+          registry.mockRestore();
+          handle.dispose();
+        }
+      },
+    );
 
     it("retires a proof-only read when its accepting session is replaced", async () => {
       const rows = makeCompletedTranscript(24);

@@ -21,8 +21,11 @@ import {
   peekSavedChatTabState,
   restoreChatTabState,
   restoreChatTabStateForMount,
+  restoreNeighboringChatAnchor,
   saveChatTabState,
 } from "@/stores/chats/chat-tab-state-cache";
+import { readingPositionIdentityForChat } from "@/lib/reading-position/chat-identity";
+import { saveReadingPosition } from "@/lib/reading-position/service";
 import { contentFingerprint } from "@/lib/text-hash";
 import {
   chatTabPersistenceChatKey,
@@ -712,6 +715,55 @@ describe("a saved reader's paragraph", () => {
 
     expect(peekSavedChatTabState(id)).toBeNull();
     expect(restoreChatTabStateForMount(id, rowKeys).mode).toBe("following-end");
+  });
+});
+
+describe("a place the chat's other view handed over", () => {
+  const handed = {
+    mode: "free-scrolling" as const,
+    anchorMessageId: "turn",
+    anchorRowKey: "turn",
+    anchorIndex: 1,
+    offset: 12,
+  };
+
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it.each([{ standIns: ["row-before"] }, { standIns: [] }])(
+    "keeps the rows that can stand in, none included: $standIns",
+    ({ standIns }) => {
+      const id = chatIdIdentity("handed-over");
+      saveChatTabState({ identity: id, ...handed, standIns });
+
+      expect(peekSavedChatTabState(id)).toStrictEqual({ ...handed, standIns });
+    },
+  );
+
+  it("reads nothing from a save whose stand-ins are no row ids", () => {
+    const id = chatIdIdentity("malformed-stand-ins");
+    const write = (standIns: readonly unknown[]): void =>
+      saveReadingPosition(readingPositionIdentityForChat(id), "chat", {
+        ...handed,
+        standIns,
+      });
+    write(["row-before"]);
+    expect(peekSavedChatTabState(id)).not.toBeNull();
+
+    write([3]);
+
+    expect(peekSavedChatTabState(id)).toBeNull();
+  });
+
+  it("is served by the nearest row above that the view has", () => {
+    expect(
+      restoreNeighboringChatAnchor(
+        { ...handed, standIns: ["left-out", "row-before", "first"] },
+        { ...handed, anchorMessageId: null },
+        ["first", "row-before", "row-after"],
+      ),
+    ).toMatchObject({ anchorMessageId: "row-before", offset: 0 });
   });
 });
 
