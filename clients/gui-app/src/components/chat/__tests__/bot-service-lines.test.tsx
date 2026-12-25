@@ -14,7 +14,6 @@ import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import { BotServiceLines } from "@/components/chat/bot-service-lines";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
-import { endedTime } from "@/components/chat/segments/connector-ended";
 import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal-context";
 import {
   chatProjection,
@@ -374,30 +373,30 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
     });
   });
 
-  it("draws a card for a service that ended its access, with nothing to dismiss", async () => {
-    const at = Date.now();
-    seedRows([
-      botServiceEntry({
-        epicId: EPIC_ID,
-        chatId: BOT,
-        updatedAt: at,
-        stop: { cause: "access_ended", account: null, service: "pagerduty" },
-      }),
-    ]);
+  it("says nothing of a service that ended its access, beside the other stops", () => {
+    seedRows(
+      [
+        CREDITS,
+        {
+          cause: "access_ended" as const,
+          account: null,
+          service: "pagerduty",
+        },
+      ].map((stop, index) =>
+        botServiceEntry({
+          epicId: EPIC_ID,
+          chatId: BOT,
+          updatedAt: Date.now() + index,
+          stop,
+        }),
+      ),
+    );
     mountBotLines(new SlackChatServer(NONE), {});
 
-    expect(
-      screen.getByText(
-        "I can’t see new incidents until someone reconnects PagerDuty.",
-      ),
-    ).toBeDefined();
-    const card = await screen.findByRole("group", {
-      name: "PagerDuty access ended",
-    });
-    expect(card.textContent).toContain(
-      `No incidents since ${endedTime(at, at)}`,
-    );
-    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(screen.getByText("Out of credits")).toBeDefined();
+    expect(screen.getAllByRole("button", { name: "Dismiss" })).toHaveLength(1);
+    expect(screen.queryByText(/PagerDuty/)).toBeNull();
+    expect(screen.queryByTestId("connector-ended")).toBeNull();
   });
 
   it("clears a removed bot's line in Slack on ✕", async () => {

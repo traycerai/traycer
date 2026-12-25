@@ -5,6 +5,7 @@ import {
   drawsExternalEvent,
   externalEventName,
   externalWriterAndPlace,
+  isConnectionNote,
   isExternalNoteLine,
   type ExternalEvent,
 } from "@/components/chat/external-sender-label";
@@ -378,6 +379,8 @@ function foldableExchanges(
     const { webhook } = external;
     const event = issueOf(external);
     if (event === null && !isFinishedOutside(row.model)) continue;
+    // What the bot asks after one of these is for the people here to answer.
+    if (isConnectionNote(row.model)) continue;
     if (webhook !== undefined) {
       const { bindingId, name, title } = webhook;
       const webhookName = webhookRequestLabel(name, null);

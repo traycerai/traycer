@@ -14,6 +14,7 @@ import {
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { peerSenderTitle } from "@traycer/protocol/agent/agent-sender-reservation";
 import { useSampledNow } from "@/lib/relative-time";
+import { ConnectionNote } from "@/components/chat/connection-note";
 import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
 import { ReplyQuoteEditCard } from "@/components/courier/courier-reply-edit";
 import { useReplyQuoteEdit } from "@/components/courier/use-reply-quote-edit";
@@ -152,6 +153,7 @@ import {
   externalNoteSentence,
   externalSenderName,
   isOutsidePerson,
+  isConnectionNote,
   isExternalNoteLine,
   omittedSlackFileNames,
   slackSenderName,
@@ -511,6 +513,10 @@ function ExternalMessageDisplayView(props: ExternalMessageProps): ReactNode {
     );
   }
   const { note } = external;
+  if (note !== undefined && isConnectionNote(message))
+    return (
+      <ConnectionNote messageId={message.id} external={external} note={note} />
+    );
   const senderUnitId = chatFindMessageSenderUnitId(message.id);
   const line = isExternalNoteLine(message);
   const row = (

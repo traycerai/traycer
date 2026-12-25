@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { PagerDutyWebhookRefusal } from "@traycer-clients/shared/environment/configuration-connectors";
+import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import {
   connectorFailureLine,
   type ConnectorFailureLine,
@@ -17,28 +18,28 @@ import {
   useTeamConnectorsUrl,
 } from "./mcp-servers-model";
 
-export interface WebhookSwitch {
+interface SwitchOn {
   readonly switching: boolean;
-  /** What PagerDuty said no to, as the row says it after a refused Connect. */
-  readonly refusal: ConnectorFailureLine | null;
   readonly switchOn: () => void;
 }
 
 /** PagerDuty's Switch on: one write at a time, from the press to the list that shows it. */
-export function useWebhookSwitch(row: {
-  readonly listing: ConnectorListing;
+export function useSwitchOnWebhook(row: {
+  readonly service: EnvironmentConnectorSummary | undefined;
   readonly environmentId: string | null;
+  /** Its webhook sends nothing now. */
+  readonly stopped: boolean;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
-}): WebhookSwitch {
-  const { listing, environmentId, onIssue } = row;
-  const { service, catalogueId, name, standing } = listing;
+}): SwitchOn & {
+  /** PagerDuty's own reason for its last no. */
+  readonly refused: string | null;
+} {
+  const { service, environmentId, stopped, onIssue } = row;
   const { mutateAsync } = useSwitchOnPagerDutyWebhook();
   const slot = useWriteSlot<"webhook">();
-  const environment = useKnownConfigurationName();
-  const connectorsUrl = useTeamConnectorsUrl();
   const [refused, setRefused] = useState<string | null>(null);
   // A webhook that is on again took the refusal with it.
-  if (refused !== null && standing !== "stopped") setRefused(null);
+  if (refused !== null && !stopped) setRefused(null);
   const switchOn = (): void => {
     const install = service?.actionSnapshot.install ?? null;
     if (environmentId === null || install === null) return;
@@ -58,21 +59,57 @@ export function useWebhookSwitch(row: {
       })
       .finally(release);
   };
-  const account = connectorShownAccount(service);
+  return { switching: slot.holder !== null, refused, switchOn };
+}
+
+/** What PagerDuty said no to, as the list says it after a refused Connect. */
+export function switchOnRefusal(
+  reason: string,
+  account: string | null,
+  connector: Parameters<typeof connectorFailureLine>[1],
+): ConnectorFailureLine {
+  return connectorFailureLine(
+    {
+      code: "connector_provider_refused",
+      reason,
+      approvalUrl: null,
+      accounts: account === null ? undefined : { signedIn: account },
+    },
+    connector,
+  );
+}
+
+export interface WebhookSwitch extends SwitchOn {
+  readonly refusal: ConnectorFailureLine | null;
+}
+
+/** Switch on, on a connector's row. */
+export function useWebhookSwitch(row: {
+  readonly listing: ConnectorListing;
+  readonly environmentId: string | null;
+  readonly onIssue: (issue: ConfigurationWriteIssue) => void;
+}): WebhookSwitch {
+  const { listing, environmentId, onIssue } = row;
+  const { service, catalogueId, name, standing } = listing;
+  const { switching, refused, switchOn } = useSwitchOnWebhook({
+    service,
+    environmentId,
+    stopped: standing === "stopped",
+    onIssue,
+  });
+  const environment = useKnownConfigurationName();
+  const connectorsUrl = useTeamConnectorsUrl();
   return {
-    switching: slot.holder !== null,
+    switching,
     refusal:
       refused === null
         ? null
-        : connectorFailureLine(
-            {
-              code: "connector_provider_refused",
-              reason: refused,
-              approvalUrl: null,
-              accounts: account === null ? undefined : { signedIn: account },
-            },
-            { catalogueId, name, environment, connectorsUrl },
-          ),
+        : switchOnRefusal(refused, connectorShownAccount(service), {
+            catalogueId,
+            name,
+            environment,
+            connectorsUrl,
+          }),
     switchOn,
   };
 }

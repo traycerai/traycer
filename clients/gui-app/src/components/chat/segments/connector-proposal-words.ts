@@ -9,19 +9,41 @@ export interface ConnectorPlace {
   readonly connectorsUrl: string | null;
 }
 
+/** What the bot needs of somebody who may change its connection. */
+export type ConnectorNeed =
+  | { readonly kind: "connect" | "notes" | "webhook" }
+  | { readonly kind: "reconnect"; readonly since: string };
+
+/** "Dana Reed can reconnect it". */
+export function neededAct(need: ConnectorNeed): string {
+  switch (need.kind) {
+    case "connect":
+    case "notes":
+      return "connect it";
+    case "webhook":
+      return "switch it on";
+    case "reconnect":
+      return "reconnect it";
+  }
+}
+
 function askText(input: {
   readonly name: string;
   readonly environmentLabel: string;
   readonly bot: string;
-  readonly forNotes: boolean;
-  readonly endedSince: string | null;
+  readonly need: ConnectorNeed;
 }): string {
-  const { name, environmentLabel, bot, endedSince } = input;
-  if (endedSince !== null)
-    return `Can you reconnect ${name} for ${environmentLabel}? ${bot} has seen no incidents since ${endedSince}`;
-  return input.forNotes
-    ? `Can you connect ${name} again for ${environmentLabel}? ${bot} needs permission to add notes`
-    : `Can you connect ${name} to ${environmentLabel}? ${bot} needs it`;
+  const { name, environmentLabel, bot, need } = input;
+  switch (need.kind) {
+    case "connect":
+      return `Can you connect ${name} to ${environmentLabel}? ${bot} needs it`;
+    case "notes":
+      return `Can you connect ${name} again for ${environmentLabel}? ${bot} needs permission to add notes`;
+    case "webhook":
+      return `Can you switch on ${name}’s webhook for ${environmentLabel}? ${bot} gets no incidents`;
+    case "reconnect":
+      return `Can you reconnect ${name} for ${environmentLabel}? ${bot} has seen no incidents since ${need.since}`;
+  }
 }
 
 /**
@@ -32,9 +54,7 @@ export function askToConnect(input: {
   readonly name: string;
   readonly environmentLabel: string;
   readonly bot: string;
-  readonly forNotes: boolean;
-  /** Since when its access has ended; null while that isn't why. */
-  readonly endedSince: string | null;
+  readonly need: ConnectorNeed;
   readonly connectorsUrl: string | null;
 }): { readonly message: string; readonly note: string } {
   const { connectorsUrl } = input;

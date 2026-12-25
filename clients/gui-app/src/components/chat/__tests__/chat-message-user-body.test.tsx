@@ -3256,16 +3256,6 @@ describe("<UserMessageBody /> a message from a place outside", () => {
       words: false,
     },
     {
-      note: { kind: "events_ended", reason: "access_ended", at: FROM },
-      line: "New words",
-      words: false,
-    },
-    {
-      note: { kind: "account_changed", from: "acme", to: "globex" },
-      line: "New words",
-      words: false,
-    },
-    {
       note: { kind: "edited" },
       place: { ...PLACE, name: "", kind: "private" },
       line: "Priya Shah edited a message in a private channel",
@@ -3311,6 +3301,107 @@ describe("<UserMessageBody /> a message from a place outside", () => {
         .queryAllByText("New words")
         .some((found) => head?.contains(found) !== true),
     ).toBe(words);
+  });
+
+  describe("a connection's note, in the bot's own voice", () => {
+    const ENDED = { kind: "events_ended", at: FROM } as const;
+    const CHANGED = { kind: "account_changed" } as const;
+
+    function connectionNote(
+      note: NonNullable<
+        NonNullable<ChatMessageModel["externalMessage"]>["note"]
+      >,
+      displayName: string | null,
+    ): ChatMessageModel {
+      return outsideMessage({
+        sender: { displayName, provider: "pagerduty" },
+        place: undefined,
+        note,
+      });
+    }
+
+    it.each([
+      {
+        of: "access that ended",
+        note: { ...ENDED, reason: "access_ended" as const },
+        by: null,
+        sentence:
+          "I can’t see new incidents until someone reconnects PagerDuty.",
+      },
+      {
+        of: "a webhook switched off",
+        note: { ...ENDED, reason: "webhook_off" as const },
+        by: null,
+        sentence:
+          "Someone switched off Traycer’s webhook in PagerDuty, so I can’t see new incidents.",
+      },
+      {
+        of: "a webhook deleted",
+        note: { ...ENDED, reason: "webhook_deleted" as const },
+        by: null,
+        sentence:
+          "Someone deleted Traycer’s webhook in PagerDuty, so I can’t see new incidents.",
+      },
+      {
+        of: "a disconnect by a known person",
+        note: { ...ENDED, reason: "disconnected" as const },
+        by: "Dana Reed",
+        sentence:
+          "Dana Reed disconnected PagerDuty, so I can’t see new incidents.",
+      },
+      {
+        of: "a disconnect by nobody known",
+        note: { ...ENDED, reason: "disconnected" as const },
+        by: null,
+        sentence:
+          "Someone disconnected PagerDuty, so I can’t see new incidents.",
+      },
+      {
+        of: "another account",
+        note: { ...CHANGED, from: "Acme", to: "Globex" },
+        by: null,
+        sentence: "PagerDuty is now connected to Globex. I was watching Acme.",
+      },
+      {
+        of: "an account the service did not name",
+        note: { ...CHANGED, from: "Acme", to: "" },
+        by: null,
+        sentence:
+          "PagerDuty is now connected to another account. I was watching Acme.",
+      },
+      {
+        of: "a change from an account without a name",
+        note: { ...CHANGED, from: "", to: "Globex" },
+        by: null,
+        sentence: "PagerDuty is now connected to Globex.",
+      },
+    ])("tells of $of", ({ note, by, sentence }) => {
+      render(
+        <UserMessageBody actions={null} message={connectionNote(note, by)} />,
+      );
+
+      expect(screen.getByText(sentence)).toBeTruthy();
+      expect(screen.queryByText("New words")).toBeNull();
+      expect(screen.queryByRole("img")).toBeNull();
+      expect(screen.queryByTestId("connector-ended")).toBeNull();
+    });
+
+    it.each([
+      { look: "the bot's conversation", bubbles: true },
+      { look: "the Detailed view", bubbles: false },
+    ])("stands in a bubble only in $look: $bubbles", ({ bubbles }) => {
+      render(
+        <Conversation bubbles={bubbles}>
+          <UserMessageBody
+            actions={null}
+            message={connectionNote({ ...ENDED, reason: "access_ended" }, null)}
+          />
+        </Conversation>,
+      );
+
+      const sentence = screen.getByText(/until someone reconnects PagerDuty/);
+      expect(sentence.closest("[data-courier-bubble]") !== null).toBe(bubbles);
+    });
   });
 });
 

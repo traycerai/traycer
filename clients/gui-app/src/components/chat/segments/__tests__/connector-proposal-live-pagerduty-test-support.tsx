@@ -45,12 +45,15 @@ interface Stage {
   ended: EndedConnection | undefined;
   /** The task the chat is in, which names the bot. */
   task: OpenedStoreForTest | null;
+  /** What the webhook's switch-on route answers. */
+  switchOn: (() => Response | Promise<Response>) | undefined;
 }
 
 const stage = vi.hoisted((): Stage => ({
   purpose: undefined,
   ended: undefined,
   task: null,
+  switchOn: undefined,
 }));
 
 // The shared rigs render the card with neither a task session nor a purpose.
@@ -105,6 +108,7 @@ export function installPagerDutyStage(): void {
     stage.task = null;
     stage.purpose = undefined;
     stage.ended = undefined;
+    stage.switchOn = undefined;
   });
 }
 
@@ -114,6 +118,14 @@ export function proposeFor(purpose: ConnectorProposalStamp["purpose"]): void {
 
 export function endedBy(ended: EndedConnection): void {
   stage.ended = ended;
+}
+
+export const SWITCH_ON_PATH = `/api/v3/environments/${ENVIRONMENT_ID}/connector-services/pagerduty/webhook/switch-on`;
+
+export function answerSwitchOn(
+  answer: () => Response | Promise<Response>,
+): void {
+  stage.switchOn = answer;
 }
 
 export type TeamRole = "editor" | "viewer";
@@ -166,6 +178,22 @@ export function connectedPagerDuty(
         ownershipGeneration: "88888888-8888-4888-8888-888888888888",
         credentialRevision: 1,
       },
+    },
+  };
+}
+
+/** Connected, with a webhook that sends nothing. */
+export function stoppedPagerDuty(
+  statusReason: "webhook_off" | "webhook_deleted",
+): EnvironmentConnectorSummary {
+  const row = connectedPagerDuty(true);
+  const install = row.events?.installs[0];
+  if (install === undefined) throw new Error("the row has no connection");
+  return {
+    ...row,
+    events: {
+      status: "connected",
+      installs: [{ ...install, statusReason }],
     },
   };
 }
@@ -249,6 +277,9 @@ export function mountMemberCard(input: {
           legacyMembers: [],
         },
       });
+    }
+    if (pathname === SWITCH_ON_PATH && request.method === "POST") {
+      return stage.switchOn?.();
     }
     if (pathname === `${environment}/hosts`) {
       return jsonResponse(200, { hosts: [] });

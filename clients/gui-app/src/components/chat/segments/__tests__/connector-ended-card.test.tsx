@@ -1,8 +1,11 @@
 // The stage comes first: it wraps the card before the shared rigs load it.
 import {
   BOT_NAME,
+  INSTALL_KEY,
   PROPOSED_BLOCK,
+  SWITCH_ON_PATH,
   TEAM_LABEL,
+  answerSwitchOn,
   buttonNames,
   connectedPagerDuty,
   endedBy,
@@ -10,16 +13,24 @@ import {
   installPagerDutyStage,
   mountMemberCard,
   servicesOf,
+  stoppedPagerDuty,
   teamDirectory,
   unconnected,
 } from "./connector-proposal-live-pagerduty-test-support";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import {
   endedLines,
   endedTime,
 } from "@/components/chat/segments/connector-ended";
 import { WIRE_LAUNCH_NONCE } from "@/components/settings/environment/__tests__/connector-return-runtime-test-support";
+import { jsonResponse } from "@/hooks/environment/__tests__/own-environment-authn-test-support";
 import {
   VIEWER_ID,
   deferred,
@@ -175,6 +186,181 @@ describe("the card of a service whose events ended", () => {
       ]),
     );
   });
+});
+
+function switchOnBodies(): ReadonlyArray<unknown> {
+  const requests = harness.transport?.requests ?? [];
+  return requests
+    .filter((request) => request.url.pathname === SWITCH_ON_PATH)
+    .map((request): unknown =>
+      typeof request.body === "string" ? JSON.parse(request.body) : null,
+    );
+}
+
+function mountStopped(
+  role: "editor" | "viewer",
+  reason: "webhook_off" | "webhook_deleted",
+) {
+  endedBy({ reason, at: AT, byName: null });
+  return mountMemberCard({
+    role,
+    row: stoppedPagerDuty(reason),
+    members: [DANA],
+    connectedBy: null,
+  });
+}
+
+/** PagerDuty takes the switch, and the next list says the webhook is on. */
+function switchesOn(): Response {
+  harness.servicesRoute = servicesOf(connectedPagerDuty(true));
+  return jsonResponse(200, { state: "on" });
+}
+
+const SWITCH_BODY = {
+  installKey: INSTALL_KEY,
+  ownershipGeneration: "88888888-8888-4888-8888-888888888888",
+};
+
+describe("the card of a service whose webhook sends nothing", () => {
+  it.each([
+    { reason: "webhook_off" as const, title: "PagerDuty webhook off" },
+    { reason: "webhook_deleted" as const, title: "PagerDuty webhook deleted" },
+  ])(
+    "offers an editor Switch on alone ($reason)",
+    async ({ reason, title }) => {
+      mountStopped("editor", reason);
+
+      await waitFor(() => expect(buttonNames()).toEqual(["Switch on"]));
+      await cardReads(title, "No incidents arrive");
+    },
+  );
+
+  it("switches the webhook on once, and then says it is on again", async () => {
+    mountStopped("editor", "webhook_off");
+    const held = deferred<Response>();
+    answerSwitchOn(() => held.promise);
+    const button = await screen.findByRole("button", { name: "Switch on" });
+
+    act(() => {
+      fireEvent.click(button);
+      fireEvent.click(button);
+    });
+
+    await waitFor(() => expect(button).toHaveProperty("disabled", true));
+    await waitFor(() => expect(switchOnBodies()).toEqual([SWITCH_BODY]));
+    held.resolve(switchesOn());
+    await cardReads("PagerDuty’s webhook is on again", "acme");
+    expect(buttonNames()).toEqual([]);
+    expect(switchOnBodies()).toEqual([SWITCH_BODY]);
+  });
+
+  it("says why PagerDuty refused, with its page and Try again for Switch on", async () => {
+    mountStopped("editor", "webhook_deleted");
+    answerSwitchOn(() =>
+      jsonResponse(403, {
+        code: "connector_provider_refused",
+        reason: "webhook_limit",
+      }),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Switch on" }));
+
+    expect(
+      await screen.findByText(
+        "acme already has 10 webhooks, PagerDuty's limit",
+      ),
+    ).toBeTruthy();
+    expect(buttonNames()).toEqual(["Open PagerDuty", "Try again"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => expect(switchOnBodies()).toHaveLength(2));
+  });
+
+  it("keeps Switch on after a failure, and says so", async () => {
+    mountStopped("editor", "webhook_off");
+    answerSwitchOn(() => jsonResponse(503, { code: "connector_unavailable" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Switch on" }));
+
+    expect(
+      await screen.findByText("Couldn't switch the webhook on. Try again."),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Switch on" })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+  });
+
+  it("names to a viewer who can switch it on, with what to send them", async () => {
+    mountStopped("viewer", "webhook_off");
+
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toBe(
+        "Dana Reed can switch it on",
+      ),
+    );
+    expect(buttonNames()).toEqual(["Copy message"]);
+    expect(
+      screen.getByText(
+        `Can you switch on PagerDuty’s webhook for ${TEAM_LABEL}? ${BOT_NAME} gets no incidents: auth.traycer.invalid/team/Acme%20Team/connectors`,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("offers no button once nobody has the service connected", async () => {
+    endedBy({ reason: "webhook_off", at: AT, byName: null });
+    const { live } = mountMemberCard({
+      role: "editor",
+      row: unconnected("pagerduty"),
+      members: [DANA],
+      connectedBy: null,
+    });
+
+    await waitFor(() => {
+      expect(harness.servicesCalls.length).toBeGreaterThan(0);
+      expect(live.queryClient.isFetching()).toBe(0);
+    });
+
+    await cardReads("PagerDuty webhook off", "No incidents arrive");
+    expect(buttonNames()).toEqual([]);
+  });
+
+  it.each([
+    { webhook: "stopped", row: stoppedPagerDuty("webhook_off"), reads: true },
+    { webhook: "on", row: connectedPagerDuty(true), reads: false },
+  ])(
+    "reads the list again while the webhook is $webhook: $reads",
+    async ({ row, reads }) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      try {
+        endedBy({ reason: "webhook_off", at: AT, byName: null });
+        const { live } = mountMemberCard({
+          role: "editor",
+          row,
+          members: [DANA],
+          connectedBy: null,
+        });
+        await waitFor(() => {
+          expect(harness.servicesCalls.length).toBeGreaterThan(0);
+          expect(live.queryClient.isFetching()).toBe(0);
+        });
+        const before = harness.servicesCalls.length;
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(15_000);
+        });
+
+        expect(harness.servicesCalls.length > before).toBe(reads);
+      } finally {
+        focus.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
 });
 
 describe("when a service's events ended", () => {

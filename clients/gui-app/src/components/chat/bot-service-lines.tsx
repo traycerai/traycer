@@ -9,7 +9,6 @@ import {
 import { ArrowUpRight, CircleAlert, X } from "lucide-react";
 import { providerIdSchema } from "@traycer/protocol/host/provider-schemas";
 import type { HostNotificationBotServicePayload } from "@traycer/protocol/host/notifications/payloads";
-import { BotConnectionEnded } from "@/components/chat/bot-connection-ended";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
@@ -46,7 +45,6 @@ import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 interface ServiceStop {
   /** This occurrence of the cause: one that comes back later is drawn again. */
   readonly key: string;
-  readonly at: number;
   readonly payload: HostNotificationBotServicePayload;
 }
 
@@ -86,10 +84,10 @@ function BotChatServiceLines(props: {
   const stops = items.flatMap((item): ServiceStop[] => {
     const payload = item.row.botService ?? null;
     if (payload === null || needsYouItemChatId(item) !== chatId) return [];
+    // The bot's own message says it, to everyone who reads the chat.
+    if (payload.cause === "access_ended") return [];
     const key = `${item.row.feedId}@${String(item.createdAt)}`;
-    return dismissedStops.has(key)
-      ? []
-      : [{ key, at: item.createdAt, payload }];
+    return dismissedStops.has(key) ? [] : [{ key, payload }];
   });
   const serviceNeeds = useChatServiceNeeds(epicId, chatId);
   const bot = useServiceRowBot();
@@ -110,25 +108,16 @@ function BotChatServiceLines(props: {
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
-      {stops.map(({ key, at, payload }) =>
-        payload.cause === "access_ended" ? (
-          <BotConnectionEnded
-            key={key}
-            id={key}
-            service={payload.service}
-            at={at}
-          />
-        ) : (
-          <ServiceLine
-            key={key}
-            label="Dismiss"
-            disabled={false}
-            onDismiss={() => dismissStop(key)}
-          >
-            <ServiceStopLine payload={payload} hostId={hostId} />
-          </ServiceLine>
-        ),
-      )}
+      {stops.map(({ key, payload }) => (
+        <ServiceLine
+          key={key}
+          label="Dismiss"
+          disabled={false}
+          onDismiss={() => dismissStop(key)}
+        >
+          <ServiceStopLine payload={payload} hostId={hostId} />
+        </ServiceLine>
+      ))}
       {bot === null || serviceNeeds.kept.length === 0 ? null : (
         <KeptServiceLines
           epicId={epicId}

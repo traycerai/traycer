@@ -2,39 +2,31 @@ import type { ReactNode } from "react";
 import { ConnectorMark } from "@/components/settings/environment/connector-mark";
 import { Button } from "@/components/ui/button";
 import { useSampledNow } from "@/lib/relative-time";
-import {
-  connectedAgainDetail,
-  endedLines,
-  type EndedConnection,
-} from "./connector-ended";
+import { endedLines, type EndedConnection } from "./connector-ended";
 import { SERVICE_CARD_TARGET } from "./service-card";
 
 /**
  * Stands under a bot's word that it hears nothing of a service any more. It
- * follows the connection: once somebody connects the service again, it says so.
+ * follows the connection: once the service is back, it says so.
  */
 export function ConnectorEndedCard(props: {
   readonly name: string;
   readonly catalogueId: string;
   readonly ended: EndedConnection;
-  readonly connected: boolean;
-  readonly account: string | null;
-  /** Who connected it again; null while that isn't known. */
-  readonly connectedBy: string | null;
-  /** How connecting stands, with what can be done about it. */
+  /** What it says once the service is back; null until then. */
+  readonly over: { readonly title: string; readonly detail: string } | null;
+  /** How the way back stands, with what can be done about it. */
   readonly standing: ReactNode;
-  /** Null where the reader can't connect it, or `standing` has the buttons. */
-  readonly onConnect: (() => void) | null;
-  readonly connectDisabled: boolean;
+  /** Null where the reader can't do it, or `standing` has the buttons. */
+  readonly action: {
+    readonly label: string;
+    readonly disabled: boolean;
+    readonly onPress: () => void;
+  } | null;
 }): ReactNode {
-  const { name, ended, connected, onConnect } = props;
+  const { name, over, action } = props;
   const now = useSampledNow();
-  const { title, detail } = connected
-    ? {
-        title: `${name} connected`,
-        detail: connectedAgainDetail(props.account, props.connectedBy),
-      }
-    : endedLines(name, ended, now);
+  const { title, detail } = over ?? endedLines(name, props.ended, now);
   return (
     <div
       role="group"
@@ -48,7 +40,7 @@ export function ConnectorEndedCard(props: {
         <div className="flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-3">
           <ConnectorMark name={name} catalogueId={props.catalogueId} />
           <div
-            role={connected ? "status" : undefined}
+            role={over === null ? undefined : "status"}
             className="flex min-w-0 flex-1 basis-45 flex-col gap-0.5"
           >
             <span className="font-medium wrap-anywhere">{title}</span>
@@ -58,21 +50,21 @@ export function ConnectorEndedCard(props: {
               </span>
             )}
           </div>
-          {connected || onConnect === null ? null : (
+          {over !== null || action === null ? null : (
             <div className="ml-auto flex justify-end @max-md:w-full">
               <Button
                 type="button"
                 size="sm"
                 className={SERVICE_CARD_TARGET}
-                disabled={props.connectDisabled}
-                onClick={onConnect}
+                disabled={action.disabled}
+                onClick={action.onPress}
               >
-                {ended.reason === "access_ended" ? "Reconnect" : "Connect"}
+                {action.label}
               </Button>
             </div>
           )}
         </div>
-        {connected ? null : props.standing}
+        {over === null ? props.standing : null}
       </div>
     </div>
   );

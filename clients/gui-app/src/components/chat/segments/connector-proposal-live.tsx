@@ -27,6 +27,7 @@ import {
   connectRefusalLine,
   isAccessDenial,
 } from "@/components/settings/environment/connector-refusal";
+import { connectorWebhookStopped } from "@/components/settings/environment/connector-approval";
 import { ConnectorLine } from "@/components/settings/environment/connector-list-row";
 import { useConnectorReturn } from "@/components/settings/environment/use-connector-return";
 import {
@@ -76,8 +77,13 @@ import {
 import { proposalFindUnitId } from "./proposal-card-text";
 import type { RenderProposalRequest } from "./request-shell";
 import { ConnectorProposalApproval } from "./connector-proposal-approval";
-import type { EndedConnection } from "./connector-ended";
+import {
+  connectedAgainDetail,
+  endedByWebhook,
+  type EndedConnection,
+} from "./connector-ended";
 import { ConnectorEndedCard } from "./connector-ended-card";
+import { ConnectorWebhookCard } from "./connector-webhook-card";
 import { ConnectorProposalCard } from "./connector-proposal-card";
 import {
   ConnectorProposalFailure,
@@ -577,10 +583,14 @@ function ProposalStanding(props: ProposalStandingProps): ReactNode {
 function isUndecided(
   view: ProposalCardView,
   environmentId: string | null,
+  ended: EndedConnection | undefined,
+  service: EnvironmentConnectorSummary | undefined,
 ): boolean {
   return (
     environmentId !== null &&
-    (view.kind === "connect" || view.kind === "dismiss-only")
+    (view.kind === "connect" ||
+      view.kind === "dismiss-only" ||
+      (endedByWebhook(ended) && connectorWebhookStopped(service) !== null))
   );
 }
 
@@ -808,7 +818,7 @@ function LiveCard(
   useConnectorServicesWatch(
     environmentId,
     !connecting &&
-      isUndecided(view, environmentId) &&
+      isUndecided(view, environmentId, props.ended, service) &&
       presentation.waitsForList,
   );
 
@@ -902,6 +912,7 @@ function LiveCard(
       connection={connection}
       line={proposalRefusalLine(labelRefusal, refusal, presentation.connected)}
       services={connectorServices}
+      service={service}
       connected={presentation.connected}
       connectedBy={connectedBy}
       workspace={proposalWorkspace(service, github)}
@@ -913,36 +924,72 @@ function LiveCard(
   );
 }
 
-/** What ended, or what the bot proposes. */
-function LiveCardFace(
-  props: ProposalStandingProps & {
-    readonly card: Pick<ProposalProps, "blockId" | "purpose" | "renderRequest">;
-    readonly view: Exclude<ProposalCardView, { readonly kind: "hidden" }>;
-    readonly connected: boolean;
-    readonly connectedBy: string | null;
-    readonly workspace: string | null | undefined;
-    readonly dismissDisabled: boolean;
-    readonly onDismiss: () => void;
-  },
+type LiveCardFaceProps = ProposalStandingProps & {
+  readonly card: Pick<ProposalProps, "blockId" | "purpose" | "renderRequest">;
+  readonly view: Exclude<ProposalCardView, { readonly kind: "hidden" }>;
+  readonly service: EnvironmentConnectorSummary | undefined;
+  readonly connected: boolean;
+  readonly connectedBy: string | null;
+  readonly workspace: string | null | undefined;
+  readonly dismissDisabled: boolean;
+  readonly onDismiss: () => void;
+};
+
+/** What ended, with the way back. */
+function EndedCardFace(
+  props: LiveCardFaceProps & { readonly ended: EndedConnection },
 ): ReactNode {
-  const { card, access, view, ended, onConnect } = props;
-  const waiting = proposalWaiting(props);
-  const connects = view.kind === "connect";
-  const standing = <ProposalStanding {...props} />;
-  if (ended !== undefined)
+  const { access, view, ended, environmentId } = props;
+  const account = props.workspace ?? null;
+  if (endedByWebhook(ended) && environmentId !== null)
     return (
-      <ConnectorEndedCard
+      <ConnectorWebhookCard
         name={view.name}
         catalogueId={props.catalogueId}
         ended={ended}
-        connected={props.connected}
-        account={props.workspace ?? null}
-        connectedBy={props.connectedBy}
-        standing={access === "read-only" ? null : standing}
-        onConnect={access === "full" && connects && !waiting ? onConnect : null}
-        connectDisabled={props.connectDisabled}
+        service={props.connected ? (props.service ?? null) : null}
+        account={account}
+        environmentId={environmentId}
+        environmentLabel={props.environmentLabel ?? null}
+        access={access}
       />
     );
+  const connects =
+    access === "full" && view.kind === "connect" && !proposalWaiting(props);
+  return (
+    <ConnectorEndedCard
+      name={view.name}
+      catalogueId={props.catalogueId}
+      ended={ended}
+      over={
+        props.connected
+          ? {
+              title: `${view.name} connected`,
+              detail: connectedAgainDetail(account, props.connectedBy),
+            }
+          : null
+      }
+      standing={access === "read-only" ? null : <ProposalStanding {...props} />}
+      action={
+        connects
+          ? {
+              label: ended.reason === "access_ended" ? "Reconnect" : "Connect",
+              disabled: props.connectDisabled,
+              onPress: props.onConnect,
+            }
+          : null
+      }
+    />
+  );
+}
+
+/** What ended, or what the bot proposes. */
+function LiveCardFace(props: LiveCardFaceProps): ReactNode {
+  const { card, access, view, ended, onConnect } = props;
+  if (ended !== undefined) return <EndedCardFace {...props} ended={ended} />;
+  const waiting = proposalWaiting(props);
+  const connects = view.kind === "connect";
+  const standing = <ProposalStanding {...props} />;
   return (
     <ConnectorProposalCard
       blockId={card.blockId}
