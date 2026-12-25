@@ -519,63 +519,64 @@ describe("a draft about to be copied", () => {
 });
 
 describe("a draft copied once its create is out", () => {
-  it.each([
-    [
-      "the create succeeds",
-      () => {
+  const stands = [
+    {
+      stand: "answered at once",
+      arrange: () => {
         const { attempt } = copiedWhileSending();
-        deliverStartPageOpening(DRAFT_ID, TASK);
-        draftRuntimeRegistry.complete(attempt);
+        return {
+          exists: () => {
+            deliverStartPageOpening(DRAFT_ID, TASK);
+            draftRuntimeRegistry.complete(attempt);
+          },
+          fails: () => draftRuntimeRegistry.complete(attempt),
+        };
       },
-    ],
-    [
-      "the create fails",
-      () => {
-        const { attempt } = copiedWhileSending();
-        draftRuntimeRegistry.complete(attempt);
-      },
-    ],
-    [
-      "the answer is then lost and the task exists",
-      () => {
+    },
+    {
+      stand: "whose answer is then lost",
+      arrange: () => {
         copiedThenAnswerLost();
-        taskTurnsOutToExist();
+        return { exists: taskTurnsOutToExist, fails: taskTurnsOutNotToExist };
       },
-    ],
-    [
-      "the answer is then lost and there is no task",
-      () => {
-        copiedThenAnswerLost();
-        taskTurnsOutNotToExist();
-      },
-    ],
-    [
-      "the answer was already lost and the task exists",
-      () => {
+    },
+    {
+      stand: "whose answer was already lost",
+      arrange: () => {
         unanswered();
         copyTheDraft();
-        taskTurnsOutToExist();
+        return { exists: taskTurnsOutToExist, fails: taskTurnsOutNotToExist };
       },
-    ],
-    [
-      "the answer was already lost and there is no task",
-      () => {
-        unanswered();
-        copyTheDraft();
-        taskTurnsOutNotToExist();
-      },
-    ],
-  ])("has the message and typed text once when %s", (_name, run) => {
-    run();
+    },
+  ];
 
-    const { drafts } = useLandingDraftStore.getState();
-    expect(drafts.map(({ content }) => content)).toEqual([BOTH]);
-    const [copy] = drafts;
-    expect(copy.id).not.toBe(DRAFT_ID);
-    expect(chatDraft().content).not.toEqual(TYPED);
-    expect(readStartPageOpening(DRAFT_ID)).toBeNull();
-    expect(readStartPageOpening(copy.id)).toBeNull();
-  });
+  it.each(
+    stands.flatMap(
+      ({ stand, arrange }) =>
+        [
+          { stand, arrange, answer: "exists", copied: MESSAGE, inChat: true },
+          { stand, arrange, answer: "fails", copied: BOTH, inChat: false },
+        ] as const,
+    ),
+  )(
+    "keeps the typed text for the answer of a create $stand: the task $answer",
+    ({ arrange, answer, copied, inChat }) => {
+      const answers = arrange();
+      const texts = () =>
+        useLandingDraftStore.getState().drafts.map(({ content }) => content);
+      expect(texts()).toEqual([MESSAGE]);
+
+      answers[answer]();
+
+      expect(texts()).toEqual([copied]);
+      if (inChat) expect(chatDraft().content).toEqual(TYPED);
+      else expect(chatDraft().content).not.toEqual(TYPED);
+      const [{ id }] = useLandingDraftStore.getState().drafts;
+      expect(id).not.toBe(DRAFT_ID);
+      expect(readStartPageOpening(DRAFT_ID)).toBeNull();
+      expect(readStartPageOpening(id)).toBeNull();
+    },
+  );
 
   it("keeps the typed text for the old draft when the copy is refused", () => {
     waiting();

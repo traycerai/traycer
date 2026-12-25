@@ -22,12 +22,16 @@ import {
 } from "@traycer/protocol/host/factory-dashboard/dashboard-compat";
 import {
   factoryDashboardSchemaV2,
+  factoryDashboardSchemaV20,
   hostFactoryDashboardEditRequestSchema,
   hostFactoryDashboardRequestRequestSchema,
   hostFactoryDashboardRequestResponseSchema,
+  hostFactoryDashboardRequestResponseSchemaV10,
   hostFactoryDashboardResetRequestSchemaV20,
   hostFactoryDashboardUndoRequestSchema,
   hostFactoryDashboardWriteResponseSchema,
+  hostFactoryDashboardWriteResponseSchemaV10,
+  type FactoryDashboardV2,
 } from "@traycer/protocol/host/factory-dashboard/dashboard-tabs";
 import {
   hostFactoryDashboardCopyLayoutRequestSchema,
@@ -133,7 +137,7 @@ export const hostFactoryDashboardGetV20 = defineRpcContract({
   method: "host.factory.dashboard.get",
   schemaVersion: { major: 2, minor: 0 } as const,
   requestSchema: hostFactoryDashboardGetRequestSchema,
-  responseSchema: factoryDashboardSchemaV2,
+  responseSchema: factoryDashboardSchemaV20,
 });
 
 export const hostFactoryDashboardGetUpgradeV10ToV20 = defineUpgradePath<
@@ -146,12 +150,45 @@ export const hostFactoryDashboardGetUpgradeV10ToV20 = defineUpgradePath<
   upgradeResponse: factoryDashboardV2FromV1,
 });
 
-/** `@2.0` -> `@1.0`: the Work tab, without what `@1` cannot draw. */
-export const hostFactoryDashboardGetDowngradeV20ToV10 = defineDowngradePath<
+/**
+ * `get@2.1`, `reset@2.1`, `edit@1.1`, `undo@1.1` and `request@1.1` answer a
+ * dashboard with `previewCalls`; a host below them does not say.
+ */
+function withUnknownPreviewCalls(
+  dashboard: Omit<FactoryDashboardV2, "previewCalls">,
+): FactoryDashboardV2 {
+  return { ...dashboard, previewCalls: null };
+}
+
+function writtenWithUnknownPreviewCalls<
+  Answer extends { dashboard: Omit<FactoryDashboardV2, "previewCalls"> },
+>(answer: Answer) {
+  return { ...answer, dashboard: withUnknownPreviewCalls(answer.dashboard) };
+}
+
+export const hostFactoryDashboardGetV21 = defineRpcContract({
+  method: "host.factory.dashboard.get",
+  schemaVersion: { major: 2, minor: 1 } as const,
+  requestSchema: hostFactoryDashboardGetRequestSchema,
+  responseSchema: factoryDashboardSchemaV2,
+});
+
+export const hostFactoryDashboardGetUpgradeV20ToV21 = defineUpgradePath<
   typeof hostFactoryDashboardGetV20,
-  typeof hostFactoryDashboardGetV10
+  typeof hostFactoryDashboardGetV21
 >({
   from: hostFactoryDashboardGetV20.schemaVersion,
+  to: hostFactoryDashboardGetV21.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => withUnknownPreviewCalls(response),
+});
+
+/** `@2.1` -> `@1.0`: the Work tab, without what `@1` cannot draw. */
+export const hostFactoryDashboardGetDowngradeV21ToV10 = defineDowngradePath<
+  typeof hostFactoryDashboardGetV21,
+  typeof hostFactoryDashboardGetV10
+>({
+  from: hostFactoryDashboardGetV21.schemaVersion,
   to: hostFactoryDashboardGetV10.schemaVersion,
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -165,7 +202,7 @@ export const hostFactoryDashboardResetV20 = defineRpcContract({
   method: "host.factory.dashboard.reset",
   schemaVersion: { major: 2, minor: 0 } as const,
   requestSchema: hostFactoryDashboardResetRequestSchemaV20,
-  responseSchema: hostFactoryDashboardWriteResponseSchema,
+  responseSchema: hostFactoryDashboardWriteResponseSchemaV10,
 });
 
 /** A `@1.0` reset is a reset of the Work tab, the only tab `@1` knows. */
@@ -189,21 +226,38 @@ export const hostFactoryDashboardResetUpgradeV10ToV20 = defineUpgradePath<
   }),
 });
 
+export const hostFactoryDashboardResetV21 = defineRpcContract({
+  method: "host.factory.dashboard.reset",
+  schemaVersion: { major: 2, minor: 1 } as const,
+  requestSchema: hostFactoryDashboardResetRequestSchemaV20,
+  responseSchema: hostFactoryDashboardWriteResponseSchema,
+});
+
+export const hostFactoryDashboardResetUpgradeV20ToV21 = defineUpgradePath<
+  typeof hostFactoryDashboardResetV20,
+  typeof hostFactoryDashboardResetV21
+>({
+  from: hostFactoryDashboardResetV20.schemaVersion,
+  to: hostFactoryDashboardResetV21.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => writtenWithUnknownPreviewCalls(response),
+});
+
 function downgradeUnsupported(message: string): DowngradeResult<never> {
   return { ok: false, error: { code: "DOWNGRADE_UNSUPPORTED", message } };
 }
 
 /**
- * `@2.0` -> `@1.0`. A host before tabs has saved changes on Work alone, so
+ * `@2.1` -> `@1.0`. A host before tabs has saved changes on Work alone, so
  * a reset of Work or of every tab resets Work there; a reset of another tab
  * is refused rather than reported as done. A refused reset has no `@1`
  * form.
  */
-export const hostFactoryDashboardResetDowngradeV20ToV10 = defineDowngradePath<
-  typeof hostFactoryDashboardResetV20,
+export const hostFactoryDashboardResetDowngradeV21ToV10 = defineDowngradePath<
+  typeof hostFactoryDashboardResetV21,
   typeof hostFactoryDashboardResetV10
 >({
-  from: hostFactoryDashboardResetV20.schemaVersion,
+  from: hostFactoryDashboardResetV21.schemaVersion,
   to: hostFactoryDashboardResetV10.schemaVersion,
   downgradeRequest: (request) => {
     const workVersion = Object.hasOwn(request.versions.tabs, "work")
@@ -248,7 +302,24 @@ export const hostFactoryDashboardEditV10 = defineRpcContract({
   method: "host.factory.dashboard.edit",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: hostFactoryDashboardEditRequestSchema,
+  responseSchema: hostFactoryDashboardWriteResponseSchemaV10,
+});
+
+export const hostFactoryDashboardEditV11 = defineRpcContract({
+  method: "host.factory.dashboard.edit",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: hostFactoryDashboardEditRequestSchema,
   responseSchema: hostFactoryDashboardWriteResponseSchema,
+});
+
+export const hostFactoryDashboardEditUpgradeV10ToV11 = defineUpgradePath<
+  typeof hostFactoryDashboardEditV10,
+  typeof hostFactoryDashboardEditV11
+>({
+  from: hostFactoryDashboardEditV10.schemaVersion,
+  to: hostFactoryDashboardEditV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => writtenWithUnknownPreviewCalls(response),
 });
 
 /** The notice's Undo: one whole set of changes put back. */
@@ -256,7 +327,24 @@ export const hostFactoryDashboardUndoV10 = defineRpcContract({
   method: "host.factory.dashboard.undo",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: hostFactoryDashboardUndoRequestSchema,
+  responseSchema: hostFactoryDashboardWriteResponseSchemaV10,
+});
+
+export const hostFactoryDashboardUndoV11 = defineRpcContract({
+  method: "host.factory.dashboard.undo",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: hostFactoryDashboardUndoRequestSchema,
   responseSchema: hostFactoryDashboardWriteResponseSchema,
+});
+
+export const hostFactoryDashboardUndoUpgradeV10ToV11 = defineUpgradePath<
+  typeof hostFactoryDashboardUndoV10,
+  typeof hostFactoryDashboardUndoV11
+>({
+  from: hostFactoryDashboardUndoV10.schemaVersion,
+  to: hostFactoryDashboardUndoV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => writtenWithUnknownPreviewCalls(response),
 });
 
 /** A person's request to an agent: create, cancel, keep or discard. */
@@ -264,7 +352,24 @@ export const hostFactoryDashboardRequestV10 = defineRpcContract({
   method: "host.factory.dashboard.request",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: hostFactoryDashboardRequestRequestSchema,
+  responseSchema: hostFactoryDashboardRequestResponseSchemaV10,
+});
+
+export const hostFactoryDashboardRequestV11 = defineRpcContract({
+  method: "host.factory.dashboard.request",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: hostFactoryDashboardRequestRequestSchema,
   responseSchema: hostFactoryDashboardRequestResponseSchema,
+});
+
+export const hostFactoryDashboardRequestUpgradeV10ToV11 = defineUpgradePath<
+  typeof hostFactoryDashboardRequestV10,
+  typeof hostFactoryDashboardRequestV11
+>({
+  from: hostFactoryDashboardRequestV10.schemaVersion,
+  to: hostFactoryDashboardRequestV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => writtenWithUnknownPreviewCalls(response),
 });
 
 /** This task's layout onto another task, as one set of changes there. */

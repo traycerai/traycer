@@ -594,6 +594,7 @@ const UNREAD_REPLY = {
   unreadFailure: false,
   unreadDone: true,
   unreadCount: 1,
+  unreadWorthReading: true,
 };
 const INDICATOR_ANSWER = {
   epics: {},

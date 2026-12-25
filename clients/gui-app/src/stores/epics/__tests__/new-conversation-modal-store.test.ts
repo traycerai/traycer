@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   collectNewChatDirtyWrites,
+  createEmptyNewConversationContent,
+  newChatDraftRememberSynced,
   useNewConversationModalStore,
 } from "../new-conversation-modal-store";
 import { setDraftLocalEditListener } from "@/lib/drafts/draft-local-edits";
@@ -135,5 +137,42 @@ describe("useNewConversationModalStore setPrimaryFolder", () => {
     // No entry (or workspace field) was written at all since the target
     // folder isn't a member.
     expect(patch?.workspace?.primaryPath ?? null).toBeNull();
+  });
+});
+
+describe("useNewConversationModalStore newChatDraftRememberSynced", () => {
+  it("keeps accountFollowsDefault when switching to a lower revision on another numbering line, and drops it when clamped on the same line", () => {
+    const epicId = "epic-1";
+    useNewConversationModalStore
+      .getState()
+      .setContent(epicId, createEmptyNewConversationContent());
+    useNewConversationModalStore
+      .getState()
+      .setAccountFollowsDefault(epicId, true);
+
+    const initial =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+    if (initial === undefined || initial.draftId === null) {
+      throw new Error("expected minted new-chat draft");
+    }
+    const { draftId, generation } = initial;
+
+    newChatDraftRememberSynced(draftId, 40, generation, undefined);
+    newChatDraftRememberSynced(draftId, 1, generation, "cloud");
+
+    const switched =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+    expect(switched?.hostRevision).toBe(1);
+    expect(switched?.numberedBy).toBe("cloud");
+    expect(switched?.accountFollowsDefault).toBe(true);
+
+    newChatDraftRememberSynced(draftId, 5, generation, "cloud");
+    newChatDraftRememberSynced(draftId, 2, generation, "cloud");
+
+    const clamped =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+    expect(clamped?.hostRevision).toBe(5);
+    expect(clamped?.numberedBy).toBe("cloud");
+    expect(clamped?.accountFollowsDefault).toBeUndefined();
   });
 });

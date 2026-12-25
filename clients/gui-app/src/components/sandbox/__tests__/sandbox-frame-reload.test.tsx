@@ -123,6 +123,7 @@ function caller(): Caller {
       onCanvasZoom: () => log.push("zoom"),
       onCanvasPan: () => log.push("pan"),
       onRelativeLink: (href) => log.push(`link:${href}`),
+      onFileUnavailable: (src) => log.push(`missing:${src.split("/").at(-1)}`),
     },
   };
 }
@@ -237,6 +238,7 @@ const CANVAS_ELEMENT = {
 
 /** One of everything a proven page can report to the frame's caller. */
 function reportEverything(page: ServedPage): void {
+  page.miss("plan.png");
   page.notify("ui/notifications/size-changed", { width: 30, height: 40 });
   page.notify("traycer/canvas/page-error", { message: "boom", stack: null });
   page.notify("traycer/canvas/text-selection", { selection: null });
@@ -616,6 +618,7 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
     reportEverything(first);
     await flush();
     expect(owner.log.slice(before)).toEqual([
+      "missing:plan.png",
       { size: { width: 30, height: 40 } },
       { pageError: "boom" },
       "text-selection",
@@ -650,6 +653,7 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
     next.notify("ui/notifications/size-changed", { width: 1, height: 2 });
     next.notify("ui/notifications/size-changed", { width: 30, height: 40 });
     next.notify("traycer/canvas/page-error", { message: "boom", stack: null });
+    for (const path of ["plan.png", "icon.png", "plan.png"]) next.miss(path);
     const before = owner.log.length;
 
     await act(async () => {
@@ -670,6 +674,8 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
       "status:ready",
       { size: { width: 30, height: 40 } },
       { pageError: "boom" },
+      "missing:plan.png",
+      "missing:icon.png",
     ]);
     expect(owner.refs.at(-1)).toBe(next.iframe);
     expect(owner.bridges.at(-1)).not.toBeNull();

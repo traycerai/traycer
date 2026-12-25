@@ -68,6 +68,7 @@ const EMPTY_HOST_INDICATOR_STATE: HostNotificationsIndicatorState = {
   unreadFailure: false,
   unreadDone: false,
   unreadCount: 0,
+  unreadWorthReading: false,
 };
 
 /**
@@ -82,6 +83,25 @@ function addUnreadCounts(
   if (left === null) return right;
   if (right === null) return left;
   return left + right;
+}
+
+/**
+ * Whether two answers' unread completions together hold one worth reading:
+ * `true` when either does, else `null` when either did not say. An answer that
+ * lights no `unreadDone` says nothing about it, whatever its flag holds.
+ */
+export function joinUnreadWorthReading(
+  left: HostNotificationsIndicatorState,
+  right: HostNotificationsIndicatorState,
+): boolean | null {
+  if (!left.unreadDone) return right.unreadDone && right.unreadWorthReading;
+  if (!right.unreadDone) return left.unreadWorthReading;
+  if (left.unreadWorthReading === true || right.unreadWorthReading === true) {
+    return true;
+  }
+  return left.unreadWorthReading === null || right.unreadWorthReading === null
+    ? null
+    : false;
 }
 
 /**
@@ -577,6 +597,7 @@ function indicatorContribution(
     unreadFailure: postFailed,
     unreadDone: false,
     unreadCount: 0,
+    unreadWorthReading: false,
   };
 }
 
@@ -712,15 +733,22 @@ function terminalIndicatorContribution(
   entry: HostNotificationCloudEntryV215,
 ): HostNotificationsIndicatorState | null {
   if (entry.readAt !== null || !isTerminalEntry(entry)) return null;
+  const unreadDone = entry.severity === "done";
   return {
     pendingApproval: false,
     pendingInterview: false,
     pendingFork: false,
     unreadFailure: entry.severity === "failure",
-    unreadDone: entry.severity === "done",
+    unreadDone,
     // The row's own count is its entity's already, from the feed pass.
     unreadCount: 0,
+    unreadWorthReading: unreadDone && !isSkippableReply(entry),
   };
+}
+
+function isSkippableReply(entry: HostNotificationCloudEntryV215): boolean {
+  const known = knownFeedPayload(entry);
+  return known?.kind === "chat" && known.personReply?.reading === "skippable";
 }
 
 /** The host's `MAX(CASE WHEN ...)` aggregate: any contributing row lights the
@@ -737,6 +765,7 @@ function mergeIndicatorFlags(
     unreadFailure: current.unreadFailure || next.unreadFailure,
     unreadDone: current.unreadDone || next.unreadDone,
     unreadCount: addUnreadCounts(current.unreadCount, next.unreadCount),
+    unreadWorthReading: joinUnreadWorthReading(current, next),
   };
 }
 

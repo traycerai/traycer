@@ -102,6 +102,19 @@ export function boardFrame(board: CanvasBoard): CanvasBoardFrame {
   };
 }
 /**
+ * The page a board or note is drawn on: the one it names, or the first page
+ * when it names none, or one the canvas no longer has. A merge leaves that when
+ * one person removes a page while another moves an item onto it.
+ */
+export function canvasItemPage(
+  pages: CanvasLayoutSnapshot["pages"],
+  item: CanvasBoard | CanvasNote,
+): string {
+  const named = pages.find((page) => page.id === item.page);
+  return (named ?? pages.at(0))?.id ?? "";
+}
+
+/**
  * `files` holds the committed manifest's paths. `canvas.json` can name a
  * board whose file was never committed, and such a board is left off the
  * page rather than drawn as a frame with nothing to load; its place in the
@@ -112,9 +125,8 @@ export function canvasPageItems(
   page: string,
   files: ReadonlySet<string> | null,
 ): CanvasPageItems {
-  const first = snapshot.pages.at(0)?.id ?? "";
   const onPage = (item: CanvasBoard | CanvasNote): boolean =>
-    (item.page ?? first) === page;
+    canvasItemPage(snapshot.pages, item) === page;
   return {
     boards: snapshot.order.flatMap((path) => {
       const board = snapshot.boards[path];

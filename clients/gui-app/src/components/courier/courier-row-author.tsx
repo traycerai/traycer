@@ -287,7 +287,12 @@ function CourierBotFace(): ReactNode {
   return (
     <>
       <span className="sr-only">{scope.botName}</span>
-      <BotMascot chatId={botChatId} appearance={appearance} size="sm" />
+      <BotMascot
+        chatId={botChatId}
+        appearance={appearance}
+        taskId={null}
+        size="sm"
+      />
     </>
   );
 }

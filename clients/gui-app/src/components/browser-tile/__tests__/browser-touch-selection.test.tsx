@@ -165,7 +165,7 @@ function pressed(
   gesture: number,
   state: Pick<ScreencastTouchGestures, "menu" | "selection" | "drag">,
 ): ScreencastTouchGestures {
-  return { ...state, gesture };
+  return { ...state, gesture, heldText: false };
 }
 
 function selected(
@@ -887,6 +887,12 @@ describe("BrowserTouchLayer selection bar", () => {
       expect(barLabels()).toEqual(labels);
     },
   );
+
+  it("is hidden while a held finger drags the selection", () => {
+    mount({ ...selected(SELECTION), heldText: true }, "android");
+
+    expect(screen.queryByRole("toolbar")).toBeNull();
+  });
 
   it("anchors a field's Paste at its caret", () => {
     const caret = { x: 230, y: 410, width: 2, height: 18 };

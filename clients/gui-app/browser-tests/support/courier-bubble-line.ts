@@ -163,15 +163,15 @@ export async function settledBubble(
     })
     .toBe(true);
   const bubble = group.locator(ANY_BUBBLE_IN_GROUP).first();
-  await bubble.scrollIntoViewIfNeeded();
-  await expect(bubble).toBeVisible();
-  await expect
-    .poll(async () => {
-      const before = await boxOf(bubble);
-      await nextFrames(page, 20);
-      return before.top === (await boxOf(bubble)).top;
-    })
-    .toBe(true);
+  await expect(async () => {
+    // Each time: rows above it that this draws first are measured after it,
+    // which can move the message out of view again.
+    await bubble.scrollIntoViewIfNeeded();
+    const before = await boxOf(bubble);
+    await nextFrames(page, 20);
+    expect((await boxOf(bubble)).top).toBe(before.top);
+    await expect(bubble).toBeInViewport({ timeout: 1 });
+  }).toPass();
   return { group, bubble };
 }
 

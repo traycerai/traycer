@@ -99,6 +99,7 @@ import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
   type LandingDraftDurability,
+  type LandingDraftWorkspaceSnapshot,
 } from "@/stores/home/landing-draft-store";
 
 /**
@@ -147,6 +148,10 @@ const DROPPED_IMAGE_CLAUSE: Readonly<Record<DroppedImageCause, string>> = {
 export interface PromptHandoffRecovery {
   readonly draftId: string;
   readonly settings: ChatRunSettings | null;
+  /** The folders the prompt was written for, or `null` for none. */
+  readonly workspace: LandingDraftWorkspaceSnapshot | null;
+  /** No account was chosen for the prompt: its draft follows the default. */
+  readonly accountFollowsDefault?: true;
   readonly displacedRecovery?: {
     readonly scope: DisplacedDraftRecovery["scope"];
     readonly actionId: string;
@@ -542,8 +547,9 @@ function installTextOnly(
  * to the top of the Drafts list the user will go looking in.
  *
  * The same shape `stash-migration.ts` installs a converted entry with, and for
- * the same reason - a put-away row with no workspace and this window's global
- * run settings is what a draft with no surface behind it is.
+ * the same reason - unless the caller knows them, a put-away row with no
+ * workspace and this window's global run settings is what a draft with no
+ * surface behind it is.
  */
 function installHandoffDraft(args: {
   readonly recovery: PromptHandoffRecovery | undefined;
@@ -572,7 +578,8 @@ function installHandoffDraft(args: {
       useComposerRunSettingsStore
         .getState()
         .getGlobalRunSettings(readComposerHostIdSnapshot(null)),
-    workspace: emptyLandingDraftWorkspaceSnapshot(),
+    accountFollowsDefault: args.recovery?.accountFollowsDefault,
+    workspace: args.recovery?.workspace ?? emptyLandingDraftWorkspaceSnapshot(),
     closed: true,
     returnedSandbox: args.returnedSandbox,
     // A chat's unrecorded prompt is not a start-page draft opened for a
