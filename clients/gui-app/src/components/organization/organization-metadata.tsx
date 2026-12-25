@@ -4,15 +4,10 @@ import { historyRowLabel } from "@/components/epics/history-row-facts";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { compareLabels } from "./label-order";
-import {
-  hasSharedLabelOwner,
-  labelOwnerName,
-} from "./organization-label-owner";
 import type { CSSProperties } from "react";
 import { Tag } from "lucide-react";
 import type { LabelDefinition } from "@traycer/protocol/host/organization/schemas";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
-import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import {
   useOrganization,
   useOrganizationView,
@@ -48,44 +43,22 @@ export function OrganizationDetails(props: {
   readonly taskId: string;
   readonly fallback: DrawnTaskOrganization | undefined;
 }) {
-  const organization = useOrganization();
   const data = useTaskOrganization(props.taskId, props.fallback);
-  const showOwners = hasSharedLabelOwner(
-    data?.labels ?? [],
-    organization?.userId ?? null,
-  );
-  const collaborators = useEpicCollaboratorsQuery(props.taskId, {
-    client: organization?.client ?? null,
-    enabled: organization?.supported === true && showOwners,
-    poll: false,
-    staleTime: 30000,
-  });
   if (!data) return null;
   return (
     <div className="space-y-1 text-ui-xs">
-      {[...data.labels]
-        .sort(compareLabels(organization?.userId ?? null))
-        .map((label) => (
-          <div
-            key={`${label.ownerId}:${label.labelId}`}
-            className="flex min-w-0 items-center gap-1.5"
-          >
-            <Tag className="size-3 shrink-0" />
-            <span className="min-w-0 break-words">
-              {label.name}
-              {label.kind === "system" || showOwners
-                ? ` · ${
-                    label.ownerId === organization?.userId
-                      ? "You"
-                      : (collaborators.data?.flatRows.find(
-                          (row) => row.userId === label.ownerId,
-                        )?.displayName ??
-                        labelOwnerName(label, organization?.userId ?? null))
-                  }`
-                : null}
-            </span>
-          </div>
-        ))}
+      {[...data.labels].sort(compareLabels).map((label) => (
+        <div
+          key={`${label.ownerId}:${label.labelId}`}
+          className="flex min-w-0 items-center gap-1.5"
+        >
+          <Tag className="size-3 shrink-0" />
+          <span className="min-w-0 break-words">
+            {label.name}
+            {label.kind === "system" ? " · System" : null}
+          </span>
+        </div>
+      ))}
       <OrganizationSyncNote taskId={props.taskId} labels={data.labels} />
     </div>
   );
@@ -100,20 +73,11 @@ export function OrganizationMetadata(props: {
   if (!data || data.labels.length === 0) return null;
   // The order every surface draws labels in, so the chips shown first are the
   // labels whose colours lead the task's sidebar bar.
-  const labels = [...data.labels].sort(
-    compareLabels(organization?.userId ?? null),
-  );
+  const labels = [...data.labels].sort(compareLabels);
   const visible = labels.slice(0, 2);
   const overflow = labels.length - visible.length;
-  const showOwners = hasSharedLabelOwner(
-    data.labels,
-    organization?.userId ?? null,
-  );
   const description = labels
-    .map(
-      (l) =>
-        `Label: ${l.name}${l.kind === "system" || showOwners ? ` (${labelOwnerName(l, organization?.userId ?? null)})` : ""}`,
-    )
+    .map((l) => `Label: ${l.name}${l.kind === "system" ? " (System)" : ""}`)
     .join("; ");
   return (
     <TooltipWrapper
@@ -167,13 +131,8 @@ export function HistoryRowLabel(props: {
   readonly inert: boolean;
 }) {
   const organization = useOrganization();
-  const userId = organization?.userId ?? null;
   const data = useTaskOrganization(props.taskId, props.fallback);
-  const shown = historyRowLabel(
-    data?.labels ?? [],
-    props.filteredNames,
-    userId,
-  );
+  const shown = historyRowLabel(data?.labels ?? [], props.filteredNames);
   if (shown === null) return null;
   const content = (
     <>
@@ -222,10 +181,9 @@ export function OrganizationSyncNote(props: {
   readonly taskId: string | null;
   readonly labels: readonly LabelDefinition[];
 }) {
-  const userId = useOrganization()?.userId;
   const scopes = new Set(
     props.labels
-      .filter((label) => label.ownerId === userId)
+      .filter((label) => label.kind === "custom")
       .map((label) => `label:${label.labelId}`),
   );
   if (props.taskId !== null) {

@@ -1,4 +1,11 @@
-import { describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
@@ -6,8 +13,15 @@ import {
   createChatSessionStore,
   type ChatSessionState,
 } from "@/stores/chats/chat-session-store";
+import type { ChatTranscriptViews } from "@/stores/chats/chat-transcript-views";
+import { holdDetailedRow } from "@/stores/chats/hold-detailed-row";
+import { loadDetailedFromMessage } from "@/stores/chats/load-detailed-from-message";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import type { TranscriptIndex } from "@/stores/chats/transcript-window";
+import {
+  readInterviewDraftSnapshot,
+  useInterviewDraftStore,
+} from "@/stores/composer/interview-draft-store";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import {
   answer,
@@ -380,6 +394,111 @@ describe.each(["detailed", "focused"] as const)(
     );
   },
 );
+
+const QUESTION_ID = "question-1";
+const CHAT_ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ID };
+
+/** A chat of one row whose question is still open. */
+function askingRow(messageId: string): SnapshotFrame {
+  const frame = oneRow(messageId, 1);
+  return {
+    ...frame,
+    snapshot: {
+      ...frame.snapshot,
+      pendingInterviews: [{ blockId: QUESTION_ID, requestedAt: 2 }],
+    },
+  };
+}
+
+/** What a stream says once the question is no longer open. */
+const QUESTION_ENDS: ReadonlyArray<
+  readonly [string, (callbacks: ChatStreamCallbacks) => void]
+> = [
+  [
+    "a snapshot without it",
+    (callbacks) => callbacks.onWindowedSnapshot(oneRow("later", 2)),
+  ],
+  [
+    "its answer",
+    (callbacks) =>
+      callbacks.onInterviewAnswered({
+        kind: "interviewAnswered",
+        hasBinaryPayload: false,
+        ...CHAT_ADDRESS,
+        blockId: QUESTION_ID,
+        answers: [],
+        resolvedAt: 4,
+        settlementId: null,
+        settlementSource: null,
+        delivery: null,
+      }),
+  ],
+  [
+    "its error",
+    (callbacks) =>
+      callbacks.onInterviewErrored({
+        kind: "interviewErrored",
+        hasBinaryPayload: false,
+        ...CHAT_ADDRESS,
+        blockId: QUESTION_ID,
+        reason: "Skipped by user",
+        resolvedAt: 4,
+        settlementId: null,
+        settlementSource: null,
+        outcome: "skipped",
+        draftAnswers: [],
+        delivery: null,
+      }),
+  ],
+];
+
+describe("transcript views: the answers a person is drafting", () => {
+  const drafted = () => readInterviewDraftSnapshot(CHAT_ADDRESS, QUESTION_ID);
+
+  beforeEach(() => {
+    useInterviewDraftStore.getState().saveDraft(CHAT_ADDRESS, QUESTION_ID, {
+      pageIndex: 0,
+      answers: [{ selected: [], otherText: "typed", otherSelected: true }],
+    });
+  });
+
+  afterEach(() => {
+    useInterviewDraftStore.setState({ draftsByAddress: {} });
+  });
+
+  it.each(QUESTION_ENDS)(
+    "stay through %s on the second stream, and end with the session's",
+    (_name, end) => {
+      const harness = createHarness("detailed", true);
+      answer(streamAt(harness.session, 0), askingRow("mine"));
+      viewsOf(harness).open("focused");
+      answer(
+        streamAt(harness.beside, 0),
+        inIndex("focused", askingRow("theirs")),
+      );
+
+      end(streamAt(harness.beside, 0).callbacks);
+      expect(drafted()?.answers[0].otherText).toBe("typed");
+
+      end(streamAt(harness.session, 0).callbacks);
+      expect(drafted()).toBeNull();
+      harness.handle.dispose();
+    },
+  );
+
+  it.each(QUESTION_ENDS)("end with %s while signed out", (_name, end) => {
+    const session = fakeStreams(true, null);
+    const handle = createChatSessionStore({
+      ...storeOptions(session),
+      userId: null,
+    });
+    answer(streamAt(session, 0), askingRow("mine"));
+
+    end(streamAt(session, 0).callbacks);
+    expect(drafted()).toBeNull();
+    handle.dispose();
+  });
+});
 
 describe("transcript views: the index a stream asks for", () => {
   const focusedAsk = { ruleVersion: BOTS_VIEW_RULE_VERSION };
@@ -866,6 +985,148 @@ describe("transcript views: a stream opened behind", () => {
   });
 });
 
+const DETAILED_HOLDS: ReadonlyArray<
+  readonly [string, (views: ChatTranscriptViews) => () => void]
+> = [
+  ["a held row", (views) => holdDetailedRow(views, "theirs")],
+  [
+    "an open edit",
+    (views) => loadDetailedFromMessage(views, "theirs", () => undefined),
+  ],
+];
+
+describe.each(DETAILED_HOLDS)(
+  "transcript views: the Detailed stream under %s",
+  (_name, hold) => {
+    function focusedChat() {
+      const harness = createHarness("focused", true);
+      answer(streamAt(harness.session, 0), focusedFrame(oneRow("mine", 1)));
+      onTestFinished(() => harness.handle.dispose());
+      const views = viewsOf(harness);
+      views.open("focused");
+      return { harness, views };
+    }
+
+    function loadedBehind() {
+      const { harness, views } = focusedChat();
+      const giveWay = views.openBehind("detailed");
+      const beside = streamAt(harness.beside, 0);
+      answer(beside, oneRow("theirs", 1));
+      return { harness, views, giveWay, beside };
+    }
+
+    /** Lets the last release take effect. */
+    const settled = (): Promise<void> => Promise.resolve();
+
+    it("ends with the last hold where nobody else opened it", async () => {
+      const { harness, views } = focusedChat();
+      const release = hold(views);
+      const releaseOther = hold(views);
+      const beside = streamAt(harness.beside, 0);
+      answer(beside, oneRow("theirs", 1));
+
+      release();
+      await settled();
+      expect(beside.closed).toBe(false);
+
+      releaseOther();
+      await settled();
+      expect(beside.closed).toBe(true);
+      expect(views.behind("detailed")).toBe(true);
+    });
+
+    it("is never opened by a hold that ended before the session loaded", async () => {
+      const harness = createHarness("focused", true);
+      onTestFinished(() => harness.handle.dispose());
+      const session = streamAt(harness.session, 0);
+      connect(session);
+      hold(viewsOf(harness))();
+      await settled();
+
+      session.callbacks.onWindowedSnapshot(focusedFrame(oneRow("mine", 1)));
+      expect(harness.beside.opened).toHaveLength(0);
+    });
+
+    it("outlives a give-way, and ends with the hold", async () => {
+      const { views, giveWay, beside } = loadedBehind();
+      const release = hold(views);
+
+      giveWay();
+      expect(beside.closed).toBe(false);
+      expect(views.ready("detailed")).toBe(true);
+
+      release();
+      await settled();
+      expect(beside.closed).toBe(true);
+    });
+
+    it("goes on for the load behind it, which can still end it", async () => {
+      const { views, giveWay, beside } = loadedBehind();
+      hold(views)();
+      await settled();
+      expect(beside.closed).toBe(false);
+
+      giveWay();
+      expect(beside.closed).toBe(true);
+    });
+
+    it("rests once the hold has ended, whenever the load completed", async () => {
+      const { views, beside } = loadedBehind();
+      const release = hold(views);
+      views.rest("detailed");
+      expect(views.resting("detailed")).toBe(false);
+      release();
+      await settled();
+      expect(views.resting("detailed")).toBe(true);
+
+      const releaseAgain = hold(views);
+      expect(views.resting("detailed")).toBe(false);
+      releaseAgain();
+      await settled();
+      expect(views.resting("detailed")).toBe(true);
+      expect(beside.closed).toBe(false);
+    });
+
+    it("stays with the person who is in Detailed", async () => {
+      const { views, giveWay, beside } = loadedBehind();
+      views.open("detailed");
+      hold(views)();
+      await settled();
+      giveWay();
+      views.rest("detailed");
+
+      expect(beside.closed).toBe(false);
+      expect(views.resting("detailed")).toBe(false);
+    });
+
+    it("goes on after a person who went back to Focused", async () => {
+      const { harness, views } = focusedChat();
+      views.open("detailed");
+      const beside = streamAt(harness.beside, 0);
+      answer(beside, oneRow("theirs", 1));
+      views.open("focused");
+
+      hold(views)();
+      await settled();
+      expect(beside.closed).toBe(false);
+    });
+
+    it("goes over to a person who opens Detailed as the hold ends", async () => {
+      const { harness, views, giveWay } = loadedBehind();
+      const release = hold(views);
+      giveWay();
+
+      release();
+      views.open("detailed");
+      await settled();
+
+      expect(harness.beside.opened).toHaveLength(1);
+      expect(streamAt(harness.beside, 0).closed).toBe(false);
+      expect(views.ready("detailed")).toBe(true);
+    });
+  },
+);
+
 function closeForGood(stream: FakeStream): void {
   stream.callbacks.onConnectionStatus(
     "closed",
@@ -1040,6 +1301,33 @@ describe("transcript views: a view that rests", () => {
     ]);
     harness.handle.dispose();
   });
+
+  it.each([
+    ["ended before", true],
+    ["still open", false],
+  ])(
+    "ends its stream when a hold of a resting view leaves it without its newest row (%s)",
+    async (_name, endedBefore) => {
+      const harness = loadedBehind();
+      const views = viewsOf(harness);
+      views.rest("detailed");
+      const bodiless = (): Promise<void> =>
+        grow(streamAt(harness.beside, 0), "detailed", 41);
+
+      if (endedBefore) await bodiless();
+      const release = views.openHeld("detailed");
+      if (!endedBefore) await bodiless();
+      const held = streamAt(harness.beside, endedBefore ? 1 : 0);
+      expect(held.closed).toBe(false);
+      release();
+      await Promise.resolve();
+
+      expect(held.closed).toBe(true);
+      expect(views.behind("detailed")).toBe(true);
+      expect(views.resting("detailed")).toBe(true);
+      harness.handle.dispose();
+    },
+  );
 
   it("does not rest the session's own window", async () => {
     const harness = loadedBehind();

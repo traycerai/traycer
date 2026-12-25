@@ -89,6 +89,16 @@ function wrapper({ children }: { readonly children: ReactNode }): ReactNode {
   );
 }
 
+/** What the tile says of an edit's Save. */
+interface SaveGate {
+  readonly canModifyMessages: boolean;
+  readonly sendWaits: boolean;
+}
+
+const SENDS: SaveGate = { canModifyMessages: true, sendWaits: false };
+const AGENT_INSTALLING: SaveGate = { ...SENDS, sendWaits: true };
+const TURN_RUNS: SaveGate = { ...SENDS, canModifyMessages: false };
+
 /** An open edit of `edited`, over the tile's own UI state. */
 function openEdit(
   script: ChatScript,
@@ -106,29 +116,45 @@ function openEdit(
     supplyFiles,
   });
   const view = renderHook(
-    () => {
+    (gate: SaveGate) => {
       const [ui, dispatchUi] = useReducer(chatTileUiReducer, {
         ...createInitialChatTileUiState(),
         inlineEdit: editOf("edited"),
       });
       return useChatMessageActions({
         ...input,
+        ...gate,
+        sendWaitsRefusal: () =>
+          gate.sendWaits ? "Preparing Codex… 40%" : null,
         dispatchUi,
         activeInlineEdit: ui.inlineEdit,
         revertOnEditOpen: ui.revertOnEditOpen,
         revertOnEditRevertArtifacts: ui.revertOnEditRevertArtifacts,
       });
     },
-    { wrapper },
+    { wrapper, initialProps: SENDS },
   );
-  const editing = () => {
+  const actionsOnEdited = () => {
     const actions = view.result.current.messageActionsFor(rowFor("edited"));
     if (actions?.type !== "user") throw new Error("Expected user actions");
-    return actions.editing;
+    return actions;
+  };
+  const editing = () => actionsOnEdited().editing;
+  const reopen = (): void => {
+    act(() => actionsOnEdited().onEdit?.());
   };
   const save = (): void => {
     act(() => editing()?.onSubmit());
   };
+  const type = (text: string): void => {
+    const typed: JsonContent = {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    };
+    act(() => editing()?.onSnapshot(typed, { from: 1, to: 1 }));
+  };
+  const sentTexts = (): ReadonlyArray<string> =>
+    editUserMessage.mock.calls.map(([sent]) => JSON.stringify(sent.content));
   const load = (): void => {
     const steps = detailedLoadOf(script, null);
     act(() => detailed.show(steps.tail));
@@ -136,7 +162,17 @@ function openEdit(
     act(() => detailed.show(steps.loaded));
   };
   const question = () => view.result.current.revertOnEdit;
-  return { editUserMessage, editing, save, load, question };
+  return {
+    editUserMessage,
+    editing,
+    reopen,
+    save,
+    type,
+    sentTexts,
+    load,
+    question,
+    tileSays: view.rerender,
+  };
 }
 
 function focusedEdit(script: ChatScript) {
@@ -194,23 +230,26 @@ describe("Save pressed while Detailed's rows are on their way", () => {
     expect(edit.question().open).toBe(false);
   });
 
-  it("sends the text typed while it waited", () => {
+  it("sends nothing once the person has typed on", () => {
     const edit = focusedEdit(NO_FILES);
-    const typed: JsonContent = {
-      type: "doc",
-      content: [
-        { type: "paragraph", content: [{ type: "text", text: "typed later" }] },
-      ],
-    };
 
     edit.save();
-    act(() => edit.editing()?.onSnapshot(typed, { from: 1, to: 1 }));
+    edit.type("typed later");
     edit.load();
 
-    expect(edit.editUserMessage).toHaveBeenCalledTimes(1);
-    expect(
-      JSON.stringify(edit.editUserMessage.mock.calls[0][0].content),
-    ).toContain("typed later");
+    expect(edit.editUserMessage).not.toHaveBeenCalled();
+    expect(edit.editing()).not.toBeNull();
+  });
+
+  it("sends the text of the last Save", () => {
+    const edit = focusedEdit(NO_FILES);
+
+    edit.save();
+    edit.type("typed later");
+    edit.save();
+    edit.load();
+
+    expect(edit.sentTexts()).toEqual([expect.stringContaining("typed later")]);
   });
 
   it("sends and asks nothing once the edit is cancelled", () => {
@@ -244,6 +283,85 @@ describe("Save pressed while Detailed's rows are on their way", () => {
     edit.load();
 
     expect(edit.editUserMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a waiting Save whose rows come in while the agent is being installed", () => {
+  function heldForTheInstall(script: ChatScript) {
+    const edit = focusedEdit(script);
+    edit.save();
+    edit.tileSays(AGENT_INSTALLING);
+    edit.load();
+    expect(edit.editUserMessage).not.toHaveBeenCalled();
+    expect(edit.question().open).toBe(false);
+    return edit;
+  }
+
+  it("sends once when the agent is installed", () => {
+    const edit = heldForTheInstall(NO_FILES);
+
+    edit.tileSays(SENDS);
+    edit.tileSays(AGENT_INSTALLING);
+    edit.tileSays(SENDS);
+
+    expect(edit.editUserMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks its question when the agent is installed", () => {
+    const edit = heldForTheInstall(FILES_CHANGED);
+
+    edit.tileSays(SENDS);
+
+    expect(edit.question().open).toBe(true);
+    expect(edit.question().artifactCount).toBe(1);
+    expect(edit.editUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing once the person has typed on, until Save is pressed again", () => {
+    const edit = heldForTheInstall(NO_FILES);
+
+    edit.type("half a sent");
+    edit.tileSays(SENDS);
+    expect(edit.editUserMessage).not.toHaveBeenCalled();
+    expect(JSON.stringify(edit.editing()?.currentContent)).toContain(
+      "half a sent",
+    );
+    edit.type("half a sentence, finished");
+    edit.save();
+
+    expect(edit.sentTexts()).toEqual([
+      expect.stringContaining("half a sentence, finished"),
+    ]);
+  });
+
+  it("sends nothing for an edit cancelled and opened again meanwhile", () => {
+    const edit = heldForTheInstall(NO_FILES);
+
+    act(() => edit.editing()?.onCancel());
+    edit.reopen();
+    edit.tileSays(SENDS);
+
+    expect(edit.editing()).not.toBeNull();
+    expect(edit.editUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing once another account signs in", async () => {
+    const edit = heldForTheInstall(NO_FILES);
+
+    await act(() => signIn.switchTo("user-b"));
+    edit.tileSays(SENDS);
+
+    expect(edit.editUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("is given up when a turn starts, whose answer it would clear", () => {
+    const edit = heldForTheInstall(NO_FILES);
+
+    edit.tileSays(TURN_RUNS);
+    edit.tileSays(SENDS);
+
+    expect(edit.editing()).not.toBeNull();
+    expect(edit.editUserMessage).not.toHaveBeenCalled();
   });
 });
 

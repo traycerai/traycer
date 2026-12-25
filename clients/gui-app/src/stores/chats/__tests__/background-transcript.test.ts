@@ -24,6 +24,8 @@ import {
 import {
   EAGER_TAIL_ROW_COUNT,
   emptyTranscriptWindow,
+  isOrdinalSeated,
+  transcriptIndexOf,
   type ExchangePeerIds,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
@@ -45,11 +47,28 @@ import {
   windowFrom,
 } from "@/stores/chats/__tests__/background-transcript-fixtures";
 import {
+  answer,
+  createHarness,
+  inIndex,
+  oneRow,
+  streamAt,
+  viewsOf,
+} from "@/stores/chats/__tests__/chat-transcript-views-harness";
+import { answerLastAsk } from "@/stores/chats/__tests__/focused-exchange-chat-fixtures";
+import {
   CHAT_ID,
   EPIC_ID,
+  hostSkeleton,
+  hostSnapshot,
   OWNER_ID,
+  runningTurnTranscript,
   userMessage,
 } from "@/stores/chats/__tests__/held-records-host-fixture";
+import {
+  span,
+  windowOf,
+  type SpanFixture,
+} from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 
 beforeEach(installIdleQueue);
 afterEach(removeIdleQueue);
@@ -486,6 +505,41 @@ describe("loadTranscriptInBackground follows the other view's own store", () => 
     expect(run.hold.mock.calls).toEqual([[[2, 3]], [[2, 3]]]);
     load.stop();
   });
+
+  it("holds the new last screen when the chat has grown, and rests with that one in", () => {
+    // Row 2 is on its way when a snapshot of the same epoch brings row 7.
+    const { run, load } = opened(
+      windowFrom({ rowCount: 4, heldFrom: 3, byteLength: TALL_ROW_BYTES }),
+    );
+    run.becomeReady();
+    expect(run.hold.mock.calls).toEqual([[[2, 3]]]);
+    const { rowCount, skeleton } = windowFrom({
+      rowCount: 8,
+      heldFrom: 7,
+      byteLength: TALL_ROW_BYTES,
+    });
+    const holding = (newest: SpanFixture): TranscriptWindow =>
+      windowOf({
+        rowCount,
+        spans: [span(2, ["row-2", "row-3"]), newest],
+        skeleton,
+        skeletonComplete: true,
+        invalidated: false,
+      });
+    run.behindStore.setState({
+      transcriptWindow: holding(span(7, ["row-7"])),
+    });
+
+    expect(run.releases[0]).toHaveBeenCalledOnce();
+    expect(run.hold.mock.calls).toEqual([[[2, 3]], [[6, 7]]]);
+    expect(run.rests()).toBe(false);
+
+    run.behindStore.setState({
+      transcriptWindow: holding(span(6, ["row-6", "row-7"])),
+    });
+    expect(run.rests()).toBe(true);
+    load.stop();
+  });
 });
 
 describe("loadTranscriptInBackground where the other view opens at a saved place", () => {
@@ -666,6 +720,62 @@ describe("loadTranscriptInBackground before its first start", () => {
     rest(10_000);
     rest(0);
     expect(run.openBehind).not.toHaveBeenCalled();
+  });
+});
+
+/** A window on a chat that ends in a running turn, six rows of it loaded. */
+function partOfARunningTurn(): TranscriptWindow {
+  const host = runningTurnTranscript([]);
+  const harness = createHarness("focused", true);
+  answer(streamAt(harness.session, 0), inIndex("focused", oneRow("mine", 1)));
+  viewsOf(harness).open("detailed");
+  const stream = streamAt(harness.beside, 0);
+  answer(stream, hostSnapshot(host, 1));
+  const store = viewsOf(harness).storeOf("detailed");
+  store.getState().holdTranscriptOrdinals([48, 49, 50, 51, 52, 53]);
+  stream.callbacks.onSkeletonChunk(
+    hostSkeleton(host, 1, { fromOrdinal: 0, toOrdinal: host.rows.length }),
+  );
+  answerLastAsk(stream, host);
+  const { transcriptWindow } = store.getState();
+  harness.handle.dispose();
+  return transcriptWindow;
+}
+
+describe("loadTranscriptInBackground for a running turn that grows", () => {
+  it("holds none of its rows that are drawn without a read, and is complete without them", () => {
+    const grown = partOfARunningTurn();
+    expect(isOrdinalSeated(grown, 48)).toBe(true);
+    expect(isOrdinalSeated(grown, 47)).toBe(false);
+    const run = chat({
+      onScreen: focused(COMPLETE),
+      index: "detailed",
+      behind: {
+        ...grown,
+        rowCount: 53,
+        skeleton: grown.skeleton.slice(0, 53),
+        spans: [],
+      },
+    });
+    const load = loadTranscriptInBackground(
+      {
+        store: run.screenStore,
+        transcripts: run.transcripts,
+        exchangePeers: NO_EXCHANGE_PEERS,
+        readOpening: readAtTheNewest,
+      },
+      "detailed",
+      4 * SCREEN_PX,
+    );
+    settle();
+    run.becomeReady();
+    expect(run.hold.mock.calls).toEqual([[[45, 46, 47, 48, 49, 50, 51, 52]]]);
+
+    run.behindStore.setState({ transcriptWindow: grown });
+
+    expect(run.hold.mock.calls.slice(1)).toEqual([[[48, 49, 50, 51, 52, 53]]]);
+    expect(run.rests()).toBe(true);
+    load.stop();
   });
 });
 
@@ -1060,6 +1170,7 @@ describe("openingScreenOrdinals", () => {
   ) =>
     openingScreenOrdinals({
       window,
+      index: transcriptIndexOf(window),
       opening: AT_THE_NEWEST,
       screenHeightPx,
       exchangePeers,
@@ -1068,13 +1179,28 @@ describe("openingScreenOrdinals", () => {
   const rows = (rowCount: number, byteLength: number) =>
     windowFrom({ rowCount, heldFrom: rowCount, byteLength });
 
-  it("counts a tall row as at most 160 px, until the screen is full", () => {
-    expect(
-      lastScreenOrdinals(rows(10, TALL_ROW_BYTES), 320, NO_EXCHANGE_PEERS),
-    ).toEqual([8, 9]);
-    expect(
-      lastScreenOrdinals(rows(10, TALL_ROW_BYTES), 321, NO_EXCHANGE_PEERS),
-    ).toEqual([7, 8, 9]);
+  it.each([
+    ["a tall row", rows(10, TALL_ROW_BYTES)],
+    ["a row of no bytes", rows(10, 0)],
+    ["a row the index does not list yet", { ...rows(10, 0), skeleton: [] }],
+  ])("counts %s of Detailed as 80 px, until the screen is full", (_row, at) => {
+    expect(lastScreenOrdinals(at, 160, NO_EXCHANGE_PEERS)).toEqual([8, 9]);
+    expect(lastScreenOrdinals(at, 161, NO_EXCHANGE_PEERS)).toEqual([7, 8, 9]);
+  });
+
+  it("counts a row of Focused by its bytes where the full index serves it", () => {
+    const count = (byteLength: number, screenHeightPx: number) =>
+      openingScreenOrdinals({
+        window: rows(10, byteLength),
+        index: "focused",
+        opening: AT_THE_NEWEST,
+        screenHeightPx,
+        exchangePeers: NO_EXCHANGE_PEERS,
+      });
+    expect(count(TALL_ROW_BYTES, 320)).toEqual([8, 9]);
+    expect(count(TALL_ROW_BYTES, 321)).toEqual([7, 8, 9]);
+    const short = placeholderRowHeight(rows(1, 0).skeleton[0] ?? null);
+    expect(count(0, short * 3)).toEqual([7, 8, 9]);
   });
 
   it("counts any row of a Focused window as one line", () => {
@@ -1085,14 +1211,6 @@ describe("openingScreenOrdinals", () => {
     expect(
       lastScreenOrdinals(tall, TWO_LINES_PX + 1, NO_EXCHANGE_PEERS),
     ).toEqual([7, 8, 9]);
-  });
-
-  it("counts a short row at its placeholder height", () => {
-    const short = rows(10, 0);
-    const height = placeholderRowHeight(short.skeleton[0] ?? null);
-    expect(lastScreenOrdinals(short, height * 3, NO_EXCHANGE_PEERS)).toEqual([
-      7, 8, 9,
-    ]);
   });
 
   it("stops at the eager tail's row count", () => {
@@ -1123,7 +1241,7 @@ describe("openingScreenOrdinals", () => {
     expect(
       lastScreenOrdinals(focused(hiding), TWO_LINES_PX, NO_EXCHANGE_PEERS),
     ).toEqual([2, 5]);
-    expect(lastScreenOrdinals(hiding, 320, NO_EXCHANGE_PEERS)).toEqual([4, 5]);
+    expect(lastScreenOrdinals(hiding, 160, NO_EXCHANGE_PEERS)).toEqual([4, 5]);
   });
 
   it("passes over an exchange row none of whose agents is a peer", () => {

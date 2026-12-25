@@ -15,6 +15,8 @@ export interface ChartLastChange {
 /** What a person can do to one chart from its menu; `null` leaves an entry out. */
 export interface ChartMenuActions {
   readonly widget: FactoryWidgetV2;
+  /** Another change is being saved, so the entries that save one are off. */
+  readonly saving: boolean;
   readonly onChange: (() => void) | null;
   readonly onPin: { readonly pinned: boolean; readonly pin: () => void } | null;
   readonly onHide: (() => void) | null;

@@ -317,10 +317,12 @@ export function detailedBeside(): DetailedBeside {
   return {
     views: {
       storeOf: () => handle.store,
-      open: (index) => {
-        opened.push(index);
-      },
+      open: () => undefined,
       openBehind: () => () => undefined,
+      openHeld: (index) => {
+        opened.push(index);
+        return () => undefined;
+      },
       rest: () => undefined,
       openAgain: () => undefined,
       resting: () => false,

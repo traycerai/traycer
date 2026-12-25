@@ -8,6 +8,7 @@ import {
   openingScreenOrdinals,
   type ViewOpening,
 } from "@/stores/chats/opening-screen";
+import { heldOrdinalLookup } from "@/stores/chats/transcript-list-rows";
 import {
   isOrdinalSeated,
   isTailHydrated,
@@ -160,6 +161,17 @@ function sentSince(
   );
 }
 
+/** Those of `ordinals` that need a read, or that one has seated. */
+function withoutDrawnRows(
+  window: TranscriptWindow,
+  ordinals: readonly number[],
+): readonly number[] {
+  const isDrawnFromHeld = heldOrdinalLookup(window);
+  return ordinals.filter(
+    (ordinal) => isOrdinalSeated(window, ordinal) || !isDrawnFromHeld(ordinal),
+  );
+}
+
 interface LoadUnderWay {
   readonly isOpen: () => boolean;
   readonly isComplete: () => boolean;
@@ -177,7 +189,9 @@ function startLoad(
   let cancelIdle: (() => void) | null = null;
   let waitedFor: TranscriptWindow["spans"] | null = null;
   let endStream: (() => void) | null = null;
+  // What numbered the held rows: a snapshot can add rows without a new epoch.
   let heldEpoch: number | null = null;
+  let heldRowCount = 0;
   let held: readonly number[] = [];
   let release: (() => void) | null = null;
   let complete = false;
@@ -199,17 +213,23 @@ function startLoad(
       return;
     // One window can serve both views, and the reader's own place holds that.
     if (transcriptIndexOf(transcriptWindow) !== index) return;
-    if (heldEpoch !== transcriptWindow.epoch) {
+    const { epoch, rowCount } = transcriptWindow;
+    const grown = heldEpoch === epoch && heldRowCount !== rowCount;
+    if (heldEpoch !== epoch || grown) {
       // Before the holds change: each one writes to the store this listens to.
-      heldEpoch = transcriptWindow.epoch;
+      heldEpoch = epoch;
+      heldRowCount = rowCount;
       held =
         openingScreenOrdinals({
           window: transcriptWindow,
+          index,
           opening: readOpening(),
           screenHeightPx,
           exchangePeers,
         }) ?? [];
-      // Another epoch numbers its rows anew.
+      // Each row a running turn grows by would bring that turn along again.
+      if (grown) held = withoutDrawnRows(transcriptWindow, held);
+      // The rows held until now are other ones, or not the last ones any more.
       releaseHeld();
       release = other.holdTranscriptOrdinals(held);
     }

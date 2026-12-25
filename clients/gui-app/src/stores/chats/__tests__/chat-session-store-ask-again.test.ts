@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createHarness,
   streamAt,
+  viewsOf,
   type Harness,
 } from "./chat-transcript-views-harness";
 import {
@@ -66,4 +67,25 @@ describe("askAgainForMissingRows", () => {
     expect(state().readOlderFocusedRows(4 * 1024 * 1024, true)).toBe("waiting");
     expect(stream.ranges).toHaveLength(1);
   });
+});
+
+it("asks the session again for Focused where the session serves that view too", () => {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "performance"],
+  });
+  const harness = createHarness("detailed", false);
+  harnesses.push(harness);
+  const stream = streamAt(harness.session, 0);
+  deliver(
+    stream,
+    "detailed",
+    chatOf(80, () => false),
+    80,
+  );
+  const asked = stream.ranges.length;
+  expect(asked).toBeGreaterThan(0);
+
+  viewsOf(harness).openAgain("focused");
+
+  expect(stream.ranges).toHaveLength(asked + 1);
 });

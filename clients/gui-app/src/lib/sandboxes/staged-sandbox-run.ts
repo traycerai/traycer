@@ -90,7 +90,7 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import {
-  isNewConversationDraftOccupied,
+  isNewConversationDraftBegun,
   useNewConversationModalStore,
 } from "@/stores/epics/new-conversation-modal-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
@@ -1860,7 +1860,7 @@ function draftPickedOther(epicId: string, hostId: string): boolean {
   return (
     draft?.placedHost?.chosenBy === "person" &&
     draft.placedHost.hostId !== hostId &&
-    isNewConversationDraftOccupied(draft, signedInUserId())
+    isNewConversationDraftBegun(draft, signedInUserId())
   );
 }
 

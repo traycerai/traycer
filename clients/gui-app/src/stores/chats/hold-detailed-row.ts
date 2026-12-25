@@ -12,7 +12,7 @@ export function holdDetailedRow(
   views: ChatTranscriptViews,
   rowId: string,
 ): () => void {
-  views.open("detailed");
+  const releaseView = views.openHeld("detailed");
   let store = views.storeOf("detailed");
   let held: { readonly ordinal: number; readonly release: () => void } | null =
     null;
@@ -57,5 +57,6 @@ export function holdDetailedRow(
     stopViews();
     stopStore();
     letGo();
+    releaseView();
   };
 }

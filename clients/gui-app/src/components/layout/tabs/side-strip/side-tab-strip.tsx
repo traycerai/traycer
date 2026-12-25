@@ -94,9 +94,12 @@ export function SideTabStrip(props: {
   const hydrated = useWindowsBridgeHydrated();
   const persistedStripCount = useTabsStore((state) => state.stripOrder.length);
   const mobileForm = useMobileStripForm();
-  // The desktop list's rail and sections leave out the fixed Settings and
-  // History rows' items; the phone's open-tab rows keep every tab.
-  const fixedSystemItems = useFixedSystemItemIds(mobileForm === null);
+  // The desktop list's rail and sections leave out the items drawn as fixed
+  // rows; the phone's open-tab rows leave out Tracy's alone.
+  const fixedSystemItems = useFixedSystemItemIds(
+    mobileForm === null,
+    controller.tracyItemIds,
+  );
   const collapsed = useSideStripDrawnCollapsed();
   const storedWidthPx = useSideTabStripStore((state) => state.widthPx);
   const widthPx =
@@ -177,6 +180,7 @@ export function SideTabStrip(props: {
                 homeTabDrawn={controller.homeTabDrawn}
                 homeIsActive={controller.homeIsActive}
                 onHomeTab={controller.onHomeTab}
+                tracy={controller.tracy}
                 onNewTab={controller.onNewTab}
                 tabs={controller.tabs}
                 onCloseTab={controller.onClose}
@@ -293,9 +297,13 @@ function TaskListBody(props: {
 
 /**
  * The ids of the strip items the desktop list draws as fixed rows
- * (`FixedSystemItemsContext`); none when `desktop` is false.
+ * (`FixedSystemItemsContext`), Tracy's among them; none when `desktop` is
+ * false.
  */
-function useFixedSystemItemIds(desktop: boolean): ReadonlySet<string> {
+function useFixedSystemItemIds(
+  desktop: boolean,
+  tracyItemIds: ReadonlySet<string>,
+): ReadonlySet<string> {
   const fixedSettings = useTabsStore((state) =>
     fixedSystemTabItemId(state, "settings"),
   );
@@ -303,12 +311,13 @@ function useFixedSystemItemIds(desktop: boolean): ReadonlySet<string> {
     fixedSystemTabItemId(state, "history"),
   );
   return useMemo(() => {
-    if (!desktop || (fixedSettings === null && fixedHistory === null))
-      return NO_FIXED_SYSTEM_ITEMS;
-    return new Set(
-      [fixedSettings, fixedHistory].filter((id): id is string => id !== null),
-    );
-  }, [desktop, fixedHistory, fixedSettings]);
+    if (!desktop) return NO_FIXED_SYSTEM_ITEMS;
+    if (fixedSettings === null && fixedHistory === null) return tracyItemIds;
+    return new Set([
+      ...tracyItemIds,
+      ...[fixedSettings, fixedHistory].filter((id) => id !== null),
+    ]);
+  }, [desktop, fixedHistory, fixedSettings, tracyItemIds]);
 }
 
 /**

@@ -19,6 +19,7 @@ import {
   projectTranscriptRows,
   queueSteerRowId,
   type TranscriptRowDescriptor,
+  type TranscriptRowSource,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
 import {
@@ -27,6 +28,8 @@ import {
 } from "@/lib/chat/person-reaction-rows";
 import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { rowBeforeRowBetweenTurns } from "@/components/chat/worker-skill-changes";
+import { shouldSuppressSegment } from "@/components/chat/chat-pinned-todos";
+import { segmentInOwnRow } from "@/stores/chats/rendered-messages";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import {
   isOldHistoryRow,
@@ -1325,36 +1328,38 @@ function liveTailStart(input: {
  */
 function holdsPersonRecord(
   window: TranscriptWindow,
-  model: ChatMessageModel,
+  row: RowIdentity,
 ): boolean {
   return (
-    model.role === "user" &&
-    window.records.messages.get(model.id)?.record.role === "user"
+    row.role === "user" &&
+    window.records.messages.get(row.id)?.record.role === "user"
   );
 }
 
+/** What the held-row rule reads of a row, rendered or only projected. */
+type RowIdentity = Pick<ChatMessageModel, "id" | "role" | "createdAt">;
+
 function matchesAvailableRow(
   window: TranscriptWindow,
-  model: ChatMessageModel,
+  row: RowIdentity,
   ordinal: number,
 ): boolean {
   if (
     window.unavailableRowOrdinals.includes(ordinal) ||
-    window.unavailableRowIds.includes(model.id)
+    window.unavailableRowIds.includes(row.id)
   )
     return false;
   const entry =
-    window.skeleton[ordinal]?.rowId === model.id
+    window.skeleton[ordinal]?.rowId === row.id
       ? window.skeleton[ordinal]
       : window.carriedSkeleton[ordinal];
-  if (entry?.rowId === model.id)
-    return entry.role === model.role && entry.createdAt === model.createdAt;
-  const interrupted = window.interruptedSendOrdinals?.get(model.id);
+  if (entry?.rowId === row.id)
+    return entry.role === row.role && entry.createdAt === row.createdAt;
+  const interrupted = window.interruptedSendOrdinals?.get(row.id);
   // A named inline tail proves its own identities without an index time.
   return (
     interrupted?.ordinal === ordinal &&
-    (interrupted.createdAt === null ||
-      interrupted.createdAt === model.createdAt)
+    (interrupted.createdAt === null || interrupted.createdAt === row.createdAt)
   );
 }
 
@@ -1415,15 +1420,8 @@ function steerBlockTurns(
  * copy during that wait, including while an update has demoted the serving
  * span. Neither span coverage nor edit authority changes.
  */
-function heldRowLookup(window: TranscriptWindow) {
+function heldTurnRule(window: TranscriptWindow) {
   const served = new Map<string, boolean>();
-  let steerTurns: ReadonlyMap<string, TurnRecords> | null = null;
-  const turnOf = (model: ChatMessageModel): TurnRecords | null => {
-    if (model.role === "assistant") return sliceTurn(model);
-    if (model.persistentMessageId !== null) return null;
-    steerTurns ??= steerBlockTurns(window);
-    return steerTurns.get(model.id) ?? null;
-  };
   const servesTurn = (
     span: TranscriptWindow["spans"][number],
     turn: TurnRecords,
@@ -1441,10 +1439,14 @@ function heldRowLookup(window: TranscriptWindow) {
       );
     });
   };
-  return (model: ChatMessageModel, ordinal: number): boolean => {
-    if (holdsPersonRecord(window, model)) return true;
-    if (!matchesAvailableRow(window, model, ordinal)) return false;
-    const turn = turnOf(model);
+  return (
+    row: RowIdentity,
+    ordinal: number,
+    turnOf: () => TurnRecords | null,
+  ): boolean => {
+    if (holdsPersonRecord(window, row)) return true;
+    if (!matchesAvailableRow(window, row, ordinal)) return false;
+    const turn = turnOf();
     if (turn === null) return false;
     const known = served.get(turn.key);
     if (known !== undefined) return known;
@@ -1453,6 +1455,107 @@ function heldRowLookup(window: TranscriptWindow) {
       window.staleSpans.some((span) => servesTurn(span, turn));
     served.set(turn.key, held);
     return held;
+  };
+}
+
+/** {@link heldTurnRule}, asked of a rendered row. */
+function heldRowLookup(window: TranscriptWindow) {
+  const holds = heldTurnRule(window);
+  let steerTurns: ReadonlyMap<string, TurnRecords> | null = null;
+  const turnOf = (model: ChatMessageModel): TurnRecords | null => {
+    if (model.role === "assistant") return sliceTurn(model);
+    if (model.persistentMessageId !== null) return null;
+    steerTurns ??= steerBlockTurns(window);
+    return steerTurns.get(model.id) ?? null;
+  };
+  return (model: ChatMessageModel, ordinal: number): boolean =>
+    holds(model, ordinal, () => turnOf(model));
+}
+
+/** A row the held records project to, before anything is rendered. */
+interface ProjectedHeldRow extends RowIdentity {
+  /** The record its rendered row would name as `persistentMessageId`. */
+  readonly recordId: string | null;
+  readonly turn: TurnRecords | null;
+}
+
+/**
+ * Whether one of a slice's own blocks is sure to draw. Without one the renderer
+ * may hide the slice, and the list then keeps its placeholder.
+ */
+function drawsOwnBlock(
+  window: TranscriptWindow,
+  slice: Extract<TranscriptRowSource, { kind: "assistant-slice" }>,
+): boolean {
+  const own = new Set(slice.blockIds);
+  return slice.messageIds.some((id) => {
+    const record =
+      window.records.messages.get(id)?.record ??
+      window.liveMessages.find(({ messageId }) => messageId === id);
+    if (record?.role !== "assistant") return false;
+    return record.blocks.some((block) => {
+      const segment = own.has(block.blockId) ? segmentInOwnRow(block) : null;
+      return segment !== null && !shouldSuppressSegment(segment, true);
+    });
+  });
+}
+
+/** Null for a row that only its own span, or the rendered row, can answer for. */
+function projectedHeldRow(
+  window: TranscriptWindow,
+  { rowId: id, createdAt, source }: TranscriptRowDescriptor,
+): ProjectedHeldRow | null {
+  if (source.kind === "user")
+    return { id, createdAt, role: "user", recordId: id, turn: null };
+  if (source.kind === "steer") {
+    const { turnKey: key, messageIds, steeredMessageId: recordId } = source;
+    const turn = recordId === null ? { key, messageIds } : null;
+    return { id, createdAt, role: "user", recordId, turn };
+  }
+  if (source.kind !== "assistant-slice" || !drawsOwnBlock(window, source))
+    return null;
+  const { turnKey: key, messageIds, split } = source;
+  return {
+    id,
+    createdAt,
+    role: "assistant",
+    recordId: messageIds.at(-1) ?? null,
+    turn: split ? { key, messageIds } : null,
+  };
+}
+
+/**
+ * Whether the list draws the row at this ordinal from records it holds, though
+ * no span serves the row: what {@link seatLiveRecords} seats, asked before the
+ * view is rendered. It reads the index alone, so an ordinal the index does not
+ * name is not held, and says no wherever only a rendered row could tell. The
+ * list seats no such row while its index is void.
+ *
+ * The first question projects the held records, in {@link projectedRowsFor}'s
+ * cache.
+ */
+export function heldOrdinalLookup(
+  window: TranscriptWindow,
+): (ordinal: number) => boolean {
+  if (window.invalidated) return () => false;
+  const holds = heldTurnRule(window);
+  let projected: ReadonlyMap<string, TranscriptRowDescriptor> | null = null;
+  let live: ReadonlySet<string> | null = null;
+  return (ordinal) => {
+    const rowId = window.skeleton[ordinal]?.rowId;
+    if (rowId === undefined) return false;
+    projected ??= new Map(
+      projectedRowsFor(window).map((row) => [row.rowId, row]),
+    );
+    const descriptor = projected.get(rowId);
+    if (descriptor === undefined) return false;
+    const row = projectedHeldRow(window, descriptor);
+    if (row === null) return false;
+    live ??= liveRecordRowIds(window);
+    return (
+      (row.recordId !== null && live.has(row.recordId)) ||
+      holds(row, ordinal, () => row.turn)
+    );
   };
 }
 

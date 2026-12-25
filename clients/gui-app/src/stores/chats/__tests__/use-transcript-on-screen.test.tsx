@@ -71,6 +71,8 @@ function draw(initial: Props, opening: ViewOpening) {
   return { renders, ...rendered };
 }
 
+const ONE_ROW = chatOf(1, () => false);
+
 function answered(opensIn: TranscriptIndex): Harness {
   const harness = createHarness(opensIn, true);
   answer(streamAt(harness.session, 0), inIndex(opensIn, oneRow("mine", 1)));
@@ -99,7 +101,7 @@ describe("useTranscriptOnScreen", () => {
       expect(result.current.session).toBe(handle.store);
 
       act(() => {
-        answer(streamAt(harness.beside, 0), inIndex(to, oneRow("theirs", 1)));
+        deliver(streamAt(harness.beside, 0), to, ONE_ROW, 0);
       });
 
       const target = viewsOf(harness).storeOf(to);
@@ -203,7 +205,7 @@ describe("useTranscriptOnScreen", () => {
     );
     rerender({ handle, wanted: "detailed" });
     act(() => {
-      answer(streamAt(harness.beside, 0), oneRow("theirs", 1));
+      deliver(streamAt(harness.beside, 0), "detailed", ONE_ROW, 0);
     });
     expect(result.current.index).toBe("detailed");
 
@@ -305,9 +307,7 @@ describe("useTranscriptOnScreen", () => {
     expect(result.current.session).toBe(handle.store);
 
     act(() => {
-      streamAt(harness.beside, 0).callbacks.onWindowedSnapshot(
-        oneRow("theirs", 1),
-      );
+      deliver(streamAt(harness.beside, 0), "detailed", ONE_ROW, 0);
     });
     expect(result.current.session).toBe(viewsOf(harness).storeOf("detailed"));
     expect(result.current.session).not.toBe(handle.store);
@@ -345,7 +345,7 @@ describe("useTranscriptOnScreen", () => {
       rerender({ handle, wanted: onScreen });
       if (onScreen === "detailed") {
         act(() => {
-          answer(streamAt(harness.beside, 0), oneRow("theirs", 1));
+          deliver(streamAt(harness.beside, 0), "detailed", ONE_ROW, 0);
         });
       }
       const { session } = result.current;
@@ -431,7 +431,11 @@ describe("useTranscriptOnScreen", () => {
     });
   };
 
-  it("takes the wanted view with the rows it holds where an ended stream gets no fresh snapshot", () => {
+  /**
+   * Focused on screen and Detailed asked for, whose stream had ended behind it
+   * with its rows in, after the 2 s that Focused stays.
+   */
+  function lateBehind(connection: "open" | "reconnecting") {
     vi.useFakeTimers();
     const chat = chatOf(60, () => false);
     const harness = createHarness("focused", true);
@@ -447,6 +451,15 @@ describe("useTranscriptOnScreen", () => {
       endStream();
     });
 
+    act(() =>
+      streamAt(harness.session, 0).callbacks.onConnectionStatus(
+        connection,
+        null,
+        null,
+        null,
+      ),
+    );
+
     rerender({ handle, wanted: "detailed" });
     wait(1_999);
     expect(result.current).toMatchObject({ index: "focused", loaded: true });
@@ -454,11 +467,66 @@ describe("useTranscriptOnScreen", () => {
     wait(1);
     expect(result.current.index).toBe("detailed");
     expect(result.current.session).toBe(viewsOf(harness).storeOf("detailed"));
+    return { harness, handle, result };
+  }
+
+  it("shows a late view as loading while its rows are from before its stream ended, until its snapshot is in", () => {
+    const { harness, handle, result } = lateBehind("open");
+    expect(result.current.loaded).toBe(false);
+    const grown = chatOf(61, () => false);
+
+    act(() => deliver(streamAt(harness.beside, 1), "detailed", grown, 0));
+
+    expect(result.current).toMatchObject({ index: "detailed", loaded: true });
+    expect(
+      result.current.session
+        .getState()
+        .messages.map(({ messageId }) => messageId),
+    ).toContain("u-60");
+    handle.dispose();
+  });
+
+  it("takes the wanted view with the rows it holds where an ended stream gets no fresh snapshot in 2 s more", () => {
+    const { handle, result } = lateBehind("open");
+
+    wait(1_999);
+    expect(result.current).toMatchObject({ index: "detailed", loaded: false });
+
+    wait(1);
+    expect(result.current).toMatchObject({ index: "detailed", loaded: true });
     expect(
       result.current.session
         .getState()
         .messages.map(({ messageId }) => messageId),
     ).toContain("u-59");
+    handle.dispose();
+  });
+
+  it("takes the wanted view with the rows it holds at once where no connection can bring others", () => {
+    const { handle, result } = lateBehind("reconnecting");
+
+    expect(result.current.loaded).toBe(true);
+    handle.dispose();
+  });
+
+  it("draws a late Focused view from the full index, though its own stream had ended behind it", () => {
+    vi.useFakeTimers();
+    const harness = createHarness("detailed", true);
+    const { handle } = harness;
+    const chat = chatOf(10, () => false);
+    deliver(streamAt(harness.session, 0), "detailed", chat, 0);
+    const { result, rerender } = draw(
+      { handle, wanted: "detailed" },
+      AT_THE_NEWEST,
+    );
+    act(() => viewsOf(harness).openBehind("focused")());
+    expect(viewsOf(harness).behind("focused")).toBe(true);
+
+    rerender({ handle, wanted: "focused" });
+    wait(2_000);
+
+    expect(result.current).toMatchObject({ index: "focused", loaded: true });
+    expect(result.current.session).toBe(handle.store);
     handle.dispose();
   });
 

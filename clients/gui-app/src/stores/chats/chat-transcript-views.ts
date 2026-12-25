@@ -44,12 +44,19 @@ export interface ChatTranscriptViews {
    */
   openBehind(index: TranscriptIndex): () => void;
   /**
+   * The same for rows that are needed of a view whether or not it is on screen.
+   * Until the returned release nothing ends its stream and it does not rest.
+   * After the last release it does what was asked of it meanwhile, or what it
+   * did before: a view nobody else opened has its stream ended.
+   */
+  openHeld(index: TranscriptIndex): () => void;
+  /**
    * That view has the screen it opens on, so from here on it asks for no rows
-   * until `open` or `openBehind` is called for it. It follows the chat for as
-   * long as that takes no read. Its stream ends when a new row comes without
-   * its body, which in a long turn is the whole turn. It does nothing for the
-   * view the person last asked for, nor for the session's own window: the
-   * chat's queue and its run wait there for the newest row.
+   * until it is opened again. It follows the chat for as long as that takes no
+   * read. Its stream ends when a new row comes without its body, which in a
+   * long turn is the whole turn. It does nothing for the view the person last
+   * asked for, nor for the session's own window: the chat's queue and its run
+   * wait there for the newest row.
    */
   rest(index: TranscriptIndex): void;
   /** Whether `rest` holds for that view, also once its stream has ended. */
@@ -298,6 +305,16 @@ export function createChatTranscriptViews(input: {
   let restartedOn: number | null = null;
   // The view the person last asked for, which no background load may end.
   let askedByPerson: TranscriptIndex | null = null;
+  // The releases of the holds that keep a view's stream open.
+  const holds: Record<TranscriptIndex, Set<() => void>> = {
+    detailed: new Set(),
+    focused: new Set(),
+  };
+  // What a view's stream does while neither the person nor a hold needs it.
+  const unneeded: Record<TranscriptIndex, "ends" | "follows" | "rests"> = {
+    detailed: "ends",
+    focused: "ends",
+  };
   // The window's stream after it was ended, to give way to the person or since
   // the resting window would have had to read: "ended", then "returning" until
   // a new snapshot has caught its rows up.
@@ -517,7 +534,20 @@ export function createChatTranscriptViews(input: {
   };
   const open = (index: TranscriptIndex): void => {
     askedByPerson = index;
+    unneeded[index] = "follows";
     start(index);
+  };
+  const leaveUnneeded = (index: TranscriptIndex): void => {
+    if (disposed || askedByPerson === index || holds[index].size > 0) return;
+    if (unneeded[index] === "follows") return;
+    if (opened === null) asked.delete(index);
+    if (opened?.index !== index) return;
+    if (unneeded[index] === "rests") {
+      setResting(true);
+      if (!lacksNewestRow(opened.window.store.getState())) return;
+    }
+    gaveWay = "ended";
+    opened.window.closeStream();
   };
 
   return {
@@ -530,22 +560,32 @@ export function createChatTranscriptViews(input: {
         open(index);
         if (opened?.index === index)
           opened.window.store.getState().askAgainForMissingRows();
-        else if (sessionIndex() === index)
+        else if (storeOf(index) === session)
           session.getState().askAgainForMissingRows();
       },
       openBehind: (index) => {
+        unneeded[index] = "follows";
         start(index);
         return () => {
-          if (disposed || askedByPerson === index) return;
-          if (opened === null) asked.delete(index);
-          if (opened?.index !== index) return;
-          gaveWay = "ended";
-          opened.window.closeStream();
+          if (askedByPerson === index) return;
+          unneeded[index] = "ends";
+          leaveUnneeded(index);
         };
       },
+      openHeld: (index) => {
+        const release = (): void => {
+          if (!holds[index].delete(release)) return;
+          // The commit that releases it can open or hold the view again.
+          queueMicrotask(() => leaveUnneeded(index));
+        };
+        holds[index].add(release);
+        start(index);
+        return release;
+      },
       rest: (index) => {
-        if (disposed || askedByPerson === index) return;
-        if (opened?.index === index) setResting(true);
+        if (askedByPerson === index || opened?.index !== index) return;
+        unneeded[index] = "rests";
+        leaveUnneeded(index);
       },
       resting: (index) => opened?.index === index && windowRests,
       subscribe: (listener) => {

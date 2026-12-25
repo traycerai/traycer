@@ -1,4 +1,5 @@
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   PLACEHOLDER_MIN_HEIGHT_PX,
   placeholderRowHeight,
@@ -16,6 +17,7 @@ import {
   EAGER_TAIL_ROW_COUNT,
   focusedIndexLeavesOut,
   type ExchangePeerIds,
+  type TranscriptIndex,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 
@@ -28,12 +30,16 @@ export interface ViewOpening {
 }
 
 /**
- * The most one row of the Detailed view counts towards a screen. A row can draw
+ * What a row of the Detailed view counts towards a screen. A row can draw much
  * shorter than its bytes suggest, a long turn with its steps closed above all,
- * and a row too few would show as a grey one. In the Focused view any row can
- * draw as one line, whatever work its turn holds.
+ * and a row too few would show as a grey one. So each counts the same, also one
+ * the index does not list yet: the rows named do not change as it arrives, and
+ * their read is sent once.
  */
-const DETAILED_ROW_MAX_PX = 160;
+const DETAILED_ROW_PX = 80;
+
+/** The most a row counts in a Focused view that is drawn from the full index. */
+const FULL_INDEX_FOCUSED_ROW_MAX_PX = 160;
 
 /**
  * The rows that fill the screen a view opens on, oldest first: from the first
@@ -45,17 +51,17 @@ const DETAILED_ROW_MAX_PX = 160;
  */
 export function openingScreenOrdinals(input: {
   readonly window: TranscriptWindow;
+  /** The view that opens. */
+  readonly index: TranscriptIndex;
   readonly opening: ViewOpening;
   readonly screenHeightPx: number;
   readonly exchangePeers: ExchangePeerIds;
 }): readonly number[] | null {
-  const { window, opening, screenHeightPx, exchangePeers } = input;
+  const { window, index, opening, screenHeightPx, exchangePeers } = input;
   const named = openingOrdinal(window, opening.savedPlace);
   if (named === null) return null;
   const head = foldEnd(window, opening.oldHistory);
   const opensAt = Math.max(named, head);
-  const rowMaxPx =
-    window.focused === null ? DETAILED_ROW_MAX_PX : PLACEHOLDER_MIN_HEIGHT_PX;
   const ordinals: number[] = [];
   let height = 0;
   const hasRoom = (): boolean =>
@@ -70,11 +76,29 @@ export function openingScreenOrdinals(input: {
     )
       return;
     ordinals.push(ordinal);
-    height += Math.min(rowMaxPx, placeholderRowHeight(entry));
+    height += rowHeight(window, index, entry);
   };
   for (let at = opensAt; at < window.rowCount && hasRoom(); at += 1) place(at);
   for (let at = opensAt - 1; at >= head && hasRoom(); at -= 1) place(at);
   return ordinals.sort((left, right) => left - right);
+}
+
+/**
+ * What a row counts towards the screen, in px. In a Focused index any row can
+ * draw as one line, whatever work its turn holds.
+ */
+function rowHeight(
+  window: TranscriptWindow,
+  index: TranscriptIndex,
+  entry: RowSkeletonEntry | null,
+): number {
+  if (index === "detailed") return DETAILED_ROW_PX;
+  return Math.min(
+    window.focused === null
+      ? FULL_INDEX_FOCUSED_ROW_MAX_PX
+      : PLACEHOLDER_MIN_HEIGHT_PX,
+    placeholderRowHeight(entry),
+  );
 }
 
 /** The first row in view at the open, or one past the newest row. */

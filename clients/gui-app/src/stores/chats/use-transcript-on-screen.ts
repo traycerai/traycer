@@ -19,7 +19,10 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import type { ViewOpening } from "@/stores/chats/opening-screen";
-import { useFirstScreenLoaded } from "@/stores/chats/use-first-screen-loaded";
+import {
+  useFirstScreenLoaded,
+  type HeldRowsStanding,
+} from "@/stores/chats/use-first-screen-loaded";
 
 /** How long a late or lost answer keeps the view the person asked for away. */
 const SWITCH_WAIT_MS = 2_000;
@@ -111,12 +114,12 @@ export function useTranscriptOnScreen(
   );
   const replaces = onScreen !== null && onScreen !== next;
   useLateSwitch(handle, next, replaces, setDrawn);
-  const nextLoaded = useFirstScreenLoaded(
-    nextSession,
+  const nextLoaded = useFirstScreenLoaded(nextSession, {
+    index: next,
     opening,
-    replaces || late,
-    known !== null && !(replaces && behind),
-  );
+    replaces: replaces || late,
+    standing: standingOf({ known: known !== null, behind, replaces, late }),
+  });
   const index = useSyncExternalStore(subscribe, () =>
     indexOnScreen({ handle, next, nextLoaded, carried, onScreen }),
   );
@@ -130,6 +133,21 @@ export function useTranscriptOnScreen(
   const now = { handle, index, session, loaded, late: late && !loaded };
   if (drawnChanged(drawn, now)) setDrawn(now);
   return { index, session, loaded };
+}
+
+/**
+ * What the wanted view's rows are to it. While another view is on screen, rows
+ * that are behind are not timed: that view stays for {@link SWITCH_WAIT_MS}.
+ * Once that is over, `late` ones still say nothing of the view's newest rows.
+ */
+function standingOf(input: {
+  readonly known: boolean;
+  readonly behind: boolean;
+  readonly replaces: boolean;
+  readonly late: boolean;
+}): HeldRowsStanding {
+  if (!input.known || (input.behind && input.replaces)) return "unknown";
+  return input.behind && input.late ? "behind" : "current";
 }
 
 /** How the views of `handle` are read: the wanted view's session, and whether it is behind. */

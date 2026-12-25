@@ -6482,6 +6482,7 @@ function endSendBackToComposer(
     // Unnamed: a named host stages nothing, and refuses to send while it rests.
     hostId: null,
     modelPickerHarnessId: input.modelPickerHarnessId,
+    box: crypto.randomUUID(),
   });
   return returned;
 }

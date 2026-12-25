@@ -177,6 +177,19 @@ describe("chat.locateRow@1.1", () => {
     expect(locate.latestMinor).toBe(1);
     expect(locate.versions[0].contract).toBe(chatLocateRowV10);
     expect(locate.versions[1].contract).toBe(chatLocateRowV11);
+
+    const upgrade = locate.versions[1].upgradeFromPreviousVersion;
+    const asked = upgrade.upgradeRequest(request);
+    expect(asked).toEqual(request);
+    expect(chatLocateRowV11.requestSchema.parse(asked)).toEqual(request);
+    for (const answer of [
+      { found: true, ordinal: 4, epoch: 9 },
+      { found: false },
+    ] as const) {
+      const answered = upgrade.upgradeResponse(answer);
+      expect(answered).toEqual(answer);
+      expect(chatLocateRowV11.responseSchema.parse(answered)).toEqual(answer);
+    }
   });
 
   it("a request may ask for Focused positions, and 1.0's has no field for it", () => {

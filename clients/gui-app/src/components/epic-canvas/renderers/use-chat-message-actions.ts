@@ -82,6 +82,7 @@ import type { ChatFilesSupply } from "@/hooks/composer/use-supply-message-files"
 import { toast } from "sonner";
 
 import { appLogger } from "@/lib/logger";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import {
   confirmedDraftBlobHashes,
@@ -266,11 +267,13 @@ const CLONE_CARRYING_DRAFT: ForkDialogOpening = {
 /**
  * The parent a fork of this chat is created under. A thread's is its bot,
  * never the chat it was started from; until the tile knows the bot of a chat
- * its host says is a thread, the fork waits (`awaiting-bot`).
+ * its host says is a thread, the fork waits (`awaiting-bot`). A worker in the
+ * assistant task is not forked (`none`): its fork would be a second bot there.
  */
 export type ChatForkParent =
   | { readonly kind: "known"; readonly parentId: string | null }
-  | { readonly kind: "awaiting-bot" };
+  | { readonly kind: "awaiting-bot" }
+  | { readonly kind: "none" };
 
 export interface ChatMessageActionsInput {
   readonly dispatchUi: (action: ChatTileUiAction) => void;
@@ -618,7 +621,7 @@ function useChatForkActions(
       }
       // Every fork entry point lands here, so none can send a thread's origin
       // as its parent while the bot is unknown.
-      if (forkParent.kind === "awaiting-bot") return;
+      if (forkParent.kind !== "known") return;
       const workspaceSeed =
         mode === "ab-worktree"
           ? buildAbForkWorkspaceSeed(seedInput)
@@ -821,9 +824,13 @@ export function useChatMessageActions(
 
   /** A pending reply an edit in flight clears once the host takes it. */
   const replyClearOnTakeRef = useRef<ReplyClearOnTake | null>(null);
-  /** The edit whose Send waits for the rows its revert question reads. */
+  /**
+   * The edit whose Send waits for the rows its revert question reads, and then
+   * for `sendWaits` to end. `revision` is the text it was pressed on.
+   */
   const awaitingScopeRef = useRef<{
     readonly sessionId: string;
+    readonly revision: number;
     readonly press: WritePress;
   } | null>(null);
   /** See `LiveInlineEdit`: the authority for what a send would carry. */
@@ -1340,17 +1347,15 @@ export function useChatMessageActions(
     if (!canSaveEdit) return;
     if (userMessageSenderForProfile(profile) === null) return;
     if (revertScopeLoading) {
-      const { sessionId } = activeInlineEdit;
-      const awaiting = awaitingScopeRef.current;
-      // A press whose account has gone sends nothing, so it holds no place
-      // against a later one.
-      if (
-        awaiting === null ||
-        awaiting.sessionId !== sessionId ||
-        writePressEnded(awaiting.press)
-      ) {
-        awaitingScopeRef.current = { sessionId, press: takeWritePress() };
-      }
+      const live = currentLiveInlineEdit();
+      if (live === null) return;
+      // The last press counts: an earlier one may be another account's, or
+      // have been made on another text.
+      awaitingScopeRef.current = {
+        sessionId: live.sessionId,
+        revision: live.revision,
+        press: takeWritePress(),
+      };
       return;
     }
     // Editing a previous message with reversible edits below it - or a history
@@ -1368,6 +1373,7 @@ export function useChatMessageActions(
   }, [
     activeInlineEdit,
     canSaveEdit,
+    currentLiveInlineEdit,
     dispatchUi,
     performEditSubmit,
     profile,
@@ -1376,15 +1382,28 @@ export function useChatMessageActions(
     takeWritePress,
   ]);
   // Finishes a Send that waited: for the edit it was pressed on, while that is
-  // still open, and as the account that pressed it.
+  // still open with the same text, and as the account that pressed it. The
+  // editor takes text meanwhile, and a half-written one must not go out by
+  // itself. It waits on while sending does. Once the chat's messages can no
+  // longer be changed it is given up: sent after the turn that began, it would
+  // clear that turn's answer.
   useEffect(() => {
     const awaiting = awaitingScopeRef.current;
     if (awaiting === null || revertScopeLoading) return;
+    if (canModifyMessages && sendWaits) return;
     awaitingScopeRef.current = null;
     if (activeInlineEdit?.sessionId !== awaiting.sessionId) return;
+    if (currentLiveInlineEdit()?.revision !== awaiting.revision) return;
     if (writePressEnded(awaiting.press)) return;
     submitInlineEdit();
-  }, [activeInlineEdit, revertScopeLoading, submitInlineEdit]);
+  }, [
+    activeInlineEdit,
+    canModifyMessages,
+    currentLiveInlineEdit,
+    revertScopeLoading,
+    sendWaits,
+    submitInlineEdit,
+  ]);
 
   const deleteMessageSuffix = useCallback(
     (messageId: string) => {
@@ -1443,17 +1462,20 @@ export function useChatMessageActions(
         if (!canAct) return null;
         return {
           type: "assistant",
-          fork: {
-            enabled: forkParent.kind === "known",
-            pending: forkParent.kind === "awaiting-bot",
-            onFork: (mode, interviewBlockId) =>
-              forkAtAssistantMessage(
-                assistantMessageId,
-                mode,
-                interviewBlockId,
-                FORK_ON_SOURCE_HOST,
-              ),
-          },
+          fork:
+            forkParent.kind === "none"
+              ? null
+              : {
+                  enabled: forkParent.kind === "known",
+                  pending: forkParent.kind === "awaiting-bot",
+                  onFork: (mode, interviewBlockId) =>
+                    forkAtAssistantMessage(
+                      assistantMessageId,
+                      mode,
+                      interviewBlockId,
+                      FORK_ON_SOURCE_HOST,
+                    ),
+                },
           interviewDeliveryRetry,
         };
       }
@@ -1586,13 +1608,14 @@ export function useChatMessageActions(
 
   const revertOnEditArtifactCount = revertPromptArtifactCount(revertScope);
 
-  useEffect(
-    () =>
-      registerChatCloneOpener(node.id, () => {
-        forkAtAssistantMessage(null, "plain", null, CLONE_CARRYING_DRAFT);
-      }),
-    [forkAtAssistantMessage, node.id],
-  );
+  // A clone on another host is another bot, which the assistant task never gets.
+  const assistantTask = useIsAssistantTask(currentEpicId);
+  useEffect(() => {
+    if (assistantTask) return;
+    return registerChatCloneOpener(node.id, () => {
+      forkAtAssistantMessage(null, "plain", null, CLONE_CARRYING_DRAFT);
+    });
+  }, [assistantTask, forkAtAssistantMessage, node.id]);
 
   return {
     messageActionsFor,

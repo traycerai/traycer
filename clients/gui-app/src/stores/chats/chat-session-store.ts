@@ -1796,7 +1796,7 @@ export interface PreSnapshotRetryEvidence {
   /**
    * The host's own code and reason from the most recent attempt that carried
    * them - an attempt that carries none leaves the last pair standing rather
-   * than erasing it.
+   * than erasing it. A close for good erases it.
    *
    * Both transports publish a retryable close's details as the `retryCause`
    * of the `reconnecting` transition it causes - a host's `CHAT_OPEN_FAILED`,
@@ -4777,6 +4777,31 @@ interface BuiltChatSessionStore {
   readonly setReadsResting: (resting: boolean) => void;
 }
 
+/** Ends the answers a person drafted to questions that are open no more. */
+interface InterviewDraftSettlement {
+  /** Every draft of the chat but those of `openBlockIds`. */
+  readonly keepOnly: (openBlockIds: ReadonlySet<string>) => void;
+  readonly settle: (blockId: string) => void;
+}
+
+function interviewDraftSettlement(
+  options: ChatSessionStoreOptions,
+): InterviewDraftSettlement {
+  const address = { epicId: options.epicId, chatId: options.chatId };
+  const target =
+    options.userId === null
+      ? null
+      : { hostId: options.hostId, accountId: options.userId };
+  return {
+    keepOnly: (openBlockIds) => {
+      useInterviewDraftStore
+        .getState()
+        .pruneChatDrafts(address, openBlockIds, target);
+    },
+    settle: (blockId) => settleInterviewDraft(address, blockId, target),
+  };
+}
+
 /** What a store may answer for, and the names it holds its memory under. */
 function chatStoreStanding(
   options: ChatSessionStoreOptions,
@@ -4787,6 +4812,7 @@ function chatStoreStanding(
   readonly namedOwner: boolean;
   /** Whose drafts and notifications this keeps; `null` keeps none. */
   readonly ownerUserId: string | null;
+  readonly interviewDrafts: InterviewDraftSettlement;
   readonly holderId: BudgetHolderId;
   /** Whether its opening is the one a person waits for, and so is timed. */
   readonly timesOpen: boolean;
@@ -4797,6 +4823,9 @@ function chatStoreStanding(
       servingHostId,
       namedOwner: false,
       ownerUserId: null,
+      // Its stream can be behind the session's, where the question may be open
+      // and half answered.
+      interviewDrafts: { keepOnly: () => undefined, settle: () => undefined },
       holderId: chatHolderId(
         options.hostId,
         options.epicId,
@@ -4810,6 +4839,7 @@ function chatStoreStanding(
     namedOwner:
       servingHostId === options.hostId && servingHostId !== POOL_HOST_ID,
     ownerUserId: options.userId,
+    interviewDrafts: interviewDraftSettlement(options),
     holderId: chatHolderId(options.hostId, options.epicId, options.chatId),
     timesOpen: true,
   };
@@ -4821,8 +4851,14 @@ function buildChatSessionStore(
   role: ChatStoreRole,
 ): BuiltChatSessionStore {
   const { notificationDependencies, exchangePeers } = shared;
-  const { servingHostId, namedOwner, ownerUserId, holderId, timesOpen } =
-    chatStoreStanding(options, role);
+  const {
+    servingHostId,
+    namedOwner,
+    ownerUserId,
+    interviewDrafts,
+    holderId,
+    timesOpen,
+  } = chatStoreStanding(options, role);
   const refusalAddress = { hostId: servingHostId, epicId: options.epicId };
   const readServingHostVersion =
     options.readServingHostVersion ??
@@ -8222,19 +8258,13 @@ function buildChatSessionStore(
       // orphan (its interview resolved, possibly while this window was
       // offline). Prune those keys; currently-pending drafts survive. Runs on
       // every snapshot, so cold start and reconnect both reap orphans.
-      useInterviewDraftStore
-        .getState()
-        .pruneChatDrafts(
-          { epicId: options.epicId, chatId: options.chatId },
-          new Set(
-            frame.snapshot.pendingInterviews.map(
-              (interview) => interview.blockId,
-            ),
+      interviewDrafts.keepOnly(
+        new Set(
+          frame.snapshot.pendingInterviews.map(
+            (interview) => interview.blockId,
           ),
-          options.userId === null
-            ? null
-            : { hostId: options.hostId, accountId: options.userId },
-        );
+        ),
+      );
     };
 
     let provenOwnerUserId: string | null = null;
@@ -9455,10 +9485,7 @@ function buildChatSessionStore(
 
     const planOrdinaryHydration = (
       state: ChatSessionState,
-      required: {
-        readonly blocking: readonly number[];
-        readonly all: readonly number[];
-      },
+      required: RequiredOrdinals,
     ): OrdinalRange | null => {
       const transcript = state.transcriptWindow;
       const { blocking, all } = required;
@@ -9478,17 +9505,26 @@ function buildChatSessionStore(
       );
     };
 
+    // Rows the host has incomplete are not asked for again, and all of the
+    // first screen can be such. What a reader needs elsewhere is then read
+    // without it, since nothing says when that screen will come.
+    const planFirstScreenOrNeeded = (
+      state: ChatSessionState,
+      required: RequiredOrdinals,
+    ): OrdinalRange | null =>
+      planFirstScreen(state) ??
+      (state.transcriptWindow.skeletonComplete
+        ? planOrdinaryHydration(state, required)
+        : null);
+
     const nextHydrationRange = (
       state: ChatSessionState,
-      required: {
-        readonly blocking: readonly number[];
-        readonly all: readonly number[];
-      },
+      required: RequiredOrdinals,
     ): OrdinalRange | null => {
       const transcript = state.transcriptWindow;
       const { all } = required;
       const planned = opensOnOneScreen(transcript)
-        ? planFirstScreen(state)
+        ? planFirstScreenOrNeeded(state, required)
         : planOrdinaryHydration(state, required);
       if (servedPrefix === null) return planned;
       if (
@@ -16580,15 +16616,7 @@ function buildChatSessionStore(
             ...withoutPendingInterview(held.pendingInterviews, frame.blockId),
           ],
         }));
-        if (resolvedPendingOwner) {
-          settleInterviewDraft(
-            { epicId: options.epicId, chatId: options.chatId },
-            frame.blockId,
-            options.userId === null
-              ? null
-              : { hostId: options.hostId, accountId: options.userId },
-          );
-        }
+        if (resolvedPendingOwner) interviewDrafts.settle(frame.blockId);
       },
       onInterviewErrored: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
@@ -16647,15 +16675,7 @@ function buildChatSessionStore(
             ...withoutPendingInterview(held.pendingInterviews, frame.blockId),
           ],
         }));
-        if (resolvedPendingOwner) {
-          settleInterviewDraft(
-            { epicId: options.epicId, chatId: options.chatId },
-            frame.blockId,
-            options.userId === null
-              ? null
-              : { hostId: options.hostId, accountId: options.userId },
-          );
-        }
+        if (resolvedPendingOwner) interviewDrafts.settle(frame.blockId);
       },
       onEventAppended: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
@@ -16951,7 +16971,14 @@ function buildChatSessionStore(
           // have their own surface - a terminal `closed` carries
           // `fatalClose`, and `open`/`connecting` are attempts still in
           // flight.
+          //
+          // A close for good is the host's newer answer: what it said on the
+          // refusals before it no longer holds, their count does.
+          const fatalClose = resolveFatalClose();
           const resolvePreSnapshotRetries = () => {
+            if (fatalClose !== null && state.preSnapshotRetries !== null) {
+              return { ...state.preSnapshotRetries, code: null, reason: null };
+            }
             if (
               state.snapshotLoaded ||
               status !== "reconnecting" ||
@@ -16987,7 +17014,7 @@ function buildChatSessionStore(
               resolveQueuePauseReasonProtocolSupported(),
             managedCommandsOpenOnly: resolveManagedCommandsOpenOnly(),
             historyFactProtocolSupported: resolveHistoryFactProtocolSupported(),
-            fatalClose: resolveFatalClose(),
+            fatalClose,
             poolStreamHandshake: poolHandshake ?? state.poolStreamHandshake,
             poolCopyRefusal: keepsPoolCopyRefusal
               ? state.poolCopyRefusal
@@ -23115,6 +23142,13 @@ function appendDistinctOrdinals(
   return out.length === base.length ? base : out;
 }
 
+/** The rows a reader needs loaded, whatever the viewport shows. */
+interface RequiredOrdinals {
+  /** Questions, jumps and find results: read before any held row. */
+  readonly blocking: readonly number[];
+  readonly all: readonly number[];
+}
+
 /**
  * The ordinals hydration must reach beyond the viewport, as the STORE currently
  * holds them.
@@ -23132,11 +23166,9 @@ function appendDistinctOrdinals(
  * The find read is the same circle with no scroll at all at the end of it: it
  * never moves the viewport, so nothing but this list will ever fetch its row.
  */
-function requiredHydrationOrdinalsOf(state: ChatSessionState): {
-  readonly blocking: readonly number[];
-  readonly all: readonly number[];
-  readonly protectedOrdinals: readonly number[];
-} {
+function requiredHydrationOrdinalsOf(
+  state: ChatSessionState,
+): RequiredOrdinals & { readonly protectedOrdinals: readonly number[] } {
   let blocking = pendingInterviewOrdinals(
     state.transcriptDerived?.interviewAnswerability ?? null,
     state.pendingInterviews,

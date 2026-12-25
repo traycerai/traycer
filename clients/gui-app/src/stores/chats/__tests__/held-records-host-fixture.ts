@@ -195,6 +195,16 @@ function completedText(blockId: string, text: string): TurnBlock {
   };
 }
 
+function todoList(blockId: string): TurnBlock {
+  return {
+    type: "todo",
+    blockId,
+    status: "completed",
+    timestamp: 11,
+    items: [],
+  };
+}
+
 function steerTo(messageId: string, timestamp: number): TurnBlock {
   return {
     type: "steer",
@@ -417,6 +427,60 @@ export function hostTranscriptWithEvents(
     rows: projectTranscriptRows(input),
     entries: buildRowSkeleton(input, () => "", null),
     lookup: buildTranscriptRecordLookup(records, events),
+  };
+}
+
+/** The rows of the running turn in {@link runningTurnTranscript}. */
+export const RUNNING_TURN_ROWS: OrdinalRange = {
+  fromOrdinal: 41,
+  toOrdinal: 54,
+};
+
+/**
+ * A chat of 54 rows that ends in ONE running turn, whose records total more than
+ * a range answers: a slice at every odd ordinal from 41 to 53, and a message
+ * steered into the turn at every even one between. The steer at 44 has no
+ * message record of its own. Rows 0-39 are the person's, and 40 is the prompt.
+ * A slice whose ordinal is in `todoLists` holds nothing but a to-do list.
+ */
+export function runningTurnTranscript(
+  todoLists: readonly number[],
+): HostTranscript {
+  const messages = Array.from({ length: 40 }, (_, at) =>
+    userMessage(`u-${at}`, at),
+  );
+  messages.push(userMessage("new-prompt", 50));
+  const blocks = [completedText("head", "x".repeat(OVER_ONE_FRAME))];
+  for (let steer = 1; steer <= 6; steer += 1) {
+    const id = `s-${steer}`;
+    if (steer !== 2) messages.push(steeredMessage(id, 50 + 2 * steer, id));
+    blocks.push(
+      steerTo(id, 50 + 2 * steer),
+      todoLists.includes(RUNNING_TURN_ROWS.fromOrdinal + 2 * steer)
+        ? todoList(`after-${id}`)
+        : completedText(`after-${id}`, id),
+    );
+  }
+  messages.push(
+    turnRecord({
+      messageId: "new-turn",
+      turnId: NEW_TURN,
+      startedAt: 51,
+      imageState: null,
+      blocks,
+    }),
+  );
+  const records = messages.map((message) => messageSchema.parse(message));
+  const input = {
+    messages: records,
+    events: [],
+    activeTurnId: NEW_TURN,
+    chatId: CHAT_ID,
+  };
+  return {
+    rows: projectTranscriptRows(input),
+    entries: buildRowSkeleton(input, () => "", null),
+    lookup: buildTranscriptRecordLookup(records, []),
   };
 }
 

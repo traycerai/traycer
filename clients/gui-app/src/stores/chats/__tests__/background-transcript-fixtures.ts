@@ -44,7 +44,8 @@ export interface BackgroundChat {
 
 type Index = "detailed" | "focused";
 
-export const SCREEN_PX = 320;
+/** Two rows of Detailed. */
+export const SCREEN_PX = 160;
 
 /** A view that opens at the newest row, with nothing folded. */
 export const AT_THE_NEWEST: ViewOpening = {
@@ -223,6 +224,7 @@ export function chat(input: {
     open,
     openAgain: () => undefined,
     openBehind,
+    openHeld: () => () => undefined,
     ready: (index: Index) => index !== input.index || behindReady,
     behind: (index: Index) => index === input.index && behindEnded,
     rest: (index: Index) => {

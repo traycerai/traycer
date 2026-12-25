@@ -115,7 +115,10 @@ export function placeValue(
         : {
             key,
             label: place.name,
-            title: `Task · ${place.name}`,
+            title:
+              place.taskKind === "assistant"
+                ? place.name
+                : `Task · ${place.name}`,
             mark: { kind: "task" },
           };
     case "bot":

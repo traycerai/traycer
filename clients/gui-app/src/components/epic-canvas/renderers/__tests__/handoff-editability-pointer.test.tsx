@@ -40,6 +40,7 @@ it("retires formatting buttons on a real editable-to-viewer flip and prevents lo
           commentAction={null}
           sendToAction={sendToAction}
           suppressBubbleMenu={false}
+          dock={null}
         />
         <button
           onClick={() => {

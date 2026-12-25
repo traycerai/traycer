@@ -45,7 +45,7 @@ export const taskLabelSchema = lazySchema(() =>
   }),
 );
 export type TaskLabel = z.infer<typeof taskLabelSchema>;
-export const labelCatalogCommandSchema = lazySchema(() =>
+export const labelCatalogCommandSchemaV10 = lazySchema(() =>
   z.discriminatedUnion("operation", [
     z.object({
       operation: z.literal("create"),
@@ -81,6 +81,19 @@ export const labelCatalogCommandSchema = lazySchema(() =>
         z.object({ kind: z.literal("reuse"), labelId: id }),
       ]),
     }),
+  ]),
+);
+/**
+ * `ownerId` on a create names the catalog the label joins: the caller's own
+ * id, or a team the caller is a member of. Absent means the caller's own.
+ * An update or a delete finds its label by id among those same catalogs.
+ * There is no copy: a task shows the labels of one catalog only.
+ */
+export const labelCatalogCommandSchema = lazySchema(() =>
+  z.discriminatedUnion("operation", [
+    labelCatalogCommandSchemaV10.options[0].extend({ ownerId: id.optional() }),
+    labelCatalogCommandSchemaV10.options[1],
+    labelCatalogCommandSchemaV10.options[2],
   ]),
 );
 export type LabelCatalogCommand = z.infer<typeof labelCatalogCommandSchema>;
@@ -312,12 +325,22 @@ export type OrganizationMutationResult = z.infer<
   typeof organizationMutationResultSchema
 >;
 
-// Active labels plus the caller's removed lifetimes for safe reattachment.
-export const taskLabelStateSchema = lazySchema(() =>
+// Active labels plus the removed lifetimes of the task's catalog, for safe
+// reattachment.
+export const taskLabelStateSchemaV10 = lazySchema(() =>
   z.object({
     labels: z.array(taskLabelSchema),
     removed: z.array(z.object({ ownerId: id, labelId: id, assignmentId: id })),
   }),
+);
+/**
+ * `catalogOwnerId` is the owner of the one catalog whose labels this task
+ * takes: the team of a team environment's task, otherwise a person. An
+ * attach names a label of that catalog and no other. Older servers omit it;
+ * the catalog is then the caller's own.
+ */
+export const taskLabelStateSchema = lazySchema(() =>
+  taskLabelStateSchemaV10.extend({ catalogOwnerId: id.optional() }),
 );
 export type TaskLabelState = z.infer<typeof taskLabelStateSchema>;
 

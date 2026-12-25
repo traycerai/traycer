@@ -54,6 +54,7 @@ import {
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useCloudEpicTasksPagesStore } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import { toast } from "sonner";
 import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host-error-toast";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -1161,6 +1162,39 @@ describe("useStripTabItem through a bare presentation", () => {
     fireEvent.contextMenu(row);
     expect(screen.queryByRole("menuitem", { name: "Edit Title" })).toBeNull();
   });
+
+  it.each([
+    { task: "an ordinary task", epicId: EPIC_ID, offered: true },
+    {
+      task: "the assistant task",
+      epicId: assistantTaskIdFor(TITLE_TEST_USER_ID),
+      offered: false,
+    },
+  ])(
+    "offers Edit Title on the row of $task: $offered",
+    async ({ epicId, offered }) => {
+      signInTaskTitleTestUser();
+      registerEditableEpicSession({
+        epicId,
+        title: "Row task",
+        userId: TITLE_TEST_USER_ID,
+        hostId: "host-a",
+        writes: [],
+      });
+      await renderInApp(
+        <BareRow input={{ ...makeInput(), tab: { ...EPIC_TAB, epicId } }} />,
+        IDLE_LEADER,
+        NO_PROMPT_LIT_INDICATORS,
+      );
+      const row = await screen.findByTestId(`tab-epic-${EPIC_TAB.id}`);
+      fireEvent.contextMenu(row);
+      await screen.findByRole("menuitem", { name: "Close Tab" });
+
+      expect(
+        screen.queryByRole("menuitem", { name: "Edit Title" }) !== null,
+      ).toBe(offered);
+    },
+  );
 
   it("shows the Alt-digit badge only while the header-tab scope owns alt", async () => {
     await renderInApp(

@@ -394,27 +394,41 @@ describe("a jump in the Focused view over the Focused index", () => {
     expect(highlighted()).toBe(1);
   });
 
-  /** A press on a running command whose block the Focused rows leave out. */
+  const running = (title: string, blockId: string): BackgroundItem => ({
+    taskId: `task-${blockId}`,
+    kind: "command",
+    title,
+    blockId,
+    parentTaskId: null,
+    scheduledFor: null,
+    individualStopUnavailable: null,
+  });
+
+  async function pressItem(title: string): Promise<void> {
+    fireEvent.click(
+      screen.getByRole("button", { name: new RegExp(`${title}.*Command`) }),
+    );
+    await settleLegendList();
+  }
+
+  /**
+   * A press on a running command whose block the Focused rows leave out, with
+   * the rows from `tailFrom` on loaded. Another one's block is among them.
+   */
   async function pressBackgroundItem(
     session: PagedStream,
     focused: PagedChat,
+    tailFrom: number,
   ): Promise<void> {
-    const item: BackgroundItem = {
-      taskId: "task-1",
-      kind: "command",
-      title: "bun test",
-      blockId: HIDDEN_READ,
-      parentTaskId: null,
-      scheduledFor: null,
-      individualStopUnavailable: null,
-    };
-    emitPaged(session, focused, 0, [item]);
+    emitPaged(session, focused, tailFrom, [
+      running("bun test", HIDDEN_READ),
+      running("bun lint", "send-2"),
+    ]);
     await settleLegendList();
     fireEvent.click(
-      screen.getByRole("button", { name: /Background.*1 running/ }),
+      screen.getByRole("button", { name: /Background.*2 running/ }),
     );
-    fireEvent.click(screen.getByRole("button", { name: /bun test.*Command/ }));
-    await settleLegendList();
+    await pressItem("bun test");
   }
 
   const locateHiddenRead = (focused: PagedChat) => () => ({
@@ -445,7 +459,7 @@ describe("a jump in the Focused view over the Focused index", () => {
       allLoaded(around(mixedTurn())),
     );
     locate = locateHiddenRead(focused);
-    await pressBackgroundItem(session, focused);
+    await pressBackgroundItem(session, focused, 0);
 
     expectAskedInFocused();
     expectLandedOn("assistant:turn-message-mixed");
@@ -464,7 +478,7 @@ describe("a jump in the Focused view over the Focused index", () => {
       request.focused === undefined
         ? { found: true, ordinal: target, epoch: detailed.epoch }
         : new Promise(() => undefined);
-    await pressBackgroundItem(session, focused);
+    await pressBackgroundItem(session, focused, 0);
     expect(highlighted()).toBe(0);
 
     await showDetailed();
@@ -475,6 +489,56 @@ describe("a jump in the Focused view over the Focused index", () => {
 
     expectLandedOn("assistant:turn-message-mixed");
     expect(openedReads()).toHaveLength(1);
+  });
+
+  it("asks for a background item's row that is not loaded and lands it when it arrives", async () => {
+    const { focused, session } = await openDense({
+      ...allLoaded([
+        ...personTurns().slice(0, 1),
+        ...sends(0, 99),
+        mixedTurn(),
+        ...sends(200, 100),
+      ]),
+      focusedTailFrom: 190,
+      // Room for every row of the chat, so no landing is clamped short.
+      scrollHeight: 40_000,
+    });
+    locate = locateHiddenRead(focused);
+    await serveRanges(session, focused);
+    const target = ordinalIn(focused, "assistant:turn-message-mixed");
+
+    await pressBackgroundItem(session, focused, 190);
+    expect(
+      session.rangeRequests.some(
+        (request) =>
+          request.fromOrdinal <= target && request.toOrdinal >= target,
+      ),
+    ).toBe(true);
+    await serveRanges(session, focused);
+
+    expectLandedOn("assistant:turn-message-mixed");
+    expect(openedReads()).toHaveLength(1);
+  });
+
+  it("lands a newer press and not the background item still being looked up", async () => {
+    const { focused, session } = await openDense(
+      allLoaded(around(mixedTurn())),
+    );
+    let answer: (response: ChatLocateRowResponse) => void = () => undefined;
+    locate = () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      });
+    await pressBackgroundItem(session, focused, 0);
+
+    await pressItem("bun lint");
+    expectLandedOn("assistant:turn-message-send-2");
+    const landedAt = scrollTop();
+    answer(locateHiddenRead(focused)());
+    await settleLegendList();
+
+    expect(scrollTop()).toBe(landedAt);
+    expect(openedReads()).toEqual([]);
   });
 
   const TARGET = "assistant:turn-message-send-2";

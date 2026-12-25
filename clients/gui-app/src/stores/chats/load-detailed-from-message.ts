@@ -33,7 +33,7 @@ export function loadDetailedFromMessage(
   messageId: string,
   onUnanswerable: () => void,
 ): () => void {
-  views.open("detailed");
+  const releaseView = views.openHeld("detailed");
   let store = views.storeOf("detailed");
   /** The rows asked of `store`, and the viewport they took the place of. */
   let asked: {
@@ -127,5 +127,6 @@ export function loadDetailedFromMessage(
     stopViews();
     stopStore();
     putBackViewport();
+    releaseView();
   };
 }
