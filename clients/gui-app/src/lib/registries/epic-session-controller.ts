@@ -142,7 +142,7 @@ import type {
   OpenEpicStoreHandle,
   PendingChatCreationsRead,
 } from "@/stores/epics/open-epic/store";
-import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/task-state-selection";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";

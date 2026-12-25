@@ -11,13 +11,20 @@ interface DesktopBundle {
   output: string;
 }
 
+interface BundleContents {
+  inputs: Record<
+    string,
+    { imports: { path: string; kind: string; external?: boolean }[] }
+  >;
+}
+
 interface BundleConfig {
   desktopBundles: DesktopBundle[];
   buildDesktopBundle: (args: {
     entry: string;
     outfile: string;
     plugins: never[];
-  }) => Promise<void>;
+  }) => Promise<BundleContents>;
 }
 
 const require = createRequire(import.meta.url);
@@ -56,6 +63,20 @@ function hasNonAscii(bytes: Uint8Array): boolean {
   return bytes.some((byte) => byte > 0x7f);
 }
 
+/**
+ * What `entry` runs as it loads: every file its imports reach, leaving out
+ * those reached only through an `import()`.
+ */
+function filesRunAtStart(contents: BundleContents, entry: string): string[] {
+  const reached = new Set([entry]);
+  for (const file of reached) {
+    for (const { path, kind, external } of contents.inputs[file].imports) {
+      if (external !== true && kind !== "dynamic-import") reached.add(path);
+    }
+  }
+  return [...reached];
+}
+
 describe("desktop bundle build", () => {
   it.each(desktopBundles)(
     "writes the $label bundle as non-empty ASCII",
@@ -74,6 +95,51 @@ describe("desktop bundle build", () => {
     },
     120_000,
   );
+
+  it("starts main without the host's whole contract, the session with another computer or zod's other languages", async () => {
+    const entry = "src/electron-main/main-process.ts";
+    const contents = await buildDesktopBundle({
+      entry: join(desktopRoot, entry),
+      outfile: join(tempDir, "main-at-start.cjs"),
+      plugins: [],
+    });
+
+    const atStart = filesRunAtStart(contents, entry);
+
+    // What main does need of each: the walk has gone through them.
+    expect(atStart).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/protocol\/src\/host\/desktop-main-streams\.ts$/),
+        expect.stringMatching(/host-transport\/ws-stream-client\.ts$/),
+        expect.stringMatching(/zod\/v4\/locales\/en\.js$/),
+      ]),
+    );
+    expect(
+      atStart.filter((file) =>
+        /protocol\/src\/host\/(registry|agent\/gui\/subscribe)\.ts$|host-transport\/remote\/(index|remote-session|session)\.ts$|zod\/v4\/locales\/(?!en\.js|index\.js)/.test(
+          file,
+        ),
+      ),
+    ).toEqual([]);
+  }, 120_000);
+
+  it("refuses a bundle that names one of zod's other languages", async () => {
+    const outfile = join(tempDir, "language.cjs");
+    const german = createRequire(
+      join(desktopRoot, "../../protocol/package.json"),
+    ).resolve("zod/v4/locales/de.js");
+
+    const build = buildDesktopBundle({
+      entry: fixture(
+        "language",
+        `module.exports = require(${JSON.stringify(german)});\n`,
+      ),
+      outfile,
+      plugins: [],
+    });
+
+    await expect(build).rejects.toThrow(/holds 1 of zod's languages/);
+  });
 
   it("escapes a string and drops a comment holding non-ASCII, and Node loads the same value", async () => {
     const outfile = join(tempDir, "string.cjs");
