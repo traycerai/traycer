@@ -331,6 +331,8 @@ export class DesktopTouchFrames implements WindowTouchTab {
     readonly aheadWent: PromiseWithResolvers<void>;
     readonly went: PromiseWithResolvers<void>;
   } | null = null;
+  /** Settles once the page answered a held step that the host didn't wait for. */
+  private heldAnswer: Promise<void> | null = null;
   /** The page's scale at the last step, for one that cannot ask for it. */
   private pinnedPageScale = 1;
   private isPlain = false;
@@ -413,6 +415,15 @@ export class DesktopTouchFrames implements WindowTouchTab {
   noteBindingCalled(sessionId: string, params: Record<string, unknown>): void {
     this.embedScroll.bindingCalled(sessionId, params);
     if (this.embedScroll.hasTaken()) this.fingers.noteTaken();
+  }
+
+  /** As `EmbedScroll.noteWorld`. */
+  noteWorld(
+    method: string,
+    sessionId: string,
+    params: Record<string, unknown>,
+  ): void {
+    this.embedScroll.noteWorld(method, sessionId, params);
   }
 
   pinnedRecipient(): DesktopTouchRecipient | null {
@@ -899,6 +910,20 @@ export class DesktopTouchFrames implements WindowTouchTab {
     // Chromium pinches only when the second finger lands before it took the first.
     if (input.type === "touchStart") this.embedScroll.endWait();
     return held.went.promise;
+  }
+
+  /** Settles once the step that is held now went, or never will. */
+  async whenHeldStepWent(): Promise<void> {
+    await this.held?.went.promise;
+  }
+
+  /** The host goes on, though the page has yet to give `answer` to a held step. */
+  noteUnanswered(answer: Promise<unknown>): void {
+    const forget = (): void => {
+      if (this.heldAnswer === settled) this.heldAnswer = null;
+    };
+    const settled = answer.then(forget, forget);
+    this.heldAnswer = settled;
   }
 
   /** False when the held step has nowhere to go any more. */
@@ -1573,6 +1598,11 @@ export class DesktopTouchFrames implements WindowTouchTab {
    */
   private async whenDrawn(): Promise<void> {
     while (this.shownSteps !== this.sentSteps && this.scrollsAround()) {
+      // No page scrolls for a step before the finger's own has handled it.
+      if (this.heldAnswer !== null && this.lagsAround()) {
+        await this.heldAnswer;
+        continue;
+      }
       const drawn = this.turns.drawn ?? this.askDrawn();
       if (!this.lagsAround()) return;
       await drawn;

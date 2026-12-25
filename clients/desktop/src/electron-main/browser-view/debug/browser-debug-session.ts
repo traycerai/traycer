@@ -1497,7 +1497,8 @@ export class BrowserDebugSession {
         timestamp: ahead.seconds,
       };
       // Not waited for: a busy page takes its time to answer the step itself.
-      void this.dispatchAimedTouch(
+      let isAheadAnswered = false;
+      const aheadAnswer = this.dispatchAimedTouch(
         route,
         aheadCommand,
         method,
@@ -1505,25 +1506,45 @@ export class BrowserDebugSession {
         issuedAt,
         around,
         refusal,
-      )
-        .catch(() => undefined)
-        .finally(() => this.touchFrames.noteWent(aheadCommand));
+      ).finally(() => {
+        isAheadAnswered = true;
+        this.touchFrames.noteWent(aheadCommand);
+      });
+      void aheadAnswer.catch(() => undefined);
       const goesOn = await this.touchFrames.whenEmbedAnswered();
-      try {
-        ensureSendable();
-        if (!goesOn) throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
-        return await this.dispatchAimedTouch(
-          route,
-          command,
-          method,
-          params,
-          issuedAt,
-          around,
-          refusal,
-        );
-      } finally {
-        this.touchFrames.noteWent(rawTouchInput);
-      }
+      const sendHeld = async (): Promise<DesktopTouchDispatchOutcome> => {
+        try {
+          ensureSendable();
+          if (!goesOn) throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+          return await this.dispatchAimedTouch(
+            route,
+            command,
+            method,
+            params,
+            issuedAt,
+            around,
+            refusal,
+          );
+        } finally {
+          this.touchFrames.noteWent(rawTouchInput);
+        }
+      };
+      if (isAheadAnswered) return sendHeld();
+      // The host sends what waits behind this step once it is answered. After
+      // the second answer a page around can scroll already, and of steps that
+      // come then all but the last are left out: a flick would not glide on.
+      const heldWent = this.touchFrames.whenHeldStepWent();
+      const heldAnswer = sendHeld();
+      return Promise.race([
+        heldAnswer,
+        Promise.all([aheadAnswer, heldWent]).then(
+          ([outcome]) => {
+            this.touchFrames.noteUnanswered(heldAnswer);
+            return outcome;
+          },
+          () => heldAnswer,
+        ),
+      ]);
     }
     // Not before `stepAhead`: it has to hear of this finger's lift too.
     if (this.touchGestures.hasTakenFinger(command)) {
@@ -2821,6 +2842,8 @@ export class BrowserDebugSession {
     } else if (event.method === "Page.frameDetached") {
       this.frameRoutes.handleFrameDetached(event.params, event.sessionId);
     }
+    if (event.sessionId !== undefined)
+      this.touchFrames.noteWorld(event.method, event.sessionId, event.params);
     if (event.method === "Runtime.bindingCalled") {
       if (event.sessionId !== undefined)
         this.touchFrames.noteBindingCalled(event.sessionId, event.params);
