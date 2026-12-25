@@ -1,6 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { QueryClient } from "@tanstack/react-query";
-import { createElement } from "react";
+import { createElement, Fragment, type ReactNode } from "react";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type {
   BotConnectorSettingsFailure,
@@ -11,8 +12,10 @@ import type {
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type {
   ConnectorBotAudienceResponse,
-  ConnectorBotWhoCanMessage,
+  ConnectorBotAudienceWrite,
+  ConnectorServiceAudienceResponse,
 } from "@traycer/protocol/environment/connector-bot-audience";
+import type { ConnectorBotPeopleResponse } from "@traycer/protocol/environment/connector-bot-people";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
   connectorChatMentionProviderSchema,
@@ -27,6 +30,10 @@ import {
 import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type {
+  ChatService,
+  ChatServiceWrite,
+} from "@traycer/protocol/environment/connector-chat-services";
+import type {
   BotChannelProvider,
   BotChannelWrite,
   ConnectorBindingDetails,
@@ -37,8 +44,14 @@ import type {
   SlackConnectedChannel,
   ConnectedBotChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  NO_PLACES,
+  answerPlaces,
+  isPlacesRequest,
+  type PlacesState,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
+import { MarkTask } from "@/components/task-bots/__tests__/mark-task";
 import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
-import type { BotChannelConnectOptions } from "@/components/task-bots/bot-channels/slack-app-channel";
 import {
   sameSignIn,
   type BotConnectorSettingsClient,
@@ -46,6 +59,7 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 export const BOT = {
   taskId: "task-1",
@@ -169,7 +183,7 @@ export function storedPicture(
   };
 }
 
-interface ServerState {
+interface ServerState extends PlacesState {
   channels: BotChannel[];
   bindings: Array<
     ConnectorBindingWrite &
@@ -187,7 +201,14 @@ interface ServerState {
     string,
     Array<{ key: string; label: string }>
   > | null;
+  /** The one audience an older server holds for the whole bot. */
   audience: ConnectorBotAudienceResponse;
+  /** Each service's own audience; null is an older server, without one. */
+  serviceAudience: ConnectorServiceAudienceResponse | null;
+  /** Whom the bot's team answered about; null is a server without the list. */
+  people: ConnectorBotPeopleResponse["people"] | null;
+  peopleFailure: BotConnectorSettingsFailure | null;
+  personRemoveFailure: BotConnectorSettingsFailure | null;
   channelsFailure: BotConnectorSettingsFailure | null;
   channelUpdateFailure: BotConnectorSettingsFailure | null;
   bindingsFailure: BotConnectorSettingsFailure | null;
@@ -227,12 +248,12 @@ interface ServerState {
   channelUpdateGate: Promise<void> | null;
   /** Holds each bindings.update until its answer is released. */
   bindingUpdateGate: Promise<void> | null;
-  /** Holds the next audience reads, one gate each, in turn. */
-  audienceGates: Array<Promise<void>>;
+  /** Holds each bindings.create until it settles. */
+  bindingCreateGate: Promise<void> | null;
+  /** Holds each audience save until it settles. */
+  audienceUpdateGate: Promise<void> | null;
   /** When set, the bindings read lists only the rows of this install. */
   listedInstall: string | null;
-  /** Widens the audience after this provider activation lands. */
-  widenAudienceAfterProvider: BotChannelWrite["provider"] | null;
   /** Runs just before a binding update is answered with its failure. */
   onBindingUpdateFailure: (() => void) | null;
   /** Holds each removal until it settles. */
@@ -293,6 +314,13 @@ interface ServerState {
   onSlackAppDisconnect:
     | ((installKey: string) => SlackAppState | BotConnectorSettingsResult)
     | null;
+  /** What `chat-services.list` answers. Null: a server without the route. */
+  chatServices: readonly ChatService[] | null;
+  chatServicesGate: Promise<void> | null;
+  /** Fails each chat-services.update with this. */
+  chatServiceUpdateFailure: BotConnectorSettingsFailure | null;
+  /** Runs for each chat-services.update and names the page to open, if any. */
+  onChatServiceUpdate: ((write: ChatServiceWrite) => string | null) | null;
 }
 
 /**
@@ -428,16 +456,6 @@ function answerChannelUpdate(
   state.channels = state.channels.map((current) =>
     current.provider === channel.provider ? channel : current,
   );
-  if (state.widenAudienceAfterProvider === write.provider) {
-    state.audience = {
-      audience: "environment",
-      ...(state.audience.whoCanMessage === undefined
-        ? {}
-        : { whoCanMessage: "anyone" }),
-      updatedAt: LATER,
-    };
-    state.widenAudienceAfterProvider = null;
-  }
   return { kind: "ok", answer: { op: "channels.update", channel } };
 }
 
@@ -588,29 +606,9 @@ function answerBindingRemove(
   return { kind: "ok", answer: { op: "bindings.remove" } };
 }
 
-function answerAudienceUpdate(
-  state: ServerState,
-  choice: ConnectorBotWhoCanMessage,
-): BotConnectorSettingsResult {
-  if (state.audienceUpdateFailure !== null) return state.audienceUpdateFailure;
-  const knowsAnyone = state.audience.whoCanMessage !== undefined;
-  // A server that knows two choices refuses the third.
-  if (choice === "anyone" && !knowsAnyone) return { kind: "unavailable" };
-  state.audience = {
-    audience: choice === "anyone" ? "environment" : choice,
-    ...(knowsAnyone ? { whoCanMessage: choice } : {}),
-    updatedAt: LATER,
-  };
-  state.picture = { ...state.picture, updatedAt: LATER };
-  return {
-    kind: "ok",
-    answer: { op: "audience.update", audience: state.audience },
-  };
-}
-
 type ReadRequest = Extract<
   BotConnectorSettingsRequest,
-  { op: "channels.list" | "bindings.list" | "options.list" | "audience.get" }
+  { op: "channels.list" | "bindings.list" | "options.list" }
 >;
 
 /** The reads of the bot's settings, as the server holds them, unless told to fail. */
@@ -646,13 +644,89 @@ function answerRead(
         if (failure !== undefined) return failure;
       }
       return answerOptions(state, request);
+  }
+}
+
+type WhoCanMessageRequest = Extract<
+  BotConnectorSettingsRequest,
+  {
+    op:
+      | "audience.get"
+      | "audience.update"
+      | "service-audience.get"
+      | "service-audience.update"
+      | "people.list"
+      | "people.remove";
+  }
+>;
+
+function isWhoCanMessageRequest(
+  request: BotConnectorSettingsRequest,
+): request is WhoCanMessageRequest {
+  return request.op.includes("audience.") || request.op.startsWith("people.");
+}
+
+function answerAudienceUpdate(
+  state: ServerState,
+  { audience: choice, updatedAt }: ConnectorBotAudienceWrite,
+): BotConnectorSettingsResult {
+  if (updatedAt !== state.audience.updatedAt) return { kind: "stale" };
+  const knowsAnyone = state.audience.whoCanMessage !== undefined;
+  // A server that knows two choices refuses the third.
+  if (choice === "anyone" && !knowsAnyone) return { kind: "unavailable" };
+  state.audience = {
+    audience: choice === "anyone" ? "environment" : choice,
+    ...(knowsAnyone ? { whoCanMessage: choice } : {}),
+    updatedAt: LATER,
+  };
+  state.picture = { ...state.picture, updatedAt: LATER };
+  return {
+    kind: "ok",
+    answer: { op: "audience.update", audience: state.audience },
+  };
+}
+
+/** Who may message the bot, and whom its team answered about. */
+function answerWhoCanMessage(
+  state: ServerState,
+  request: WhoCanMessageRequest,
+): BotConnectorSettingsResult {
+  const { op } = request;
+  switch (op) {
     case "audience.get":
       return (
         state.audienceFailure ?? {
           kind: "ok",
-          answer: { op: "audience.get", audience: state.audience },
+          answer: { op, audience: state.audience },
         }
       );
+    case "audience.update":
+      return (
+        state.audienceUpdateFailure ??
+        answerAudienceUpdate(state, request.write)
+      );
+    case "service-audience.get":
+      if (state.audienceFailure !== null) return state.audienceFailure;
+      if (state.serviceAudience === null) return { kind: "unsupported" };
+      return { kind: "ok", answer: { op, audience: state.serviceAudience } };
+    case "service-audience.update":
+      if (state.audienceUpdateFailure !== null)
+        return state.audienceUpdateFailure;
+      state.serviceAudience = {
+        audience: request.write.audience,
+        updatedAt: LATER,
+      };
+      return { kind: "ok", answer: { op, audience: state.serviceAudience } };
+    case "people.list":
+      if (state.peopleFailure !== null) return state.peopleFailure;
+      if (state.people === null) return { kind: "not_found" };
+      return { kind: "ok", answer: { op, people: state.people } };
+    case "people.remove":
+      if (state.personRemoveFailure !== null) return state.personRemoveFailure;
+      state.people = (state.people ?? []).filter(
+        ({ person }) => person !== request.query.person,
+      );
+      return { kind: "ok", answer: { op } };
   }
 }
 
@@ -714,10 +788,7 @@ function answerCommon(
     case "channels.list":
     case "bindings.list":
     case "options.list":
-    case "audience.get":
       return answerRead(state, request);
-    case "audience.update":
-      return answerAudienceUpdate(state, request.write.audience);
     case "channels.update":
       return answerChannelUpdate(state, request.write);
     case "channels.claim":
@@ -1046,6 +1117,49 @@ function answerSlackApp(
   };
 }
 
+/** A Slack that has nothing to say beyond the channel list. */
+export function slackService(overrides: Partial<ChatService>): ChatService {
+  return {
+    provider: "slack",
+    account: "Acme",
+    reconnect: false,
+    whoCanConnect: null,
+    organisationWide: false,
+    waiting: null,
+    permissions: null,
+    pausedSince: null,
+    removed: false,
+    requestText: null,
+    channels: 0,
+    threads: 0,
+    everything: [],
+    ...overrides,
+  };
+}
+
+function answerChatServices(
+  state: ServerState,
+  request: Extract<
+    BotConnectorSettingsRequest,
+    { op: "chat-services.list" | "chat-services.update" }
+  >,
+): BotConnectorSettingsResult {
+  if (request.op === "chat-services.list") {
+    return {
+      kind: "ok",
+      answer: { op: request.op, services: state.chatServices },
+    };
+  }
+  if (state.chatServiceUpdateFailure !== null) {
+    return state.chatServiceUpdateFailure;
+  }
+  const openUrl = state.onChatServiceUpdate?.(request.write) ?? null;
+  return {
+    kind: "ok",
+    answer: { op: request.op, service: slackService({}), openUrl },
+  };
+}
+
 function answerSettings(
   state: ServerState,
   answerPicture: PictureAnswer,
@@ -1063,10 +1177,19 @@ function answerSettings(
   ) {
     return answerSlackApp(state, request);
   }
+  if (
+    request.op === "chat-services.list" ||
+    request.op === "chat-services.update"
+  ) {
+    return answerChatServices(state, request);
+  }
   if (request.op === "usage.list") return { kind: "not_found" };
   if (request.op === "descriptors.list") return answerDescriptors(state);
   if (isMentionSettingsRequest(request)) return answerMentions(state, request);
+  if (isWhoCanMessageRequest(request))
+    return answerWhoCanMessage(state, request);
   if (isWebhookRequest(request)) return answerWebhook(state, request.op);
+  if (isPlacesRequest(request)) return answerPlaces(state, request);
   return { kind: "unavailable" };
 }
 
@@ -1083,6 +1206,10 @@ export function createServer(init: Partial<ServerState>): Server {
     optionsByInstall: null,
     optionsByScopeKind: null,
     audience: { audience: "bot_access", updatedAt: STAMP },
+    serviceAudience: { audience: "anyone", updatedAt: null },
+    people: [],
+    peopleFailure: null,
+    personRemoveFailure: null,
     channelsFailure: null,
     channelUpdateFailure: null,
     bindingsFailure: null,
@@ -1102,9 +1229,9 @@ export function createServer(init: Partial<ServerState>): Server {
     claimGate: null,
     channelUpdateGate: null,
     bindingUpdateGate: null,
-    audienceGates: [],
+    bindingCreateGate: null,
+    audienceUpdateGate: null,
     listedInstall: null,
-    widenAudienceAfterProvider: null,
     onBindingUpdateFailure: null,
     removeGate: null,
     nameReadGate: null,
@@ -1155,6 +1282,11 @@ export function createServer(init: Partial<ServerState>): Server {
     slackAppDisconnectGate: null,
     onSlackAppConnect: null,
     onSlackAppDisconnect: null,
+    chatServices: null,
+    chatServicesGate: null,
+    chatServiceUpdateFailure: null,
+    onChatServiceUpdate: null,
+    ...NO_PLACES,
     ...init,
   };
   const requests: BotConnectorSettingsRequest[] = [];
@@ -1173,15 +1305,8 @@ export function createServer(init: Partial<ServerState>): Server {
       if (state.bindingsGate !== null) await state.bindingsGate;
       return asked;
     }
-    if (request.op === "audience.get") {
-      // As asked, like the bindings: a held read answers what it was asked.
-      const asked = answer(request);
-      const gate = state.audienceGates.shift();
-      if (gate !== undefined) await gate;
-      return asked;
-    }
     if (request.op === "picture.get") {
-      // As asked, like the audience: a held read answers what it was asked.
+      // As asked, like the bindings: a held read answers what it was asked.
       const asked = answer(request);
       const gate = state.pictureGates.shift();
       if (gate !== undefined) await gate;
@@ -1199,7 +1324,10 @@ export function createServer(init: Partial<ServerState>): Server {
       await state.bindingUpdateGate;
       return committed;
     }
-    const gate = gateFor(state, request);
+    const gate =
+      request.op === "places.update"
+        ? state.placeUpdateGate
+        : gateFor(state, request);
     if (gate !== null) await gate;
     if (request.op === "bindings.remove") {
       state.removalAnsweredAt = requests.length;
@@ -1220,6 +1348,21 @@ export function createServer(init: Partial<ServerState>): Server {
   };
 }
 
+/** The holds of the requests `gateFor` does not name. */
+function otherGate(
+  state: ServerState,
+  request: BotConnectorSettingsRequest,
+): Promise<void> | null {
+  switch (request.op) {
+    case "bindings.create":
+      return state.bindingCreateGate;
+    case "chat-services.list":
+      return state.chatServicesGate;
+    default:
+      return null;
+  }
+}
+
 function gateFor(
   state: ServerState,
   request: BotConnectorSettingsRequest,
@@ -1236,11 +1379,12 @@ function gateFor(
       return state.claimGate;
     case "channels.update":
       return state.channelUpdateGate;
+    case "service-audience.update":
+      return state.audienceUpdateGate;
     case "picture.update":
       return state.pictureUpdateGate;
-    case "bindings.update":
-      return state.bindingUpdateGate;
     case "bindings.remove":
+    case "people.remove":
       return state.removeGate;
     case "slack-app.get":
       return state.slackAppGetGate;
@@ -1253,7 +1397,7 @@ function gateFor(
     case "mention-name.check":
       return state.nameCheckGate;
     default:
-      return null;
+      return otherGate(state, request);
   }
 }
 
@@ -1280,13 +1424,12 @@ export interface HarnessOptions {
   readonly pictureRoutes: boolean;
   readonly bot: ConnectorBotKey;
   readonly botName: string;
-  readonly teamBot: boolean;
   readonly canEdit: boolean;
   readonly saving: boolean;
+  readonly sandboxRemoved: boolean;
   readonly onConnect?: (
     provider: BotChannelProvider | ConnectorMentionChoice["provider"],
     success: () => void,
-    options: BotChannelConnectOptions | undefined,
   ) => void;
 }
 
@@ -1305,6 +1448,25 @@ export function withoutPictureRoutes(server: Server): void {
 }
 
 export function mount(server: Server, options: HarnessOptions): Mounted {
+  return mountUnder(server, options, Fragment);
+}
+
+/** Mounts the section inside a task's session, as the open task does. */
+export function mountInTask(
+  server: Server,
+  options: HarnessOptions,
+  task: OpenEpicStoreHandle,
+): Mounted {
+  return mountUnder(server, options, (props) =>
+    createElement(MarkTask, { handle: task, children: props.children }),
+  );
+}
+
+function mountUnder(
+  server: Server,
+  options: HarnessOptions,
+  wrapper: (props: { readonly children: ReactNode }) => ReactNode,
+): Mounted {
   if (!options.pictureRoutes) withoutPictureRoutes(server);
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -1322,6 +1484,7 @@ export function mount(server: Server, options: HarnessOptions): Mounted {
   });
   const view = render(
     createElement(HarnessTree, { queryClient, server, options, runnerHost }),
+    { wrapper },
   );
   return {
     queryClient,
@@ -1346,9 +1509,9 @@ export const EDITABLE: HarnessOptions = {
   pictureRoutes: false,
   bot: BOT,
   botName: "Triage Bot",
-  teamBot: false,
   canEdit: true,
   saving: false,
+  sandboxRemoved: false,
 };
 
 /** The Channels section once the channels read has answered, not while it spins. */
@@ -1367,6 +1530,20 @@ export function pendingFields(): string | null {
 export function buttonOf(element: HTMLElement): HTMLButtonElement {
   if (!(element instanceof HTMLButtonElement)) throw new Error("not a button");
   return element;
+}
+
+/**
+ * The tile that adds the bot to `service`. A bot in a chat service keeps its
+ * tiles behind the list's "Add" row.
+ */
+export async function addTile(
+  user: UserEvent,
+  service: string,
+): Promise<HTMLButtonElement> {
+  if (screen.queryByRole("group", { name: "Add" }) === null) {
+    await user.click(await screen.findByRole("button", { name: "Add" }));
+  }
+  return buttonNamed(`Add to ${service}`);
 }
 
 export function buttonNamed(name: string): HTMLButtonElement {

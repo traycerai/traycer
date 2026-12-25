@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   connectorAddress,
   connectorFailureLine,
+  connectRequestMessage,
+  sentryAdminMessage,
   shownCommandLine,
   type ConnectorFailure,
   type ConnectorFailureLine,
@@ -45,6 +47,8 @@ const CUSTOM: Connector = {
   name: "wiki",
   environment: null,
 };
+
+const SENTRY_URL = "https://sentry.io/settings/acme/approve/";
 
 const retriable = (line: string): ConnectorFailureLine => ({
   line,
@@ -140,6 +144,21 @@ const CASES: ReadonlyArray<
     failure("connector_account_taken", {}),
     DISCORD,
     retriable("This Discord server is connected in another environment"),
+  ],
+  [
+    failure("connector_identity_taken", {}),
+    SLACK,
+    retriable("This Slack account is linked to another Traycer account"),
+  ],
+  [
+    failure("connector_account_mismatch", {}),
+    SLACK,
+    retriable("Choose the workspace that is already connected"),
+  ],
+  [
+    failure("connector_link_unavailable", {}),
+    SLACK,
+    retriable("The connector changed while you were connecting"),
   ],
   [
     failure("jira_no_site", {}),
@@ -283,7 +302,7 @@ const CASES: ReadonlyArray<
       SLACK,
       {
         ...final("You can't change connectors in Acme"),
-        message: "Can you connect Slack in Traycer for Acme?",
+        message: "Can you connect Slack to Acme in Traycer?",
       },
     ] as const,
     [
@@ -336,10 +355,67 @@ const CASES: ReadonlyArray<
     SLACK,
     retriable("Slack isn't responding"),
   ],
+  [
+    {
+      ...failure("sentry_admin_required", {}),
+      workspaceLabel: "Acme Labs",
+      approvalUrl: SENTRY_URL,
+    },
+    SENTRY,
+    {
+      ...retriable("Your Sentry role can't add apps"),
+      message: `Can you approve Traycer for Acme Labs in Sentry? It takes an owner or manager there.\n${SENTRY_URL}`,
+    },
+  ],
+  [
+    failure("sentry_admin_required", {}),
+    SENTRY,
+    {
+      ...retriable("Your Sentry role can't add apps"),
+      message:
+        "Can you approve Traycer for our organization in Sentry? It takes an owner or manager there.",
+    },
+  ],
+  [
+    { ...failure("sentry_not_member", {}), workspaceLabel: "Acme Labs" },
+    SENTRY,
+    retriable("This Sentry account isn't in Acme Labs"),
+  ],
+  [
+    failure("sentry_not_member", {}),
+    SENTRY,
+    retriable("This Sentry account isn't in that organization"),
+  ],
   // A code or reason this build doesn't know blames nobody else.
   [failure("broker_unavailable", {}), SLACK, retriable(UNKNOWN)],
   [failure("a_code_added_later", {}), SLACK, retriable(UNKNOWN)],
 ];
+
+describe("the message for someone who can connect", () => {
+  it("names the environment when it is known", () => {
+    expect(connectRequestMessage("Slack", "Acme")).toBe(
+      "Can you connect Slack to Acme in Traycer?",
+    );
+    expect(connectRequestMessage("Slack", null)).toBe(
+      "Can you connect Slack in Traycer?",
+    );
+  });
+
+  it.each([
+    [
+      "Acme Labs",
+      SENTRY_URL,
+      `Can you approve Traycer for Acme Labs in Sentry? It takes an owner or manager there.\n${SENTRY_URL}`,
+    ],
+    [
+      null,
+      null,
+      "Can you approve Traycer for our organization in Sentry? It takes an owner or manager there.",
+    ],
+  ])("asks a Sentry admin, for %j with %j", (organization, url, message) => {
+    expect(sentryAdminMessage(organization, url)).toBe(message);
+  });
+});
 
 describe("connectorFailureLine", () => {
   it.each(CASES)("%o for %o", (refused, connector, expected) => {
@@ -402,6 +478,7 @@ describe("connectorAddress", () => {
     ["acme-mcp", ["-p", "hunter2"], "acme-mcp -p ••••"],
     ["acme-mcp", ["-phunter2"], "acme-mcp -p••••"],
     ["acme-mcp", ["-p=hunter2"], "acme-mcp -p=••••"],
+    ["acme-mcp", ["-p=-hunter2"], "acme-mcp -p=••••"],
     ["acme-mcp", ["-P", "letmein"], "acme-mcp -P ••••"],
     ["acme-mcp", ["-p", "open the door"], "acme-mcp -p ••••door"],
     ["redis-cli", ["-a", "hunter2"], "redis-cli -a ••••"],

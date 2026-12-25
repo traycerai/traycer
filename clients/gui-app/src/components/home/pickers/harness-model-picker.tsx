@@ -230,6 +230,11 @@ export interface HarnessModelPickerEmbedding {
    * never lands on the model last used in a chat.
    */
   readonly providerSwitchModel: (harnessId: ProviderId) => string;
+  /**
+   * Whether the picker lists a provider at all: its rail entry, its models in
+   * a search, its ⌘-digit. `null` lists every provider the host has.
+   */
+  readonly listsHarness: ((harness: HarnessOption) => boolean) | null;
   /** Whether the list checks the store's selection as the chosen row. */
   readonly selectionMarked: boolean;
   /** The picker fills this with a function that opens it, the same path a
@@ -701,10 +706,10 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       harnessesQuery.data === undefined
         ? []
         : orderModelPickerHarnesses(
-            harnessesQuery.data.harnesses,
+            listedHarnesses(seams.listsHarness, harnessesQuery.data.harnesses),
             newerSignedInHarnessIds,
           ),
-    [harnessesQuery.data, newerSignedInHarnessIds],
+    [harnessesQuery.data, newerSignedInHarnessIds, seams.listsHarness],
   );
   const selectedHarness = harnesses.find(
     (harness) => harness.id === selection.harnessId,
@@ -867,10 +872,20 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const catalogHarnesses = useMemo(
     () =>
       orderModelPickerHarnesses(
-        withCloudTraycerModels(catalog.harnesses, harnesses, cloudTraycer),
+        withCloudTraycerModels(
+          listedHarnesses(seams.listsHarness, catalog.harnesses),
+          harnesses,
+          cloudTraycer,
+        ),
         newerSignedInHarnessIds,
       ),
-    [catalog.harnesses, cloudTraycer, harnesses, newerSignedInHarnessIds],
+    [
+      catalog.harnesses,
+      cloudTraycer,
+      harnesses,
+      newerSignedInHarnessIds,
+      seams.listsHarness,
+    ],
   );
   const degradedHarnessIds = useMemo(() => {
     const signedOut = degradedHarnessIdsFromProviderStates(
@@ -1076,11 +1091,13 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     catalog.harnessesLoading,
   );
   const { listUnavailableLabel, refreshDisabledReason } = useModelListNotes({
+    open: visibleOpen,
     hostUnavailableLabel,
     target: sandboxPick.target,
     targetHostId,
     harnessesLoading: catalogHarnessesLoading,
     entry: activeProvider,
+    cloudTraycer,
   });
   const harnessesFailed = harnessListFailed(
     catalog.harnessesError !== null,
@@ -1634,9 +1651,24 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
 function embeddingSeams(embedding: HarnessModelPickerEmbedding | null): {
   readonly onOpenChange: ((open: boolean) => void) | null;
   readonly footer: ReactNode | null;
+  readonly listsHarness: ((harness: HarnessOption) => boolean) | null;
 } {
-  if (embedding === null) return { onOpenChange: null, footer: null };
-  return { onOpenChange: embedding.onOpenChange, footer: embedding.footer };
+  if (embedding === null) {
+    return { onOpenChange: null, footer: null, listsHarness: null };
+  }
+  return {
+    onOpenChange: embedding.onOpenChange,
+    footer: embedding.footer,
+    listsHarness: embedding.listsHarness,
+  };
+}
+
+/** The rows `HarnessModelPickerEmbedding.listsHarness` keeps. */
+function listedHarnesses<T extends HarnessOption>(
+  listsHarness: ((harness: HarnessOption) => boolean) | null,
+  harnesses: ReadonlyArray<T>,
+): ReadonlyArray<T> {
+  return listsHarness === null ? harnesses : harnesses.filter(listsHarness);
 }
 
 /**
@@ -2618,24 +2650,39 @@ function pickerLocalSignIn(input: {
   );
 }
 
-/** What the picker says where a list or its refresh is not to be had. */
+/**
+ * What the picker says where a list or its refresh is not to be had. Open on a
+ * list that only the box's sleeping sandbox has, it starts the sandbox.
+ */
 function useModelListNotes(input: {
+  readonly open: boolean;
   readonly hostUnavailableLabel: string | null;
   readonly target: SandboxRunTarget;
   readonly targetHostId: string | null;
   readonly harnessesLoading: boolean;
   readonly entry: GuiHarnessCatalogEntry | null;
+  /** Traycer's cloud rows, which no sandbox is asked for. */
+  readonly cloudTraycer: CloudTraycerModels | null;
 }): {
   readonly listUnavailableLabel: string | null;
   readonly refreshDisabledReason: string | undefined;
 } {
   const asleep = useHostAsleep(input.targetHostId);
-  const listed = "Models are listed once this sandbox is running.";
-  const label =
-    use(AsleepSandboxContext)?.nextMessageWakes === false
-      ? listed
-      : `${listed} Your next message wakes it.`;
-  const listUnavailableLabel = restingModelsLabel({ ...input, asleep, label });
+  const label = "Models are listed once this sandbox is running.";
+  const listUnavailableLabel = restingModelsLabel({
+    ...input,
+    fromCloud: input.cloudTraycer !== null && input.entry?.id === "traycer",
+    asleep,
+    label,
+  });
+  const start = use(AsleepSandboxContext)?.start ?? null;
+  const needsSandbox =
+    input.open &&
+    input.hostUnavailableLabel === null &&
+    listUnavailableLabel !== null;
+  useEffect(() => {
+    if (needsSandbox) start?.();
+  }, [needsSandbox, start]);
   return {
     listUnavailableLabel,
     refreshDisabledReason: asleep ? label : (listUnavailableLabel ?? undefined),
@@ -2651,13 +2698,15 @@ function restingModelsLabel(args: {
   readonly target: SandboxRunTarget;
   readonly harnessesLoading: boolean;
   readonly entry: GuiHarnessCatalogEntry | null;
+  readonly fromCloud: boolean;
   /** Whether the lists are the sandbox's own, which is asked nothing now. */
   readonly asleep: boolean;
   readonly label: string;
 }): string | null {
   const { entry, label } = args;
   if (args.hostUnavailableLabel !== null) return args.hostUnavailableLabel;
-  if (args.target !== "resting" || args.harnessesLoading) return null;
+  if (args.target !== "resting" || args.fromCloud || args.harnessesLoading)
+    return null;
   if (entry === null || entry.modelsError !== null) return label;
   const unread =
     entry.available && !entry.modelsLoading && entry.models.length === 0;

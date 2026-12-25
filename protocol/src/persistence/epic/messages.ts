@@ -25,6 +25,13 @@ import {
   supportedImageMediaTypeSchema,
 } from "@traycer/protocol/persistence/epic/images";
 import {
+  externalMessageEventSchema,
+  externalMessageNoteSchema,
+  externalMessagePlaceSchema,
+  outsideIdSchema,
+  outsideTextSchema,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
+import {
   agentSenderSchema,
   agentSenderSchemaPreInReplyTo,
   agentSenderSchemaPreReasonix,
@@ -352,6 +359,16 @@ export const externalUserMessageSchema = lazySchema(() =>
       provider: z.string().min(1),
       /** Absent: not checked. A `null` `displayName` is an event no person sent. */
       standing: externalPersonStandingSchema.optional(),
+      /**
+       * What the service says about a writer the team does not know, "in Acme's
+       * Slack, not a guest". Shown beside the name. Absent: nothing to say.
+       */
+      detail: outsideTextSchema.optional().catch(undefined),
+      /**
+       * The writer's own id in the service, to mention them in a post. Never
+       * drawn and never logged. Absent: not known, or no person wrote.
+       */
+      accountId: outsideIdSchema.optional().catch(undefined),
     }),
     replyable: z.boolean(),
     late: z.boolean(),
@@ -375,6 +392,16 @@ export const externalUserMessageSchema = lazySchema(() =>
         standing: externalPersonStandingSchema.optional(),
       })
       .optional(),
+    /** The server's id of the delivery that brought it, as the bot's usage names its last one. */
+    deliveryId: outsideIdSchema.optional().catch(undefined),
+    /** Absent: a conversation that is not kept by place. */
+    place: externalMessagePlaceSchema.optional().catch(undefined),
+    /** Absent: a message somebody wrote. */
+    note: externalMessageNoteSchema.optional().catch(undefined),
+    /** Absent: no trigger brought it. */
+    event: externalMessageEventSchema.optional().catch(undefined),
+    /** The work on this message is over. Absent: it is not, or was never told. */
+    ended: z.literal(true).optional().catch(undefined),
   }),
 );
 export type ExternalUserMessage = z.infer<typeof externalUserMessageSchema>;

@@ -45,7 +45,12 @@ export function ConnectorBotsButton(props: {
 }
 
 /** An open task's own row is newer than the picture the usage read carried. */
-function UsageBotMascot(props: { readonly bot: ConnectorUsageBot }): ReactNode {
+export function UsageBotMascot(props: {
+  readonly bot: Pick<
+    ConnectorUsageBot,
+    "taskId" | "botOwnerKey" | "botChatId" | "appearance"
+  >;
+}): ReactNode {
   const { bot } = props;
   return (
     <OpenTaskChatMark
@@ -65,6 +70,25 @@ function UsageBotMascot(props: { readonly bot: ConnectorUsageBot }): ReactNode {
         />
       }
     />
+  );
+}
+
+/** The bots a Disconnect stops, by name, under its question's first line. */
+export function StoppingBots(props: {
+  readonly bots: readonly ConnectorUsageBot[];
+}): ReactNode {
+  return (
+    <ul className="flex min-w-0 flex-col gap-2 px-5 pb-5 text-ui-sm">
+      {props.bots.map((bot) => (
+        <li
+          key={usageBotKey(bot)}
+          className="flex min-w-0 items-center gap-2.5"
+        >
+          <UsageBotMascot bot={bot} />
+          <span className="min-w-0 wrap-anywhere">{bot.title}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 

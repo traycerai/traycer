@@ -59,6 +59,10 @@ import {
   useConnectorSecrets,
   type GuardedConnectorFence,
 } from "@/hooks/environment/team/use-mcp-servers";
+import {
+  useCloudSavePress,
+  type PressedCloudSave,
+} from "@/hooks/environment/use-environment-cloud";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
@@ -328,6 +332,10 @@ export function useCustomConnectorForm(
   const submission = useSubmittedSecretInput<CustomConnectorSubmission>(
     "The connector was cleared before it was sent",
   );
+  const pressNow = useCloudSavePress();
+  // The press of an Add made while the address was checked, which the answer
+  // presses again.
+  const waitingPress = useRef<PressedCloudSave | null>(null);
   const checkAddress = useCustomConnectorCheck(addressInput.read);
   const tryConnection = useCustomConnectorCheck(trialInput.read);
   const save = useCustomConnectorSave(
@@ -388,6 +396,8 @@ export function useCustomConnectorForm(
   const attempt = async (
     next: CustomConnectorForm,
     press: {
+      /** The sign-in Add was pressed on: the try and the save both use it. */
+      readonly pressed: PressedCloudSave;
       readonly fence: GuardedConnectorFence | null;
       /** How the last try ended, for a press that saves without another one. */
       readonly untried: CustomConnectorTrial | null;
@@ -399,7 +409,7 @@ export function useCustomConnectorForm(
       setTesting(true);
       trialInput.set(body);
       trial = await tryConnection
-        .mutateAsync({ environmentId })
+        .mutateAsync({ environmentId, pressed: press.pressed })
         .then(({ accepted, tools }) => ({ accepted, tools }))
         .catch(() => NOT_TRIED);
       setTesting(false);
@@ -408,7 +418,12 @@ export function useCustomConnectorForm(
     }
     submission.set(submissionOf(next, saved, added, listed.data));
     const answer = await save
-      .mutateAsync({ environmentId, serverId: ownId, fence: press.fence })
+      .mutateAsync({
+        environmentId,
+        serverId: ownId,
+        fence: press.fence,
+        pressed: press.pressed,
+      })
       .catch(() => null);
     if (answer?.outcome !== "saved" || answer.server === null) {
       const secret = pickedSecretName(next, secrets.data);
@@ -442,6 +457,9 @@ export function useCustomConnectorForm(
   };
 
   const submit = (anyway: boolean): void => {
+    pressOn(anyway, pressNow(null));
+  };
+  const pressOn = (anyway: boolean, pressed: PressedCloudSave): void => {
     if (fence === "pending") return;
     const release = slot.take("save");
     if (release === null) return;
@@ -451,13 +469,14 @@ export function useCustomConnectorForm(
     if (step === "save") {
       commit(next);
       setCursor({ at: "submit" });
-      void attempt(next, { fence, untried }).then((end) => {
+      void attempt(next, { pressed, fence, untried }).then((end) => {
         release();
         if (alive()) end();
       });
       return;
     }
     release();
+    waitingPress.current = step === "waiting" ? pressed : null;
     stop(next);
     if (step === "use-service" && next.target?.kind === "service") {
       onConnect({ kind: "service", catalogueId: next.target.catalogueId });
@@ -467,7 +486,9 @@ export function useCustomConnectorForm(
 
   const askAboutAddress = useEffectEvent((url: string) => {
     addressInput.set({ url });
-    return checkAddress.mutateAsync({ environmentId }).catch(() => null);
+    return checkAddress
+      .mutateAsync({ environmentId, pressed: pressNow(null) })
+      .catch(() => null);
   });
   const onAddressAnswer = useEffectEvent(
     (url: string, answer: CustomConnectorCheckAnswer | null): void => {
@@ -475,7 +496,8 @@ export function useCustomConnectorForm(
       const next = addressChecked(before, url, answer);
       if (!alive() || next === before) return;
       commit(next);
-      if (before.pressed) submit(false);
+      const pressed = waitingPress.current;
+      if (before.pressed && pressed !== null) pressOn(false, pressed);
     },
   );
   const address = addressToCheck(form);

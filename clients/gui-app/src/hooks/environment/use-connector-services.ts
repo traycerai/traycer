@@ -609,6 +609,8 @@ export interface ConnectorServicesResult {
   readonly viewKey: string;
   readonly answer: ConnectorServicesAnswerScope | null;
   readonly data: EnvironmentConnectorsResponse | undefined;
+  /** When `data` was read. */
+  readonly readAt: number;
   readonly error: Error | null;
   readonly isPending: boolean;
   readonly isError: boolean;
@@ -771,6 +773,7 @@ export function useConnectorServices(
     ]),
     answer,
     data,
+    readAt: result.dataUpdatedAt,
     error: result.error,
     isPending: result.isPending,
     isError: result.isError,

@@ -1,4 +1,4 @@
-import { createContext, use } from "react";
+import { createContext, use, useEffectEvent, useLayoutEffect } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { ChatCollapsibleKey } from "@/components/chat/chat-collapsible-key";
@@ -214,6 +214,28 @@ export function useCardFind(cardId: string): CardFind | null {
       clearActiveTarget(key);
     },
   };
+}
+
+/**
+ * A card's open state, which a match inside opens as a press would: it stays
+ * open after find. Closing it lets go of the match, so the next one opens it.
+ */
+export function useOpenedByFind(
+  find: CardFind | null,
+  [open, setOpen]: readonly [boolean, (open: boolean) => void],
+): readonly [boolean, (open: boolean) => void] {
+  const forcedOpen = find?.forcedOpen === true;
+  const keepOpen = useEffectEvent(() => setOpen(true));
+  useLayoutEffect(() => {
+    if (forcedOpen) keepOpen();
+  }, [forcedOpen]);
+  return [
+    open || forcedOpen,
+    (next) => {
+      if (!next) find?.release();
+      setOpen(next);
+    },
+  ];
 }
 
 export function useSetChatFindActiveTarget(): (

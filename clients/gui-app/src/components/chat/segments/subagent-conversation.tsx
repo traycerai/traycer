@@ -80,6 +80,8 @@ export function SubagentConversation(props: SubagentConversationProps) {
           if (item.kind === "sandbox_group") {
             return <SandboxGroupSegment key={key} segments={item.segments} />;
           }
+          // Workers' changes stand between a turn's own parts, never in here.
+          if (item.kind === "worker_skills") return null;
           if (item.kind === "promoted_subagent") {
             return (
               <ChatBlockNavigationAnchor key={key} blockId={item.segment.id}>

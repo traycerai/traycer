@@ -4,6 +4,7 @@
 import { z } from "zod";
 import {
   CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
+  CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
   connectorUsageResponseSchema,
   type ConnectorUsageResponse,
 } from "@traycer/protocol/environment/connector-bindings";
@@ -11,10 +12,21 @@ import {
   connectorBotAudienceQuerySchema,
   connectorBotAudienceResponseReaderSchema,
   connectorBotAudienceWriteSchema,
+  connectorServiceAudienceQuerySchema,
+  connectorServiceAudienceResponseReaderSchema,
+  connectorServiceAudienceWriteSchema,
   type ConnectorBotAudienceResponse,
+  type ConnectorServiceAudienceResponse,
 } from "@traycer/protocol/environment/connector-bot-audience";
 import {
+  connectorBotPeopleQuerySchema,
+  connectorBotPeopleResponseReaderSchema,
+  connectorBotPersonRemoveQuerySchema,
+  type ConnectorBotPeopleResponse,
+} from "@traycer/protocol/environment/connector-bot-people";
+import {
   CONNECTOR_BINDING_STALE,
+  CONNECTOR_FILTER_REFUSED,
   CONNECTOR_NOT_CONNECTED,
   CONNECTOR_BOT_SETTINGS_STALE,
   botChannelAnswerReaderSchema,
@@ -31,12 +43,25 @@ import {
   connectorBindingOptionsQuerySchema,
   connectorBindingOptionsResponseReaderSchema,
   connectorBindingRemoveQuerySchema,
+  connectorBindingRemoveResponseReaderSchema,
+  connectorBindingRestoreSchema,
   connectorBindingStateWriteSchema,
   connectorBindingWriteSchema,
   connectorBotKeySchema,
+  connectorUnnamedBotResponseReaderSchema,
+  connectorBotListQuerySchema,
+  connectorBotListResponseReaderSchema,
+  connectorCountsQuerySchema,
+  connectorCountsResponseReaderSchema,
+  connectorStandingAnswerReaderSchema,
+  connectorStandingListResponseReaderSchema,
+  connectorStandingWriteSchema,
   type ConnectorBindingOptionsResponse,
   type ConnectorBindingDetails,
   type ConnectorBotKey,
+  type ConnectorEditableBot,
+  type ConnectorScopeCounts,
+  type ConnectorStandingRow,
   type BotChannel,
   type ConnectedBotChannel,
   type SlackChannelRefusal,
@@ -49,6 +74,23 @@ import {
   type ConnectorBotPicturePending,
   type ConnectorBotPictureResponse,
 } from "@traycer/protocol/environment/connector-bot-picture";
+import {
+  chatServiceAnswerReaderSchema,
+  chatServicesOf,
+  chatServicesResponseReaderSchema,
+  chatServiceWriteSchema,
+  type ChatService,
+  type ChatServicesOfBot,
+} from "@traycer/protocol/environment/connector-chat-services";
+import {
+  connectorPlaceAnswerReaderSchema,
+  connectorPlaceRefusalBodySchema,
+  connectorPlacesQuerySchema,
+  connectorPlacesResponseReaderSchema,
+  connectorPlaceWriteSchema,
+  type ConnectorPlaceRow,
+  type ConnectorPlacesResponse,
+} from "@traycer/protocol/environment/connector-places";
 import {
   slackAppDisconnectSchema,
   slackAppResponseReaderSchema,
@@ -103,6 +145,10 @@ export type BotWebhook = z.infer<typeof botWebhookReaderSchema>;
 /** A webhook as created, with the key its sender presents; never read again. */
 export type IssuedBotWebhook = z.infer<typeof issuedBotWebhookReaderSchema>;
 
+export type ConnectorUnnamedBot = z.infer<
+  typeof connectorUnnamedBotResponseReaderSchema
+>;
+
 // IPC and HTTP both validate the call. The normalized target carries null,
 // while the server's GET omits the scope outside GitLab.
 const mentionNameTarget = z.preprocess((value) => {
@@ -153,6 +199,30 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     query: connectorBindingRemoveQuerySchema,
   }),
   z.strictObject({
+    op: z.literal("bindings.restore"),
+    write: connectorBindingRestoreSchema,
+  }),
+  z.strictObject({
+    op: z.literal("bots.list"),
+    query: connectorBotListQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("counts.list"),
+    query: connectorCountsQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("standing.list"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("standing.allow"),
+    write: connectorStandingWriteSchema,
+  }),
+  z.strictObject({
+    op: z.literal("standing.remove"),
+    query: connectorStandingWriteSchema,
+  }),
+  z.strictObject({
     op: z.literal("channels.list"),
     bot: connectorBotKeySchema,
   }),
@@ -175,6 +245,26 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("slack-app.disconnect"),
     write: slackAppDisconnectSchema,
+  }),
+  z.strictObject({
+    op: z.literal("chat-services.list"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("chat-services.task"),
+    taskId: connectorBotKeySchema.shape.taskId,
+  }),
+  z.strictObject({
+    op: z.literal("chat-services.update"),
+    write: chatServiceWriteSchema,
+  }),
+  z.strictObject({
+    op: z.literal("places.list"),
+    query: connectorPlacesQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("places.update"),
+    write: connectorPlaceWriteSchema,
   }),
   z.strictObject({
     op: z.literal("mentions.list"),
@@ -205,6 +295,22 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     write: connectorBotAudienceWriteSchema,
   }),
   z.strictObject({
+    op: z.literal("service-audience.get"),
+    query: connectorServiceAudienceQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("service-audience.update"),
+    write: connectorServiceAudienceWriteSchema,
+  }),
+  z.strictObject({
+    op: z.literal("people.list"),
+    query: connectorBotPeopleQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("people.remove"),
+    query: connectorBotPersonRemoveQuerySchema,
+  }),
+  z.strictObject({
     op: z.literal("picture.get"),
     bot: connectorBotKeySchema,
   }),
@@ -219,6 +325,11 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("usage.list"),
     environmentId: z.string().min(1),
+  }),
+  z.strictObject({
+    op: z.literal("unnamed-bot.get"),
+    environmentId: z.string().min(1),
+    provider: z.literal("linear"),
   }),
   z.strictObject({
     op: z.literal("descriptors.list"),
@@ -267,7 +378,30 @@ export type BotConnectorSettingsAnswer =
       readonly binding: ConnectorBindingDetails;
     }
   | { readonly op: "bindings.state"; readonly binding: ConnectorBindingDetails }
-  | { readonly op: "bindings.remove" }
+  | {
+      readonly op: "bindings.remove";
+      /** `bindings.restore` can bring the trigger back. */
+      readonly restorable?: true | undefined;
+    }
+  | {
+      readonly op: "bindings.restore";
+      readonly binding: ConnectorBindingDetails;
+    }
+  | {
+      readonly op: "bots.list";
+      readonly bots: ReadonlyArray<ConnectorEditableBot>;
+    }
+  | {
+      readonly op: "counts.list";
+      /** One entry for each scope asked about, in the order asked. */
+      readonly counts: ReadonlyArray<ConnectorScopeCounts>;
+    }
+  | {
+      readonly op: "standing.list";
+      readonly standing: ReadonlyArray<ConnectorStandingRow>;
+    }
+  | { readonly op: "standing.allow"; readonly row: ConnectorStandingRow }
+  | { readonly op: "standing.remove" }
   | {
       readonly op: "channels.list";
       readonly channels: ReadonlyArray<BotChannel>;
@@ -291,6 +425,31 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "slack-app.disconnect";
       readonly slackApp: SlackAppState;
+    }
+  | {
+      readonly op: "chat-services.list";
+      /** Null when this server does not serve them: rows draw from the channel list. */
+      readonly services: readonly ChatService[] | null;
+    }
+  | {
+      readonly op: "chat-services.task";
+      /** Null when this server does not serve them. */
+      readonly bots: readonly ChatServicesOfBot[] | null;
+    }
+  | {
+      readonly op: "chat-services.update";
+      readonly service: ChatService;
+      /** The service's page to open for the person, if the press needs one. */
+      readonly openUrl: string | null;
+    }
+  | {
+      readonly op: "places.list";
+      /** Null when this server does not serve them: no panel is offered. */
+      readonly page: ConnectorPlacesResponse | null;
+    }
+  | {
+      readonly op: "places.update";
+      readonly place: ConnectorPlaceRow;
     }
   | {
       readonly op: "mentions.list";
@@ -324,6 +483,19 @@ export type BotConnectorSettingsAnswer =
       readonly audience: ConnectorBotAudienceResponse;
     }
   | {
+      readonly op: "service-audience.get";
+      readonly audience: ConnectorServiceAudienceResponse;
+    }
+  | {
+      readonly op: "service-audience.update";
+      readonly audience: ConnectorServiceAudienceResponse;
+    }
+  | {
+      readonly op: "people.list";
+      readonly people: ConnectorBotPeopleResponse["people"];
+    }
+  | { readonly op: "people.remove" }
+  | {
       readonly op: "picture.get";
       readonly picture: ConnectorBotPictureResponse;
     }
@@ -338,6 +510,10 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "usage.list";
       readonly usage: ConnectorUsageResponse;
+    }
+  | {
+      readonly op: "unnamed-bot.get";
+      readonly unnamed: ConnectorUnnamedBot;
     }
   | {
       readonly op: "descriptors.list";
@@ -356,10 +532,16 @@ export type BotConnectorSettingsAnswer =
  *  - `stale`            — a versioned write lost to a newer one; read again (409).
  *  - `channel_refused`  — Slack refused the handle for a known reason (409 on
  *                         a Slack channel write).
+ *  - `place_refused`    — a place's level cannot be set; `message` is the
+ *                         server's sentence for the person (409 on a place).
  *  - `not_connected`    — the install a channel write named is gone or no
  *                         longer the environment's current one (409).
+ *  - `filter_refused`   — the service doesn't take a trigger's filter; `message`
+ *                         is the sentence for the person (400).
  *  - `invalid`          — the server will not take this picture: not a PNG it
  *                         accepts, or too large (400, 413 on a picture call).
+ *  - `unsupported`      — an older server, which holds one audience for the
+ *                         whole bot and none for a service (400 on that read).
  *  - `unavailable`      — transport, timeout, 5xx, or an answer this build
  *                         cannot read. Retryable.
  */
@@ -370,8 +552,11 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "stale" }
   | { readonly kind: "mention_taken" }
   | { readonly kind: "channel_refused"; readonly code: SlackChannelRefusal }
+  | { readonly kind: "place_refused"; readonly message: string }
   | { readonly kind: "not_connected" }
+  | { readonly kind: "filter_refused"; readonly message: string }
   | { readonly kind: "invalid" }
+  | { readonly kind: "unsupported" }
   | { readonly kind: "unavailable" };
 
 export type BotConnectorSettingsResult =
@@ -382,7 +567,8 @@ interface RouteCall {
   readonly root: "connector-bindings" | "connector-avatars";
   readonly method: EnvironmentHttpMethod;
   readonly path: string;
-  readonly query: Readonly<Record<string, string>> | null;
+  /** A list is sent as one repeated key. */
+  readonly query: Readonly<Record<string, string | readonly string[]>> | null;
   readonly body: unknown;
 }
 
@@ -391,6 +577,10 @@ const staleBodySchema = z.object({
 });
 const notConnectedBodySchema = z.object({
   code: z.literal(CONNECTOR_NOT_CONNECTED),
+});
+const filterRefusedBodySchema = z.object({
+  code: z.literal(CONNECTOR_FILTER_REFUSED),
+  error: z.string().min(1),
 });
 
 function botQuery(bot: ConnectorBotKey): Record<string, string> {
@@ -404,12 +594,16 @@ function botQuery(bot: ConnectorBotKey): Record<string, string> {
 function routeOf(request: BotConnectorSettingsRequest): RouteCall {
   switch (request.op) {
     case "options.list": {
-      const { cursor, ...rest } = request.query;
+      const { scopeKey, cursor, ...rest } = request.query;
       return {
         root: "connector-bindings",
         method: "GET",
         path: "options",
-        query: cursor === undefined ? rest : { ...rest, cursor },
+        query: {
+          ...rest,
+          ...(scopeKey !== undefined && { scopeKey }),
+          ...(cursor !== undefined && { cursor }),
+        },
         body: null,
       };
     }
@@ -470,6 +664,60 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         },
         body: null,
       };
+    case "bindings.restore":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "restore",
+        query: null,
+        body: request.write,
+      };
+    case "bots.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "bots",
+        query: request.query,
+        body: null,
+      };
+    case "counts.list": {
+      const { scopeKeys, levels, ...rest } = request.query;
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "counts",
+        query: {
+          ...rest,
+          scopeKey: scopeKeys,
+          ...(levels === undefined ? {} : { level: levels }),
+        },
+        body: null,
+      };
+    }
+    case "standing.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "standing",
+        query: request.bot,
+        body: null,
+      };
+    case "standing.allow":
+      return {
+        root: "connector-bindings",
+        method: "PUT",
+        path: "standing",
+        query: null,
+        body: request.write,
+      };
+    case "standing.remove":
+      return {
+        root: "connector-bindings",
+        method: "DELETE",
+        path: "standing",
+        query: request.query,
+        body: null,
+      };
     case "channels.list":
       return {
         root: "connector-bindings",
@@ -518,6 +766,41 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: null,
         body: request.write,
       };
+    case "chat-services.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "chat-services",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "chat-services.task":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "chat-services",
+        query: { taskId: request.taskId },
+        body: null,
+      };
+    case "chat-services.update":
+    case "places.update":
+      return {
+        root: "connector-bindings",
+        method: "PUT",
+        path: request.op === "places.update" ? "places" : "chat-services",
+        query: null,
+        body: request.write,
+      };
+    case "places.list": {
+      const { cursor, ...rest } = request.query;
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "places",
+        query: cursor === undefined ? rest : { ...rest, cursor },
+        body: null,
+      };
+    }
     case "mentions.list":
       return {
         root: "connector-bindings",
@@ -561,7 +844,32 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: botQuery(request.bot),
         body: null,
       };
+    case "service-audience.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "audience",
+        query: request.query,
+        body: null,
+      };
+    case "people.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "people",
+        query: request.query,
+        body: null,
+      };
+    case "people.remove":
+      return {
+        root: "connector-bindings",
+        method: "DELETE",
+        path: "people",
+        query: request.query,
+        body: null,
+      };
     case "audience.update":
+    case "service-audience.update":
       return {
         root: "connector-bindings",
         method: "PUT",
@@ -599,6 +907,17 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         method: "GET",
         path: "usage",
         query: { environmentId: request.environmentId },
+        body: null,
+      };
+    case "unnamed-bot.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "unnamed-bot",
+        query: {
+          environmentId: request.environmentId,
+          provider: request.provider,
+        },
         body: null,
       };
     case "descriptors.list":
@@ -713,7 +1032,54 @@ function answerOf(
         ? { op: request.op, binding: parsed.data.binding }
         : null;
     }
-    case "bindings.remove":
+    case "bindings.remove": {
+      // The trigger is gone whatever the body says.
+      const parsed = connectorBindingRemoveResponseReaderSchema.safeParse(body);
+      return { op: request.op, ...(parsed.success && parsed.data) };
+    }
+    case "bindings.restore": {
+      const parsed = connectorBindingDetailsAnswerReaderSchema.safeParse(body);
+      return parsed.success &&
+        parsed.data.binding.id === request.write.bindingId &&
+        sameBot(parsed.data.binding, request.write)
+        ? { op: request.op, binding: parsed.data.binding }
+        : null;
+    }
+    case "bots.list": {
+      const parsed = connectorBotListResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, bots: parsed.data.bots } : null;
+    }
+    case "counts.list": {
+      const parsed = connectorCountsResponseReaderSchema.safeParse(body);
+      if (!parsed.success) return null;
+      return {
+        op: request.op,
+        counts: request.query.scopeKeys.map(
+          (scopeKey) =>
+            parsed.data.counts.find((row) => row.scopeKey === scopeKey) ?? {
+              scopeKey,
+              week: null,
+              byLevel: null,
+              open: null,
+            },
+        ),
+      };
+    }
+    case "standing.list": {
+      const parsed = connectorStandingListResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, standing: parsed.data.standing }
+        : null;
+    }
+    case "standing.allow": {
+      const parsed = connectorStandingAnswerReaderSchema.safeParse(body);
+      return parsed.success &&
+        parsed.data.row.provider === request.write.provider &&
+        parsed.data.row.action === request.write.action
+        ? { op: request.op, row: parsed.data.row }
+        : null;
+    }
+    case "standing.remove":
       return { op: request.op };
     case "channels.list": {
       const parsed = botChannelsResponseReaderSchema.safeParse(body);
@@ -740,6 +1106,39 @@ function answerOf(
       const parsed = slackAppResponseReaderSchema.safeParse(body);
       return parsed.success
         ? { op: request.op, slackApp: parsed.data.slackApp }
+        : null;
+    }
+    case "chat-services.list": {
+      const parsed = chatServicesResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? {
+            op: request.op,
+            services: chatServicesOf(parsed.data.bots, request.bot),
+          }
+        : null;
+    }
+    case "chat-services.task": {
+      const parsed = chatServicesResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, bots: parsed.data.bots } : null;
+    }
+    case "chat-services.update": {
+      const parsed = chatServiceAnswerReaderSchema.safeParse(body);
+      return parsed.success &&
+        parsed.data.service.provider === request.write.provider
+        ? { op: request.op, ...parsed.data }
+        : null;
+    }
+    case "places.list": {
+      const parsed = connectorPlacesResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, page: parsed.data } : null;
+    }
+    case "places.update": {
+      const parsed = connectorPlaceAnswerReaderSchema.safeParse(body);
+      return parsed.success &&
+        parsed.data.place.place === request.write.place &&
+        parsed.data.place.thread === request.write.thread &&
+        parsed.data.place.level === request.write.level
+        ? { op: request.op, place: parsed.data.place }
         : null;
     }
     case "mentions.list": {
@@ -787,6 +1186,23 @@ function answerOf(
         ? { op: "audience.get", audience: parsed.data }
         : { op: "audience.update", audience: parsed.data };
     }
+    case "service-audience.get":
+    case "service-audience.update": {
+      const parsed =
+        connectorServiceAudienceResponseReaderSchema.safeParse(body);
+      if (!parsed.success) return null;
+      return request.op === "service-audience.get"
+        ? { op: "service-audience.get", audience: parsed.data }
+        : { op: "service-audience.update", audience: parsed.data };
+    }
+    case "people.list": {
+      const parsed = connectorBotPeopleResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, people: parsed.data.people }
+        : null;
+    }
+    case "people.remove":
+      return { op: request.op };
     case "picture.get": {
       const parsed = connectorBotPictureResponseReaderSchema.safeParse(body);
       return parsed.success ? { op: request.op, picture: parsed.data } : null;
@@ -811,6 +1227,10 @@ function answerOf(
         parsed.data.environmentId === request.environmentId
         ? { op: request.op, usage: parsed.data }
         : null;
+    }
+    case "unnamed-bot.get": {
+      const parsed = connectorUnnamedBotResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, unnamed: parsed.data } : null;
     }
     case "descriptors.list": {
       const parsed =
@@ -879,6 +1299,11 @@ function conflictOf(
       return { kind: "stale" };
   }
   if (staleBodySchema.safeParse(body).success) return { kind: "stale" };
+  if (request.op === "places.update") {
+    const refused = connectorPlaceRefusalBodySchema.safeParse(body);
+    if (refused.success)
+      return { kind: "place_refused", message: refused.data.message };
+  }
   if (notConnectedBodySchema.safeParse(body).success) {
     return { kind: "not_connected" };
   }
@@ -905,7 +1330,16 @@ function failureOf(
   if ((status === 400 || status === 413) && isPictureCall(request)) {
     return { kind: "invalid" };
   }
+  if (status === 400 && request.op === "service-audience.get") {
+    return { kind: "unsupported" };
+  }
   switch (status) {
+    case 400: {
+      const refusal = filterRefusedBodySchema.safeParse(body);
+      return refusal.success
+        ? { kind: "filter_refused", message: refusal.data.error }
+        : { kind: "unavailable" };
+    }
     case 401:
       return { kind: "unauthorized" };
     case 403:
@@ -916,6 +1350,24 @@ function failureOf(
       return conflictOf(request, body);
     default:
       return { kind: "unavailable" };
+  }
+}
+
+/** A read of a route that an older server does not have, as its own answer. */
+function notOfferedAnswer(
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsAnswer | null {
+  switch (request.op) {
+    case "slack-app.get":
+      return { op: request.op, slackApp: { state: "unavailable" } };
+    case "chat-services.list":
+      return { op: request.op, services: null };
+    case "chat-services.task":
+      return { op: request.op, bots: null };
+    case "places.list":
+      return { op: request.op, page: null };
+    default:
+      return null;
   }
 }
 
@@ -931,7 +1383,8 @@ function urlOf(serverBaseUrl: string, call: RouteCall): string {
   );
   if (call.query !== null) {
     for (const [key, value] of Object.entries(call.query)) {
-      url.searchParams.set(key, value);
+      if (typeof value === "string") url.searchParams.set(key, value);
+      else for (const item of value) url.searchParams.append(key, item);
     }
   }
   return url.toString();
@@ -964,7 +1417,10 @@ export async function botConnectorSettingsViaHttp(
   headers.Accept = "application/json";
   if (call.body !== null) headers["Content-Type"] = "application/json";
   if (checked.data.op === "usage.list")
-    headers[CAPABILITIES_HEADER] = CONNECTOR_USAGE_APPEARANCE_CAPABILITY;
+    headers[CAPABILITIES_HEADER] = [
+      CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
+      CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
+    ].join(",");
   const abort = composeRequestAbort(null, BOT_CONNECTOR_SETTINGS_TIMEOUT_MS);
   let answer: { readonly status: number; readonly text: string | null };
   try {
@@ -984,12 +1440,9 @@ export async function botConnectorSettingsViaHttp(
     abort.clear();
   }
   const body = parsedText(answer.text);
-  if (checked.data.op === "slack-app.get" && answer.status === 404) {
-    return {
-      kind: "ok",
-      answer: { op: "slack-app.get", slackApp: { state: "unavailable" } },
-    };
-  }
+  const notOffered =
+    answer.status === 404 ? notOfferedAnswer(checked.data) : null;
+  if (notOffered !== null) return { kind: "ok", answer: notOffered };
   if (answer.status < 200 || answer.status >= 300) {
     return failureOf(request, answer.status, body);
   }

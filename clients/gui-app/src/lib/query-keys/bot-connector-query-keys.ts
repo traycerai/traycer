@@ -36,6 +36,7 @@ function botParts(bot: ConnectorBotKey): readonly string[] {
 
 const bindingsPrefix = ["bot-connector-settings", "bindings"] as const;
 const usagePrefix = ["bot-connector-settings", "usage"] as const;
+const UNNAMED_BOT = "unnamed-bot";
 
 /**
  * Keys for a bot's connector settings on traycer-server. Every read is keyed
@@ -48,6 +49,12 @@ export const botConnectorQueryKeys = {
   usagePrefix,
   usage: (scope: BotConnectorReadScope, environmentId: string | null) =>
     [...usagePrefix, ...scopeParts(scope), environmentId] as const,
+  /**
+   * The bot that gets a message naming none. It lies under the environment's
+   * usage: whatever moves the bots there can move which one it is.
+   */
+  unnamedBot: (scope: BotConnectorReadScope, environmentId: string | null) =>
+    [...usagePrefix, ...scopeParts(scope), environmentId, UNNAMED_BOT] as const,
   proposal: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -134,7 +141,31 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
-  audience: (
+  chatServices: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "chat-services",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
+  /** `set`: what somebody set or asked for. `all`: every place and thread. */
+  places: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+    view: "set" | "all",
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "places",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    provider,
+    view,
+  ],
+  /** Every service's audience, which an older server answers as one. */
+  audiences: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
   ): readonly unknown[] => [
@@ -142,6 +173,25 @@ export const botConnectorQueryKeys = {
     "audience",
     ...scopeParts(scope),
     ...botParts(bot),
+  ],
+  audience: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+  ): readonly unknown[] => [
+    ...botConnectorQueryKeys.audiences(scope, bot),
+    provider,
+  ],
+  people: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "people",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    provider,
   ],
   descriptors: (
     scope: BotConnectorReadScope,
@@ -179,6 +229,14 @@ export function isBotConnectorRead(
   return (
     queryKey[0] === "bot-connector-settings" &&
     owner.every((part, index) => queryKey[index + 2] === part)
+  );
+}
+
+/** Which bot gets a message that names none, in any environment. */
+export function isUnnamedBotRead(queryKey: readonly unknown[]): boolean {
+  return (
+    usagePrefix.every((part, index) => queryKey[index] === part) &&
+    queryKey.at(-1) === UNNAMED_BOT
   );
 }
 
@@ -236,6 +294,45 @@ export const botConnectorMutationKeys = {
     [
       "bot-connector-settings.slackApp",
       hashAppQueryKey(botConnectorQueryKeys.slackApp(scope, bot)),
+    ] as const,
+  writeChatService: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.writeChatService",
+      hashAppQueryKey(botConnectorQueryKeys.chatServices(scope, bot)),
+    ] as const,
+  saveAudience: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+  ) =>
+    [
+      "bot-connector-settings.saveAudience",
+      hashAppQueryKey(botConnectorQueryKeys.audience(scope, bot, provider)),
+    ] as const,
+  removePerson: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+    person: string,
+  ) =>
+    [
+      "bot-connector-settings.removePerson",
+      hashAppQueryKey(botConnectorQueryKeys.people(scope, bot, provider)),
+      person,
+    ] as const,
+  savePlaceLevel: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+    at: { readonly place: string; readonly thread: string | null },
+  ) =>
+    [
+      "bot-connector-settings.savePlaceLevel",
+      hashAppQueryKey(
+        botConnectorQueryKeys.places(scope, bot, provider, "all"),
+      ),
+      at.place,
+      at.thread,
     ] as const,
   webhookWrites,
   createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>

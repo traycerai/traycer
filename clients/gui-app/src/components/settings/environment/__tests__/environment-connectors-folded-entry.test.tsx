@@ -206,7 +206,7 @@ async function mountReconnect(overrides: Partial<ConnectorReturnWireOptions>) {
   await waitForOffer(() =>
     expect(offeredBy(connectorNamed("Linear"))).toEqual([
       "Reconnect",
-      "Disconnect",
+      "Disconnect for Acme",
     ]),
   );
   await settled(mounted.harness);
@@ -369,7 +369,7 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
     expect(offeredBy(connectorNamed("Linear"))).toEqual([
       "Reconnect",
-      "Disconnect",
+      "Disconnect for Acme",
     ]);
   });
 
@@ -447,7 +447,7 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
     await waitForOffer(() =>
       expect(offeredBy(connectorNamed("Linear"))).toEqual([
         "Reconnect",
-        "Disconnect",
+        "Disconnect for Acme",
       ]),
     );
     expect(screen.queryByText(LIST_CHANGED_LINE)).toBeNull();
@@ -465,18 +465,20 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
     await waitForOffer(() =>
       expect(offeredBy(connectorNamed("Linear"))).toEqual([
         "Reconnect",
-        "Disconnect",
+        "Disconnect for Acme",
       ]),
     );
     await settled(harness);
     const start = sentSoFar(harness);
 
-    await press("Linear", "Disconnect");
+    await press("Linear", "Disconnect for Acme");
     const question = within(
-      await screen.findByRole("dialog", { name: "Disconnect Linear?" }),
+      await screen.findByRole("dialog", {
+        name: "Disconnect Linear for Acme?",
+      }),
     );
     expect(
-      question.queryByText("Bots in Acme stop working with Linear."),
+      question.queryByText("The team’s agents stop working with Linear."),
     ).not.toBeNull();
     await settled(harness);
     expect(sentSince(harness, start)).toEqual({ cloud: [], host: [] });
@@ -522,7 +524,7 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
     await waitForOffer(() =>
       expect(offeredBy(connectorNamed("Linear"))).toEqual([
         "Tools",
-        "Disconnect",
+        "Disconnect for Acme",
       ]),
     );
     await settled(harness);

@@ -1,6 +1,6 @@
 import { useCallback, useMemo, type ReactNode } from "react";
 import { create } from "zustand";
-import { confirmSandboxPick } from "@/components/composer/use-pool-sandbox-default";
+import { confirmSandboxPick } from "@/lib/sandboxes/sandbox-suggestions";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -9,6 +9,11 @@ import { hostQueryEntryKey } from "@/hooks/host/use-host-query";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import { readAppServingDecision } from "@/lib/host/app-serving-decision";
 import { letGoOfPickedSandbox } from "@/lib/composer/composer-host-snapshot";
+import {
+  letGoOfStagedNewBotHost,
+  releaseNewBotHost,
+} from "@/lib/composer/new-bot-pick";
+import { newBotTaskOfStage } from "@/stores/host/surface-host-selection-store";
 import { cloudChatListCacheKeyIdentity } from "@/lib/chats/cloud-chat-list-cache";
 import {
   authorizesCloudCapability,
@@ -227,6 +232,31 @@ export function openStagedShapeSheet(surfaceKey: string): void {
   setShapeSheet(surfaceKey, stageConfigurationKey(stage.target.configuration));
 }
 
+/** The surfaces whose picker is to show its list, which nobody pressed there. */
+const useAskedHostListStore = create<{
+  readonly surfaceKeys: ReadonlySet<string>;
+}>(() => ({ surfaceKeys: new Set() }));
+
+function setHostListAsked(surfaceKey: string, asked: boolean): void {
+  useAskedHostListStore.setState((state) => {
+    if (state.surfaceKeys.has(surfaceKey) === asked) return state;
+    const surfaceKeys = new Set(state.surfaceKeys);
+    if (asked) surfaceKeys.add(surfaceKey);
+    else surfaceKeys.delete(surfaceKey);
+    return { surfaceKeys };
+  });
+}
+
+/** Opens the surface's host list: a returned message's `Use another host`. */
+export function openHostList(surfaceKey: string): void {
+  setHostListAsked(surfaceKey, true);
+}
+
+/** For a box that went with its list open: the next one opens without it. */
+export function closeHostList(surfaceKey: string): void {
+  setHostListAsked(surfaceKey, false);
+}
+
 /** The surface a picker stages for: its pin key, and its task once one exists. */
 export interface SandboxStagingSurface {
   readonly surfaceKey: string;
@@ -349,6 +379,7 @@ export function useSandboxStaging(input: {
   const stage = useStagedSandbox(surfaceKey);
   const { openSettings } = useSystemTabModalActions();
   const sheetKey = useShapeSheetStore((s) => s.openFor[surfaceKey] ?? null);
+  const listAsked = useAskedHostListStore((s) => s.surfaceKeys.has(surfaceKey));
   const setSheetKey = useCallback(
     (configurationKey: string | null): void => {
       setShapeSheet(surfaceKey, configurationKey);
@@ -439,6 +470,7 @@ export function useSandboxStaging(input: {
     (target: NewStagedSandboxTarget): void => {
       const namedTarget = { ...target, name: stagedSandboxName(target.name) };
       supersedeReturnedSandbox(surfaceKey);
+      releaseStagedTaskHost(surfaceKey);
       void useStagedSandboxStore.getState().pick(surfaceKey, namedTarget, null);
     },
     [surfaceKey],
@@ -463,6 +495,7 @@ export function useSandboxStaging(input: {
           stageConfigurationKey(facts.configuration)
       ) {
         confirmSandboxPick(current.target);
+        releaseStagedTaskHost(surfaceKey);
         return true;
       }
       const provider = stageProviderForShape(catalogue, facts.shape);
@@ -652,6 +685,8 @@ export function useSandboxStaging(input: {
         return facts !== undefined && stageNew(facts);
       },
       onOpenShape: setSheetKey,
+      listAsked,
+      onListClosed: () => closeHostList(surfaceKey),
       onManage: () => {
         requestSandboxesPageConfiguration(
           managedConfiguration(stage, input.hosts, memoryHostId),
@@ -677,6 +712,7 @@ export function useSandboxStaging(input: {
     inThisTask,
     input.hosts,
     lastConfigurationByHost,
+    listAsked,
     memoryHostId,
     now,
     openSettings,
@@ -755,12 +791,19 @@ export function useSandboxStaging(input: {
     chooseAnotherHost: () => {
       supersedeReturnedSandbox(surfaceKey);
       letGoOfPickedSandbox(surfaceKey, null);
+      letGoOfStagedNewBotHost(surfaceKey);
       void useStagedSandboxStore
         .getState()
         .pick(surfaceKey, null, memoryHostId);
     },
     chooseAnotherHostLabel,
   };
+}
+
+/** A new sandbox takes the place of any host chosen for the task's next bot. */
+function releaseStagedTaskHost(surfaceKey: string): void {
+  const epicId = newBotTaskOfStage(surfaceKey);
+  if (epicId !== null) releaseNewBotHost(epicId);
 }
 
 /** A resting row needs an identifiable payer before staging or transferring. */

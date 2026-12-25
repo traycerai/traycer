@@ -106,6 +106,8 @@ export class ConnectorListWorld {
   private phase = 1;
   accounts: GithubConnectorAccount[] = [];
   countsBots = true;
+  /** The first bot's name, where a scene gives it one of its own. */
+  firstBotName: string | null = null;
   /** Whether one browser trip can collect a service's two approvals. */
   oneTrip = true;
   differs: string | null = null;
@@ -189,7 +191,9 @@ export class ConnectorListWorld {
             taskId: `task-${String(bot)}`,
             botOwnerKey: `owner-${String(bot)}`,
             botChatId: `chat-${String(bot)}`,
-            title: ["Release bot", "Triage bot", "Support bot"][bot % 3],
+            title:
+              (bot === 0 ? this.firstBotName : null) ??
+              ["Release bot", "Triage bot", "Support bot"][bot % 3],
           })),
         },
       ]),

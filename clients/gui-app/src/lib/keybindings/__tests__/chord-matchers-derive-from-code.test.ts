@@ -191,6 +191,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // its first press, and that key is replayed once the menu root mounts.
   // These are platform navigation keys, not registered shortcut identity.
   "gui-app/src/components/epic-canvas/sidebar/use-sidebar-row-dropdown-mount.ts": 2,
+  // A Tab from inside a hidden chat starts beside it: a named key, not a
+  // registered shortcut.
+  "gui-app/src/components/epic-canvas/surface-host/tile-surface-rest.ts": 1,
   "gui-app/src/components/epic-canvas/tile-find/tile-find-bar.tsx": 3,
   "gui-app/src/components/epic-canvas/tile-select-all-bridge.tsx": 2,
   // Seven viewer keys, plus the zoom percent input's Enter (commits) and
@@ -202,6 +205,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Enter with Ctrl or Cmd sends the form; a named key on a focused field,
   // not a registered chord.
   "gui-app/src/components/factory-dashboard/changes/change-form.tsx": 1,
+  // A held Enter on Send that is off asks why once; a named key, not a
+  // registered chord.
+  "gui-app/src/components/home/composer/composer-send-button.tsx": 1,
   // Escape collapses an expanded desktop composer sheet; a named non-printable
   // key, not a registered chord (Mod+Shift+E uses chordFromEventCtrlAware).
   "gui-app/src/components/home/composer/composer-shell.tsx": 2,

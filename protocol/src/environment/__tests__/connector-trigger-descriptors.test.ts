@@ -3,6 +3,7 @@ import {
   CONNECTOR_TRIGGER_DESCRIPTOR_INSTALLS_MAX,
   connectorTriggerDescriptorsResponseReaderSchema,
   connectorTriggerDescriptorsResponseSchema,
+  validateTriggerProposal,
 } from "@traycer/protocol/environment/connector-trigger-descriptors";
 
 const bindingSchema = {
@@ -265,5 +266,62 @@ describe("connector trigger descriptors from a newer server", () => {
         ],
       }),
     ).toEqual({ providers: [slack] });
+  });
+});
+
+describe("parameters the server fills", () => {
+  const trigger = {
+    kind: "issue.status_changed",
+    label: "Issue status changed",
+    sender: "either",
+    requiresExistingConversation: false,
+    addressesBot: false,
+    parameters: [
+      { key: "statusNames", type: "string-list", required: false },
+      { key: "stateIds", type: "string-list", required: false, filled: true },
+    ],
+  } as const;
+  const linear = {
+    provider: "linear",
+    bindingSchema: { triggers: [trigger], scopeKinds: ["all"] },
+    installs: [{ installKey: "org-1", accountDisplayName: null }],
+  } as const;
+
+  it("refuses a proposal that names one, offering the others only", () => {
+    expect(
+      validateTriggerProposal(
+        {
+          catalogueId: "linear",
+          scopeKey: "all",
+          eventKind: "issue.status_changed",
+          filters: { stateIds: ["state-1"] },
+        },
+        connectorTriggerDescriptorsResponseSchema.parse({
+          providers: [linear],
+        }),
+      ),
+    ).toBe("Use only the offered filters: statusNames.");
+  });
+
+  it("reads a mark that isn't true as no mark, and keeps the trigger", () => {
+    const [names, ids] = trigger.parameters;
+    const answered = (parameter: unknown): unknown => ({
+      providers: [
+        {
+          ...linear,
+          bindingSchema: {
+            ...linear.bindingSchema,
+            triggers: [{ ...trigger, parameters: [names, parameter] }],
+          },
+        },
+      ],
+    });
+    const { filled: _filled, ...unmarked } = ids;
+
+    expect(
+      connectorTriggerDescriptorsResponseReaderSchema.parse(
+        answered({ ...ids, filled: "yes" }),
+      ),
+    ).toStrictEqual(answered(unmarked));
   });
 });

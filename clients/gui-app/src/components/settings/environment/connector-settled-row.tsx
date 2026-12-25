@@ -5,6 +5,11 @@ import {
   CONNECTOR_LIST_COPY as COPY,
   connectorAddress,
 } from "@traycer/protocol/environment/connector-list";
+import {
+  linearNeedLine,
+  type LinearNeed,
+} from "@traycer/protocol/environment/linear-standing";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -12,11 +17,15 @@ import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-us
 import type { GuardedConnectorFence } from "@/hooks/environment/team/use-mcp-servers";
 import { AddToTeamButton } from "./add-to-team-button";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
+import { useConfigurationIsPersonal } from "./configuration-source";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import {
+  botsStopping,
   canToggleConnector,
   connectorBots,
   disconnectRemovesServer,
+  endsAdminWait,
+  linearWithoutBots,
   serverActionOffered,
   type ConnectorListing,
   type RenderedConnectorRows,
@@ -37,6 +46,9 @@ import type {
   EnvironmentOverrideHost,
 } from "./environment-host-controls-model";
 import { GitlabProjects } from "./gitlab-projects";
+import { LinearActions } from "./linear-row-actions";
+import { LinearMenu } from "./linear-unnamed-bot";
+import { useKnownConfigurationName } from "./mcp-servers-model";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { useRowPanel } from "./use-row-panel";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
@@ -61,6 +73,11 @@ export interface ConnectorListPage extends ConnectorRowPage {
   readonly disconnectingKey: string | null;
   /** Connects or reconnects it, or disconnects one that is connected. */
   readonly onPress: (listing: ConnectorListing, opener: HTMLElement) => void;
+  /** Asks for its approval again, and never disconnects. */
+  readonly onReconnect: (
+    service: EnvironmentConnectorSummary,
+    opener: HTMLElement,
+  ) => void;
   readonly onDisconnect: (
     service: EnvironmentConnectorSummary,
     opener: HTMLElement,
@@ -77,9 +94,25 @@ interface SettledRowProps {
   readonly page: ConnectorListPage;
 }
 
-function standingLine(
-  listing: ConnectorListing,
-): { readonly tone: ConnectorTone; readonly line: string } | null {
+/** What Linear waits for, where its row says so. */
+function shownNeed({ standing, need }: ConnectorListing): LinearNeed | null {
+  return standing === "connected" || standing === "unfinished" ? need : null;
+}
+
+interface StandingLine {
+  readonly tone: ConnectorTone;
+  readonly line: string;
+}
+
+function needLine(need: LinearNeed, personal: boolean): StandingLine {
+  const asked = need.kind === "admin" && need.asked !== null;
+  return {
+    tone: asked ? "busy" : "waiting",
+    line: linearNeedLine(need, personal),
+  };
+}
+
+function standingLine(listing: ConnectorListing): StandingLine | null {
   const { server, managed } = listing;
   const address =
     server === undefined || managed ? null : connectorAddress(server);
@@ -117,6 +150,7 @@ export function SettledConnector(props: SettledRowProps): ReactNode {
 function SettledService(props: SettledRowProps): ReactNode {
   const { listing, page } = props;
   const { service } = listing;
+  const disconnectLabel = useDisconnectLabel(listing);
   return (
     <SettledRow
       {...props}
@@ -127,7 +161,7 @@ function SettledService(props: SettledRowProps): ReactNode {
         page.canEdit && service !== undefined
           ? [
               {
-                label: COPY.disconnect,
+                label: disconnectLabel,
                 opensPanel: false,
                 destructive: true,
                 onSelect: (menu) => page.onDisconnect(service, menu),
@@ -137,6 +171,15 @@ function SettledService(props: SettledRowProps): ReactNode {
       }
     />
   );
+}
+
+/** Linear's names the team, as one workspace can serve several. */
+function useDisconnectLabel({ service }: ConnectorListing): string {
+  const personal = useConfigurationIsPersonal();
+  const team = useKnownConfigurationName();
+  return service?.catalogueId === "linear" && !personal && team !== null
+    ? COPY.disconnectFor(team)
+    : COPY.disconnect;
 }
 
 /** What a server's row can do with it, as the reads stand. */
@@ -175,6 +218,7 @@ function serverMenu(
     readonly togglable: boolean;
     readonly enabled: boolean;
     readonly managed: boolean;
+    readonly disconnectLabel: string;
   },
   on: {
     readonly edit: MenuPress;
@@ -199,7 +243,7 @@ function serverMenu(
   return [
     ...own,
     ...(can.disconnects
-      ? [item(COPY.disconnect, can.managed || can.removes, on.disconnect)]
+      ? [item(can.disconnectLabel, can.managed || can.removes, on.disconnect)]
       : []),
     ...(can.own && !can.removes ? [item(COPY.remove, true, on.remove)] : []),
   ];
@@ -220,6 +264,7 @@ function SettledServer(
   /** The question a press opened, and the "⋯" it came from. */
   const [removal, setRemoval] = useState<{
     readonly disconnects: boolean;
+    readonly bots: readonly ConnectorUsageBot[] | null;
     readonly opener: HTMLElement;
   } | null>(null);
   const can = serverAbilities(listing, serverActionOffered(listing), page);
@@ -228,17 +273,24 @@ function SettledServer(
   const togglable = canToggleConnector(server, page.held);
   const enabled = server.item !== null;
   const { ending } = can;
+  const disconnectLabel = useDisconnectLabel(listing);
   const items = serverMenu(
-    { ...can, togglable, enabled, managed: listing.managed },
+    { ...can, togglable, enabled, managed: listing.managed, disconnectLabel },
     {
       edit: (menu) => page.onEdit(server, menu),
       toggle: () => setServerEnabled(!enabled),
       disconnect: (menu) => {
-        if (can.removes) setRemoval({ disconnects: true, opener: menu });
+        if (can.removes)
+          setRemoval({
+            disconnects: true,
+            bots: botsStopping(ending, page.usage),
+            opener: menu,
+          });
         else if (ending !== undefined) page.onDisconnect(ending, menu);
         else page.onPress(listing, menu);
       },
-      remove: (menu) => setRemoval({ disconnects: false, opener: menu }),
+      remove: (menu) =>
+        setRemoval({ disconnects: false, bots: null, opener: menu }),
     },
   );
   return (
@@ -268,6 +320,7 @@ function SettledServer(
           server={server}
           displayName={listing.name}
           disconnects={removal.disconnects}
+          bots={removal.bots}
           pending={removing}
           returnFocusTo={removal.opener}
           onOpenChange={() => setRemoval(null)}
@@ -314,21 +367,30 @@ function SettledRow(
     readonly pending: boolean;
   },
 ): ReactNode {
-  const { listing, page, toolsServer } = props;
+  const { listing, page } = props;
   const { service, catalogueId, name } = listing;
+  const need = shownNeed(listing);
+  const personal = useConfigurationIsPersonal();
+  const toolsServer = listsTools(service, need) ? props.toolsServer : null;
   const bots = connectorBots(service, page.usage);
   const [open, setOpen] = useRowPanel(bots);
-  const { difference, addToTeam } = rowExtras(listing, page);
+  const { difference, addToTeam, wraps } = rowExtras(listing, page);
   // A connector that is off still offers Tools; its panel says none are listed.
   const hasTools = toolsServer !== null;
   const editable = page.canEdit && listing.standing !== "unsure";
+  const own = ownItems(props, need, personal);
   return (
     <>
       <ConnectorRowHead
         name={name}
         catalogueId={catalogueId}
-        wraps={difference !== undefined || addToTeam !== undefined}
-        status={<Standing listing={listing} />}
+        wraps={wraps}
+        status={
+          <Standing
+            name={name}
+            standing={rowLine(listing, page.usage, personal)}
+          />
+        }
         actions={
           <>
             {difference === undefined ? null : (
@@ -370,13 +432,11 @@ function SettledRow(
               // reads the same as no team yet.
               variant={addToTeam === undefined ? "default" : "outline"}
             />
-            <ConnectorMenu
-              name={name}
-              items={
-                hasTools
-                  ? withTools(props.items, () => setOpen("tools"))
-                  : props.items
-              }
+            <LinearActions listing={listing} need={need} page={page} />
+            <RowMenu
+              listing={listing}
+              page={page}
+              items={hasTools ? withTools(own, () => setOpen("tools")) : own}
               pending={props.pending}
               held={menuHeld(page, props.turnOn)}
             />
@@ -410,36 +470,117 @@ function SettledRow(
   );
 }
 
-function Standing(props: { readonly listing: ConnectorListing }): ReactNode {
-  const { listing } = props;
-  const standing = standingLine(listing);
+/** What the row says of its connection, as the reads stand. */
+function rowLine(
+  listing: ConnectorListing,
+  usage: ConnectorListPage["usage"],
+  personal: boolean,
+): StandingLine | null {
+  const need = shownNeed(listing);
+  if (need !== null) return needLine(need, personal);
+  if (linearWithoutBots(listing, usage))
+    return {
+      tone: "done",
+      line: COPY.noBots(connectorShownAccount(listing.service)),
+    };
+  return standingLine(listing);
+}
+
+function Standing(props: {
+  readonly name: string;
+  readonly standing: StandingLine | null;
+}): ReactNode {
+  const { name, standing } = props;
   return standing === null ? null : (
-    <ConnectorStatus
-      name={listing.name}
-      tone={standing.tone}
-      line={standing.line}
-    >
+    <ConnectorStatus name={name} tone={standing.tone} line={standing.line}>
       {null}
     </ConnectorStatus>
   );
 }
 
+function RowMenu(props: {
+  readonly listing: ConnectorListing;
+  readonly page: ConnectorListPage;
+  readonly items: readonly ConnectorMenuItem[];
+  readonly pending: boolean;
+  readonly held: boolean;
+}): ReactNode {
+  return props.listing.service?.catalogueId === "linear" ? (
+    <LinearMenu {...props} />
+  ) : (
+    <ConnectorMenu
+      name={props.listing.name}
+      items={props.items}
+      pending={props.pending}
+      held={props.held}
+    />
+  );
+}
+
 /** What a row shows beside its bots: a computer's own settings, a team to add. */
-function rowExtras(
-  { server, service }: ConnectorListing,
-  page: ConnectorListPage,
-) {
+function rowExtras(listing: ConnectorListing, page: ConnectorListPage) {
+  const { server, service } = listing;
+  // A bots-only service has no settings a computer could change.
+  const difference =
+    server !== undefined && service?.tools !== null
+      ? page.differences.get(server.serverId)
+      : undefined;
+  const addToTeam =
+    page.canEdit && service !== undefined && "teamsAddUrl" in service
+      ? service.teamsAddUrl
+      : undefined;
   return {
-    // A bots-only service has no settings a computer could change.
-    difference:
-      server !== undefined && service?.tools !== null
-        ? page.differences.get(server.serverId)
-        : undefined,
-    addToTeam:
-      page.canEdit && service !== undefined && "teamsAddUrl" in service
-        ? service.teamsAddUrl
-        : undefined,
+    difference,
+    addToTeam,
+    /** Whether the buttons move under the name where the row is narrow. */
+    wraps:
+      difference !== undefined ||
+      addToTeam !== undefined ||
+      shownNeed(listing) !== null,
   };
+}
+
+/** The menu without Tools, which only a listed server has. */
+function ownItems(
+  {
+    listing,
+    page,
+    items,
+  }: SettledRowProps & { readonly items: readonly ConnectorMenuItem[] },
+  need: LinearNeed | null,
+  personal: boolean,
+): readonly ConnectorMenuItem[] {
+  return [
+    ...(personal && need?.kind === "admin"
+      ? adminReconnect(listing, page)
+      : []),
+    // Nothing else can be done while the row offers to stop waiting.
+    ...(endsAdminWait(need, personal) ? [] : items),
+  ];
+}
+
+/** A person who is a Linear admin adds the app without a link to themself. */
+function adminReconnect(
+  { service, blocked }: ConnectorListing,
+  page: ConnectorListPage,
+): readonly ConnectorMenuItem[] {
+  if (service === undefined || blocked || !page.canEdit) return [];
+  return [
+    {
+      label: COPY.reconnect,
+      opensPanel: false,
+      destructive: false,
+      onSelect: (menu) => page.onReconnect(service, menu),
+    },
+  ];
+}
+
+/** An approval that ended or never came leaves no tools to list. */
+function listsTools(
+  service: EnvironmentConnectorSummary | undefined,
+  need: LinearNeed | null,
+): boolean {
+  return need === null || service?.tools?.status === "connected";
 }
 
 /** Tools follows Edit, and leads a menu that has no Edit. */
@@ -486,10 +627,12 @@ function ConnectButton(
   props: SettledRowProps & { readonly variant: "default" | "outline" },
 ): ReactNode {
   const { listing, page } = props;
-  const { standing } = listing;
+  const { standing, service, need } = listing;
   if (
     !page.canEdit ||
     page.environmentId === null ||
+    // Only a Linear admin can give what is missing.
+    need?.kind === "admin" ||
     !(
       standing === "unfinished" ||
       (standing === "signed-out" && serverActionOffered(listing))
@@ -501,7 +644,11 @@ function ConnectButton(
       type="button"
       variant={props.variant}
       disabled={page.held || listing.blocked}
-      onClick={(event) => page.onPress(listing, event.currentTarget)}
+      onClick={({ currentTarget }) => {
+        if (need !== null && service !== undefined)
+          page.onReconnect(service, currentTarget);
+        else page.onPress(listing, currentTarget);
+      }}
     >
       {standing === "unfinished" ? COPY.reconnect : COPY.connect}
     </Button>

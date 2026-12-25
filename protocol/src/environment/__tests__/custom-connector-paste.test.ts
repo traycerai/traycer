@@ -147,6 +147,21 @@ describe("reading a settings file", () => {
     expect(servers(toml)).toEqual([["npx", "-y", "acme-mcp", "a]#b"]]);
   });
 
+  it("leaves out a TOML comment after a value, and keeps a quoted `#`", () => {
+    const toml = [
+      "[mcp_servers.acme]",
+      'command = "npx" # Run connector',
+      'args = ["-y", "acme-mcp"]',
+      "[mcp_servers.other]",
+      "command = 'npx' # its own",
+      'args = ["say #1"] # last',
+    ].join("\n");
+    expect(servers(toml)).toEqual([
+      ["npx", "-y", "acme-mcp"],
+      ["npx", "say #1"],
+    ]);
+  });
+
   it("reads a TOML array of single-quoted strings, on one line or several", () => {
     const toml = [
       "[mcp_servers.acme]",
@@ -207,6 +222,19 @@ describe("hiding and revealing", () => {
   it("leaves a plain host readable", () => {
     const address = "https://mcp.acme.example/mcp";
     expect(hideSecrets(address, false).text).toBe(address);
+  });
+
+  it.each(["pw12", "12345678"])(
+    "hides the password %s after an email login",
+    (password) => {
+      const login = `node server.js sam@acme.example:${password}`;
+      expect(hideSecrets(login, false).text).not.toContain(password);
+    },
+  );
+
+  it("leaves a port after an email login readable", () => {
+    const port = "node server.js sam@acme.example:8080/v1";
+    expect(hideSecrets(port, false).text).toBe(port);
   });
 
   it.each([

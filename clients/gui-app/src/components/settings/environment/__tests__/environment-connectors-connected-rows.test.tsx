@@ -379,7 +379,7 @@ describe("Connected catalogue rows", () => {
       id: "linear",
       server: pastedTokenServer,
       events: { status: "disconnected", installs: [] },
-      actions: ["Reconnect", "Tools", "Disconnect"],
+      actions: ["Reconnect", "Tools", "Disconnect for Acme"],
     },
   ])(
     "asks before disconnecting $id holding $holding, then removes the server with the row's fence",
@@ -397,7 +397,7 @@ describe("Connected catalogue rows", () => {
         expect(offeredBy(connectorNamed(entry.name))).toEqual(actions),
       );
       expect(isTile(connectorNamed(entry.name))).toBe(false);
-      await press(entry.name, "Disconnect");
+      await press(entry.name, actions[actions.length - 1]);
       const first = within(await screen.findByRole("dialog"));
       expect(first.getByText(`Disconnect ${entry.name}?`)).toBeTruthy();
       fireEvent.click(first.getByRole("button", { name: "Cancel" }));
@@ -405,7 +405,7 @@ describe("Connected catalogue rows", () => {
       await settled(harness);
       expect(authnWritesSince(harness, 0)).toEqual([]);
 
-      await press(entry.name, "Disconnect");
+      await press(entry.name, actions[actions.length - 1]);
       const confirm = within(await screen.findByRole("dialog")).getByRole(
         "button",
         { name: "Disconnect" },
@@ -611,7 +611,7 @@ describe("Connected catalogue rows", () => {
       expect(offered()).toEqual([
         ["Tools", "Disconnect"],
         ["Turn on Square", "Tools", "Disconnect"],
-        ["Reconnect", "Tools", "Disconnect"],
+        ["Reconnect", "Tools", "Disconnect for Acme"],
         ["Reconnect", "Disconnect"],
       ]),
     );
@@ -698,11 +698,17 @@ describe("Connected catalogue rows", () => {
       signIn: "a browser sign-in",
       id: "notion",
       server: connectedOAuthAuthnServer,
+      ends: "Disconnect",
     },
-    { signIn: "a pasted token", id: "linear", server: pastedTokenServer },
+    {
+      signIn: "a pasted token",
+      id: "linear",
+      server: pastedTokenServer,
+      ends: "Disconnect for Acme",
+    },
   ])(
     "says Connected in the row of $id, holding $signIn, only once it is switched on",
-    async ({ id, server }) => {
+    async ({ id, server, ends }) => {
       const { name } = catalogueEntryById(id);
       const harness = mountSwitchedOff({
         id,
@@ -716,7 +722,7 @@ describe("Connected catalogue rows", () => {
         expect(offeredBy(connectorNamed(name))).toEqual([
           `Turn on ${name}`,
           "Tools",
-          "Disconnect",
+          ends,
         ]),
       );
       await settled(harness);
@@ -781,14 +787,18 @@ describe("Connected catalogue rows", () => {
     await waitForOffer(() => {
       const row = connectorNamed("Linear");
       expect(isTile(row)).toBe(false);
-      expect(offeredBy(row)).toEqual(["Turn on Linear", "Tools", "Disconnect"]);
+      expect(offeredBy(row)).toEqual([
+        "Turn on Linear",
+        "Tools",
+        "Disconnect for Acme",
+      ]);
     });
     await settled(harness);
     expect(isTile(connectorNamed("Linear"))).toBe(false);
     expect(offeredBy(connectorNamed("Linear"))).toEqual([
       "Turn on Linear",
       "Tools",
-      "Disconnect",
+      "Disconnect for Acme",
     ]);
   });
 

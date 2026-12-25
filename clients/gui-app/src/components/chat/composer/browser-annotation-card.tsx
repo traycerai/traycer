@@ -75,7 +75,7 @@ function BrowserSourceAnnotationCard(
         data-testid="browser-annotation-card"
         data-annotation-id={record.annotationId}
         data-annotation-tab={record.source.tabId}
-        className="group flex h-10 max-w-[min(70vw,16rem)] shrink-0 items-center gap-2 rounded-lg bg-foreground/5 p-1 pe-1.5"
+        className="group flex min-h-10 max-w-[min(70vw,16rem)] shrink-0 items-center gap-2 rounded-lg bg-foreground/5 p-1 pe-1.5"
       >
         <div
           className={cn(

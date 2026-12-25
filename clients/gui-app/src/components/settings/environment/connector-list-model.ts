@@ -21,6 +21,10 @@ import {
   connectorFailureLine,
   type ConnectorFailureLine,
 } from "@traycer/protocol/environment/connector-list";
+import {
+  linearNeed,
+  type LinearNeed,
+} from "@traycer/protocol/environment/linear-standing";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { ConnectorServicesFencedRead } from "@/hooks/environment/use-connector-services";
@@ -412,6 +416,8 @@ export interface ConnectorListing {
   readonly folded: ConfigurationConnectorServer | undefined;
   readonly model: ListedConnectorModel | null;
   readonly standing: ConnectorStanding;
+  /** What Linear waits for, which its row then says. */
+  readonly need: LinearNeed | null;
   /** It stands as the catalogue's service, not as a server somebody added. */
   readonly managed: boolean;
   /** Nothing can connect it as the two reads stand. */
@@ -420,13 +426,20 @@ export interface ConnectorListing {
   readonly words: readonly string[];
 }
 
+/** A connector that misses only teams is connected all the same. */
+function needStanding(need: LinearNeed): ConnectorStanding {
+  return need.kind === "teams" ? "connected" : "unfinished";
+}
+
 function serverStanding(
   server: ConfigurationConnectorServer,
   model: ListedConnectorModel,
   managed: boolean,
+  need: LinearNeed | null,
 ): ConnectorStanding {
   if (model.uncertain) return "unsure";
   if (connectorSwitchedOff(server)) return "off";
+  if (need !== null) return needStanding(need);
   if (model.owned !== undefined && (model.connected || model.partly))
     return model.connected ? "connected" : "unfinished";
   if (managed || server.oauthConnected) return "connected";
@@ -435,8 +448,10 @@ function serverStanding(
 
 function serviceStanding(
   service: EnvironmentConnectorSummary | undefined,
+  need: LinearNeed | null,
 ): ConnectorStanding {
   if (service === undefined) return "absent";
+  if (need !== null) return needStanding(need);
   const connection = connectorServiceConnection(service);
   // Its connection is a server's, and that server isn't in the list yet.
   if (ownedCatalogueId(service.catalogueId) === null)
@@ -472,6 +487,8 @@ export function connectorListings(input: {
   /** `servers` and GitHub's own. */
   readonly listed: readonly ConfigurationConnectorServer[];
   readonly rows: readonly EnvironmentConnectorSummary[];
+  /** When `rows` was read. */
+  readonly readAt: number;
   readonly environmentId: string | null;
   readonly combinedUnavailable: boolean;
 }): readonly ConnectorListing[] {
@@ -496,7 +513,8 @@ export function connectorListings(input: {
     const catalogueId =
       service?.catalogueId ?? catalogueEntry(server.url)?.id ?? null;
     const name = connectorDisplayName(server);
-    const standing = serverStanding(server, model, managed);
+    const need = linearNeed(service, input.readAt);
+    const standing = serverStanding(server, model, managed, need);
     const listing: ConnectorListing = {
       key: service?.catalogueId ?? serverListingKey(server.serverId),
       name,
@@ -506,12 +524,13 @@ export function connectorListings(input: {
       folded: undefined,
       model,
       standing,
+      need,
       managed,
       blocked: serviceActionUnavailable(service, server),
       words: [
         name,
         catalogueCategory(catalogueId),
-        ...accountWords(standing, service),
+        ...accountWords(standing, service, need),
         ...serverWords(server),
       ],
     };
@@ -535,7 +554,8 @@ export function connectorListings(input: {
             (entry !== undefined || service.events !== null);
       if (!offered) return [];
       const unfinished = folded.get(id);
-      const standing = serviceStanding(service);
+      const need = linearNeed(service, input.readAt);
+      const standing = serviceStanding(service, need);
       return [
         {
           key: id,
@@ -546,6 +566,7 @@ export function connectorListings(input: {
           folded: unfinished,
           model: null,
           standing,
+          need,
           managed: true,
           blocked:
             serviceActionUnavailable(service, unfinished) ||
@@ -557,7 +578,7 @@ export function connectorListings(input: {
           words: [
             name,
             category ?? "",
-            ...accountWords(standing, service),
+            ...accountWords(standing, service, need),
             ...serverWords(unfinished),
           ],
         },
@@ -593,9 +614,11 @@ export function rowUnsure(
 function accountWords(
   standing: ConnectorStanding,
   service: EnvironmentConnectorSummary | undefined,
+  need: LinearNeed | null,
 ): readonly string[] {
-  const account =
+  const shown =
     standing === "connected" ? connectorShownAccount(service) : null;
+  const account = standing === "unfinished" ? (need?.workspace ?? null) : shown;
   return account === null ? [] : [account];
 }
 
@@ -663,6 +686,41 @@ export function connectorBots(
   const bots = connectorUsageBots(service, usage);
   if (bots === null) return "unread";
   return bots.length === 0 ? null : bots;
+}
+
+/**
+ * Whether the row offers to stop waiting for a Linear admin. A Personal's
+ * agents work by then, so there it waits only once a link was copied.
+ */
+export function endsAdminWait(
+  need: LinearNeed | null,
+  personal: boolean,
+): boolean {
+  return need?.kind === "admin" && (need.asked !== null || !personal);
+}
+
+/** Whether no bot can be asked in Linear yet, once that is known. */
+export function linearWithoutBots(
+  { service, standing, need }: ConnectorListing,
+  usage: ConnectorUsageRead,
+): boolean {
+  return (
+    service?.catalogueId === "linear" &&
+    standing === "connected" &&
+    need === null &&
+    usage !== "loading" &&
+    connectorUsageBots(service, usage)?.length === 0
+  );
+}
+
+/** The bots that stop with a service. Null where the read can't tell. */
+export function botsStopping(
+  service: EnvironmentConnectorSummary | undefined,
+  usage: ConnectorUsageRead,
+): readonly ConnectorUsageBot[] | null {
+  return service === undefined || usage === "loading"
+    ? null
+    : connectorUsageBots(service, usage);
 }
 
 /** Whether a GitHub account's tools can be listed and switched. */

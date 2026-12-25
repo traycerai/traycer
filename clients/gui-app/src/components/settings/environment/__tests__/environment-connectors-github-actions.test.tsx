@@ -64,6 +64,12 @@ import {
   wireRefusal,
   type ConnectorReturnWireOptions,
 } from "./connector-return-runtime-test-support";
+import {
+  BUILD_BOT,
+  usageClient,
+  usageOf,
+} from "./environment-connectors-plain-row-fixtures";
+import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 
 describe("GitHub's per-account actions", () => {
   it.each([
@@ -690,6 +696,36 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
     expect(question.textContent).not.toContain("octo-2");
     await idle(harness);
     expect(posts(harness, path)).toEqual([]);
+  });
+
+  it.each([
+    {
+      accounts: [githubAccount(1, {})],
+      told: "names the bot",
+      says: "1 bot stops working with octo-1 on GitHub.Build bot",
+    },
+    {
+      accounts: [githubAccount(1, {}), githubAccount(2, {})],
+      told: "names no bot, since the read can't say which account one uses",
+      says: "Bots in Acme stop working with octo-1 on GitHub.",
+    },
+  ])("$told with $accounts.length connected", async ({ accounts, says }) => {
+    const harness = mountGithub(newWorld(accounts), "editor", [], []);
+    const client = usageClient(() => usageOf("github", [BUILD_BOT]));
+    render(
+      <BotConnectorSettingsClientContext value={client}>
+        <EnvironmentMcpServersPage />
+      </BotConnectorSettingsClientContext>,
+      { wrapper: harness.Wrapper },
+    );
+    const github = await githubItem();
+    await idle(harness);
+
+    choose(accountItem(github, "octo-1"), "Disconnect");
+
+    expect(screen.getByRole("dialog", { name: QUESTION }).textContent).toBe(
+      `${QUESTION}${says}CancelDisconnect`,
+    );
   });
 
   it("speaks of your bots in Personal", async () => {
