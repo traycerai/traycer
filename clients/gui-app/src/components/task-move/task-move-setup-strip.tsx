@@ -55,7 +55,7 @@ import {
   useTaskMoveSetupStore,
   type TaskMoveSetupRecord,
 } from "@/stores/task-move/task-move-setup-store";
-import { KeptFromComputersLine, SetupMarkBox } from "./task-move-views";
+import { SetupMarkBox } from "./task-move-views";
 
 interface TaskMoveSetupStripActions {
   readonly onOpenSecrets: () => void;
@@ -178,9 +178,8 @@ function SetupPopoverRow(props: {
               </p>
               <p className="truncate text-ui-xs text-muted-foreground">
                 {formatBotAttribution(item.bots)} ·{" "}
-                {item.onSandbox ? "Sandbox secret" : "Secret"}
+                {item.targetIsSandbox ? "Sandbox secret" : "Secret"}
               </p>
-              <KeptFromComputersLine reason={item.keptFromComputers} />
             </div>
           </div>
           <div className="shrink-0">
@@ -756,6 +755,7 @@ function TaskMoveSetupStripActive(props: {
       transportReadOnly: destinationSetup.access.transportReadOnly,
       targetHostLabel: source.targetHostLabel,
       targetIsSandbox: source.targetIsSandbox,
+      secretsReachComputers: destinationSetup.secretsReachComputers,
     },
     destinationSecrets: destinationSetup.secrets,
     destinationConnectors: destinationSetup.connectors,

@@ -225,10 +225,11 @@ const INPUTS: MoveInputs = {
   activeTurnChatIds: new Set(),
   runningShellChatIds: new Set(),
   destinationAccess: { canEdit: true, transportReadOnly: false },
+  secretsReachComputers: false,
   destinationSecrets: {
     status: "ok",
     names: new Set(["STRIPE_WEBHOOK_SECRET"]),
-    onComputers: "none",
+    computerNames: new Set(),
   },
   destinationConnectors: {
     services: {
@@ -591,11 +592,12 @@ function MovingFixture(): ReactElement {
         transportReadOnly: false,
         targetHostLabel: "api-dev-sandbox",
         targetIsSandbox: true,
+        secretsReachComputers: false,
       },
       destinationSecrets: {
         status: "ok",
         names: new Set(),
-        onComputers: "none",
+        computerNames: new Set(),
       },
       destinationConnectors: {
         services: { status: "ok", services: [] },

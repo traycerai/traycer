@@ -220,8 +220,10 @@ function keptFromComputersLine(
     case "reserved_name":
       return `${name} is already saved, but computers aren't given a name that ${RESERVED_NAME_CLAUSE}.`;
     case "withheld":
-    case undefined:
       return `${name} is already used by a key this computer isn't given.`;
+    // Such as a provider's key, which computers may get in another way.
+    case undefined:
+      return `${name} is already saved for another use, so it can't be saved here.`;
   }
 }
 

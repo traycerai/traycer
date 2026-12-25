@@ -1,7 +1,5 @@
 import { useCallback, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { SandboxSecretComputerRelease } from "@traycer/protocol/host/sandbox-secrets-human-routes";
-import type { ListedSecret } from "@traycer-clients/shared/environment/configuration-secrets";
 import { listConfigurationMcpServers } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   configurationRoleOf,
@@ -10,20 +8,17 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import { isEnvironmentListedSecret } from "@/components/settings/secrets/listed-secrets";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import {
-  givesSecretsToComputers,
-  useSecretsCapabilitiesOf,
-} from "@/hooks/environment/team/use-environment-secret-access";
 import { useConnectorServices } from "@/hooks/environment/use-connector-services";
 import {
   environmentCloudQuery,
   useEnvironmentCloudOwnRead,
 } from "@/hooks/environment/use-environment-cloud";
+import { useEnvironmentSecretsReachComputers } from "@/hooks/environment/team/use-environment-secret-access";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useSecretsRead } from "@/hooks/environment/use-environment-secrets-calls";
 import { useWindowHostOwnership } from "@/hooks/environment/use-window-host-is-team-computer";
+import { settingsDetailsQueryKeys } from "@/lib/query-keys/settings-details-query-keys";
 import type {
-  ComputerSecretsRead,
   DestinationConnectorServicesRead,
   DestinationConnectorsRead,
   DestinationMcpServersRead,
@@ -34,6 +29,8 @@ import type { MoveDestinationAccess } from "@/lib/task-move/task-move-overview";
 interface TaskMoveDestinationSetup {
   readonly access: MoveDestinationAccess;
   readonly secrets: DestinationSecretsRead;
+  /** The service gives these secrets to the destination's computers too. */
+  readonly secretsReachComputers: boolean;
   readonly connectors: DestinationConnectorsRead;
   readonly refresh: () => void;
 }
@@ -85,15 +82,9 @@ export function useTaskMoveDestinationSetup(input: {
     poll: false,
   });
 
-  const capabilities = useSecretsCapabilitiesOf({
-    environmentId: resolvedEnvironmentId,
-    resolved: canRead,
-  });
-  const computersGetSecrets = givesSecretsToComputers(capabilities);
-  const computersUnread =
-    capabilities.canAsk &&
-    capabilities.query.data === undefined &&
-    !capabilities.query.isError;
+  const secretsReachComputers = useEnvironmentSecretsReachComputers(
+    canRead ? resolvedEnvironmentId : null,
+  );
 
   const connectorServices = useConnectorServices(
     canRead ? resolvedEnvironmentId : null,
@@ -114,30 +105,28 @@ export function useTaskMoveDestinationSetup(input: {
     if (envList.isError) return { status: "unavailable" };
     if (!authorized) return { status: "unauthorized" };
     if (secretsQuery.data !== undefined) {
-      const listed = secretsQuery.data.secrets.filter(
-        (secret) =>
-          !secret.revoked &&
-          secret.state !== "removed" &&
-          isEnvironmentListedSecret(secret),
-      );
-      const names = new Set(
-        listed.flatMap((secret) => [secret.name, ...secret.variables]),
-      );
-      if (computersGetSecrets) {
-        return { status: "ok", names, onComputers: computerAnswersOf(listed) };
+      const names = new Set<string>();
+      const computerNames = new Set<string>();
+      for (const secret of secretsQuery.data.secrets) {
+        if (
+          secret.revoked ||
+          secret.state === "removed" ||
+          !isEnvironmentListedSecret(secret)
+        ) {
+          continue;
+        }
+        for (const name of [secret.name, ...secret.variables]) names.add(name);
+        // A computer gets a secret under its own name only.
+        if (secret.computerRelease === "released") {
+          computerNames.add(secret.name);
+        }
       }
-      return {
-        status: "ok",
-        names,
-        onComputers: computersUnread ? "loading" : "none",
-      };
+      return { status: "ok", names, computerNames };
     }
     if (secretsQuery.isError) return { status: "unavailable" };
     return { status: "loading" };
   }, [
     authorized,
-    computersGetSecrets,
-    computersUnread,
     enabled,
     envList.isError,
     envList.isPending,
@@ -201,6 +190,12 @@ export function useTaskMoveDestinationSetup(input: {
       ).queryKey,
     });
     void queryClient.invalidateQueries({
+      queryKey: settingsDetailsQueryKeys.secretCapabilities(
+        resolvedEnvironmentId,
+        viewerId,
+      ),
+    });
+    void queryClient.invalidateQueries({
       queryKey: environmentCloudQuery(
         "environment.configuration.mcpServers.list",
         { environmentId: resolvedEnvironmentId },
@@ -214,28 +209,8 @@ export function useTaskMoveDestinationSetup(input: {
   return {
     access: { canEdit, transportReadOnly },
     secrets,
+    secretsReachComputers,
     connectors,
     refresh,
   };
-}
-
-/**
- * The list's answer about computers, by the name programs read. A computer
- * gets a secret under its own name only, so another secret's variable of a
- * name stays on sandboxes.
- */
-function computerAnswersOf(
-  secrets: readonly ListedSecret[],
-): Exclude<ComputerSecretsRead, string> {
-  const answers = new Map<string, SandboxSecretComputerRelease>();
-  for (const { variables, computerRelease } of secrets) {
-    if (computerRelease === undefined) continue;
-    const reason =
-      computerRelease === "released" ? "withheld" : computerRelease;
-    for (const variable of variables) answers.set(variable, reason);
-  }
-  for (const { name, computerRelease } of secrets) {
-    if (computerRelease !== undefined) answers.set(name, computerRelease);
-  }
-  return answers;
 }

@@ -1,3 +1,4 @@
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import {
@@ -1404,6 +1405,8 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
     segment.request !== undefined
   )
     return [];
+  // So does a dashboard preview: what it says is read live.
+  if (dashboardPreviewRequestId(segment) !== null) return [];
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
   if (segment.artifact !== null) return [];

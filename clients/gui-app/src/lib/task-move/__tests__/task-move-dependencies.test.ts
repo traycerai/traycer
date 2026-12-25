@@ -10,8 +10,6 @@ import {
   captureMoveSetupSnapshot,
   formatBotAttribution,
   type CapturedMoveSetupSnapshot,
-  type ComputerSecretsRead,
-  type DestinationSecretsRead,
   type SetupBotRef,
   type SourceChatDependencies,
 } from "../task-move-dependencies";
@@ -25,6 +23,7 @@ const destination = {
   canEdit: true,
   transportReadOnly: false,
   targetHost: { label: "Acme sandbox", sandbox: true },
+  secretsReachComputers: false,
 };
 function sourceMcp(name: string, url: string, catalogueId: string | null) {
   const canonical = canonicalizeMcpEndpointUrl(url);
@@ -62,7 +61,11 @@ function pre(overrides: Partial<Parameters<typeof buildPreMoveSetup>[0]>) {
     sourceFactsByChatId: facts,
     bindingImpacts: [],
     destination,
-    destinationSecrets: { status: "ok", names: new Set(), onComputers: "none" },
+    destinationSecrets: {
+      status: "ok",
+      names: new Set(),
+      computerNames: new Set(),
+    },
     destinationConnectors: {
       services: { status: "ok", services: [] },
       servers: { status: "ok", servers: [] },
@@ -89,7 +92,7 @@ describe("task move setup dependencies", () => {
       destinationSecrets: {
         status: "ok",
         names: new Set(["STRIPE_KEY"]),
-        onComputers: "none",
+        computerNames: new Set(["STRIPE_KEY"]),
       },
     });
     expect(sandbox.secrets.map((row) => [row.key, row.status])).toEqual([
@@ -107,6 +110,87 @@ describe("task move setup dependencies", () => {
       "check-on-host",
     ]);
   });
+
+  it.each([
+    {
+      read: {
+        status: "ok" as const,
+        names: new Set(["STRIPE_KEY"]),
+        computerNames: new Set(["STRIPE_KEY"]),
+      },
+    },
+    { read: { status: "unavailable" as const } },
+    { read: { status: "loading" as const } },
+  ])(
+    "checks a computer like a sandbox once secrets reach computers ($read.status)",
+    ({ read }) => {
+      const on = (sandbox: boolean) =>
+        pre({
+          movingBots: [botA],
+          destination: {
+            ...destination,
+            targetHost: { label: "MacBook", sandbox },
+            secretsReachComputers: true,
+          },
+          destinationSecrets: read,
+        });
+      expect(on(false)).toEqual(on(true));
+    },
+  );
+
+  it("counts and clears a computer's secrets by the destination's own once they reach it", () => {
+    const model = pre({
+      movingBots: [botA],
+      destination: {
+        ...destination,
+        targetHost: { label: "MacBook", sandbox: false },
+        secretsReachComputers: true,
+      },
+      destinationSecrets: {
+        status: "ok",
+        names: new Set(["STRIPE_KEY"]),
+        computerNames: new Set(["STRIPE_KEY"]),
+      },
+    });
+    expect(model.secrets.map((row) => [row.key, row.status])).toEqual([
+      ["stripe_key", "missing"],
+    ]);
+    expect(model.alreadyConfigured.map((item) => item.label)).toEqual([
+      "STRIPE_KEY",
+    ]);
+    expect(model.summaryLine).toContain("1 secret missing");
+    expect(model.summaryLine).not.toContain("MacBook");
+  });
+
+  it.each([
+    { target: "MacBook", sandbox: false, status: "check-on-host" },
+    { target: "Acme sandbox", sandbox: true, status: "configured" },
+  ])(
+    "never calls a secret that stays on sandboxes configured on a computer ($target)",
+    ({ target, sandbox, status }) => {
+      const model = pre({
+        movingBots: [botA],
+        destination: {
+          ...destination,
+          targetHost: { label: target, sandbox },
+          secretsReachComputers: true,
+        },
+        destinationSecrets: {
+          status: "ok",
+          names: new Set(["STRIPE_KEY", "stripe_key"]),
+          computerNames: new Set(["stripe_key"]),
+        },
+      });
+      expect(
+        model.secrets.map((row) => [row.key, row.status, row.targetHostLabel]),
+      ).toEqual(
+        status === "configured" ? [] : [["STRIPE_KEY", status, target]],
+      );
+      expect(model.alreadyConfigured.map((item) => item.label)).toEqual(
+        status === "configured" ? ["STRIPE_KEY", "stripe_key"] : ["stripe_key"],
+      );
+    },
+  );
 
   it("matches canonical endpoint identity without folding path case", () => {
     const normal = canonicalizeMcpEndpointUrl(
@@ -403,7 +487,7 @@ describe("task move setup dependencies", () => {
     ).toBe(false);
   });
 
-  it("asks for a check of the computer once destination reads failed, and for nothing while they load, preserving paused bindings", () => {
+  it("skips unverified sandbox rows while destination reads load or fail, preserving physical checks and paused bindings", () => {
     const snapshot = captureMoveSetupSnapshot({
       movingBots: [botA],
       sourceFactsByChatId: facts,
@@ -421,6 +505,7 @@ describe("task move setup dependencies", () => {
         transportReadOnly: false,
         targetHostLabel: "MacBook",
         targetIsSandbox: false,
+        secretsReachComputers: false,
       },
     };
     const loading = buildPostMoveSetup({
@@ -431,7 +516,11 @@ describe("task move setup dependencies", () => {
         servers: { status: "loading" },
       },
     });
-    expect(loading.items.map((item) => item.kind)).toEqual(["paused-binding"]);
+    expect(loading.items.map((item) => item.kind)).toEqual([
+      "physical-secret",
+      "physical-secret",
+      "paused-binding",
+    ]);
     const unavailable = buildPostMoveSetup({
       ...input,
       destinationSecrets: { status: "unavailable" },
@@ -462,6 +551,76 @@ describe("task move setup dependencies", () => {
     ]);
   });
 
+  it.each([
+    {
+      read: {
+        status: "ok" as const,
+        names: new Set(["OPENAI_KEY"]),
+        computerNames: new Set(["OPENAI_KEY"]),
+      },
+      items: [["environment-secret", "STRIPE_KEY"]],
+      note: null,
+    },
+    {
+      read: {
+        status: "ok" as const,
+        names: new Set(["OPENAI_KEY"]),
+        computerNames: new Set<string>(),
+      },
+      items: [
+        ["physical-secret", "OPENAI_KEY"],
+        ["environment-secret", "STRIPE_KEY"],
+      ],
+      note: null,
+    },
+    {
+      read: { status: "unavailable" as const },
+      items: [],
+      note: "Couldn’t check Acme setup",
+    },
+    { read: { status: "loading" as const }, items: [], note: null },
+    { read: { status: "unauthorized" as const }, items: [], note: null },
+  ])(
+    "asks a computer that landed for the destination's missing secrets once they reach it ($read.status)",
+    ({ read, items, note }) => {
+      const model = buildPostMoveSetup({
+        snapshot: {
+          movingBots: [{ chatId: "a", title: "Alpha" }],
+          secrets: [
+            { key: "OPENAI_KEY", botIds: ["a"] },
+            { key: "STRIPE_KEY", botIds: ["a"] },
+          ],
+          mcpServers: [],
+        },
+        pausedThreads: [],
+        botLookup: new Map([["a", botA]]),
+        destination: {
+          label: "Acme",
+          kind: "team",
+          canEdit: true,
+          transportReadOnly: false,
+          targetHostLabel: "MacBook",
+          targetIsSandbox: false,
+          secretsReachComputers: true,
+        },
+        destinationSecrets: read,
+        destinationConnectors: {
+          services: { status: "ok", services: [] },
+          servers: { status: "ok", servers: [] },
+        },
+      });
+      expect(
+        model.items.map((item) => [
+          item.kind,
+          item.kind === "environment-secret" || item.kind === "physical-secret"
+            ? item.key
+            : null,
+        ]),
+      ).toEqual(items);
+      expect(model.unavailableNote).toBe(note);
+    },
+  );
+
   it("uses safe read-only copy for team viewers and transport-read-only Personal destinations", () => {
     const snapshot: CapturedMoveSetupSnapshot = {
       movingBots: [{ chatId: "a", title: "Alpha" }],
@@ -479,11 +638,12 @@ describe("task move setup dependencies", () => {
         transportReadOnly: false,
         targetHostLabel: "Build box",
         targetIsSandbox: true,
+        secretsReachComputers: false,
       },
       destinationSecrets: {
         status: "ok",
         names: new Set(),
-        onComputers: "none",
+        computerNames: new Set(),
       },
       destinationConnectors: {
         services: { status: "ok", services: [] },
@@ -492,7 +652,7 @@ describe("task move setup dependencies", () => {
     });
     expect(viewer.items[0]?.kind).toBe("environment-secret");
     if (viewer.items[0]?.kind !== "environment-secret")
-      throw new Error("expected sandbox secret");
+      throw new Error("expected environment secret");
     expect(viewer.items[0].readOnlyLine).toBe("Ask an admin or editor in Acme");
     const personal = buildPostMoveSetup({
       snapshot,
@@ -505,11 +665,12 @@ describe("task move setup dependencies", () => {
         transportReadOnly: true,
         targetHostLabel: "MacBook",
         targetIsSandbox: true,
+        secretsReachComputers: false,
       },
       destinationSecrets: {
         status: "ok",
         names: new Set(),
-        onComputers: "none",
+        computerNames: new Set(),
       },
       destinationConnectors: {
         services: { status: "ok", services: [] },
@@ -518,102 +679,7 @@ describe("task move setup dependencies", () => {
     });
     expect(personal.items[0]?.kind).toBe("environment-secret");
     if (personal.items[0]?.kind !== "environment-secret")
-      throw new Error("expected sandbox secret");
+      throw new Error("expected environment secret");
     expect(personal.items[0].readOnlyLine).toBe("Open on a Personal computer");
-  });
-
-  describe("a computer that gets the destination's secrets", () => {
-    const COMPUTER = { label: "MacBook", sandbox: false };
-    const NAMES = ["READY", "PARTS", "OWN_PATH", "ABSENT"];
-    const onComputers: ComputerSecretsRead = new Map([
-      ["READY", "released"],
-      ["PARTS", "login_in_parts"],
-    ]);
-    const read = (computers: ComputerSecretsRead): DestinationSecretsRead => ({
-      status: "ok",
-      names: new Set(["READY", "PARTS", "OWN_PATH"]),
-      onComputers: computers,
-    });
-    const before = (secrets: DestinationSecretsRead) =>
-      pre({
-        movingBots: [botA],
-        sourceFactsByChatId: new Map([
-          ["a", { requestedSecrets: NAMES, mcpServers: [] }],
-        ]),
-        destination: { ...destination, targetHost: COMPUTER },
-        destinationSecrets: secrets,
-      });
-    const after = (secrets: DestinationSecretsRead) =>
-      buildPostMoveSetup({
-        snapshot: {
-          movingBots: [{ chatId: "a", title: "Alpha" }],
-          secrets: NAMES.map((key) => ({ key, botIds: ["a"] })),
-          mcpServers: [],
-        },
-        pausedThreads: [],
-        botLookup: new Map([["a", botA]]),
-        destination: {
-          label: "Acme",
-          kind: "team",
-          canEdit: true,
-          transportReadOnly: false,
-          targetHostLabel: COMPUTER.label,
-          targetIsSandbox: false,
-        },
-        destinationSecrets: secrets,
-        destinationConnectors: {
-          services: { status: "ok", services: [] },
-          servers: { status: "ok", servers: [] },
-        },
-      });
-
-    it("counts a key as there only when the list says computers get it, and says why not otherwise", () => {
-      const model = before(read(onComputers));
-      expect(model.alreadyConfigured.map((item) => item.label)).toEqual([
-        "READY",
-      ]);
-      expect(
-        model.secrets.map((row) => [
-          row.key,
-          row.status,
-          row.keptFromComputers,
-        ]),
-      ).toEqual([
-        ["PARTS", "sandboxes-only", "login_in_parts"],
-        ["OWN_PATH", "check-on-host", null],
-        ["ABSENT", "missing", null],
-      ]);
-      expect(model.summaryLine).toBe(
-        "1 secret missing · 1 secret for sandboxes only · Check OWN_PATH on MacBook",
-      );
-    });
-
-    it("lists the same keys after the move", () => {
-      expect(
-        after(read(onComputers)).items.map((item) =>
-          item.kind === "environment-secret"
-            ? [item.key, item.kind, item.onSandbox, item.keptFromComputers]
-            : [item.id, item.kind],
-        ),
-      ).toEqual([
-        ["PARTS", "environment-secret", false, "login_in_parts"],
-        ["physical-secret:OWN_PATH", "physical-secret"],
-        ["ABSENT", "environment-secret", false, null],
-      ]);
-    });
-
-    it("says nothing until it is known whether computers get secrets", () => {
-      expect(before(read("loading")).secrets).toEqual([]);
-      expect(after(read("loading")).items).toEqual([]);
-    });
-
-    it("asks for a check of every key where computers get none", () => {
-      expect(before(read("none")).secrets.map((row) => row.status)).toEqual(
-        NAMES.map(() => "check-on-host"),
-      );
-      expect(after(read("none")).items.map((item) => item.kind)).toEqual(
-        NAMES.map(() => "physical-secret"),
-      );
-    });
   });
 });

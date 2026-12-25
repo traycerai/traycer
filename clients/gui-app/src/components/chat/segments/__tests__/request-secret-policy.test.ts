@@ -439,12 +439,12 @@ describe("secretCardView: an environment that gives its secrets to its computers
       },
     },
     {
-      row: "a key the list gives no answer for, though a sandbox holds it",
+      row: "a provider's key, which computers may get in another way",
       holding: ordinaryKey({ kind: "provider" }),
       view: {
         ...SKIP_ONLY,
         lines: [
-          `${NAME} is already used by a key this computer isn't given. ${askAgain}`,
+          `${NAME} is already saved for another use, so it can't be saved here. ${askAgain}`,
         ],
       },
     },

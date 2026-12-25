@@ -374,28 +374,41 @@ export function useEnvironmentSecretsWriter(
  * older server's, a read still out and a failed one all say no. The last answer
  * is kept through a failed refresh.
  */
-export function givesSecretsToComputers(
-  capabilities: SecretsCloudRead<SecretsCapabilities>,
-): boolean {
-  const { query, canAsk } = capabilities;
-  return (
-    canAsk && query.data?.answer?.environmentSecretsReachComputers === true
-  );
-}
-
-/** `givesSecretsToComputers` for the environment `client`'s page shows. */
 export function useSecretsReachComputers(
   client: HostClient<HostRpcRegistry>,
 ): boolean {
   return givesSecretsToComputers(useSecretsCapabilitiesRead(client));
 }
 
-/** {@link useSecretsReachComputers} for one environment, whichever the page is on. */
+/**
+ * {@link useSecretsReachComputers} for one environment, whichever the page is
+ * on. `null` asks nothing, and says no.
+ */
 export function useEnvironmentSecretsReachComputers(
-  environmentId: string,
+  environmentId: string | null,
 ): boolean {
   return givesSecretsToComputers(
     useSecretsCapabilitiesOf({ environmentId, resolved: true }),
+  );
+}
+
+/**
+ * {@link useEnvironmentSecretsReachComputers} for a screen that must not settle
+ * before the answer: `null` while the first read is still out.
+ */
+export function useEnvironmentSecretsReachComputersOnceRead(
+  environmentId: string,
+): boolean | null {
+  const read = useSecretsCapabilitiesOf({ environmentId, resolved: true });
+  return read.query.isLoading ? null : givesSecretsToComputers(read);
+}
+
+export function givesSecretsToComputers({
+  query,
+  canAsk,
+}: SecretsCloudRead<SecretsCapabilities>): boolean {
+  return (
+    canAsk && query.data?.answer?.environmentSecretsReachComputers === true
   );
 }
 
