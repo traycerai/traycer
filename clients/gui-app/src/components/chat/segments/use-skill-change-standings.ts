@@ -188,8 +188,9 @@ function useHistoriesOfDecided(
       reading:
         history === null
           ? isFirstRead(read)
-          : // What is held can be from before the decision.
-            read.isError || !answeredTwice.has(change.version),
+          : // Held from before the decision, it shows a proposal as undecided.
+            (change.waiting && read.isError) ||
+            !answeredTwice.has(change.version),
     };
   };
 }
