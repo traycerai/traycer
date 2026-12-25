@@ -26,6 +26,7 @@ import {
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useHostBinding } from "@/lib/host";
+import { environmentMutationKeys } from "@/lib/query-keys";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -122,6 +123,7 @@ export function useConnectorServiceWrite<
   return usePressCapturedMutation<Result, Error, Write, PressedCloudSave>(
     () => press(null),
     {
+      mutationKey: environmentMutationKeys.connectorServiceWrite(),
       mutationFn: (action, pressed) =>
         onPressedSignIn(
           pressed,

@@ -245,6 +245,7 @@ export function prepareLinearPage(
           visit={{
             environmentId,
             catalogueId: "linear",
+            claimStart: () => false,
             onReturn: () => undefined,
           }}
         />

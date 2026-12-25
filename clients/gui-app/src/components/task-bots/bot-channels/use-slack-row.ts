@@ -18,7 +18,7 @@ import {
   useSlackPage,
   type SlackPage,
 } from "@/hooks/bot-connectors/use-slack-page";
-import { useRereadOnReturn } from "@/hooks/environment/use-reread-after-add-to-team";
+import { useRereadOnReturn } from "@/hooks/environment/use-reread-on-return";
 import { useOpenLink } from "@/lib/links/open-link";
 import {
   needsConnection,

@@ -11,7 +11,9 @@ import {
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ConnectorMentionChoice } from "@traycer/protocol/environment/connector-mentions";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
+import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
   LINEAR_CONNECTED,
   linearService,
@@ -704,6 +706,148 @@ describe("Linear's tile", () => {
     await askDana(null);
 
     expect(screen.queryByRole("button", { name: "Copy request" })).toBeNull();
+  });
+});
+
+describe("Linear, connected elsewhere while the bot's window is open", () => {
+  const JIRA: ConnectorTriggerDescriptor = {
+    provider: "jira",
+    bindingSchema: {
+      triggers: [],
+      scopeKinds: ["project"],
+      mentionScope: {
+        key: "all",
+        label: "All projects",
+        narrowKind: "project",
+      },
+    },
+    installs: [{ installKey: "jira-1", accountDisplayName: "Acme" }],
+  };
+  const JIRA_CHOICE: ConnectorMentionChoice = {
+    ...EVERYWHERE,
+    provider: "jira",
+    names: EVERYWHERE.names?.map((name) => ({ ...name, installKey: "jira-1" })),
+  };
+
+  /** A bot in Jira, whose environment has no Linear yet. */
+  async function showWithJira() {
+    const server = createServer({
+      channels: [],
+      descriptors: [JIRA, NOT_INSTALLED],
+      mentions: [JIRA_CHOICE],
+      chatServices: [],
+    });
+    const view = mountInTask(server, EDITABLE, warmTask(BOT.taskId, []));
+    await tile();
+    await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+    return { server, ...view };
+  }
+
+  const tile = () => screen.findByRole("button", { name: "Add to Linear" });
+  const row = () => screen.findByRole("button", { name: "Linear settings" });
+
+  function connectElsewhere({ state }: Server): void {
+    state.descriptors = [JIRA, INSTALLED];
+    state.mentions = [JIRA_CHOICE, EVERYWHERE];
+  }
+
+  const comeBack = (): void =>
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+  function reads(server: Server): number {
+    return opsOf(server, "mentions.list").length;
+  }
+
+  it("turns once the person comes back, locking nothing while it reads", async () => {
+    const user = userEvent.setup();
+    const { server } = await showWithJira();
+    connectElsewhere(server);
+    const reading = Promise.withResolvers<void>();
+    server.state.mentionsGate = reading.promise;
+    const before = reads(server);
+
+    comeBack();
+
+    await waitFor(() => expect(reads(server)).toBe(before + 1));
+    await user.click(await tile());
+    expect(connectRequests).toEqual(["linear"]);
+    server.state.mentionsGate = null;
+    reading.resolve();
+    await row();
+    expect(screen.queryByRole("button", { name: "Add to Linear" })).toBeNull();
+  });
+
+  it.each([
+    { when: "before the person comes back", typesFirst: true },
+    { when: "while it is read", typesFirst: false },
+  ])(
+    "keeps a name typed $when, and turns once the field is left",
+    async ({ typesFirst }) => {
+      const user = userEvent.setup();
+      const { server } = await showWithJira();
+      const type = async (): Promise<void> => {
+        await user.click(screen.getByRole("button", { name: "Jira" }));
+        await user.click(
+          await screen.findByRole("button", { name: "Edit mention name" }),
+        );
+        const field = await screen.findByRole("textbox", {
+          name: "Mention name",
+        });
+        await waitFor(() => expect(field).toHaveProperty("value", "Reviewer"));
+        await user.type(field, " 2");
+      };
+      connectElsewhere(server);
+      const before = reads(server);
+      const reading = Promise.withResolvers<void>();
+      server.state.mentionsGate = reading.promise;
+
+      if (typesFirst) await type();
+      comeBack();
+      if (!typesFirst) {
+        await waitFor(() => expect(reads(server)).toBe(before + 1));
+        await type();
+      }
+      server.state.mentionsGate = null;
+      await act(async () => {
+        reading.resolve();
+        await reading.promise;
+      });
+
+      const field = screen.getByRole("textbox", { name: "Mention name" });
+      expect(field).toHaveProperty("value", "Reviewer 2");
+      expect(reads(server)).toBe(before + (typesFirst ? 0 : 1));
+      expect(
+        screen.getByRole("button", { name: "Add to Linear", hidden: true }),
+      ).not.toBeNull();
+
+      await user.clear(field);
+      await user.type(field, "Reviewer{Enter}");
+
+      await screen.findByRole("button", {
+        name: "Linear settings",
+        hidden: true,
+      });
+    },
+  );
+
+  it("stays as it is after a failed read, and turns on the next return", async () => {
+    const { server } = await showWithJira();
+    connectElsewhere(server);
+    server.state.mentionsFailure = { kind: "not_found" };
+    const before = reads(server);
+    comeBack();
+    await waitFor(() => expect(reads(server)).toBe(before + 1));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(await tile()).toHaveProperty("disabled", false);
+
+    server.state.mentionsFailure = null;
+    comeBack();
+
+    await row();
   });
 });
 

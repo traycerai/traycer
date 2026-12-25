@@ -4,6 +4,7 @@
  * items and policy, members, and the retrospective sheet's record.
  */
 export const environmentMutationKeys = {
+  connectorServiceWrite: () => ["environment.connectorServices.write"] as const,
   connectorReturn: () => ["environment.connectorReturn"] as const,
   githubPersonUnlink: () => ["environment.githubPerson.unlink"] as const,
   setupRetry: () => ["environment.setup.retry"] as const,

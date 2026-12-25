@@ -17,6 +17,7 @@ import {
   sendBotConnectorRead,
   useBotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { useBotServiceRereads } from "@/hooks/bot-connectors/use-bot-service-rereads";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
@@ -291,6 +292,20 @@ export function useBotMentions(
     ready,
     currentRows,
   });
+  useBotServiceRereads(
+    viewer,
+    bot,
+    [
+      !viewer.ready,
+      failed,
+      pending,
+      live.length === 0,
+      names.editing !== null,
+      names.pending,
+      names.dirty,
+      draft.changes.size > 0,
+    ].includes(true),
+  );
   // A conflict outlives a failed list refresh. Only the same installation
   // and still-covered workspace target can restore the editable surface.
   const restore = names.editingService?.identity;

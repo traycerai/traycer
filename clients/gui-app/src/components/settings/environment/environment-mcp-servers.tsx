@@ -1,7 +1,4 @@
-import {
-  useRereadAfterAddToTeam,
-  useRereadOnReturn,
-} from "@/hooks/environment/use-reread-after-add-to-team";
+import { useConnectorServiceRereads } from "@/hooks/environment/use-connector-service-rereads";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
@@ -29,6 +26,7 @@ import { useConfigurationKey } from "@/components/settings/environment/use-confi
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -81,14 +79,10 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import {
   connectorServiceConnection,
-  githubAccountStart,
   type EnvironmentConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
-import {
-  linearDisconnectQuestion,
-  linearNeed,
-} from "@traycer/protocol/environment/linear-standing";
+import { linearDisconnectQuestion } from "@traycer/protocol/environment/linear-standing";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Button } from "@/components/ui/button";
@@ -116,10 +110,7 @@ import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { StoppingBots } from "./connector-bots";
 import { ConnectorList, ConnectorListControls } from "./connector-list";
 import { NewBotWindowHost } from "./new-bot-window";
-import {
-  connectorApprovalWait,
-  type ConnectorApprovalWait,
-} from "./connector-approval";
+import { type ConnectorApprovalWait } from "./connector-approval";
 import {
   botsStopping,
   attemptFailure,
@@ -176,26 +167,13 @@ import { DISCONNECT_FAILED } from "./use-server-writes";
 interface ConnectorVisit {
   readonly catalogueId: string;
   readonly environmentId: string;
+  /** True once per visit, however often its page is drawn or read again. */
+  readonly claimStart: () => boolean;
   readonly onReturn: (connected: boolean) => void;
   readonly onConnected?: (
     eventsInstallKey: string | null,
     github: GithubChoice | null,
   ) => void;
-}
-
-/** Whether a row waits for something done on the service's own page. */
-function goesOnElsewhere(
-  service: EnvironmentConnectorSummary,
-  readAt: number,
-): boolean {
-  const wait = connectorApprovalWait(service);
-  if (wait !== null) return wait.phase !== "approved";
-  if ("github" in service)
-    return service.github.accounts.some(
-      (account) => githubAccountStart(account)?.kind === "open",
-    );
-  const need = linearNeed(service, readAt);
-  return need !== null && need.kind !== "approval";
 }
 
 export function EnvironmentMcpServersPage(props: {
@@ -205,16 +183,6 @@ export function EnvironmentMcpServersPage(props: {
   const source = useConfigurationSource();
   const services = useConnectorServices(
     source.kind === "pool" ? source.environmentId : null,
-  );
-  // An owner lifts a suspension on GitHub, and an admin approves in the
-  // service or adds its teams there, so the row changes behind this page.
-  // A Connect view doesn't reread: its Connect is out of reach during a read.
-  const changesElsewhere = services.data?.connectors.some((row) =>
-    goesOnElsewhere(row, services.readAt),
-  );
-  useRereadOnReturn(
-    props.visit === undefined && changesElsewhere === true,
-    services.refetch,
   );
   if (props.visit?.catalogueId === "github") {
     return (
@@ -861,7 +829,6 @@ function EnvironmentMcpServers({
   }, []);
   const serviceViewAllowed = services.isViewAllowed;
   const refetchConnectorServices = services.refetch;
-  const openedAddToTeam = useRereadAfterAddToTeam(services);
   const query = useConfigurationMcpServersQuery(false);
   const providers = useMcpProviders();
   const canEdit = useCanEditConfiguration();
@@ -907,6 +874,11 @@ function EnvironmentMcpServers({
   ]);
   const actionsHeld = writing || findingCreatedServer;
   const environmentId = source.kind === "pool" ? source.environmentId : null;
+  const openedAddToTeam = useConnectorServiceRereads(
+    environmentId,
+    services,
+    visit !== undefined,
+  );
   const latestPress = useRef(0);
   const [gateFailure, setGateFailure] = useState<GateFailure | null>(null);
   const gateTarget = gateFailure ?? NO_GATE_TARGET;
@@ -1537,6 +1509,7 @@ function EnvironmentMcpServers({
           listed={genericServers}
           canEdit={canEdit}
           pending={actionsHeld}
+          listReading={query.isFetching}
           onRetry={() => {
             void query.refetch();
             void refetchConnectorServices();
@@ -1715,6 +1688,7 @@ function VisitTarget(props: {
   readonly listed: readonly ConfigurationConnectorServer[];
   readonly canEdit: boolean;
   readonly pending: boolean;
+  readonly listReading: boolean;
   readonly onRetry: () => void;
   readonly pageCurrent: () => boolean;
   readonly runService: (
@@ -1734,6 +1708,7 @@ function VisitTarget(props: {
     services,
     props.environmentId === visit.environmentId,
   );
+  const settled = ready && !props.listReading;
   const service = rows.find((item) => item.catalogueId === visit.catalogueId);
   const server = listed.find(
     (item) => item.serverId === service?.tools?.serverId,
@@ -1757,6 +1732,7 @@ function VisitTarget(props: {
       name={props.name}
       service={service}
       ready={ready}
+      settled={settled}
       disabled={!props.canEdit || unavailable}
       pending={props.pending}
       onRetry={props.onRetry}
@@ -1821,13 +1797,15 @@ function ConnectorVisitStep(props: {
   readonly name: string;
   readonly service: EnvironmentConnectorSummary | undefined;
   readonly ready: boolean;
+  /** Ready, and the list of servers `disabled` also reads isn't on its way. */
+  readonly settled: boolean;
   readonly disabled: boolean;
   readonly pending: boolean;
   readonly onPress: () => void;
   readonly onRetry: () => void;
   readonly onAddToTeam: () => void;
 }): ReactNode {
-  const { visit, ready, service, pending } = props;
+  const { visit, ready, settled, service, pending } = props;
   const connection = useConnectorReturn(
     visit.environmentId,
     visit.catalogueId,
@@ -1873,12 +1851,26 @@ function ConnectorVisitStep(props: {
     if (!ready) return;
     button.current?.focus();
   }, [complete, ready, queries]);
+  const awaitingApproval = service?.events?.status === "awaiting_approval";
+  const press = () => {
+    if (held.current) return;
+    held.current = true;
+    props.onPress();
+  };
+  // The person already pressed the service, so its page opens without another
+  // press. Whatever stops that first start leaves the rest to the button.
+  const startVisit = useEffectEvent(() => {
+    if (!visit.claimStart()) return;
+    if (state.active || state.continueDisabled || awaitingApproval) return;
+    press();
+  });
+  useEffect(() => {
+    if (settled) startVisit();
+  }, [settled]);
   // Connect stays beside it: a lapsed Microsoft sign-in reads the same as no
   // team yet, and only Connect repairs that.
   const addToTeam =
-    service !== undefined &&
-    "teamsAddUrl" in service &&
-    service.events?.status === "awaiting_approval"
+    awaitingApproval && "teamsAddUrl" in service
       ? service.teamsAddUrl
       : undefined;
   return (
@@ -1931,11 +1923,7 @@ function ConnectorVisitStep(props: {
             variant={addToTeam === undefined ? "default" : "outline"}
             ref={button}
             disabled={state.continueDisabled}
-            onClick={() => {
-              if (held.current) return;
-              held.current = true;
-              props.onPress();
-            }}
+            onClick={press}
           >
             Continue in browser{pending ? <MutedAgentSpinner /> : null}
           </Button>

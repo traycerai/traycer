@@ -271,12 +271,16 @@ describe("Copy link for an admin", () => {
 
 describe("Cancel on a row that waits for an admin", () => {
   it.each([
-    { viewer: "personal", after: LINEAR_ADMIN_NEEDED, line: BOTS_NEED },
-    { viewer: "team", after: null, line: null },
+    { viewer: "personal", link: "a", after: LINEAR_ADMIN_NEEDED },
+    { viewer: "team", link: "a", after: LINEAR_ADMIN_NEEDED },
+    { viewer: "team", link: "no", after: null },
   ] as const)(
-    "sends one DELETE and shows what the server says next: $viewer",
-    async ({ viewer, after, line }) => {
-      const mounted = await mountWaitingRow(viewer, LINEAR_ASKED_MINE, WAITING);
+    "sends one DELETE and shows what the server says next: $viewer, $link link out",
+    async ({ viewer, link, after }) => {
+      const mounted =
+        link === "a"
+          ? await mountWaitingRow(viewer, LINEAR_ASKED_MINE, WAITING)
+          : await mountWaitingRow(viewer, LINEAR_ADMIN_NEEDED, NEEDS);
       mounted.harness.cloudResponses.set(`DELETE ${linkPath(mounted)}`, () => {
         mounted.world.state = after;
         return { status: 200, text: JSON.stringify({ status: "ended" }) };
@@ -284,11 +288,11 @@ describe("Cancel on a row that waits for an admin", () => {
 
       pressTwice("Cancel");
 
-      if (line === null)
+      if (after === null)
         await vi.waitFor(() =>
           expect(isTile(connectorNamed("Linear"))).toBe(true),
         );
-      else await rowSays(line);
+      else await rowSays(viewer === "personal" ? BOTS_NEED : NEEDS);
       await settled(mounted.harness);
       expect(authnWritesSince(mounted.harness, mounted.start)).toEqual([
         { method: "DELETE", path: linkPath(mounted), body: SENT },

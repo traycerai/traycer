@@ -632,28 +632,6 @@ describe("Sentry's row while the person is away", () => {
     },
   );
 
-  it("reads nothing on a return to the window once the admin approved", async () => {
-    const { harness } = mountSentry(
-      "editor",
-      waiting("sentry_admin_approved", {
-        url: null,
-        endsAt: null,
-        yours: true,
-      }),
-      [],
-    );
-    renderPage(harness);
-    await sentryRow(APPROVED);
-    await settled(harness);
-    const reads = requestsOf(harness, SERVICES_READ);
-
-    fireEvent.focus(window);
-
-    expect(harness.queryClient.isFetching()).toBe(0);
-    await settled(harness);
-    expect(requestsOf(harness, SERVICES_READ)).toBe(reads);
-  });
-
   it("reads the list again when the computer wakes, unless its screen is locked", async () => {
     const { harness } = mountSentry(
       "editor",
