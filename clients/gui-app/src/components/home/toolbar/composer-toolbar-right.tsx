@@ -73,7 +73,7 @@ function ComposerToolbarRightImpl(props: ComposerToolbarRightProps) {
           {renderToolbarItem(id, props)}
         </span>
       ))}
-      {focusRow ? null : <ComposerCallButton />}
+      <ComposerCallButton />
       <ComposerToolbarSend
         store={props.store}
         canSubmit={props.canSubmit}

@@ -113,6 +113,7 @@ describe("one call in one chat", () => {
       chatId: CALL.chatId,
       sender: { type: "user", userId: USER_ID },
       content: plainTextPromptContent("check the nightly build"),
+      spoken: true,
     });
   });
 

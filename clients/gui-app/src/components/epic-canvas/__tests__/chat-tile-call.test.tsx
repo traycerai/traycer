@@ -12,6 +12,11 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
+import {
+  recordNegotiatedStreamMethodVersions,
+  resetNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CHAT_ARTIFACT,
@@ -192,8 +197,17 @@ function barState(): string {
   return screen.getByTestId("composer-call-state").textContent;
 }
 
+/** The `chat.subscribe` 1.`minor` the tile's computer negotiated. */
+function negotiateChatLine(minor: number): void {
+  recordNegotiatedStreamMethodVersions(
+    CHAT_ARTIFACT.hostId,
+    new Map([["chat.subscribe", { major: 1, minor }]]),
+  );
+}
+
 beforeEach(() => {
   resetQueueEditTileTest();
+  negotiateChatLine(CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR);
   hostState.turnRunning = false;
   layout.phone = false;
   layout.keyboardUp = false;
@@ -205,6 +219,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetNegotiatedStreamVersions();
   cleanUpQueueEditTileTest();
   taskRecords.teardown();
   setCourierDetailedView(CHAT_ARTIFACT.id, false);
@@ -263,6 +278,10 @@ describe("Call beside Send", () => {
     [
       "the window has no call driver",
       () => useVoiceSessionStore.setState({ driver: null }),
+    ],
+    [
+      "the chat's computer takes no message marked spoken",
+      () => negotiateChatLine(CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR - 1),
     ],
   ])("goes while %s", async (_name, take) => {
     await openTile("bot");

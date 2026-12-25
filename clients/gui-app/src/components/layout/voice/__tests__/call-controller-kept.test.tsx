@@ -333,6 +333,7 @@ describe("words the voice acknowledged before the chat could take them", () => {
     openChat(server);
 
     expect(sentTexts(server)).toEqual(["deploy it"]);
+    expect(sentMessages(server)).toMatchObject([{ spoken: true }]);
     expect(unsent()).toHaveLength(1);
     acceptSend(server, sentMessages(server)[0]);
     expect(unsent()).toEqual([]);

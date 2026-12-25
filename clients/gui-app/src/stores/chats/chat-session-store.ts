@@ -4211,6 +4211,7 @@ function resendableContent(send: PendingChatAction) {
     accountContext,
     sentFromHostId: send.sentFromHostId,
     deliveryPolicy: send.deliveryPolicy ?? "auto",
+    ...(send.spoken === true ? { spoken: true as const } : {}),
   };
 }
 
@@ -7254,6 +7255,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         deliveryPolicy: input.deliveryPolicy,
         worktreeIntent,
         browserAnnotations,
+        ...(input.spoken === true ? { spoken: true } : {}),
       };
       const placementState = get();
       const snapshotCurrent =
@@ -7454,7 +7456,6 @@ export function createChatSessionStoreWithNotificationDependencies(
       const { restore, wireContent, ...sentWith } = content;
       keepUnsent({
         ...sentWith,
-        ...(send.spoken === true ? { spoken: true } : {}),
         content: wireContent,
         restoreContent: restore?.content ?? wireContent,
         browserAnnotations: restoreAnnotationsOf(restore),
@@ -13488,6 +13489,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         const recovery = {
           draftId: chatRecoveryDraftId(source.clientActionId),
           settings: null,
+          workspace: null,
           ...(source.mainDisplaced !== true || chatDraftScope === null
             ? {}
             : {

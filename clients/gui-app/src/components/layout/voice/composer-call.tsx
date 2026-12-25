@@ -2,6 +2,7 @@ import { use, useLayoutEffect, type ReactNode } from "react";
 import { Captions, Mic, MicOff, Phone } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useCourierChatSkin } from "@/components/courier/use-courier-chat";
+import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import { ToolbarIconButton } from "@/components/home/toolbar/toolbar-buttons";
 import { CallVoiceNotice } from "@/components/layout/voice/call-voice-notice";
 import { ComposerCallContext } from "@/components/layout/voice/composer-call-context";
@@ -26,10 +27,16 @@ import {
  * call bar. The field above stays, so the person can still type.
  */
 
-/** Call, beside Send; nothing in a box that cannot place one now. */
+/**
+ * Call, beside Send; nothing in a box that cannot place one now, or that a
+ * phone draws on one row.
+ */
 export function ComposerCallButton(): ReactNode {
   const target = use(ComposerCallContext);
-  return target === null ? null : <TargetCallButton target={target} />;
+  const oneRow = use(ComposerFocusLayoutContext);
+  return target === null || oneRow ? null : (
+    <TargetCallButton target={target} />
+  );
 }
 
 function TargetCallButton(props: { readonly target: CallTarget }): ReactNode {
@@ -73,8 +80,8 @@ function CallPlacement(props: { readonly target: CallTarget }): null {
 
 /**
  * The toolbar row of a box whose call runs or has just ended, with the box's
- * own Send at its end. `compact` is the one row beside the field while a
- * phone's keyboard is up: End of a running call, and nothing that needs room.
+ * own Send at its end. `compact` is the one row a phone draws the box on:
+ * End of a running call, and nothing that needs room.
  */
 export function ComposerCallRow(props: {
   readonly compact: boolean;

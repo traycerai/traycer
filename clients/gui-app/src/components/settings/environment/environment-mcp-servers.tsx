@@ -163,6 +163,11 @@ interface ConnectorVisit {
   ) => void;
 }
 
+/** Settings › Connectors, for the picked configuration. */
+export function McpServersSettingsPanel(): ReactNode {
+  return <EnvironmentMcpServersPage />;
+}
+
 export function EnvironmentMcpServersPage(props: {
   readonly visit?: ConnectorVisit;
 }): ReactNode {

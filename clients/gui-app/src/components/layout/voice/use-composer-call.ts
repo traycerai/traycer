@@ -1,8 +1,10 @@
 import { use, useCallback, useSyncExternalStore } from "react";
+import { CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import { courierPeerNameIn } from "@/components/courier/courier-peer-name";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import { ComposerCallContext } from "@/components/layout/voice/composer-call-context";
 import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
+import { useNegotiatedStreamMethodVersion } from "@/hooks/host/use-host-supports-method";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
@@ -17,7 +19,7 @@ import {
  * Whether this message box draws the call in place of its toolbar row: while
  * the call placed from it runs, and then until the line about how it went is
  * dismissed. That line never takes the place of a recording's controls, or of
- * the one row beside the field while a phone's keyboard is up.
+ * those on the one row a phone draws the box on.
  */
 export function useComposerCallShown(
   recording: boolean,
@@ -52,8 +54,8 @@ function callPlacedFrom(state: VoiceSessionState, target: CallTarget): boolean {
 
 /**
  * Whether `target` can be called now: this deployment offers voice, the chat
- * is a bot's or a thread's, and the person can write in it on an open
- * connection.
+ * is a bot's or a thread's, its computer takes messages marked spoken, and the
+ * person can write in it on an open connection.
  */
 export function useCallOffered(target: CallTarget): boolean {
   const { epicId, chatId, hostId } = target;
@@ -61,6 +63,9 @@ export function useCallOffered(target: CallTarget): boolean {
     (state) => state.availability === "live" && state.driver !== null,
   );
   const conversation = useIsCourierChat(chatId);
+  const chatLine = useNegotiatedStreamMethodVersion(hostId, "chat.subscribe");
+  const takesSpoken =
+    chatLine?.major === 1 && chatLine.minor >= CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR;
   const session = useExistingChatSessionHandle(epicId, chatId, hostId);
   const subscribe = useCallback(
     (listener: () => void) =>
@@ -71,7 +76,7 @@ export function useCallOffered(target: CallTarget): boolean {
     const state = session?.store.getState();
     return state?.connectionStatus === "open" && state.access?.canAct === true;
   });
-  return voiceOffered && conversation && canWrite;
+  return voiceOffered && conversation && takesSpoken && canWrite;
 }
 
 /** The bot a call in this chat is with: a thread's bot, not its title. */

@@ -261,6 +261,7 @@ describe("a send lost to a reconnect", () => {
     const [first] = sends();
     reconnect();
 
+    expect(first).not.toHaveProperty("spoken");
     expect(sends()).toEqual([first, first]);
     snapshot({ status: "idle", items: [] });
     expect(sends()).toHaveLength(2);
@@ -528,6 +529,7 @@ describe("a spoken send", () => {
     sendSpoken();
     const [first] = sends();
     reconnect();
+    expect(first.spoken).toBe(true);
     expect(sends()).toEqual([first, first]);
 
     answer("accepted", null);
@@ -563,10 +565,10 @@ describe("a spoken send", () => {
     answer("rejected", "Still gone.");
 
     expectUnsentAndNothingElse(messageId, "Still gone.");
-    expect(sends().map((frame) => frame.messageId)).toEqual([
-      messageId,
-      messageId,
-      messageId,
+    expect(sends().map((frame) => [frame.messageId, frame.spoken])).toEqual([
+      [messageId, true],
+      [messageId, true],
+      [messageId, true],
     ]);
     expect(useUnsentMessageStore.getState().messages[messageId].spoken).toBe(
       true,
