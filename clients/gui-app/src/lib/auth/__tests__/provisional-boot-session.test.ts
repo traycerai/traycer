@@ -421,10 +421,11 @@ function base64url(value: unknown): string {
     .replace(/=+$/, "");
 }
 
-/** A real JWS-shaped token whose `exp` is `seconds` from now. */
+/** A real JWS-shaped token with a four-hour life whose `exp` is `seconds` from now. */
 function expiringJwt(seconds: number): string {
   const exp = Math.trunc(Date.now() / 1000) + seconds;
-  return `${base64url({ alg: "RS256", typ: "JWT" })}.${base64url({ exp })}.signature`;
+  const claims = { iat: exp - 4 * 3600, exp };
+  return `${base64url({ alg: "RS256", typ: "JWT" })}.${base64url(claims)}.signature`;
 }
 
 /** A real JWS-shaped token whose payload decodes to an `exp` already in the past. */
@@ -3516,6 +3517,50 @@ describe("AuthService provisional boot session", () => {
 
         reachable = true;
         await vi.advanceTimersByTimeAsync(60_000);
+        expect(service.currentSubscriptionStatus()).toBe("PRO");
+      },
+    );
+
+    it.each([
+      {
+        passed: "while the phone slept",
+        pass: () => {
+          vi.setSystemTime(Date.now() + 5 * 3_600_000);
+          return Promise.resolve();
+        },
+      },
+      {
+        passed: "awake, with the wall clock then set back",
+        pass: async () => {
+          const before = Date.now();
+          await vi.advanceTimersByTimeAsync(5 * 3_600_000);
+          vi.setSystemTime(before);
+        },
+      },
+    ])(
+      "E22: on a fast clock, a rotated token whose own life passed $passed is renewed, not refused as final",
+      async ({ pass }) => {
+        vi.useFakeTimers();
+        const { service, host } = makeShellService(false);
+        await seedExpiredSession(host);
+        const authn = installAuthn();
+        const readsExpired = expiringJwt(-3600);
+        authn.refresh = () => rotatedPair(readsExpired);
+        authn.user = () => status(503);
+
+        await service.start();
+        await vi.advanceTimersByTimeAsync(2_000);
+        authn.refresh = () => Promise.reject(new Error("offline"));
+        await pass();
+        authn.refresh = () => rotatedPair(ROTATED_TOKEN);
+        authn.user = (bearer) =>
+          bearer === ROTATED_TOKEN ? okWithUser("user-1", "PRO") : status(401);
+
+        await service.fetchAuthenticatedUser().catch(() => null);
+        await vi.advanceTimersByTimeAsync(5_000);
+
+        expect(useAuthStore.getState().status).toBe("signed-in");
+        expect(service.getCurrentSessionSnapshot().token).toBe(ROTATED_TOKEN);
         expect(service.currentSubscriptionStatus()).toBe("PRO");
       },
     );

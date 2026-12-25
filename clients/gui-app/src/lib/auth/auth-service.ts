@@ -187,6 +187,7 @@ import {
 import {
   readAccessTokenExpiryMs,
   readAccessTokenFamilyId,
+  readHostTokenOrderClaims,
   sameSignInSession,
 } from "@traycer-clients/shared/auth/jwt-exp";
 import { usernameFromAuthenticatedUser } from "@traycer/protocol/auth/request-context";
@@ -1362,8 +1363,13 @@ export class AuthService
   // been answered. Any rotation or sign-out moves the live bearer off it.
   private unrenewedStartupBearer: string | null = null;
   // A rotated bearer that read as expired the moment it arrived: this clock
-  // runs ahead, so that expiry says nothing about the bearer.
-  private expiredOnArrivalBearer: string | null = null;
+  // runs ahead, so it lapses one token life (`exp - iat`) after arrival.
+  private expiredOnArrival: {
+    readonly bearer: string;
+    readonly lifetimeMs: number;
+    readonly at: number;
+    readonly monotonicAt: number;
+  } | null = null;
   // Set when a device-flow outcome (sign-in success or terminal failure) or the
   // expiry timeout has deterministically decided the auth state during
   // `start()`. When true, `start()` skips its "rehydrate persisted token" branch
@@ -3257,11 +3263,30 @@ export class AuthService
   }
 
   private noteRotatedBearer(bearer: string): void {
-    if (hasExpired(bearer)) this.expiredOnArrivalBearer = bearer;
+    if (this.expiredOnArrival?.bearer === bearer || !hasExpired(bearer)) return;
+    const expiresAtMs = readAccessTokenExpiryMs(bearer);
+    const issuedAt = readHostTokenOrderClaims(bearer)?.issuedAtSeconds;
+    // With no lifetime to go by, the wall clock decides, which errs to renewal.
+    if (expiresAtMs === null || issuedAt === undefined) return;
+    this.expiredOnArrival = {
+      bearer,
+      lifetimeMs: expiresAtMs - issuedAt * 1000,
+      at: Date.now(),
+      monotonicAt: performance.now(),
+    };
   }
 
   private hasLapsed(bearer: string): boolean {
-    return bearer !== this.expiredOnArrivalBearer && hasExpired(bearer);
+    const arrival = this.expiredOnArrival;
+    if (arrival?.bearer !== bearer) return hasExpired(bearer);
+    // `Date.now()` counts through a phone's sleep and `performance.now()`
+    // ignores a corrected wall clock. Neither does both, so take the longer:
+    // too long only renews early.
+    const elapsedMs = Math.max(
+      Date.now() - arrival.at,
+      performance.now() - arrival.monotonicAt,
+    );
+    return elapsedMs >= arrival.lifetimeMs;
   }
 
   private ensureProvisionalRetryAfterActiveRevalidation(
