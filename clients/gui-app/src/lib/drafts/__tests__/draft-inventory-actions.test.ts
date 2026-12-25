@@ -46,6 +46,7 @@ import type {
   NavigateOptions,
   UseNavigateResult,
 } from "@tanstack/react-router";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import { PressLegs, type WritePress } from "@/hooks/use-write-press";
 import {
@@ -54,7 +55,14 @@ import {
   deleteNewChatDraftRow,
   openChatDraftRow,
   openNewChatDraftRow,
+  type DraftRowDeleteOutcome,
 } from "@/lib/drafts/draft-inventory-actions";
+import { fileHashesFromContent } from "@/lib/composer/file-attachments";
+import { markLandingDraftsReady } from "@/lib/composer/landing-image-gc";
+import {
+  keptBySweep,
+  keptFile,
+} from "@/lib/composer/__tests__/draft-file-sweep";
 import {
   acquireDraftMirrorSession,
   bindComposerDraftHost,
@@ -2832,5 +2840,142 @@ describe("deleted chat drafts and the shared address row", () => {
       ownerHostId: OTHER_HOST_ID,
       hostRevision: 5,
     });
+  });
+});
+
+interface DeletedFileDraft {
+  readonly outcome: DraftRowDeleteOutcome;
+  /** The files the draft of this kind names now. */
+  readonly named: () => ReadonlyArray<string>;
+  readonly drop: () => void;
+}
+
+const FILE_DRAFTS: ReadonlyArray<{
+  readonly kind: string;
+  readonly remove: (content: JsonContent) => Promise<DeletedFileDraft>;
+}> = [
+  {
+    kind: "landing",
+    remove: (content) => {
+      const store = useLandingDraftStore.getState();
+      const id = store.createDraft(null);
+      useLandingDraftStore.getState().setDraftContent(id, content, null);
+      const draft = useLandingDraftStore
+        .getState()
+        .drafts.find((entry) => entry.id === id);
+      if (draft === undefined) throw new Error("expected a draft");
+      return Promise.resolve({
+        outcome: deleteLandingDraftRow(draft, null, null),
+        named: () =>
+          useLandingDraftStore
+            .getState()
+            .drafts.flatMap((entry) => fileHashesFromContent(entry.content)),
+        drop: () => useLandingDraftStore.setState({ drafts: [] }),
+      });
+    },
+  },
+  {
+    kind: "chat",
+    remove: async (content) => {
+      useComposerDraftStore.getState().setSnapshot(ADDRESS, content, null);
+      const draftId = readComposerDraftSnapshot(ADDRESS).draftId;
+      if (draftId === null) throw new Error("expected a draft id");
+      return {
+        outcome: await deleteComposerDraftRow(
+          { ...ADDRESS, draftId, ownerHostId: null, foreign: false },
+          null,
+        ),
+        named: () =>
+          fileHashesFromContent(readComposerDraftSnapshot(ADDRESS).content),
+        drop: () => useComposerDraftStore.setState({ drafts: {} }),
+      };
+    },
+  },
+  {
+    kind: "new-chat",
+    remove: (content) => {
+      useNewConversationModalStore.getState().setContent(EPIC_ID, content);
+      const patch = () =>
+        useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
+      const draftId = patch()?.draftId ?? null;
+      if (draftId === null) throw new Error("expected a draft id");
+      return Promise.resolve({
+        outcome: deleteNewChatDraftRow(
+          { epicId: EPIC_ID, draftId, ownerHostId: null },
+          null,
+          currentWritePress(),
+        ),
+        named: () => {
+          const restored = patch()?.content ?? null;
+          return restored === null ? [] : fileHashesFromContent(restored);
+        },
+        drop: () =>
+          useNewConversationModalStore.setState({ draftPatchesByEpicId: {} }),
+      });
+    },
+  },
+];
+
+describe("a deleted draft's attached file", () => {
+  beforeEach(() => {
+    installFreshIndexedDb();
+    markLandingDraftsReady();
+  });
+
+  it.each(FILE_DRAFTS)(
+    "is kept while Undo of a $kind draft is offered, and after it is used",
+    async ({ remove }) => {
+      const file = await keptFile();
+      const deleted = await remove(file.content);
+      file.end();
+      const { outcome } = deleted;
+      if (!outcome.deleted || outcome.undo === null) {
+        throw new Error("expected an undoable delete");
+      }
+
+      expect(await keptBySweep(file.hash)).toBe(true);
+      expect(await outcome.undo(currentWritePress())).toBe(true);
+      expect(deleted.named()).toEqual([file.hash]);
+      expect(await keptBySweep(file.hash)).toBe(true);
+
+      // Back in the draft, the file is the draft's to keep and nothing else's.
+      deleted.drop();
+      expect(await keptBySweep(file.hash)).toBe(false);
+    },
+  );
+
+  it.each(FILE_DRAFTS)(
+    "goes once the offer to undo a $kind draft's delete expires",
+    async ({ remove }) => {
+      const file = await keptFile();
+      const { outcome } = await remove(file.content);
+      file.end();
+      if (!outcome.deleted || outcome.expireUndo === undefined) {
+        throw new Error("expected an Undo that expires");
+      }
+
+      expect(await keptBySweep(file.hash)).toBe(true);
+      outcome.expireUndo();
+      expect(await keptBySweep(file.hash)).toBe(false);
+    },
+  );
+
+  it("is not held by a delete that deletes nothing", async () => {
+    const file = await keptFile();
+    useComposerDraftStore.getState().setSnapshot(ADDRESS, file.content, null);
+    file.end();
+    const draftId = readComposerDraftSnapshot(ADDRESS).draftId;
+    if (draftId === null) throw new Error("expected a draft id");
+
+    // A browser refuses a hosted row listed without its delete witness.
+    const outcome = await deleteComposerDraftRow(
+      { ...ADDRESS, draftId, ownerHostId: HOST_ID, foreign: false },
+      null,
+    );
+
+    expect(outcome).toEqual({ deleted: false });
+    expect(await keptBySweep(file.hash)).toBe(true);
+    useComposerDraftStore.setState({ drafts: {} });
+    expect(await keptBySweep(file.hash)).toBe(false);
   });
 });

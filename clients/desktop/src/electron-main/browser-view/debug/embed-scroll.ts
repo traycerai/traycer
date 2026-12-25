@@ -7,7 +7,7 @@ const EMBED_SCROLL_WORLD = "traycerEmbedScroll";
 const EMBED_SCROLL_BINDING = "traycerEmbedScrollReport";
 
 /** Chromium lets a page glide on after a lift unless the finger rested this long. */
-const REST_MS = 80;
+export const REST_MS = 80;
 
 /**
  * Runs in every frame of an embedded page, for the one around the finger's can

@@ -23,7 +23,6 @@ import {
   chatFindSubagentResultUnitId,
   type ChatFindRow,
 } from "@/components/chat/chat-find";
-import { drawnMarkdownText } from "@/markdown/drawn-markdown-text";
 import {
   deriveA2ASendCollapsibleKey,
   deriveActivityGroupRenderId,
@@ -63,8 +62,8 @@ import {
 
 const TILE_INSTANCE_ID = "chat-find-test-tile";
 const SUBAGENT_READING = {
+  ...PLAIN_FIND_RENDERING,
   tileInstanceId: TILE_INSTANCE_ID,
-  markdownText: drawnMarkdownText,
 };
 
 describe("chat find projection of a drawn reply quote", () => {
@@ -507,7 +506,7 @@ describe("chat find projection", () => {
     ).toBe(true);
   });
 
-  it("indexes user structured text, assistant prose, and excludes next-step controls", () => {
+  it("indexes user structured text, assistant prose and next-step options, not controls", () => {
     const structuredContent: JsonContent = {
       type: "doc",
       content: [
@@ -537,7 +536,7 @@ describe("chat find projection", () => {
             "<TRAYCER_NEXT_STEPS>",
             "Choose one of these next steps.",
             "",
-            "- [] : Hidden button prompt",
+            "- [] : Next button prompt",
             "</TRAYCER_NEXT_STEPS>",
           ].join("\n"),
           isStreaming: false,
@@ -556,7 +555,7 @@ describe("chat find projection", () => {
     expect(joined).toContain("/fix search bar alignment");
     expect(joined).toContain("Visible assistant answer.");
     expect(joined).toContain("Choose one of these next steps.");
-    expect(joined).not.toContain("Hidden button prompt");
+    expect(joined).toContain("Next button prompt");
     expect(joined).not.toContain("Show more");
     expect(joined).not.toContain("Copy reply");
   });
@@ -1721,6 +1720,66 @@ describe("chat find projection", () => {
         },
         words: "rm -rf build",
         cardId: chatFindSegmentUnitId("shell-gate-unchecked:child"),
+      },
+      {
+        kind: "a permission request",
+        child: {
+          id: "child-edit",
+          kind: "file_change",
+          filePath: "src/app.ts",
+          operation: "edit",
+          diffSource: "snapshot",
+          beforeHash: null,
+          afterHash: null,
+          additions: 1,
+          deletions: 0,
+          sourceBlockIds: ["child-edit"],
+          reason: "snapshot",
+          isStreaming: false,
+          endState: null,
+          parentId: CARD_ID,
+          request: {
+            stamp: stampOf("permission-in-card", null, settlement({})),
+            paths: ["src/app.ts"],
+          },
+        },
+        words: "src/app.ts",
+        cardId: "permission-in-card",
+      },
+      {
+        kind: "a proposed connector",
+        child: {
+          ...sendTool("child-connector", ""),
+          agentMessageSend: null,
+          connectorProposal: {
+            catalogueId: "slack",
+            reason: "to post updates",
+            dismissed: false,
+          },
+          parentId: CARD_ID,
+        },
+        words: "Slack",
+        cardId: "child-connector",
+      },
+      {
+        kind: "a proposed trigger",
+        child: {
+          ...sendTool("child-trigger", ""),
+          agentMessageSend: null,
+          triggerProposal: {
+            catalogueId: "sentry",
+            scopeKey: "acme/web",
+            scopeLabel: "Acme web",
+            eventKind: "issue.created",
+            filters: {},
+            reason: "watch the errors",
+            installSnapshot: { state: "disconnected" },
+            dismissed: false,
+          },
+          parentId: CARD_ID,
+        },
+        words: "Acme web",
+        cardId: "child-trigger",
       },
     ])(
       "opens the card and then $kind inside it for a match there",

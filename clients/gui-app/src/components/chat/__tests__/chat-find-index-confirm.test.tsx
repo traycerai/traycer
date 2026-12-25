@@ -2356,35 +2356,7 @@ const CENSUS_ROWS: ReadonlyArray<CensusRow> = [
     }),
   },
   {
-    // 4. A TRAYCER_NEXT_STEPS option line - find indexes only the prose
-    // (`part.prose`), never an option's own `prompt` text.
-    name: "a TRAYCER_NEXT_STEPS option line's own text",
-    hostText: "pick the needle option next",
-    query: "needle",
-    hydratedModel: assistantSegmentsRow({
-      rowId: "assistant:t-next-steps",
-      persistentMessageId: "a-next-steps",
-      createdAt: 5,
-      segments: [
-        {
-          id: "next-steps-1",
-          kind: "text",
-          markdown: [
-            "Visible assistant answer.",
-            "",
-            "<TRAYCER_NEXT_STEPS>",
-            "Choose one of these next steps.",
-            "",
-            "- [] : pick the needle option next",
-            "</TRAYCER_NEXT_STEPS>",
-          ].join("\n"),
-          isStreaming: false,
-        },
-      ],
-    }),
-  },
-  {
-    // 5. A `$`-written skill chip - literal fixture copied from
+    // 4. A `$`-written skill chip - literal fixture copied from
     // chat-find-projection.test.ts's own "$-triggered chip" cell: the host
     // reads the canonical `/name`, the rendered chip is `$name`.
     name: "a $-written skill chip (host reads /name, DOM paints $name)",
@@ -2413,7 +2385,7 @@ const CENSUS_ROWS: ReadonlyArray<CensusRow> = [
     },
   },
   {
-    // 6. A `fallback_applied` notice's `message` field - only the title is
+    // 5. A `fallback_applied` notice's `message` field - only the title is
     // painted (`providerNoticeSegmentSearchText`'s `fallback_applied` branch
     // discards `message`).
     name: "a fallback_applied notice's message field",
@@ -2440,7 +2412,7 @@ const CENSUS_ROWS: ReadonlyArray<CensusRow> = [
     }),
   },
   {
-    // 7. A settled card's absorbed anchor error: `routingSettledNoticeId` +
+    // 6. A settled card's absorbed anchor error: `routingSettledNoticeId` +
     // `manualRungAnchorId` pair the notice with the error segment on the same
     // row; `settledCardSearchUnits` returns `[]` for the anchor segment
     // itself (`segment.id === settled.anchorId`) - its error message is

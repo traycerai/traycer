@@ -1,21 +1,13 @@
 import type { Element, ElementContent, Root, RootContent } from "hast";
-import { drawnMarkdownBlocks, drawnMarkdownTree } from "./drawn-markdown";
-import { PARAGRAPH_TAGS } from "./paragraph-tags";
 import {
-  TRAYCER_AGENT_TAG,
-  TRAYCER_MERMAID_TAG,
-  TRAYCER_WIREFRAME_TAG,
-} from "./plugins/const";
-import { isUuidReferenceCandidate } from "./plugins/rehype-traycer-agent-references";
+  agentReferenceOf,
+  drawnMarkdownBlocks,
+  drawnMarkdownTree,
+  type AgentLabelResolver,
+} from "./drawn-markdown";
+import { PARAGRAPH_TAGS } from "./paragraph-tags";
+import { TRAYCER_MERMAID_TAG, TRAYCER_WIREFRAME_TAG } from "./plugins/const";
 import { parseTraycerNextStepsMarkdown } from "./traycer-next-steps";
-
-export type AgentReferenceDisplay = "text" | "code";
-
-/** The label a reference chip shows, or `null` when drawn as written. */
-export type AgentLabelResolver = (
-  referenceId: string,
-  display: AgentReferenceDisplay,
-) => string | null;
 
 /**
  * A reply's paragraphs, projected from its markdown for a row that does not
@@ -67,16 +59,6 @@ function spokenMarkdown(
   );
 }
 
-function textOf(nodes: ReadonlyArray<RootContent | ElementContent>): string {
-  return nodes
-    .map((node) => {
-      if (node.type === "text") return node.value;
-      if (node.type === "element") return textOf(node.children);
-      return "";
-    })
-    .join("");
-}
-
 function spokenParagraphs(
   tree: Root,
   resolveAgentLabel: AgentLabelResolver,
@@ -102,7 +84,7 @@ function spokenParagraphs(
       }
       // The chip in place of an id-shaped token, as `AgentReferenceMarkdown`
       // draws it for a reference in prose and for one in inline code.
-      const reference = agentReference(node.tagName, node.properties, node);
+      const reference = agentReferenceOf(node);
       if (reference !== null) {
         current +=
           resolveAgentLabel(reference.referenceId, reference.display) ??
@@ -135,26 +117,4 @@ function shownChildren(node: Element): ReadonlyArray<ElementContent> {
     (child) => child.type === "element" && child.tagName === "summary",
   );
   return summary === undefined ? [] : [summary];
-}
-
-function agentReference(
-  tagName: string,
-  properties: Readonly<Record<string, unknown>>,
-  node: { readonly children: ReadonlyArray<ElementContent> },
-): {
-  readonly referenceId: string;
-  readonly display: AgentReferenceDisplay;
-} | null {
-  if (tagName === TRAYCER_AGENT_TAG) {
-    const id = properties["data-agent-id"];
-    if (typeof id !== "string") return null;
-    const display: AgentReferenceDisplay =
-      properties["data-display"] === "code" ? "code" : "text";
-    return { referenceId: id, display };
-  }
-  if (tagName !== "code" || properties.className !== undefined) return null;
-  const text = textOf(node.children).trim();
-  return isUuidReferenceCandidate(text)
-    ? { referenceId: text, display: "code" }
-    : null;
 }

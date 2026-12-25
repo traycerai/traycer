@@ -1,4 +1,3 @@
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   liveHandleHasUnsyncedEdits,
   type HeldArtifactBody,
@@ -73,12 +72,7 @@ export function reserveEpicSessionBodyCarry(
   const hasInheritedSources = registry
     .bodyCarrySources(epicId)
     .some((source) => source.userId === userId);
-  const carriesBodies =
-    outgoing?.userId === userId &&
-    (hasInheritedSources ||
-      outgoing.hostId === successor.hostId ||
-      outgoing.hostId === POOL_HOST_ID ||
-      successor.hostId === POOL_HOST_ID);
+  const carriesBodies = outgoing?.userId === userId;
   const heldBodies = carriesBodies
     ? holdMountedBodies(
         outgoing,

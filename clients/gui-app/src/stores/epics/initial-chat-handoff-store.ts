@@ -35,9 +35,11 @@ import type {
 } from "@traycer/protocol/host/worktree-schemas";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import type { EdgeDropPosition } from "@/stores/epics/canvas/tile-tree";
-import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
+import {
+  registerContentRootSource,
+  registerExtraImageRootSource,
+} from "@/lib/composer/landing-image-budget";
 import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
-import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
 import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
 import { installDesktopUndeliveredSendsFollow } from "@/lib/persist/cross-window-rehydrate";
@@ -2008,25 +2010,25 @@ installDesktopUndeliveredSendsFollow(
   persistKey(STORE_KEYS.initialChatHandoff),
 );
 
+function unconsumedHandoffs() {
+  // Unknown until this window has read the handoffs from main.
+  requireUndeliveredSendsLoaded(persistKey(STORE_KEYS.initialChatHandoff));
+  return Object.values(useInitialChatHandoffStore.getState().handoffs).filter(
+    (handoff) => handoff.status !== "failed",
+  );
+}
+
+registerContentRootSource({
+  contents: () =>
+    unconsumedHandoffs().flatMap((handoff) => [
+      handoff.content,
+      ...(handoff.followUps ?? []).flatMap((item) => item.content ?? []),
+    ]),
+});
+
 registerExtraImageRootSource({
-  hashes: () => {
-    // Unknown until this window has read the handoffs from main.
-    requireUndeliveredSendsLoaded(persistKey(STORE_KEYS.initialChatHandoff));
-    const hashes: string[] = [];
-    for (const handoff of Object.values(
-      useInitialChatHandoffStore.getState().handoffs,
-    )) {
-      if (handoff.status === "failed") continue;
-      hashes.push(...blobHashesFromContent(handoff.content));
-      for (const item of handoff.followUps ?? []) {
-        if (item.content !== undefined)
-          hashes.push(...blobHashesFromContent(item.content));
-      }
-      if (handoff.browserAnnotations !== undefined)
-        hashes.push(
-          ...collectAnnotationImageHashes(handoff.browserAnnotations),
-        );
-    }
-    return hashes;
-  },
+  hashes: () =>
+    unconsumedHandoffs().flatMap((handoff) =>
+      collectAnnotationImageHashes(handoff.browserAnnotations ?? []),
+    ),
 });
