@@ -109,20 +109,23 @@ useComposerRunSettingsStore
   .getState()
   .setEpicRunSettings(EPIC_ID, HOST_ID, RUN_SETTINGS, Date.now());
 
+/** A chat stream's client, which sends nothing anywhere. */
+export const stubChatStreamClient = {
+  sendAction: () => undefined,
+  sameTurnSteeringProtocolSupported: () => true,
+  queuedWorktreeIntentProtocolSupported: () => true,
+  accessPublicationProtocolSupported: () => true,
+  draftBlobBridgeSupported: () => false,
+  requestTranscriptRange: () => undefined,
+  requestResnapshot: () => undefined,
+  heldRecordsLine: () => null,
+  close: () => undefined,
+};
+
 let liveCallbacks: ChatStreamCallbacks | null = null;
 __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   liveCallbacks = callbacks;
-  return {
-    sendAction: () => undefined,
-    sameTurnSteeringProtocolSupported: () => true,
-    queuedWorktreeIntentProtocolSupported: () => true,
-    accessPublicationProtocolSupported: () => true,
-    draftBlobBridgeSupported: () => false,
-    requestTranscriptRange: () => undefined,
-    requestResnapshot: () => undefined,
-    heldRecordsLine: () => null,
-    close: () => undefined,
-  };
+  return stubChatStreamClient;
 });
 
 export const OPEN_SESSION = openStoreForTest({
@@ -160,7 +163,7 @@ function firstMessage(request: CreateChatRequestV18): Chat["messages"] {
   ];
 }
 
-function moreMessages(texts: ReadonlyArray<string>): Chat["messages"] {
+export function moreMessages(texts: ReadonlyArray<string>): Chat["messages"] {
   return texts.map((text, index) => ({
     role: "user",
     messageId: `message-more-${String(index)}`,
@@ -178,31 +181,37 @@ function moreMessages(texts: ReadonlyArray<string>): Chat["messages"] {
   }));
 }
 
-function deliverSnapshot(moreTexts: ReadonlyArray<string>): void {
-  if (createRequest === null || liveCallbacks === null)
-    throw new Error("the new bot's chat is not open yet");
+/** Sends an open chat's first snapshot, or a later one in its place. */
+export function deliverChatSnapshot(
+  callbacks: ChatStreamCallbacks,
+  chat: {
+    readonly id: string;
+    readonly title: string;
+    readonly messages: Chat["messages"];
+  },
+): void {
   const now = Date.now();
-  liveCallbacks.onConnectionStatus("open", null, null, null);
-  liveCallbacks.onSnapshot({
+  callbacks.onConnectionStatus("open", null, null, null);
+  callbacks.onSnapshot({
     kind: "snapshot",
     hasBinaryPayload: false,
     epicId: EPIC_ID,
-    chatId: createRequest.chatId,
+    chatId: chat.id,
     snapshot: {
       pendingRequests: [],
       chat: {
-        id: createRequest.chatId,
+        id: chat.id,
         parentId: null,
         userId: OWNER_ID,
         hostId: HOST_ID,
-        title: createRequest.title,
+        title: chat.title,
         createdAt: now,
         updatedAt: now,
         isTitleEditedByUser: false,
         settings: RUN_SETTINGS,
         activeSessionChain: null,
         claudePendingWakes: [],
-        messages: [...firstMessage(createRequest), ...moreMessages(moreTexts)],
+        messages: chat.messages,
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
@@ -226,6 +235,16 @@ function deliverSnapshot(moreTexts: ReadonlyArray<string>): void {
       heldUpdates: [],
       portForwards: [],
     },
+  });
+}
+
+function deliverSnapshot(moreTexts: ReadonlyArray<string>): void {
+  if (createRequest === null || liveCallbacks === null)
+    throw new Error("the new bot's chat is not open yet");
+  deliverChatSnapshot(liveCallbacks, {
+    id: createRequest.chatId,
+    title: createRequest.title,
+    messages: [...firstMessage(createRequest), ...moreMessages(moreTexts)],
   });
 }
 

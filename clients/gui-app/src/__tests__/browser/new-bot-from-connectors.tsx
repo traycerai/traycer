@@ -14,7 +14,6 @@ import {
   createRouter,
   Outlet,
   RouterProvider,
-  useParams,
   useRouter,
   useRouterState,
 } from "@tanstack/react-router";
@@ -26,9 +25,6 @@ import {
 } from "@traycer/protocol/framework/index";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
-import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
-import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
-import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import { renderHostedChatSurfaceBody } from "@/components/epic-canvas/surface-host/hosted-chat-surface-body";
 import { SettingsSurface } from "@/components/settings/settings-surface";
@@ -40,7 +36,6 @@ import {
   type HostRpcRegistry,
   type MessengerFactory,
 } from "@/lib/host";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { EpicSessionControllerBridge } from "@/providers/epic-session-controller-bridge";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -65,7 +60,7 @@ import {
   OWNER_ID,
   runnerHost,
 } from "./new-bot-chat-support";
-import { BotsList, RequestContext, ShownTile } from "./new-bot-chat-views";
+import { RequestContext, TaskView } from "./new-bot-chat-views";
 import { settingsHostHandlers } from "./settings-modal-handlers";
 import { SettingsModalLayer } from "./settings-modal-support";
 import "@/lib/theme-applier";
@@ -176,34 +171,6 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> =
       appliedFilterContract: "v1.4" as const,
     }),
   });
-
-/** The task as its tab shows it: the Bots list beside the pane's tile. */
-function TaskView(): ReactNode {
-  const { tabId } = useParams({ from: "/epics/$epicId/$tabId" });
-  return (
-    <EpicSessionContext value={OPEN_SESSION}>
-      <TabHostProvider hostId={HOST_ID}>
-        <SnapshotLoadingProvider
-          value={{ snapshotLoaded: true, snapshotFetchError: null }}
-        >
-          <EpicViewTabContext value={tabId}>
-            <div
-              data-task-view
-              className="task-ground-scope canvas-token-scope relative flex h-safe-dvh w-full bg-canvas text-foreground"
-            >
-              <aside className="w-1/4 overflow-y-auto px-2 max-md:hidden">
-                <BotsList viewTabId={tabId} />
-              </aside>
-              <div className="relative h-full min-w-0 flex-1">
-                <ShownTile viewTabId={tabId} />
-              </div>
-            </div>
-          </EpicViewTabContext>
-        </SnapshotLoadingProvider>
-      </TabHostProvider>
-    </EpicSessionContext>
-  );
-}
 
 /**
  * Settings and the window over it. The window belongs to Settings, as in the
