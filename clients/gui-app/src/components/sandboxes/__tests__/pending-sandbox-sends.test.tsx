@@ -2542,6 +2542,15 @@ describe("a send whose sandbox cannot take it", () => {
       });
       expect(createChatCalls()).toEqual([]);
 
+      // The New bot box is already open, and empty.
+      useNewConversationModalOpenStore.getState().open({
+        epicId: "epic-1",
+        tabId: "tab-1",
+        placement: null,
+        parentId: null,
+        hostId: null,
+        box: "already-open",
+      });
       fireEvent.click(
         within(screen.getByTestId("sandbox-refusal-line")).getByRole("button", {
           name: "Use Task host",
@@ -2559,6 +2568,10 @@ describe("a send whose sandbox cannot take it", () => {
       expect(useNewConversationModalOpenStore.getState().request).toMatchObject(
         { epicId: "epic-1", tabId: "tab-1", placement: PANE },
       );
+      // An open box reads its draft only as it mounts: a new `box` mounts it.
+      const box = useNewConversationModalOpenStore.getState().request?.box;
+      expect(box).toEqual(expect.any(String));
+      expect(box).not.toBe("already-open");
     } finally {
       restoreLocks();
     }

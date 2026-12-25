@@ -59,6 +59,7 @@ export const TARGET: StagedSandboxTarget = {
 };
 
 export const MESSAGE = {
+  createdAt: 1,
   sendId: SEND,
   userId: USER,
   epicId: EPIC,
