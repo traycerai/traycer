@@ -86,7 +86,7 @@ function BotWebhook(props: {
 }) {
   const { form } = props;
   const receiver = useWebhookReceiver(form, props.webhook.receiverChatId);
-  return form.canEdit || form.removalsOnly ? (
+  return form.canEdit ? (
     <WebhookRow {...props} receiver={receiver} />
   ) : (
     <WebhookViewerRow

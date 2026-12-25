@@ -136,6 +136,7 @@ const SET_ASIDE_THREAD_ID = "bot-row-thread-set-aside";
 const PARAMS = new URLSearchParams(window.location.search);
 const SETTINGS_MENTIONS = PARAMS.get("settings-mentions");
 const OWNER_ID = "bot-row-owner";
+const OWNS_BOTS = PARAMS.get("settings-webhooks") !== "viewer";
 const NOW = Date.now();
 /** The signed-in person: a thread row is under Mine only for the person who started it. */
 const VIEWER_ID = "bot-row-viewer";
@@ -169,7 +170,7 @@ function threadRow(
     createdAt: NOW - 60_000,
     updatedAt: NOW - 60_000,
     archivedAt: null,
-    ownedByViewer: true,
+    ownedByViewer: OWNS_BOTS,
     hostId: HOST_ID,
     userId: null,
     starterUserId: threadOf === null ? null : VIEWER_ID,
@@ -633,8 +634,7 @@ function makeMeta(): EarlyMetaEpic {
       createdBy: "u",
       version: "1",
     },
-    permissionRole:
-      PARAMS.get("settings-webhooks") === "viewer" ? "viewer" : "editor",
+    permissionRole: "editor",
     repos: [],
     workspaces: [],
     repoMapping: [],
@@ -655,6 +655,7 @@ function labelledBot(id: string): ChatProjection {
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "bot",
+    ownedByViewer: OWNS_BOTS,
     appearance:
       SETTINGS_MENTIONS === null ? undefined : { mark: null, color: null },
   });

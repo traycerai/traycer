@@ -65,6 +65,9 @@ const SCENARIOS: Readonly<
     },
   ],
   handed: (handedTo) => [{ ...USED, receiverChatId: handedTo }],
+  "handed-missed": (handedTo) => [
+    { ...USED, receiverChatId: handedTo, notDelivered: 3 },
+  ],
   viewer: () => [{ ...USED, address: null, keyHint: null }],
 };
 
