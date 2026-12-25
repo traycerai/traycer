@@ -174,6 +174,8 @@ interface ViewableEntry {
 
 declare global {
   interface Window {
+    /** The offset the view stood at when `?jump` took it; unset until then. */
+    __jumpedFrom?: number;
     /** Sets the anchor from where each content's reading element stands now. */
     __capture?: (spec: AnchorSpec) => LegendListReaderAnchor;
     /** Sets an anchor of these list keys, each with no element and no offsets. */
@@ -438,6 +440,7 @@ export function Harness() {
       const end = scroller.scrollHeight - scroller.clientHeight;
       if (scroller.scrollTop === 0 || scroller.scrollTop < end - 1) return;
       stop();
+      window.__jumpedFrom = scroller.scrollTop;
       list
         .scrollToOffset({ offset: jumpOffset, animated: false })
         .catch(() => undefined);

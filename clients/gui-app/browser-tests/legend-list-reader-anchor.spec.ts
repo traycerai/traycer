@@ -84,6 +84,7 @@ interface Metrics {
 
 declare global {
   interface Window {
+    __jumpedFrom?: number;
     __capture?: (spec: AnchorSpec) => unknown;
     __retire?: () => boolean;
     __setPaneHeight?: (height: number) => void;
@@ -1209,6 +1210,9 @@ test.describe("the hold and the list's other writes", () => {
     await expect(page.locator("[data-reading]").first()).toBeAttached();
     await nextFrames(page, 20);
 
+    // A list that never left the start stands there without the jump, too.
+    const jumpedFrom = await page.evaluate(() => window.__jumpedFrom ?? 0);
+    expect(jumpedFrom).toBeGreaterThan(0);
     expect((await metrics(page)).scrollTop).toBe(0);
     // The first row stands under the 40px header.
     expect(await page.evaluate(() => window.__rowTop?.("c0") ?? null)).toBe(40);
