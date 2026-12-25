@@ -20,6 +20,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { keepThreadStartMessage } from "@/stores/courier/thread-start-message-store";
 import {
   changeChatDraft,
+  changeSentChatDraft,
   type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -34,6 +35,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { v4 as uuid } from "uuid";
 import { OlderComputerError } from "./older-computer";
 import { base64ToBytes } from "@/lib/composer/image-base64";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
   startDraftFileWrite,
   startImageRestore,
@@ -81,7 +83,12 @@ const OVERRIDES_EVERY_SETTING: ChatSettingsOverrideMask = {
   ultracode: true,
 };
 
-interface FirstSend {
+type Submission = NonNullable<ChatDraft["submission"]>;
+/** A first message as a press of this window sends it. */
+export type SentSubmission = Submission & Required<Pick<Submission, "typed">>;
+
+/** What a draft's first message is sent with, beside the draft itself. */
+interface FirstSendLaunch {
   settings: ChatRunSettings | null;
   /**
    * Whether `settings` name an agent or model shown because the draft's own
@@ -99,6 +106,10 @@ interface FirstSend {
   worktreeIntent?: WorktreeIntent | null;
   deferWorktreeProvisioning?: boolean;
   content?: JsonContent;
+}
+
+/** What becomes of the draft once its first message has an answer. */
+interface FirstSendSettling {
   flushLocalDraft: (() => Promise<void> | void) | null;
   /**
    * The edit to save with the outcome in `current`: `destination` is the chat
@@ -117,12 +128,15 @@ interface FirstSend {
    */
   readLaterText?: () => JsonContent | null;
   onFlushError: (() => void) | null;
+}
+
+interface FirstSend extends FirstSendLaunch, FirstSendSettling {
   dispatch: (request: CreateChatRequestV18) => Promise<CreateChatResponseV18>;
 }
 
 function openingSettings(
   draft: ChatDraft,
-  input: FirstSend,
+  input: FirstSendLaunch,
 ): {
   readonly settings: ChatRunSettingsOverrideValues | null;
   /** Which of `settings` a thread takes in place of its bot's. */
@@ -174,7 +188,7 @@ function threadPicks(
 }
 
 function ownWorkspace(
-  input: FirstSend,
+  input: FirstSendLaunch,
 ): Pick<
   CreateChatRequestV18,
   "workspaceMode" | "worktreeIntent" | "deferWorktreeProvisioning"
@@ -236,10 +250,11 @@ function draftTitle(draft: ChatDraft, content: JsonContent): string {
   );
 }
 
-function freeze(
+/** The first message as it is sent, and as every retry sends it again. */
+export function draftSubmission(
   draft: ChatDraft,
-  input: FirstSend,
-): NonNullable<ChatDraft["submission"]> {
+  input: FirstSendLaunch,
+): SentSubmission {
   const {
     thread,
     epicId,
@@ -403,6 +418,50 @@ function hostIssue(code: HostRpcError["code"]): Outcome {
   }
 }
 
+/** What a draft says of its send until the send has an answer. */
+function awaitingAnswer(
+  current: ChatDraft,
+  token: string,
+): Pick<ChatDraft, "attempt" | "token" | "issue"> {
+  return {
+    attempt: current.attempt + 1,
+    token,
+    issue: { message: "The send was not confirmed.", retryable: true },
+  };
+}
+
+/** Matches no revision of a draft. */
+const EDITED_ELSEWHERE = -1;
+
+/**
+ * Saves that `sent` has left, in a draft that was not saved before it did.
+ * It is written whatever the draft holds by now: the message is out. Text
+ * another window saved stays, as an edit made after it. `boxSaved` is whether
+ * the box this message was sent from is in the draft.
+ */
+export async function markDraftSent(
+  draft: Pick<ChatDraft, "userId" | "id">,
+  sent: SentSubmission,
+  boxSaved: boolean,
+): Promise<ChatDraft | undefined> {
+  const token = uuid();
+  const { chatId, hostId } = sent.request;
+  return changeSentChatDraft(draft, (current) => {
+    const edited = boxSaved && !jsonValuesEqual(current.content, sent.typed);
+    return {
+      ...current,
+      chatId,
+      hostId,
+      content: edited ? current.content : sent.typed,
+      submission: {
+        ...sent,
+        revision: edited ? EDITED_ELSEWHERE : current.revision,
+      },
+      ...awaitingAnswer(current, token),
+    };
+  });
+}
+
 async function claim(draft: ChatDraft, input: FirstSend) {
   const token = uuid();
   const pending = await changeChatDraft(draft, (current) => {
@@ -415,10 +474,8 @@ async function claim(draft: ChatDraft, input: FirstSend) {
       return current;
     return {
       ...current,
-      submission: current.submission ?? freeze(current, input),
-      attempt: current.attempt + 1,
-      token,
-      issue: { message: "The send was not confirmed.", retryable: true },
+      submission: current.submission ?? draftSubmission(current, input),
+      ...awaitingAnswer(current, token),
     };
   });
   return pending?.token === token ? pending : null;
@@ -456,18 +513,36 @@ export async function sendChatDraft(
   draft: ChatDraft,
   input: FirstSend,
 ): Promise<void> {
-  const signedIn = () =>
-    useAuthStore.getState().profile?.userId === draft.userId;
-  if (!signedIn()) return;
+  if (!signedInAs(draft)) return;
   const pending = await claim(draft, input);
-  if (!pending?.submission || !signedIn()) return;
+  if (!pending?.submission || !signedInAs(draft)) return;
+  const { request } = pending.submission;
+  await settleDraftSend(pending, draft.revision, input, () =>
+    input.dispatch(request),
+  );
+}
+
+function signedInAs(draft: ChatDraft): boolean {
+  return useAuthStore.getState().profile?.userId === draft.userId;
+}
+
+/**
+ * Records in `pending`, the draft as it was sent, what `dispatch` answers. The
+ * draft was at `revision` when its message was read.
+ */
+export async function settleDraftSend(
+  pending: ChatDraft,
+  revision: number,
+  input: FirstSendSettling,
+  dispatch: () => Promise<CreateChatResponseV18>,
+): Promise<void> {
   keepStartMessage(pending, pending.chatId);
   let outcome: Outcome;
   let mismatch: ChatDraftAddress | null = null;
   try {
-    const result = await input.dispatch(pending.submission.request);
+    const result = await dispatch();
     outcome = settle(pending, result);
-    if (outcome.destination !== null && signedIn())
+    if (outcome.destination !== null && signedInAs(pending))
       keepStartMessage(pending, outcome.destination);
     if (result.refusal?.kind === "mismatch")
       mismatch = result.refusal.destination;
@@ -477,7 +552,7 @@ export async function sendChatDraft(
   const flushFailed = await tryFlushLocalDraft(input.flushLocalDraft);
   const { readLaterText } = input;
   const folded: { edit: PendingLocalDraftEdit | null } = { edit: null };
-  const saved = await changeChatDraft(pending, (current) => {
+  const saved = await changeSentChatDraft(pending, (current) => {
     if (current.token !== pending.token) {
       folded.edit = null;
       return current;
@@ -486,7 +561,7 @@ export async function sendChatDraft(
       readLaterText !== undefined &&
       mismatch === null &&
       outcome.destination === current.chatId &&
-      current.revision === draft.revision &&
+      current.revision === revision &&
       capturesWereSent(current);
     folded.edit =
       handsOver || input.readPendingEdit === null
