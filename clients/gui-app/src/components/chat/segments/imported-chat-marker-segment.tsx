@@ -1,7 +1,8 @@
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
+import { harnessDisplayName } from "@/components/session-import/session-import-model";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { importedChatMarkerLabel } from "@/components/chat/segments/imported-chat-marker-display";
+import { formatAbsoluteDateTime } from "@/lib/relative-time";
 
 interface ImportedChatMarkerSegmentProps {
   readonly sourceProvider: GuiHarnessId;
@@ -27,7 +28,7 @@ export function ImportedChatMarkerSegment(
   props: ImportedChatMarkerSegmentProps,
 ) {
   const { sourceProvider, importedAt, sourceCwd } = props;
-  const label = importedChatMarkerLabel({ sourceProvider, importedAt });
+  const label = `Imported from ${harnessDisplayName(sourceProvider)} · ${formatAbsoluteDateTime(importedAt)}`;
   return (
     <div
       role="note"
@@ -50,7 +51,6 @@ export function ImportedChatMarkerSegment(
             reader will find it. */}
         <button
           type="button"
-          data-find-include="true"
           aria-label={`${label}. Source directory ${sourceCwd}`}
           className="inline-flex min-w-0 items-center gap-1.5 rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >

@@ -874,8 +874,9 @@ export function TaskMoveSetupDetailsView(props: {
           </ul>
         ) : (
           <p className="text-muted-foreground">
-            Everything moving bots use is configured in {props.destinationLabel}
-            .
+            {setup.checking
+              ? `Checking the setup in ${props.destinationLabel}…`
+              : `Everything moving bots use is configured in ${props.destinationLabel}.`}
           </p>
         )}
 

@@ -6,16 +6,16 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { FIND_BLOCK_ATTR } from "@/lib/find-engine/find-blocks";
+import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
 import { cn } from "@/lib/utils";
-import { FindMirror } from "@/markdown/components/find-mirror";
+import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
 import {
   changedSkills,
   skillsSentence,
   type ChangedSkill,
 } from "./changed-skills";
 import { ChangedSkillsMenu } from "./changed-skills-menu";
-import { countedSkillNames, useKeepDrawnText } from "./skills-line-find";
+import { useKeepDrawnNames } from "./skills-line-find";
 import type { AgentSkillChange, SkillHome } from "./skill-change-standing";
 import {
   skillOpener,
@@ -36,30 +36,33 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * sentence by itself. The row never wraps: its words shorten instead.
  */
 export function SkillsLine(props: {
+  /** The line's segment id, which stays as later changes join the line. */
+  readonly lineId: string;
   /** In order, and all made in one environment. */
   readonly changes: readonly AgentSkillChange[];
-  readonly findUnitId: string;
 }): ReactNode {
   const home = useSkillHome(props.changes);
   return (
     <SkillsLineAt
       key={home?.environment.environmentId}
+      lineId={props.lineId}
       changes={props.changes}
       home={home}
-      findUnitId={props.findUnitId}
     />
   );
 }
 
 function SkillsLineAt(props: {
+  readonly lineId: string;
   readonly changes: readonly AgentSkillChange[];
   readonly home: SkillHome | null;
-  readonly findUnitId: string;
 }): ReactNode {
-  const { changes, home } = props;
+  const { lineId, changes, home } = props;
   const [menuOpen, setMenuOpen] = useState(false);
   const skills = changedSkills(useSkillChangeStandings(changes, home));
-  useKeepDrawnText(changes, skills);
+  useKeepDrawnNames(changes, skills);
+  const find = useCardFind(lineId);
+  const findUnitId = chatFindSegmentUnitId(lineId);
   const counts = skills.length > 1;
   const open = counts ? () => setMenuOpen(true) : skillOpener(home, skills[0]);
   return (
@@ -70,18 +73,15 @@ function SkillsLineAt(props: {
       data-mobile-shell-touch-scope=""
       // On touch Review's taller hit area reaches past the row into the
       // bubble drawn after it, so the row stands above that bubble there.
-      className="relative flex w-full justify-start py-0.5 pointer-coarse:z-10"
+      className="relative flex w-full flex-col items-start py-0.5 pointer-coarse:z-10"
     >
       {/* What a reader's place holds on to when the row is at the top of the
           view: its own box, with no words, since its words change with a
           decision and as the run grows. */}
       <span aria-hidden className="pointer-events-none absolute inset-0" />
       <div
-        data-chat-find-unit={props.findUnitId}
-        // A match on a skill the row only counts marks the whole row.
-        {...{ [FIND_BLOCK_ATTR]: "skills" }}
-        // The mark stays inside the row, which clips what is drawn further out.
-        className="group/skills relative flex max-w-full min-w-0 rounded-sm data-find-hit:bg-primary/9 data-[find-hit=active]:bg-primary/16 data-[find-hit=active]:outline-2 data-[find-hit=active]:outline-primary/75"
+        data-chat-find-unit={counts ? undefined : findUnitId}
+        className="group/skills relative flex max-w-full min-w-0"
       >
         {counts ? (
           <SkillsMenuButton
@@ -102,8 +102,17 @@ function SkillsLineAt(props: {
           />
         )}
         <SkillsLineWords skills={skills} onOpen={open} />
-        <FindMirror text={countedSkillNames(skills)} />
       </div>
+      {/* Where a match on a skill the row only counts can be read. The menu
+          would take the keyboard from the find bar. */}
+      {counts && find?.forcedOpen === true ? (
+        <p
+          data-chat-find-unit={findUnitId}
+          className="m-0 max-w-full px-1 text-ui-sm text-foreground/75"
+        >
+          {skills.map(({ name }) => name).join(", ")}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -152,6 +161,7 @@ function SkillsLineWords(props: {
 }): ReactNode {
   const { skills, onOpen } = props;
   const { verb, skills: named, rest } = skillsSentence(skills);
+  const namesOne = skills.length === 1;
   return (
     <p
       className={cn(
@@ -161,13 +171,16 @@ function SkillsLineWords(props: {
         onOpen !== null && "pointer-events-none",
       )}
     >
-      <span className="shrink-0">{verb}</span>
+      <span data-find-skip="" className="shrink-0">
+        {verb}
+      </span>
       <Sparkles className="size-3.5 shrink-0" aria-hidden />
       <span className="flex min-w-0">
         <span
+          data-find-skip={namesOne ? undefined : ""}
           className={cn(
             "text-foreground/75",
-            skills.length === 1
+            namesOne
               ? // A long name gives way before the words after it do.
                 "max-w-80 min-w-8 shrink-99 truncate"
               : "shrink-0 underline decoration-foreground/30 underline-offset-2",
@@ -175,7 +188,10 @@ function SkillsLineWords(props: {
         >
           {named}
         </span>
-        <span className="min-w-0 overflow-hidden text-ellipsis whitespace-pre">
+        <span
+          data-find-skip=""
+          className="min-w-0 overflow-hidden text-ellipsis whitespace-pre"
+        >
           {rest}
         </span>
       </span>

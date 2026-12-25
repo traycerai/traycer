@@ -556,9 +556,7 @@ describe("a decided approval's counted words and its drawn ones", () => {
   it("agree on the call and the reason, which a match opens", () => {
     const message = assistant([decided]);
     drawAssistant(message, false);
-    // The line stands in an activity group, whose summary is a unit too.
-    const [summary, line, reason] = unitsOf([message], false);
-    expect(summary.text).toBe("Denied 1 request");
+    const [line, reason] = unitsOf([message], false);
     const isLineOpen = () =>
       queryMountedChatFindUnit(document.body, line.unitId)?.getAttribute(
         "aria-expanded",

@@ -1,10 +1,12 @@
 /// <reference types="node" />
 
+import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { GIT_OUTPUT_MAX_BUFFER_BYTES } from "../../../../scripts/git-output-limit.cjs";
 
 /**
  * `content-visibility: hidden` and `auto` stay out of the app, in style sheets,
@@ -43,7 +45,7 @@ const ALLOWED: ReadonlyMap<string, string> = new Map([
 ]);
 
 /** `visible` skips nothing; everything else, a variable included, may. */
-const CSS_DECLARATION = /content-visibility\s*:(?!\s*visible\b)/;
+const CSS_DECLARATION = /content-visibility\s*:(?!\s*visible\b)/i;
 /** The attribute the engine's own style sheet gives the rule. */
 const UNTIL_FOUND = "until-found";
 
@@ -54,6 +56,7 @@ function isVisible(node: ts.Expression): boolean {
 function nameOf(node: ts.Node): string | null {
   if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) return node.text;
   if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  if (ts.isComputedPropertyName(node)) return nameOf(node.expression);
   if (ts.isElementAccessExpression(node))
     return nameOf(node.argumentExpression);
   return null;
@@ -75,21 +78,33 @@ function saysTheRule(node: ts.Node): boolean {
   );
 }
 
-/** The value a style object, an assignment or `setProperty` gives the property. */
+const ASSIGNMENTS: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.EqualsToken,
+  ts.SyntaxKind.BarBarEqualsToken,
+  ts.SyntaxKind.AmpersandAmpersandEqualsToken,
+  ts.SyntaxKind.QuestionQuestionEqualsToken,
+]);
+/** `style.setProperty(name, value)` and `attributeStyleMap.set(name, value)`. */
+const SETTERS: ReadonlySet<string | null> = new Set(["setProperty", "set"]);
+
+/** The value a style object, an assignment or a setter gives the property. */
 function valueGiven(node: ts.Node): ts.Expression | null {
+  if (ts.isShorthandPropertyAssignment(node) && namesTheProperty(node.name)) {
+    return node.name;
+  }
   if (ts.isPropertyAssignment(node) && namesTheProperty(node.name)) {
     return node.initializer;
   }
   if (
     ts.isBinaryExpression(node) &&
-    node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    ASSIGNMENTS.has(node.operatorToken.kind) &&
     namesTheProperty(node.left)
   ) {
     return node.right;
   }
   if (
     ts.isCallExpression(node) &&
-    nameOf(node.expression) === "setProperty" &&
+    SETTERS.has(nameOf(node.expression)) &&
     node.arguments.length > 1 &&
     namesTheProperty(node.arguments[0])
   ) {
@@ -137,12 +152,32 @@ function linesThatSetIt(fileName: string, source: string): number[] {
 
 const NAMES_IT = /content-?visibility|until-found/i;
 
-function sourcesUnder(root: string): string[] {
-  return readdirSync(path.join(REPO_ROOT, root), {
-    recursive: true,
-    encoding: "utf8",
-  })
-    .map((name) => path.posix.join(root, name.split(path.sep).join("/")))
+/**
+ * The source files that name the property, new ones included. Git reads the
+ * 7,500 files side by side: one after another they can take this test's whole
+ * time limit on a busy disk.
+ */
+function sourcesThatNameIt(): string[] {
+  return execFileSync(
+    "git",
+    [
+      "grep",
+      "--untracked",
+      "--files-with-matches",
+      "--ignore-case",
+      "--extended-regexp",
+      NAMES_IT.source,
+      "--",
+      ...SOURCE_ROOTS,
+    ],
+    {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+      maxBuffer: GIT_OUTPUT_MAX_BUFFER_BYTES,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  )
+    .split("\n")
     .filter(
       (name) =>
         /\.(?:[cm]?[jt]sx?|css|html)$/.test(name) &&
@@ -156,10 +191,9 @@ function read(name: string): string {
 
 describe("content-visibility stays out of the app", () => {
   it("is set by no source file outside the allowed ones, and by each of those", () => {
-    const setters = SOURCE_ROOTS.flatMap(sourcesUnder).filter((name) => {
-      const source = read(name);
-      return NAMES_IT.test(source) && linesThatSetIt(name, source).length > 0;
-    });
+    const setters = sourcesThatNameIt().filter(
+      (name) => linesThatSetIt(name, read(name)).length > 0,
+    );
     expect(setters).toEqual([...ALLOWED.keys()]);
   });
 
@@ -197,12 +231,33 @@ describe("content-visibility stays out of the app", () => {
       "a.tsx",
       "const s = { contentVisibility: value };",
     ],
+    [
+      "a variable of its name",
+      "a.tsx",
+      "const s = <div style={{ contentVisibility }} />;",
+    ],
+    [
+      "a computed key",
+      "a.ts",
+      'const s = { ["contentVisibility"]: "hidden" };',
+    ],
     ["a style by hand", "a.ts", 'box.style.contentVisibility = "auto";'],
+    [
+      "a style by hand, if none is set",
+      "a.ts",
+      'box.style.contentVisibility ||= "auto";',
+    ],
     [
       "setProperty",
       "a.ts",
       'box.style.setProperty("content-visibility", "hidden");',
     ],
+    [
+      "the typed style map",
+      "a.ts",
+      'box.attributeStyleMap.set("content-visibility", "hidden");',
+    ],
+    ["capitals", "a.css", ".a {\n  Content-Visibility: hidden;\n}"],
     ["the attribute", "a.tsx", 'const d = <div hidden="until-found" />;'],
     ["a style sheet", "a.css", ".a {\n  content-visibility: auto;\n}"],
   ])("finds it as %s", (_form, fileName, source) => {
@@ -221,6 +276,7 @@ describe("content-visibility stays out of the app", () => {
       "/* content-visibility: hidden */ .a { top: 0; }",
     ],
     ["a read", "a.ts", 'if (style.contentVisibility === "hidden") stop();'],
+    ["a read into a variable", "a.ts", "const { contentVisibility } = style;"],
     ["visible", "a.css", ".a { content-visibility: visible; }"],
     [
       "a question to the engine",

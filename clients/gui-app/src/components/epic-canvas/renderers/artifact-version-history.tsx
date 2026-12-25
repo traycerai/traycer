@@ -3,7 +3,10 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostNameFromLabel } from "@/lib/host/host-name";
 import { use, useRef, useState, type ReactNode } from "react";
-import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionPresentationContext,
+  getEpicSessionHandleHostId,
+} from "@/lib/registries/epic-session-registry";
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
@@ -615,6 +618,7 @@ function ArtifactVersionHistoryPanel(props: {
       props.openEpicHandle.store.getState(),
       chatId,
       props.hostId,
+      getEpicSessionHandleHostId(props.openEpicHandle),
     );
     if (ref === null) return;
     // A `single` gesture is what the resolver reads as a PREVIEW open, which
