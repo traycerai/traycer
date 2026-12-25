@@ -361,6 +361,11 @@ const CASES: ReadonlyArray<
     retriable("Slack isn't responding"),
   ],
   [
+    failure("github_unavailable", {}),
+    GITHUB,
+    retriable("GitHub isn't responding"),
+  ],
+  [
     {
       ...failure("sentry_admin_required", {}),
       workspaceLabel: "Acme Labs",

@@ -260,6 +260,7 @@ export function githubConnectRefusalView(
         action: { kind: "sign-in", label: COPY.signIn, linkId: null },
       });
     case "broker_unavailable":
+    case "github_unavailable":
       return failed(COPY.noAnswer, {
         action: { kind: "again", label: COPY.tryAgain },
       });

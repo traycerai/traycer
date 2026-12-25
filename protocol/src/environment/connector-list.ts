@@ -513,6 +513,8 @@ export function connectorFailureLine(
       if (failure.reason === "service_down")
         return failed(`${name} isn't responding`);
       break;
+    case "github_unavailable":
+      return failed(`${name} isn't responding`);
   }
   // A code this build doesn't know is no proof that the service refused.
   return failed("Something went wrong in Traycer");
