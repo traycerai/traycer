@@ -100,6 +100,54 @@ function RowWithPanel(props: {
 
 afterEach(cleanup);
 
+const HEARS: ServiceRowStatus = {
+  text: "@Reviewer",
+  detail: " · everything in Engineering › Alerts",
+  tone: "plain",
+};
+const HEARS_WHOLE = "@Reviewer · everything in Engineering › Alerts";
+
+/** jsdom lays nothing out, so every element is 0 wide until told otherwise. */
+function cutEveryLine(): void {
+  vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(500);
+}
+
+describe("a line with a detail", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("is said whole over the row's button where it is cut", async () => {
+    cutEveryLine();
+    const user = userEvent.setup();
+    render(<Row status={HEARS} menu={menuOf({})} />);
+
+    await user.tab();
+
+    expect((await screen.findByRole("tooltip")).textContent).toBe(HEARS_WHOLE);
+  });
+
+  it("has no tooltip where it fits", async () => {
+    const user = userEvent.setup();
+    render(<Row status={HEARS} menu={menuOf({})} />);
+
+    await user.tab();
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Telegram settings" }),
+    );
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("is said whole over the line itself where there is nothing to open", async () => {
+    cutEveryLine();
+    const user = userEvent.setup();
+    render(<Row status={HEARS} menu={null} />);
+
+    await user.hover(screen.getByText("@Reviewer"));
+
+    expect((await screen.findByRole("tooltip")).textContent).toBe(HEARS_WHOLE);
+  });
+});
+
 describe("ServiceRow", () => {
   it("offers its settings button, described by the status, and presses it", async () => {
     const user = userEvent.setup();

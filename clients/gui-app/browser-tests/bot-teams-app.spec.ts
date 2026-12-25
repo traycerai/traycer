@@ -255,6 +255,12 @@ for (const { name, detail, cut } of [
         .evaluate((node) => node.scrollWidth > node.clientWidth);
       // A phone has no room for the shorter ones either.
       if (width === 1440) expect(ends).toBe(cut);
+      if (!cut) return;
+      // The row's button lies over the line, so the pointer is moved there.
+      const box = await status.boundingBox();
+      if (box === null) throw new Error("the status line is not drawn");
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await expect(page.getByRole("tooltip")).toContainText(detail);
     });
 
 test("listening-set shows the channel on the Teams row and in the panel", async ({
