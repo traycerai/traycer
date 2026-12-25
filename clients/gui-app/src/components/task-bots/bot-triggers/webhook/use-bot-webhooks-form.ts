@@ -12,6 +12,7 @@ import {
   takeBotWebhookOpening,
   type BotWebhookOpening,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { isBotConnectorNotFound } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useBotWebhooksQuery,
@@ -44,8 +45,11 @@ export interface BotWebhooksForm extends WebhookDraftForm {
   readonly offered: boolean;
   readonly adding: boolean;
   readonly addFailure: string | null;
-  /** Adds one at once, open and ready to copy; calls `added` when it is there. */
-  readonly add: (added: () => void) => void;
+  /**
+   * Adds one at once, open and ready to copy, in place of the row that was
+   * open.
+   */
+  readonly add: () => void;
   readonly openId: string | null;
   /** Opens or closes its row, from `opener`. */
   readonly toggle: (bindingId: string, opener: HTMLElement | null) => void;
@@ -68,23 +72,30 @@ export function useBotWebhooksForm(args: {
   readonly removalsOnly: boolean;
   /** What the settings were opened at, or null for the list. */
   readonly opening: BotWebhookOpening | null;
-  /** A webhook whose add got no answer is in the list after all. */
-  readonly onLostFound: () => void;
+  /** An added webhook is in the list, however late its answer came. */
+  readonly onListed: () => void;
 }): BotWebhooksForm {
   const { bot, canEdit, opening } = args;
   const query = useBotWebhooksQuery(bot, true);
   const webhooks = query.data ?? NO_WEBHOOKS;
-  // A server without webhooks answers "not found"; other services stay.
-  const unknown = query.isError && isBotConnectorNotFound(query.error);
+  // "Not found" is a server without webhooks, or one that does not know a new
+  // bot yet, so it is asked again. That ask is not drawn as a first load.
+  const notFound = query.isError && isBotConnectorNotFound(query.error);
+  const [absent, setAbsent] = useState(notFound);
+  if (!query.isPending && absent !== notFound) setAbsent(notFound);
   const [view, setView] = useState<WebhookView>(() => openingView(opening));
   const text = useWebhookDraft(webhooks, canEdit);
   const { leave } = text;
+  const typing = useLiveFlag(text.draft !== null);
   const adding = useAddWebhook({
     bot,
     webhooks,
-    onAdded: (bindingId) =>
-      setView({ openId: bindingId, requestsId: null, focusId: bindingId }),
-    onLostFound: args.onLostFound,
+    onAdded: (bindingId) => {
+      // Whoever types in another row by now keeps that row and the focus.
+      if (typing()) return;
+      setView({ openId: bindingId, requestsId: null, focusId: bindingId });
+    },
+    onListed: args.onListed,
   });
   // A refresh that failed keeps the list, and with it what can be added.
   const offered = canEdit && !args.removalsOnly && query.data !== undefined;
@@ -96,8 +107,8 @@ export function useBotWebhooksForm(args: {
     canEdit,
     removalsOnly: args.removalsOnly,
     webhooks,
-    loading: query.isPending,
-    failed: query.isError && query.data === undefined && !unknown,
+    loading: query.isPending && !absent,
+    failed: query.isError && query.data === undefined && !notFound,
     fetching: query.isFetching,
     retry: () => {
       void query.refetch();
@@ -105,7 +116,9 @@ export function useBotWebhooksForm(args: {
     offered,
     adding: adding.busy,
     addFailure: adding.failure,
-    add: adding.add,
+    add: () => {
+      if (!adding.busy) leave(adding.add, null);
+    },
     openId: view.openId,
     toggle: (bindingId, opener) =>
       leave(
@@ -150,13 +163,13 @@ function useAddWebhook(args: {
   readonly bot: ConnectorBotKey;
   readonly webhooks: ReadonlyArray<ConnectorWebhook>;
   readonly onAdded: (bindingId: string) => void;
-  readonly onLostFound: () => void;
+  readonly onListed: () => void;
 }): {
   readonly busy: boolean;
   readonly failure: string | null;
-  readonly add: (added: () => void) => void;
+  readonly add: () => void;
 } {
-  const { bot, webhooks, onAdded } = args;
+  const { bot, webhooks, onAdded, onListed } = args;
   const { mutateAsync } = useBotWebhookWriteMutation(bot);
   const slot = useWriteSlot<"add">();
   const [failed, setFailed] = useState<{
@@ -171,14 +184,14 @@ function useAddWebhook(args: {
     setFailed(null);
     setFoundId(lost.bindingId);
   }
-  const lostFound = useEffectEvent(args.onLostFound);
+  const lostFound = useEffectEvent(onListed);
   useEffect(() => {
     if (foundId !== null) lostFound();
   }, [foundId]);
   return {
     busy: slot.holder !== null,
     failure: failed?.text ?? null,
-    add: (added) => {
+    add: () => {
       const release = slot.take("add");
       if (release === null) return;
       setFailed(null);
@@ -198,7 +211,7 @@ function useAddWebhook(args: {
           () => {
             offerNew(bindingId);
             onAdded(bindingId);
-            added();
+            onListed();
           },
           (error: unknown) => {
             const offline = webhookOutcomeOf(error) === "offline";
@@ -217,10 +230,10 @@ function useAddWebhook(args: {
 function useAddAtOpening(
   opening: BotWebhookOpening | null,
   offered: boolean,
-  add: (added: () => void) => void,
+  add: () => void,
 ): void {
   useEffect(() => {
     if (opening?.kind !== "add" || !offered) return;
-    if (takeBotWebhookOpening(opening)) add(() => undefined);
+    if (takeBotWebhookOpening(opening)) add();
   }, [opening, offered, add]);
 }

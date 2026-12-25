@@ -1,6 +1,9 @@
 import { use } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
-import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
+import {
+  findWebhookOfCard,
+  type ConnectorWebhook,
+} from "@traycer/protocol/environment/connector-webhooks";
 import { TriggerProposalContext } from "@/components/chat/segments/trigger-proposal-context";
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
@@ -30,7 +33,8 @@ export function useWebhookCardWords(): ReadWebhookCardWords {
     const webhooks = queries?.getQueryData<ReadonlyArray<ConnectorWebhook>>(
       botConnectorQueryKeys.webhooks(viewer, bot),
     );
-    const found = webhooks?.find((row) => row.bindingId === bindingId);
+    if (webhooks === undefined) return null;
+    const found = findWebhookOfCard(webhooks, bindingId);
     if (found === undefined) return null;
     return { name: found.name, instruction: found.instruction };
   };

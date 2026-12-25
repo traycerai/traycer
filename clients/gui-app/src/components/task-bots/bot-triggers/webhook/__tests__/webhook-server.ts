@@ -2,7 +2,8 @@
  * The bot's webhooks as a fake server keeps them, for the suites of the
  * settings dialog and of the Triggers section. A call can be made to fail
  * (`failures`), answer a fixed result (`answers`), or be held until the test
- * lets it go (`holds`).
+ * lets it go (`holds`). An add can be refused for an id the server has ended
+ * (`ended`), or land with its answer lost (`lost`).
  */
 import type {
   ConnectorWebhook,
@@ -70,6 +71,10 @@ export interface WebhookServer {
   failures: Partial<Record<WebhookOp, BotConnectorSettingsFailure>>;
   answers: Partial<Record<WebhookOp, BotConnectorSettingsResult>>;
   holds: Partial<Record<WebhookOp, Promise<void>>>;
+  /** Ids an add is not found under. */
+  ended: ReadonlyArray<string>;
+  /** Ids whose next add lands, but is answered as unavailable. */
+  lost: ReadonlyArray<string>;
   /** How many writes moved a webhook's version. */
   writes: number;
 }
@@ -83,6 +88,8 @@ export function webhookServer(
     failures: {},
     answers: {},
     holds: {},
+    ended: [],
+    lost: [],
     writes: 0,
   };
 }
@@ -152,6 +159,7 @@ function createWebhook(
   request: Extract<WebhookCall, { op: "webhooks.create" }>,
 ): BotConnectorSettingsResult {
   const { bindingId, keyKind } = request.write;
+  if (state.ended.includes(bindingId)) return { kind: "not_found" };
   const existing = state.webhooks.find(
     (entry) => entry.bindingId === bindingId,
   );
@@ -167,6 +175,10 @@ function createWebhook(
     origin: "manual",
   };
   if (existing === undefined) state.webhooks = [...state.webhooks, webhook];
+  if (state.lost.includes(bindingId)) {
+    state.lost = state.lost.filter((id) => id !== bindingId);
+    return { kind: "unavailable" };
+  }
   return { kind: "ok", answer: { op: request.op, webhook } };
 }
 
