@@ -13,6 +13,21 @@
       "searchPaths": [
         "../../node_modules",
         "../../node_modules/.bun/node_modules"
+      ],
+      "exclude": [
+        "@capacitor/android",
+        "@capacitor/app",
+        "@capacitor/app-launcher",
+        "@capacitor/barcode-scanner",
+        "@capacitor/device",
+        "@capacitor/filesystem",
+        "@capacitor/ios",
+        "@capacitor/keyboard",
+        "@capacitor/network",
+        "@capacitor/push-notifications",
+        "@capacitor/share",
+        "capacitor-native-settings",
+        "capacitor-secure-storage-plugin"
       ]
     }
   }
