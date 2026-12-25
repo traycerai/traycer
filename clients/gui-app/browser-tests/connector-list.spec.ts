@@ -625,3 +625,162 @@ for (const { surface, width, row, search: field } of [
     ).toBeVisible();
     await expect(picker).toHaveCount(0);
   });
+
+/** Ends the open PagerDuty attempt with a refusal. */
+async function refusePagerDuty(
+  page: Page,
+  refusal: Readonly<Record<string, unknown>>,
+): Promise<void> {
+  await buttonIn(page, "pagerduty", "Connect PagerDuty").click();
+  await expect(
+    connector(page, "pagerduty").getByText("Waiting for PagerDuty").first(),
+  ).toBeVisible();
+  await page.evaluate((result) => {
+    window.__connectorList?.answer("status", { kind: "result", result });
+    window.dispatchEvent(new Event("focus"));
+  }, refusal);
+  await expect(buttonIn(page, "pagerduty", "Dismiss")).toBeVisible();
+}
+
+async function box(
+  locator: Locator,
+): Promise<{ top: number; bottom: number; left: number; right: number }> {
+  const at = await locator.boundingBox();
+  if (at === null) throw new Error("not drawn");
+  return {
+    top: at.y,
+    bottom: at.y + at.height,
+    left: at.x,
+    right: at.x + at.width,
+  };
+}
+
+/** PagerDuty\x27s "⋯" or "✕" is at the row\x27s top right, beside the name. */
+async function expectCorner(page: Page, control: string): Promise<void> {
+  const row = connector(page, "pagerduty");
+  const corner = await box(buttonIn(page, "pagerduty", control));
+  const name = await box(row.getByText("PagerDuty", { exact: true }).first());
+  expect(Math.round((await box(row)).right - corner.right)).toBe(12);
+  expect(corner.top).toBeLessThan(name.bottom);
+  expect(corner.bottom).toBeGreaterThan(name.top);
+}
+
+/** The state line, and that no button stands beside it. */
+async function expectButtonsBelow(
+  page: Page,
+  line: Locator,
+  buttons: readonly string[],
+): Promise<void> {
+  const words = await box(line);
+  for (const name of buttons)
+    expect(
+      (await box(buttonIn(page, "pagerduty", name))).top,
+    ).toBeGreaterThanOrEqual(words.bottom);
+}
+
+/** The block holding the name and state line reaches the row's far padding. */
+async function expectWholeWidth(page: Page): Promise<void> {
+  const row = connector(page, "pagerduty");
+  const block = row.locator("[data-connector-name]").locator("../..");
+  expect(Math.round((await box(row)).right - (await box(block)).right)).toBe(
+    12,
+  );
+}
+
+for (const width of [390, 320]) {
+  test(`at ${width}, a stopped webhook keeps ⋯ beside the name and its buttons in one row below`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "pagerDutyWebhookOff");
+    const line = connector(page, "pagerduty").getByText(
+      "Webhook switched off in PagerDuty",
+    );
+
+    await expectCorner(page, "More for PagerDuty");
+    await expectButtonsBelow(page, line, ["1 bot", "Switch on PagerDuty"]);
+    expect((await box(buttonIn(page, "pagerduty", "1 bot"))).top).toBe(
+      (await box(buttonIn(page, "pagerduty", "Switch on PagerDuty"))).top,
+    );
+    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+  });
+
+  test(`at ${width}, a refused Connect gives its line the row\x27s width and keeps ✕ beside the name`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "empty");
+    await refusePagerDuty(page, {
+      kind: "refused",
+      code: "connector_account_mismatch",
+      reason: null,
+      accounts: { signedIn: "globex", connected: "acme" },
+    });
+    const line = connector(page, "pagerduty").getByText(
+      /^You signed in to globex/,
+    );
+
+    await expectCorner(page, "Dismiss");
+    await expectButtonsBelow(page, line, ["Try again"]);
+    await expectWholeWidth(page);
+    // The line runs on under "✕" without touching it.
+    const cross = buttonIn(page, "pagerduty", "Dismiss").locator("svg");
+    expect((await box(cross)).bottom).toBeLessThanOrEqual(
+      (await box(line)).top,
+    );
+  });
+
+  test(`at ${width}, buttons that need two rows leave ✕ at the top`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "empty");
+    await refusePagerDuty(page, {
+      kind: "refused",
+      code: "connector_provider_refused",
+      reason: "service_permission",
+      accounts: { signedIn: "acme" },
+    });
+
+    await expectCorner(page, "Dismiss");
+    await expectWholeWidth(page);
+    await expectButtonsBelow(
+      page,
+      connector(page, "pagerduty").getByText(
+        "A PagerDuty admin has to connect this",
+      ),
+      ["Copy message", "Try again"],
+    );
+    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+  });
+}
+
+test("a row that fits a phone keeps its bots beside its name", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await open(page, "settled");
+  const name = await box(
+    connector(page, "slack").getByText("Slack", { exact: true }),
+  );
+
+  expect((await box(buttonIn(page, "slack", "3 bots"))).top).toBeLessThan(
+    name.bottom + 8,
+  );
+  // GitHub's account line, too: its "⋯" stays level with the button before it.
+  const repositories = await box(buttonIn(page, "github", "12 repositories"));
+  const menu = await box(
+    connector(page, "github").locator("[data-connector-menu]").last(),
+  );
+  expect(menu.top + menu.bottom).toBe(repositories.top + repositories.bottom);
+});
+
+test("on a desktop ⋯ stays in the line of buttons", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "pagerDutyWebhookOff");
+
+  await expect(buttonIn(page, "pagerduty", "More for PagerDuty")).not.toHaveCSS(
+    "position",
+    "absolute",
+  );
+});
