@@ -17,6 +17,7 @@ import {
   __setHostAgentActivityHealthForTests,
   __setHostAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const TTL_MS = 10 * 60 * 1_000;
 // High enough that existing TTL-focused tests (≤2 sessions) never hit the cap.
@@ -714,7 +715,7 @@ describe("ChatSessionRegistry", () => {
         ],
       };
       const action = handle.store.getState().sendMessage({
-        content,
+        content: sendable(content),
         sender: { type: "user", userId: "owner-1" },
         settings: DOCKED_SETTINGS,
         attachments: [],

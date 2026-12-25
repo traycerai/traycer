@@ -158,11 +158,7 @@ const base = new ConnectorPageRunner({
     }
     return active.world.respond(request);
   },
-  answerBots: () =>
-    Promise.resolve({
-      kind: "ok",
-      answer: { op: "usage.list", usage: active.world.usage() },
-    }),
+  answerBots: (request) => Promise.resolve(active.world.respondToBots(request)),
 });
 
 const saved = new Map<string, ConnectorAttemptRecord>();

@@ -14,9 +14,19 @@ import {
   within,
 } from "@testing-library/react";
 import { type UserEvent } from "@testing-library/user-event";
-import { useEffect, useRef } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { expect } from "vitest";
+import {
+  createOwnEnvironmentAuthRuntime,
+  type OwnEnvironmentAuthRuntime,
+} from "@/hooks/environment/__tests__/own-environment-authn-test-support";
+import { OwnEnvironmentAuthProvider } from "@/hooks/environment/__tests__/own-environment-auth-provider";
+import {
+  buildEnvironmentClient,
+  environmentStatusFixture,
+  type EnvironmentClientFixture,
+} from "@/lib/environment/__tests__/environment-test-support";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import type {
   BotConnectorSettingsFailure,
   BotConnectorSettingsRequest,
@@ -54,6 +64,8 @@ export const BOT_B: ConnectorBotKey = {
   botOwnerKey: "owner-1",
   botChatId: "chat-b",
 };
+/** The bot's computer. */
+export const BOT_HOST = "host-bot";
 export const STAMP = "2026-12-12T08:30:00.000Z";
 export const WEBHOOK_INSTALL = "7f0c1e2d-3b4a-4c5d-8e6f-708192a3b4c5";
 export const WEBHOOK_URL = `https://events.traycer.example/api/connector-events/vendor/webhook/${WEBHOOK_INSTALL}`;
@@ -298,6 +310,12 @@ export interface ServerState {
   optionsHolds: Array<Promise<void>>;
   /** The bot's webhook address; null while it has none. */
   webhook: { installKey: string; url: string } | null;
+  /** A suite's own answer to a request; null leaves it to this server. */
+  intercept:
+    | ((
+        request: BotConnectorSettingsRequest,
+      ) => Promise<BotConnectorSettingsResult> | null)
+    | null;
 }
 
 /**
@@ -374,7 +392,7 @@ export interface Server {
   readonly anotherClient: () => FakeClient;
 }
 
-/** The bot's webhook routes; any other op this fake does not serve. */
+/** The bot's webhook routes; this server is older than the standing answers. */
 function webhookAnswer(
   state: ServerState,
   request: BotConnectorSettingsRequest,
@@ -397,6 +415,8 @@ function webhookAnswer(
     case "webhook.remove":
       state.webhook = null;
       return { kind: "ok", answer: { op: "webhook.remove" } };
+    case "standing.list":
+      return { kind: "not_found" };
     default:
       return { kind: "unavailable" };
   }
@@ -461,6 +481,7 @@ export function createServer(init: Partial<ServerState>): Server {
     listAnswerHold: null,
     optionsHolds: [],
     webhook: null,
+    intercept: null,
     ...init,
   };
   const requests: BotConnectorSettingsRequest[] = [];
@@ -506,7 +527,6 @@ export function createServer(init: Partial<ServerState>): Server {
   const respond = async (
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> => {
-    requests.push(request);
     if (request.op === "bindings.list" && state.listHold !== null) {
       await state.listHold;
     }
@@ -535,12 +555,18 @@ export function createServer(init: Partial<ServerState>): Server {
     }
     return answer(request);
   };
-  const client = new FakeClient(respond);
+  const receive = (
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> => {
+    requests.push(request);
+    return state.intercept?.(request) ?? respond(request);
+  };
+  const client = new FakeClient(receive);
   return {
     state,
     requests,
     client,
-    anotherClient: () => new FakeClient(respond),
+    anotherClient: () => new FakeClient(receive),
   };
 }
 
@@ -727,7 +753,6 @@ export interface MountOptions {
   readonly bot: ConnectorBotKey;
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly onConnectors: (provider: string) => void;
-  readonly editStoredRows?: boolean;
   readonly canEdit?: boolean;
   /** When set, this client is the session instead of `server.client`. */
   readonly client?: FakeClient;
@@ -743,7 +768,6 @@ export const BASE: MountOptions = {
 };
 
 function Harness(props: MountOptions) {
-  const openedEditButtons = useRef(new WeakSet<HTMLButtonElement>());
   const controller = useBotTriggers({
     removalsOnly: false,
     bot: props.bot,
@@ -752,26 +776,12 @@ function Harness(props: MountOptions) {
     newId,
     canEdit: props.canEdit ?? true,
   });
-  useEffect(() => {
-    if (controller.phase !== "ready" || props.editStoredRows === false) return;
-    for (const edit of screen.queryAllByRole("button", { name: "Edit" })) {
-      if (!(edit instanceof HTMLButtonElement)) continue;
-      if (edit.disabled) continue;
-      if (openedEditButtons.current.has(edit)) continue;
-      openedEditButtons.current.add(edit);
-      edit.click();
-    }
-  }, [
-    controller.bindings,
-    controller.phase,
-    controller.services,
-    props.editStoredRows,
-  ]);
   return (
     <>
       <span data-testid="triggers-save-blocked">
         {controller.saveBlocked ? "blocked" : "open"}
       </span>
+      <span data-testid="triggers-writes">{controller.writes.length}</span>
       <button
         type="button"
         data-testid="triggers-capture-write"
@@ -794,6 +804,7 @@ function Harness(props: MountOptions) {
       </button>
       <BotTriggersSection
         controller={controller}
+        hostId={BOT_HOST}
         bot={props.bot}
         projectOff={() => false}
         onConnectors={props.onConnectors}
@@ -802,19 +813,41 @@ function Harness(props: MountOptions) {
   );
 }
 
+interface BotComputer {
+  readonly runtime: OwnEnvironmentAuthRuntime;
+  readonly host: EnvironmentClientFixture;
+}
+
+let computer: BotComputer | null = null;
+
+/** The running test's app runtime and the bot's computer in it. */
+export function botComputer(): BotComputer {
+  if (computer === null) throw new Error("startTriggersTest was not run");
+  return computer;
+}
+
 export function triggerTree(
   queryClient: QueryClient,
   server: Server,
   options: MountOptions,
 ) {
   return (
-    <QueryClientProvider client={queryClient}>
-      <BotConnectorSettingsClientContext
-        value={options.injected ? (options.client ?? server.client) : null}
-      >
-        <Harness {...options} />
-      </BotConnectorSettingsClientContext>
-    </QueryClientProvider>
+    <OwnEnvironmentAuthProvider
+      binding={{
+        ...botComputer().runtime.binding,
+        hostClient: botComputer().host.spine,
+      }}
+    >
+      <RunnerHostContext.Provider value={botComputer().runtime.runnerHost}>
+        <QueryClientProvider client={queryClient}>
+          <BotConnectorSettingsClientContext
+            value={options.injected ? (options.client ?? server.client) : null}
+          >
+            <Harness {...options} />
+          </BotConnectorSettingsClientContext>
+        </QueryClientProvider>
+      </RunnerHostContext.Provider>
+    </OwnEnvironmentAuthProvider>
   );
 }
 
@@ -858,19 +891,6 @@ export function signIn(userId: string): void {
 export function signOut(): void {
   moveIdentity(null);
   useAuthStore.setState(useAuthStore.getInitialState(), true);
-}
-
-/** Radix's select: open with the keyboard, then commit the named option. */
-export function openCombobox(name: string): void {
-  fireEvent.keyDown(screen.getByRole("combobox", { name }), {
-    key: "ArrowDown",
-  });
-}
-
-export function chooseOption(name: string): void {
-  const item = screen.getByRole("option", { name });
-  fireEvent.focus(item);
-  fireEvent.keyDown(item, { key: "Enter" });
 }
 
 export async function githubCards(): Promise<
@@ -947,7 +967,7 @@ export async function showServices(): Promise<HTMLElement> {
   return screen.findByRole("list", { name: "Services" });
 }
 
-/** Opens one service's new trigger, by the name its row and card carry. */
+/** Opens one service's new trigger from the list, by the name its row carries. */
 export async function openService(name: string): Promise<HTMLElement> {
   const list = await showServices();
   fireEvent.click(within(list).getByRole("button", { name }));
@@ -957,7 +977,46 @@ export async function openService(name: string): Promise<HTMLElement> {
 /** Opens a service's new trigger and waits for its place control. */
 export async function scopeLoaded(name: string): Promise<HTMLElement> {
   const trigger = await openService(name);
-  return within(trigger).findByRole("combobox", { name: "Scope" });
+  return within(trigger).findByTestId(/^bot-trigger-scope-/);
+}
+
+/** Presses Edit on the stored row of `place`, once that row can be edited. */
+export async function openEdit(
+  user: UserEvent,
+  place: string,
+): Promise<HTMLElement> {
+  const edit = await screen.findByRole("button", { name: `Edit ${place}` });
+  await waitFor(() => expect(controlDisabled(edit)).toBe(false));
+  await user.click(edit);
+  return screen.findByRole("group", { name: /^Edit .+ trigger$/ });
+}
+
+export async function cancelForm(user: UserEvent): Promise<void> {
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+}
+
+/** The open form's place control. */
+export function placeControl(provider: string): HTMLElement {
+  return screen.getByTestId(`bot-trigger-scope-${provider}`);
+}
+
+/** Opens the place list, or leaves it open. */
+export async function openPlaces(
+  user: UserEvent,
+  provider: string,
+): Promise<void> {
+  const control = placeControl(provider);
+  if (control.getAttribute("aria-expanded") === "true") return;
+  await user.click(control);
+}
+
+export async function choosePlace(
+  user: UserEvent,
+  provider: string,
+  label: string,
+): Promise<void> {
+  await openPlaces(user, provider);
+  await user.click(await screen.findByRole("option", { name: label }));
 }
 
 export async function removeBinding(
@@ -985,11 +1044,25 @@ export function deferred(): {
 export function startTriggersTest(): void {
   issued = 0;
   capturedWrite = null;
+  computer = {
+    runtime: createOwnEnvironmentAuthRuntime(),
+    host: buildEnvironmentClient({
+      hostId: BOT_HOST,
+      handlers: {
+        "environment.status": () =>
+          environmentStatusFixture({
+            principal: { kind: "team", teamName: "Team" },
+          }),
+      },
+    }),
+  };
   signIn("user-1");
 }
 
 /** Ends a test: unmounts the view and signs out. */
 export function endTriggersTest(): void {
   cleanup();
+  botComputer().runtime.dispose();
+  computer = null;
   signOut();
 }

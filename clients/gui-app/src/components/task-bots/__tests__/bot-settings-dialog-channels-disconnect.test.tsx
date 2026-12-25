@@ -1,5 +1,4 @@
 import {
-  addTriggerButton,
   BOT_ID,
   EPIC_ID,
   KEY,
@@ -10,16 +9,14 @@ import {
   setupDialogChannelsHooks,
   writesSettled,
 } from "./bot-settings-dialog-channels-support";
-import {
-  act,
-  fireEvent,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { formSaveButton } from "./bot-settings-dialog-trigger-support";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { openService } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import {
+  choosePlace,
+  openService,
+} from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import type {
   BotConnectorSettingsFailure,
   BotConnectorSettingsRequest,
@@ -132,15 +129,6 @@ function createGatedServer(
   );
 }
 
-async function chooseScope(
-  user: UserEvent,
-  scope: HTMLElement,
-  optionName: string,
-): Promise<void> {
-  fireEvent.keyDown(scope, { key: "ArrowDown" });
-  await user.click(await screen.findByRole("option", { name: optionName }));
-}
-
 async function openChannelsWithEditedHandle(server: Server): Promise<{
   readonly user: UserEvent;
   readonly dialog: HTMLElement;
@@ -173,18 +161,15 @@ async function openWithGitLabDraft(server: Server): Promise<{
   openDialog(server, OWNER_ID, false);
   const dialog = await screen.findByRole("dialog");
   await user.click(within(dialog).getByRole("tab", { name: "Triggers" }));
-  await openService("GitLab");
+  const gitlab = await openService("GitLab");
 
-  const gitlab = await within(dialog).findByTestId(
-    "bot-trigger-service-gitlab",
-  );
-  const scope = await within(gitlab).findByRole("combobox", { name: "Scope" });
-  await chooseScope(user, scope, "Sample project");
+  await within(gitlab).findByTestId("bot-trigger-scope-gitlab");
+  await choosePlace(user, "gitlab", "Sample project");
   await user.click(
     within(gitlab).getByRole("checkbox", { name: "Issue opened" }),
   );
   await waitFor(() => {
-    expect(addTriggerButton(gitlab).disabled).toBe(false);
+    expect(formSaveButton().disabled).toBe(false);
   });
   return { user, dialog, gitlab };
 }
@@ -222,7 +207,7 @@ async function showTab(
 
 function expectGitLabDraftVisible(gitlab: HTMLElement): void {
   expect(
-    within(gitlab).getByRole("combobox", { name: "Scope" }).textContent,
+    within(gitlab).getByTestId("bot-trigger-scope-gitlab").textContent,
   ).toContain("Sample project");
   expect(
     within(gitlab)
@@ -240,7 +225,7 @@ const gitlabCreate = {
   },
 };
 
-/** The kept draft is added by its own button, and Slack is not removed again. */
+/** The kept draft is saved by its own button, and Slack is not removed again. */
 async function expectGitLabSurvivedAndAdds(args: {
   readonly user: UserEvent;
   readonly dialog: HTMLElement;
@@ -248,48 +233,45 @@ async function expectGitLabSurvivedAndAdds(args: {
 }): Promise<void> {
   const { user, dialog, server } = args;
   await showTab(user, dialog, "Triggers");
-  const gitlab = await within(dialog).findByTestId(
-    "bot-trigger-service-gitlab",
-  );
+  const gitlab = await within(dialog).findByRole("group", {
+    name: "New GitLab trigger",
+  });
   await waitFor(() => {
     expectGitLabDraftVisible(gitlab);
   });
   await waitFor(() => {
-    expect(addTriggerButton(gitlab).disabled).toBe(false);
+    expect(formSaveButton().disabled).toBe(false);
   });
 
-  await user.click(addTriggerButton(gitlab));
+  await user.click(formSaveButton());
   await waitFor(() => {
     expect(opsOf(server, "bindings.create")).toHaveLength(2);
   });
   await writesSettled();
   expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
   expectSlackRemoved(server);
-  // The refused Add, then the retry.
+  // The refused Save, then the retry.
   expect(opsOf(server, "bindings.create")).toMatchObject([
     gitlabCreate,
     gitlabCreate,
   ]);
 }
 
-/** The GitLab Add is refused once, so the draft is still held. */
+/** The GitLab Save is refused once, so the draft is still held. */
 async function refuseGitLabAdd(
   user: UserEvent,
-  dialog: HTMLElement,
   gitlab: HTMLElement,
   server: Server,
 ): Promise<void> {
   server.state.bindingCreateFailure = { kind: "unavailable" };
-  await user.click(addTriggerButton(gitlab));
-  await within(dialog).findByText(
-    "Couldn't save Triggers. Add again to retry.",
-  );
+  await user.click(formSaveButton());
+  await within(gitlab).findByText("Couldn't save");
   await writesSettled();
   expect(opsOf(server, "bindings.create")).toHaveLength(1);
 }
 
 describe("bot settings dialog Slack Disconnect beside a GitLab trigger draft", () => {
-  it("removes Slack as it is switched off and keeps Add off until the channels are read back", async () => {
+  it("removes Slack as it is switched off and keeps Save off until the channels are read back", async () => {
     const { server, gatedClient } = createGatedServer(null);
     const { user, dialog } = await openWithGitLabDraft(server);
     await showTab(user, dialog, "Channels");
@@ -311,15 +293,17 @@ describe("bot settings dialog Slack Disconnect beside a GitLab trigger draft", (
       );
     });
     await showTab(user, dialog, "Triggers");
-    const gitlab = within(dialog).getByTestId("bot-trigger-service-gitlab");
-    expect(addTriggerButton(gitlab).disabled).toBe(true);
+    const gitlab = within(dialog).getByRole("group", {
+      name: "New GitLab trigger",
+    });
+    expect(formSaveButton().disabled).toBe(true);
     expect(opsOf(server, "bindings.create")).toEqual([]);
 
     readbackGate.resolve();
     await writesSettled();
-    await waitFor(() => expect(addTriggerButton(gitlab).disabled).toBe(false));
+    await waitFor(() => expect(formSaveButton().disabled).toBe(false));
     expectGitLabDraftVisible(gitlab);
-    await user.click(addTriggerButton(gitlab));
+    await user.click(formSaveButton());
     await waitFor(() => {
       expect(opsOf(server, "bindings.create")).toHaveLength(1);
     });
@@ -331,7 +315,7 @@ describe("bot settings dialog Slack Disconnect beside a GitLab trigger draft", (
   it("keeps the GitLab draft while Triggers readback fails after Slack removal, then adds it after Retry", async () => {
     const { server } = createGatedServer(null);
     const { user, dialog, gitlab } = await openWithGitLabDraft(server);
-    await refuseGitLabAdd(user, dialog, gitlab, server);
+    await refuseGitLabAdd(user, gitlab, server);
     await showTab(user, dialog, "Channels");
 
     const bindingsReadsBefore = opsOf(server, "bindings.list").length;
@@ -356,7 +340,7 @@ describe("bot settings dialog Slack Disconnect beside a GitLab trigger draft", (
   it("keeps the GitLab draft without reactivating Slack when removal succeeds but Channels readback fails", async () => {
     const { server } = createGatedServer(null);
     const { user, dialog, gitlab } = await openWithGitLabDraft(server);
-    await refuseGitLabAdd(user, dialog, gitlab, server);
+    await refuseGitLabAdd(user, gitlab, server);
     await showTab(user, dialog, "Channels");
 
     server.state.channelsFailure = { kind: "unavailable" };
@@ -366,7 +350,7 @@ describe("bot settings dialog Slack Disconnect beside a GitLab trigger draft", (
     expectSlackRemoved(server);
     await showTab(user, dialog, "Triggers");
     expectGitLabDraftVisible(
-      await within(dialog).findByTestId("bot-trigger-service-gitlab"),
+      await within(dialog).findByRole("group", { name: "New GitLab trigger" }),
     );
 
     server.state.channelsFailure = null;
@@ -382,7 +366,7 @@ describe("bot settings dialog Slack Disconnect beside a GitLab trigger draft", (
   it("does not send the removal again when its answer and the Channels readback both fail", async () => {
     const { server } = createGatedServer({ kind: "unavailable" });
     const { user, dialog, gitlab } = await openWithGitLabDraft(server);
-    await refuseGitLabAdd(user, dialog, gitlab, server);
+    await refuseGitLabAdd(user, gitlab, server);
     await showTab(user, dialog, "Channels");
 
     // The removal reaches the server, but neither its answer nor the next
@@ -402,7 +386,7 @@ describe("bot settings dialog Slack Disconnect beside a GitLab trigger draft", (
     await writesSettled();
     await showTab(user, dialog, "Triggers");
     expectGitLabDraftVisible(
-      await within(dialog).findByTestId("bot-trigger-service-gitlab"),
+      await within(dialog).findByRole("group", { name: "New GitLab trigger" }),
     );
 
     server.state.channelUpdateFailure = null;

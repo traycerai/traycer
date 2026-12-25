@@ -7,7 +7,15 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
@@ -32,7 +40,7 @@ import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { tileIntent, type TileOpenIntent } from "@/lib/canvas/tile-open/intent";
-import { setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useKeyboardFocusOwner } from "@/hooks/ui/use-keyboard-focus-layout";
 import {
   commitWithoutNavigation,
@@ -1480,6 +1488,10 @@ describe("<MobileEpicTileView /> with two tiles and chats painted by the stable 
     });
 
     it("engages the second chat when two tiles return with focus held in its retained input", () => {
+      // The installed app, which alone shows two chats beside each other. A hidden
+      // chat elsewhere hands the focus back.
+      setMobileApp(true);
+      onTestFinished(() => setMobileApp(false));
       mountTwoChats();
       shell.set({ width: SHELL_WIDTH_COLUMN_256, portrait: false });
       act(() => screen.getByTestId("input-chat-2").focus());
