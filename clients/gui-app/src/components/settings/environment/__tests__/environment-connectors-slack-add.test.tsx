@@ -13,6 +13,7 @@ import { menuOf, waitForOffer } from "./connector-list-test-support";
 import {
   OPEN_TASK,
   ADD,
+  ADD_ENTRY,
   usageBot,
   openTaskBot,
   waitingBot,
@@ -86,7 +87,7 @@ describe("Add a bot to Slack", () => {
       server.slackBots = [{ ...REVIEWER, taskId: OPEN_TASK }];
       openTask("editor", [openTaskBot("chat-new", "Newcomer", {}), out]);
       await mountPage(server, CONNECTED);
-      await waitForOffer(() => expect(menuOf(slack())).toContain(ADD));
+      await waitForOffer(() => expect(menuOf(slack())).toContain(ADD_ENTRY));
 
       expect(await openPickFromMenu()).toEqual(["Newcomer"]);
       expect(screen.getByText("Launch")).toBeTruthy();
