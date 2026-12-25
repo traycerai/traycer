@@ -38,36 +38,49 @@ export function clipCanvasBox(
  * some page around it for context, in window coordinates, clipped to what of
  * the board shows in its pane, so that nothing beside the pane, which can be
  * another task's or another person's, gets into the picture. `null` when none
- * of it shows.
+ * of the element itself shows.
  */
 export function canvasSelectionCaptureRect(
   frame: HTMLIFrameElement,
   box: CanvasBox,
 ): CanvasBox | null {
+  const { clientWidth, clientHeight } = frame;
   const shown = shownArea(frame);
-  if (frame.clientWidth === 0 || frame.clientHeight === 0 || shown === null)
-    return null;
+  if (clientWidth === 0 || clientHeight === 0 || shown === null) return null;
   const bounds = frame.getBoundingClientRect();
-  const padded = clipCanvasBox(
-    {
-      x: box.x - 20,
-      y: box.y - 20,
-      width: box.width + 40,
-      height: box.height + 40,
-    },
-    { x: 0, y: 0, width: frame.clientWidth, height: frame.clientHeight },
-  );
-  return padded === null
-    ? null
-    : clipCanvasBox(
-        transformCanvasBox(padded, {
-          x: bounds.x,
-          y: bounds.y,
-          scaleX: bounds.width / frame.clientWidth,
-          scaleY: bounds.height / frame.clientHeight,
-        }),
-        shown,
-      );
+  const shownPart = (part: CanvasBox): CanvasBox | null => {
+    const inPage = clipCanvasBox(part, {
+      x: 0,
+      y: 0,
+      width: clientWidth,
+      height: clientHeight,
+    });
+    return inPage === null
+      ? null
+      : clipCanvasBox(
+          transformCanvasBox(inPage, {
+            x: bounds.x,
+            y: bounds.y,
+            scaleX: bounds.width / clientWidth,
+            scaleY: bounds.height / clientHeight,
+          }),
+          shown,
+        );
+  };
+  // An element can have no size of its own, as one that only holds placed
+  // boxes, and counts as a point then.
+  const element = {
+    ...box,
+    width: Math.max(1, box.width),
+    height: Math.max(1, box.height),
+  };
+  if (shownPart(element) === null) return null;
+  return shownPart({
+    x: box.x - 20,
+    y: box.y - 20,
+    width: box.width + 40,
+    height: box.height + 40,
+  });
 }
 
 /** Four transparent shields leave only the selected element available to text drag. */
