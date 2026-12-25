@@ -346,11 +346,21 @@ export const connectorInstallSummarySchema = lazySchema(() =>
     botAddress: z.string().min(1).nullable(),
     status: connectorInstallStatusSchema,
     statusReason: z.string().nullable(),
+    /** The service ended the sign-in while `status` stays connected: what is
+     * already set up works on, and a change needs a Reconnect. */
+    access: z.literal("ended").optional(),
   }),
 );
 export type ConnectorInstallSummary = z.infer<
   typeof connectorInstallSummarySchema
 >;
+
+/** A later server's `access` must not cost a reader the whole list. */
+const connectorInstallSummaryReaderSchema = lazySchema(() =>
+  connectorInstallSummarySchema.strip().extend({
+    access: z.literal("ended").optional().catch(undefined),
+  }),
+);
 
 /** Server serializers reject unknown fields; readers project only the known fields. */
 export const connectorInstallListResponseSchema = lazySchema(() =>
@@ -360,7 +370,7 @@ export const connectorInstallListResponseSchema = lazySchema(() =>
 );
 export const connectorInstallListResponseReaderSchema = lazySchema(() =>
   connectorInstallListResponseSchema.strip().extend({
-    installs: z.array(connectorInstallSummarySchema.strip()),
+    installs: z.array(connectorInstallSummaryReaderSchema),
   }),
 );
 export type ConnectorInstallListResponse = z.infer<
@@ -416,6 +426,11 @@ const environmentInstallSchema = lazySchema(() =>
     botAddress: z.null(),
   }),
 );
+const environmentInstallReaderSchema = lazySchema(() =>
+  connectorInstallSummaryReaderSchema.extend({
+    botAddress: z.null(),
+  }),
+);
 const eventsBaseSchema = lazySchema(() =>
   z.strictObject({
     status: connectorInstallStatusSchema,
@@ -448,14 +463,14 @@ const regularEventsReaderSchema = lazySchema(() =>
     .strip()
     .extend({
       kind: z.never().optional(),
-      installs: z.array(environmentInstallSchema.strip()).max(1),
+      installs: z.array(environmentInstallReaderSchema).max(1),
     })
     .refine(hasConsistentEvents),
 );
 const eventsReaderSchema = lazySchema(() =>
   z.union([
     managedEventsSchema.strip().extend({
-      installs: z.array(environmentInstallSchema.strip()).length(0),
+      installs: z.array(environmentInstallReaderSchema).length(0),
     }),
     regularEventsReaderSchema,
   ]),
