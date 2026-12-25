@@ -35,6 +35,7 @@ import { useDashboardWorkList } from "@/components/factory-dashboard/use-dashboa
 import { useKeepFocus } from "@/components/factory-dashboard/use-keep-focus";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { useEpicGetTaskContexts } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import { useDashboardChangeWrites } from "@/hooks/factory-dashboard/use-dashboard-change-writes";
 import {
   useDashboardEdits,
@@ -61,6 +62,10 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { getViewerTimeZone } from "@/lib/usage-analytics/viewer-timezone";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 import { useDashboardPreferencesStore } from "@/stores/epics/dashboard-preferences-store";
 
 /** Below this the row holds the tabs, a short period and the menu alone. */
@@ -165,7 +170,7 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
   );
   const [naming, setNaming] = useState<string | null>(null);
   const [filters, setFilters] = useState<LabelFilters>({});
-  const range = usePeriodRange(period, tab);
+  const range = usePeriodRange(period, tab, epicId);
   const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const keepFocus = useKeepFocus(root);
@@ -438,15 +443,26 @@ function useFollowRemovedTab(input: {
 function usePeriodRange(
   period: DashboardPeriod,
   tab: FactoryDashboardTab,
+  epicId: string,
 ): DashboardPeriodRange {
   const compareOnOverview = useDashboardPreferencesStore(
     (state) => state.compareOnOverview,
   );
   const compare = compareOnOverview && tab.tabId === "overview";
-  const taskCreatedAt = useMaybeEpicStore(
+  const fromMeta = useMaybeEpicStore(
     (state) => state.snapshotMeta?.epicLight?.createdAt ?? null,
     null,
   );
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const cloudAuthorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  const epicIds = useMemo(() => [epicId], [epicId]);
+  const contexts = useEpicGetTaskContexts(epicIds, userId, {
+    enabled: fromMeta === null && cloudAuthorized,
+  });
+  const taskCreatedAt =
+    fromMeta ?? contexts.tasksById.get(epicId)?.epic?.light?.createdAt ?? null;
   const timeZone = getViewerTimeZone();
   const today = calendarDay(useNowMs(DAY_CHECK_MS, true), timeZone);
   return useMemo(

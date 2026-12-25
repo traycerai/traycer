@@ -8,8 +8,14 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryDashboardTab } from "@traycer/protocol/host/factory-dashboard";
 import {
+  DASHBOARD_EPIC_ID,
+  DASHBOARD_NOW,
+  DASHBOARD_TASK_TITLE,
+} from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
+import {
   BUILT_IN_TABS,
   builtInTab,
+  DASHBOARD_METHODS,
   ownTab,
 } from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
 import {
@@ -18,6 +24,8 @@ import {
   resetTaskDashboard,
   type RenderedTaskDashboard,
 } from "@/components/factory-dashboard/__tests__/render-task-dashboard";
+import { computerLocalHomeRow } from "@/lib/history-composition/test-support/history-wire-fixtures";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
 afterEach(resetTaskDashboard);
 
@@ -381,4 +389,43 @@ describe("Reset all tabs", () => {
       screen.queryByRole("dialog", { name: /^Reset all tabs/ }),
     ).toBeNull();
   });
+});
+
+it("a task made today has no daily bars yet, also when its session does not say when it was made", async () => {
+  await renderTaskDashboard({
+    ...DASHBOARD_DEFAULTS,
+    tabs: BUILT_IN_TABS,
+    methods: [...DASHBOARD_METHODS, "epic.getTaskContexts"],
+    overrides: {
+      "epic.getTaskContexts": () => ({
+        tasks: {
+          [DASHBOARD_EPIC_ID]: {
+            status: "found",
+            task: computerLocalHomeRow({
+              id: DASHBOARD_EPIC_ID,
+              title: DASHBOARD_TASK_TITLE,
+              recentAt: DASHBOARD_NOW,
+              pinned: false,
+              userId: "dashboard-viewer",
+              createdAt: DASHBOARD_NOW,
+              updatedAt: DASHBOARD_NOW,
+            }),
+          },
+        },
+      }),
+    },
+  });
+  const summary = screen.getByTestId("factory-widget-workSummary");
+  await within(summary).findByRole("slider");
+
+  act(() =>
+    __getOpenEpicRegistryForTests()
+      .peek(DASHBOARD_EPIC_ID)
+      ?.store.setState({ snapshotMeta: null }),
+  );
+
+  expect(
+    await within(summary).findByText("Daily bars start tomorrow."),
+  ).toBeDefined();
+  expect(within(summary).queryByRole("slider")).toBeNull();
 });
