@@ -50,6 +50,8 @@ export interface SceneProps {
   readonly epicId: string;
   readonly chatId: string;
   readonly hostId: string;
+  /** Whether a windowed list is bound to its host, which mounts find's index sources. */
+  readonly boundWhenWindowed: boolean;
   readonly transcriptWindow: TranscriptWindow | null;
   readonly scrollRequest: ChatMessageScrollRequest | null;
   readonly oldHistory: ChatOldHistory | null;
@@ -78,7 +80,7 @@ function noMessageActions(): null {
 function Scene(props: SceneProps): ReactElement {
   const drillIn = useSubagentDrillIn(true);
   // The windowed line reads a host connection these tests do not provide.
-  const windowed = props.transcriptWindow !== null;
+  const unbound = props.transcriptWindow !== null && !props.boundWhenWindowed;
   const workerSkillChanges = useMemo(
     () =>
       workerSkillChangesByTurn(
@@ -119,8 +121,8 @@ function Scene(props: SceneProps): ReactElement {
                   taskTitle="Old bot"
                   taskId={props.chatId}
                   epicId={props.epicId}
-                  hostId={windowed ? null : props.hostId}
-                  payerHostId={windowed ? null : props.hostId}
+                  hostId={unbound ? null : props.hostId}
+                  payerHostId={unbound ? null : props.hostId}
                   messages={messages}
                   transcriptWindow={props.transcriptWindow}
                   onVisibleOrdinalRangeChange={
