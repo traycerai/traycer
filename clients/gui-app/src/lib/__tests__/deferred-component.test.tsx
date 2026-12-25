@@ -97,6 +97,23 @@ describe("deferredComponent", () => {
     expect(screen.getByText("Hello Ada")).toBeTruthy();
   });
 
+  it("tells a caller whether the code is here, and draws it again when that changes", async () => {
+    const controlled = controlledLoad();
+    const { preload, useLoaded } = deferredComponent(controlled.load);
+    function Caller(): ReactNode {
+      return <p>{useLoaded() ? "Here" : "Not yet"}</p>;
+    }
+
+    render(<Caller />);
+
+    expect(screen.getByText("Not yet")).toBeTruthy();
+    await act(async () => {
+      controlled.resolve();
+      await preload();
+    });
+    expect(screen.getByText("Here")).toBeTruthy();
+  });
+
   it("throws a failed load to the nearest error boundary", async () => {
     const failure = new Error("chunk missing");
     const { Component, preload } = deferredComponent<HelloProps>(() =>

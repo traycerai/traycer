@@ -228,8 +228,11 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 37 binds a task-authorized state line to the status subscription
  * cycle that selected it.
+ *
+ * Version 38 adds `taskStateSelectionSupported` to the bootstrap, the page's
+ * answer for the worker's lane selection.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 37;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 38;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -354,6 +357,16 @@ export interface RuntimeWorkerBootstrap {
    * of log lines that are otherwise indistinguishable.
    */
   readonly windowLabel: string;
+  /**
+   * Whether the page offers the task state stream that carries no artifact
+   * rows. The reader is the worker's lane selection, which asks the status
+   * stream for its selection proof only when this is true.
+   *
+   * Handed over rather than computed in the worker: the answer needs the list
+   * of every host method, and importing that list would more than double the
+   * code each task's worker loads before it can answer.
+   */
+  readonly taskStateSelectionSupported: boolean;
 }
 
 export interface RuntimeWorkerLogEntry {
