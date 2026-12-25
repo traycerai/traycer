@@ -45,8 +45,6 @@ export const epicMutationKeys = {
   /** A deleted HTML or file artifact's restore; each attempt is read back per entry. */
   reviveDeletedObjectArtifact: (hostId: string, epicId: string) =>
     ["epic.reviveDeletedObjectArtifact", hostId, epicId] as const,
-  restoreKeptFile: () => ["epic.restoreKeptFile"] as const,
-  removeKeptFile: () => ["epic.removeKeptFile"] as const,
   deleteArtifact: () => ["epic.deleteArtifact"] as const,
   deleteAgentSubtree: () => ["epic.deleteAgentSubtree"] as const,
 };
