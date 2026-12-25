@@ -8,11 +8,16 @@ import {
   type GithubConnectorAccount,
   type SentryWaitingReason,
 } from "@traycer/protocol/environment/connector-installs";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { CONNECTOR_LIST_SERVICES } from "@traycer/protocol/environment/connector-list";
 import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
+import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { jsonEnvironmentAnswer } from "../../../__tests__/create-fake-runner-host";
 
 export const ENVIRONMENT_ID = "env-a";
@@ -21,6 +26,10 @@ const ENVIRONMENT_PATH = `/api/v3/environments/${ENVIRONMENT_ID}/`;
 const GENERATION = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const PHASE = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb";
 const HOUR = 3_600_000;
+/** Who connected the services. */
+const CONNECTOR_USER = "u-1";
+/** What is open in every scope the server is asked to count. */
+const OPEN_NOW = 38;
 const SAVED_AT = "2026-12-12T08:30:00.000Z";
 
 /** The services whose events the server receives, by the name their install carries. */
@@ -116,6 +125,14 @@ export class ConnectorListWorld {
   private links = 1;
   accounts: GithubConnectorAccount[] = [];
   countsBots = true;
+  /** The first bot's name, where a scene gives it one of its own. */
+  firstBotName: string | null = null;
+  /** What the server also says of each bot, where a scene has it say more. */
+  botDetails: Partial<ConnectorUsageBot> = {};
+  /** The name of who connected every service, where a scene gives one. */
+  connectedBy: string | null = null;
+  /** The bots this person may change, by the names of the bot and its task. */
+  editable: readonly (readonly [title: string, taskTitle: string])[] = [];
   /** Whether one browser trip can collect a service's two approvals. */
   oneTrip = true;
   differs: string | null = null;
@@ -226,7 +243,69 @@ export class ConnectorListWorld {
     });
   }
 
-  usage(): ConnectorUsageResponse {
+  /** Answers the reads about bots, as the server that keeps them would. */
+  respondToBots(
+    request: BotConnectorSettingsRequest,
+  ): BotConnectorSettingsResult {
+    if (!this.countsBots) return { kind: "unavailable" };
+    switch (request.op) {
+      case "usage.list":
+        return { kind: "ok", answer: { op: request.op, usage: this.usage() } };
+      case "bots.list":
+        return {
+          kind: "ok",
+          answer: {
+            op: request.op,
+            bots: this.editable.map(([title, taskTitle], bot) => ({
+              taskId: `task-${String(bot)}`,
+              botOwnerKey: `owner-${String(bot)}`,
+              botChatId: `chat-${String(bot)}`,
+              title,
+              taskTitle,
+            })),
+          },
+        };
+      case "bindings.list":
+        return {
+          kind: "ok",
+          answer: {
+            op: request.op,
+            supportsPause: true,
+            bindings: (this.botDetails.triggers ?? []).map(({ bindingId }) => ({
+              ...request.bot,
+              id: bindingId,
+              environmentId: ENVIRONMENT_ID,
+              provider: "sentry",
+              installKey: this.installKey("sentry"),
+              scopeKey: "all",
+              triggers: [{ kind: "issue.created", parameters: {} }],
+              createdByUserId: "u-1",
+              createdAt: SAVED_AT,
+              updatedAt: SAVED_AT,
+              paused: false,
+              origin: "manual",
+            })),
+          },
+        };
+      case "counts.list":
+        return {
+          kind: "ok",
+          answer: {
+            op: request.op,
+            counts: request.query.scopeKeys.map((scopeKey) => ({
+              scopeKey,
+              week: null,
+              byLevel: null,
+              open: OPEN_NOW,
+            })),
+          },
+        };
+      default:
+        return { kind: "not_found" };
+    }
+  }
+
+  private usage(): ConnectorUsageResponse {
     return {
       environmentId: ENVIRONMENT_ID,
       installs: [...this.bots].flatMap(([id, count]) => [
@@ -234,13 +313,17 @@ export class ConnectorListWorld {
           provider: EVENTS[id] ?? "github",
           installKey: this.installKey(id),
           ...(id in EVENTS && { ownershipGeneration: GENERATION }),
+          connectedBy: this.connectedBy === null ? null : CONNECTOR_USER,
           complete: true as const,
           total: count,
           bots: Array.from({ length: count }, (_, bot) => ({
             taskId: `task-${String(bot)}`,
             botOwnerKey: `owner-${String(bot)}`,
             botChatId: `chat-${String(bot)}`,
-            title: ["Release bot", "Triage bot", "Support bot"][bot % 3],
+            title:
+              (bot === 0 ? this.firstBotName : null) ??
+              ["Release bot", "Triage bot", "Support bot"][bot % 3],
+            ...this.botDetails,
           })),
         },
       ]),
@@ -347,6 +430,29 @@ export class ConnectorListWorld {
                 : [],
             ),
           ],
+        });
+      case "members":
+        return jsonEnvironmentAnswer({
+          members: [
+            {
+              id: "seat-1",
+              email: "",
+              user: {
+                id: CONNECTOR_USER,
+                name: this.connectedBy,
+                avatarUrl: null,
+              },
+              effectiveRole: "editor",
+              linkedPlan: false,
+              inviteState: "accepted",
+              invitedAddress: null,
+            },
+          ],
+          viewer: {
+            effectiveRole: "editor",
+            legacyRoleNoticeSeenAt: null,
+            legacyMembers: [],
+          },
         });
       case "hosts":
         return jsonEnvironmentAnswer({

@@ -370,7 +370,7 @@ describe("the bot picker's rows", () => {
     expect(screen.getByRole("menuitem")).toBe(second);
   });
 
-  it("draws the name alone for a bot with no task title", async () => {
+  it("names a task without a title as every list does", async () => {
     const { button } = mount({
       bots: ready([pickable("c", "Triage bot", "")]),
       newBot: false,
@@ -379,10 +379,8 @@ describe("the bot picker's rows", () => {
 
     await userEvent.click(button);
 
-    const item = screen.getByRole("menuitem");
-    expect(item.textContent).toBe("Triage bot");
-    expect(
-      within(item).getByText("Triage bot").parentElement?.children,
-    ).toHaveLength(1);
+    expect(screen.getByRole("menuitem").textContent).toBe(
+      "Triage botUntitled task",
+    );
   });
 });

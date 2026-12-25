@@ -16,7 +16,11 @@ import { Input } from "@/components/ui/input";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { attemptPhase, attemptStatus } from "./connector-attempt-status";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
-import { attemptFailure, type ConnectorBots } from "./connector-list-model";
+import {
+  attemptFailure,
+  listedBots,
+  type ConnectorBots,
+} from "./connector-list-model";
 import {
   ConnectorLine,
   ConnectorRowHead,
@@ -296,20 +300,27 @@ function useAttemptBots({ bots, catalogueId }: AttemptProps): {
   readonly list: ReactNode;
 } {
   const [open, setOpen] = useRowPanel(bots);
+  const listed = open === "bots" ? listedBots(bots) : null;
   return {
     button: (
       <ConnectorBotsButton
-        bots={bots}
+        usedBy={bots}
+        catalogueId={catalogueId}
+        canEdit={false}
         expanded={open === "bots"}
         onToggle={() => setOpen(open === "bots" ? null : "bots")}
       />
     ),
     list:
-      open === "bots" && Array.isArray(bots) ? (
+      listed === null ? null : (
         <ConnectorRowPanel>
-          <ConnectorBotList bots={bots} catalogueId={catalogueId} />
+          <ConnectorBotList
+            usedBy={listed}
+            catalogueId={catalogueId}
+            canEdit={false}
+          />
         </ConnectorRowPanel>
-      ) : null,
+      ),
   };
 }
 

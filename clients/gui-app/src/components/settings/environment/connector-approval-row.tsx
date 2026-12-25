@@ -12,7 +12,11 @@ import { useWriteSlot } from "@/hooks/use-write-slot";
 import { writeClipboardTextWhenReady } from "@/lib/native-clipboard";
 import type { ConnectorApprovalWait } from "./connector-approval";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
-import { connectorBots, type ConnectorListing } from "./connector-list-model";
+import {
+  connectorBots,
+  listedBots,
+  type ConnectorListing,
+} from "./connector-list-model";
 import {
   ConnectorRowHead,
   ConnectorRowPanel,
@@ -40,8 +44,9 @@ export function ConnectorApprovalRow(props: {
     wait,
     page.environmentId,
   );
-  const bots = connectorBots(service, page.usage);
-  const [open, setOpen] = useRowPanel(bots);
+  const usedBy = connectorBots(service, page.usage);
+  const [open, setOpen] = useRowPanel(usedBy);
+  const listed = open === "bots" ? listedBots(usedBy) : null;
   const { tone, line } = connectorApprovalLine(
     phase,
     connectorShortName(catalogueId, name),
@@ -63,7 +68,9 @@ export function ConnectorApprovalRow(props: {
         actions={
           <>
             <ConnectorBotsButton
-              bots={bots}
+              usedBy={usedBy}
+              catalogueId={catalogueId}
+              canEdit={false}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
@@ -102,11 +109,15 @@ export function ConnectorApprovalRow(props: {
           </>
         }
       />
-      {open === "bots" && Array.isArray(bots) ? (
+      {listed === null ? null : (
         <ConnectorRowPanel>
-          <ConnectorBotList bots={bots} catalogueId={catalogueId} />
+          <ConnectorBotList
+            usedBy={listed}
+            catalogueId={catalogueId}
+            canEdit={false}
+          />
         </ConnectorRowPanel>
-      ) : null}
+      )}
     </>
   );
 }
