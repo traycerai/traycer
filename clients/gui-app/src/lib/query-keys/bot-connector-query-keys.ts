@@ -52,6 +52,16 @@ export const botConnectorQueryKeys = {
   usagePrefix,
   usage: (scope: BotConnectorReadScope, environmentId: string | null) =>
     [...usagePrefix, ...scopeParts(scope), environmentId] as const,
+  /** The bots of an environment this person may change. */
+  editableBots: (
+    scope: BotConnectorReadScope,
+    environmentId: string,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "editable-bots",
+    ...scopeParts(scope),
+    environmentId,
+  ],
   proposal: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
