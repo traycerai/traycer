@@ -759,6 +759,30 @@ describe("the bot settings dialog's Triggers section", () => {
     ).toEqual([]);
   });
 
+  // The answers a team bot's viewer gets: no service takes a mention.
+  it("offers no control where no service takes mentions", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [],
+      descriptors: [LINEAR_DESCRIPTOR],
+      canEditMentions: false,
+      webhooks: webhookServer([ALERTS]),
+    });
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const region = within(
+      await screen.findByRole("region", { name: "Triggers" }),
+    );
+
+    await region.findByRole("region", { name: "Alerts" });
+    // The viewer's row takes the owner's place once the right is read.
+    await waitFor(() => {
+      const webhook = region.getByRole("region", { name: "Alerts" });
+      expect(within(webhook).queryAllByRole("button")).toEqual([]);
+    });
+    expect(region.queryByRole("button", { name: "Add by hand" })).toBeNull();
+    expect(region.queryByRole("button", { name: "Ask in chat" })).toBeNull();
+  });
+
   it.each([
     { canEditMentions: false, lines: 1 },
     { canEditMentions: true, lines: 0 },

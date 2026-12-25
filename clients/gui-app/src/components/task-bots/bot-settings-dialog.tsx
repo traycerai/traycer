@@ -755,6 +755,7 @@ function BotSettingsFormWithConnectors(
     bot,
     hostId: props.hostId,
     canEdit: canEdit && mentions.canEdit,
+    canEditUnread: mentions.canEditUnread,
     removalsOnly: sandboxRemoved,
     opening: webhook,
   });

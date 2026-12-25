@@ -109,6 +109,14 @@ function factsOf(
   };
 }
 
+/** The mentions read follows the services', so both are waited for. */
+function rightUnread(
+  services: { readonly isPending: boolean; readonly isSuccess: boolean },
+  mentions: { readonly isPending: boolean },
+): boolean {
+  return services.isPending || (services.isSuccess && mentions.isPending);
+}
+
 function useMentionReads(bot: ConnectorBotKey) {
   const viewer = useBotConnectorViewer();
   const client = useQueryClient();
@@ -126,7 +134,9 @@ function useMentionReads(bot: ConnectorBotKey) {
     queryOptions({
       queryKey,
       meta: signInReadMeta(viewer.userId, null),
-      enabled: viewer.ready && supported,
+      // Read whatever the services are: `canEdit` comes with it, and a
+      // viewer's services may be ones that take no mentions.
+      enabled: viewer.ready && descriptors.isSuccess,
       retry: retryBotConnectorRead,
       queryFn: async (): Promise<MentionListing> => {
         const {
@@ -166,7 +176,7 @@ function useMentionReads(bot: ConnectorBotKey) {
     failed,
     facts: {
       ...factsOf(mentions.data),
-      canEditUnread: supported && mentions.isPending,
+      canEditUnread: rightUnread(descriptors, mentions),
     },
     notFound: isBotConnectorNotFound(descriptors.error ?? mentions.error),
     pending,

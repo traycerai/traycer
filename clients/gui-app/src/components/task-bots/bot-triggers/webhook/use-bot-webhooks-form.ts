@@ -65,6 +65,8 @@ export function useBotWebhooksForm(args: {
   readonly bot: ConnectorBotKey;
   readonly hostId: string;
   readonly canEdit: boolean;
+  /** Whether the server has yet to say if `canEdit` holds. */
+  readonly canEditUnread: boolean;
   readonly removalsOnly: boolean;
   /** What the settings were opened at, or null for the list. */
   readonly opening: BotWebhookOpening | null;
@@ -82,7 +84,8 @@ export function useBotWebhooksForm(args: {
   );
   // A refresh that failed keeps the list, and with it what can be added.
   const offered = canEdit && !args.removalsOnly && query.data !== undefined;
-  useAddAtOpening(opening, offered, adding.add);
+  // The press that opened the settings waits, so a refused person adds nothing.
+  useAddAtOpening(opening, offered && !args.canEditUnread, adding.add);
 
   return {
     bot,
