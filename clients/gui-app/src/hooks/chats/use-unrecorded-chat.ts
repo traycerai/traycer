@@ -68,6 +68,8 @@ export function useUnrecordedChat(chat: OpenChat): {
   const drawnUnstated =
     record === null && snapshotLoaded && stated === undefined && !awaited;
   if (drawnUnstated && !drawnBefore) setDrawnBefore(true);
+  // A record draws the chat as what it is, whatever was drawn until then.
+  if (record !== null && drawnBefore) setDrawnBefore(false);
   return { stated, awaited: awaited && !drawnBefore, drawnBefore };
 }
 
