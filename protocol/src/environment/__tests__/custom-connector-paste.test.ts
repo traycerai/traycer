@@ -134,6 +134,18 @@ describe("reading a settings file", () => {
     ]);
   });
 
+  it("reads a TOML array written over several lines", () => {
+    const toml = [
+      "[mcp_servers.acme]",
+      'command = "npx"',
+      "args = [ # the server",
+      '  "-y",',
+      '  "acme-mcp", "a]#b",',
+      "]",
+    ].join("\n");
+    expect(servers(toml)).toEqual([["npx", "-y", "acme-mcp", "a]#b"]]);
+  });
+
   it("leaves out trailing commas, and none inside an argument", () => {
     const text = `{"mcpServers":{"acme":{"command":"npx","args":["a\\",]", ",]",],},},}`;
     expect(servers(text)).toEqual([["npx", 'a",]', ",]"]]);

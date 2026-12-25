@@ -209,7 +209,11 @@ function shownWords(
   let previous = before.at(-1) ?? "";
   let ownOptions = startsOwnOptions(before.at(-2) ?? "", previous);
   for (const word of args) {
-    const kept = ownOptions && word.startsWith("-") && !takesScript(previous);
+    const kept =
+      ownOptions &&
+      word.startsWith("-") &&
+      !word.startsWith(INLINE_CALL) &&
+      !takesScript(previous);
     const afterOwn = ownOptions && /^-(?:p|-package|-python)$/.test(previous);
     shown.push(kept || afterOwn ? word : shownWord(previous, word, hide));
     ownOptions =
@@ -255,14 +259,19 @@ function shownValue(option: string, value: string, hide: Hide): string {
   return isPasswordOf(option, bare) ? hide(bare) : value;
 }
 
-/** Whether the word after this one is a script: `sh -c`, `powershell -Command`. */
+/** `npx --call=<script>`, the script in the option's own word. */
+const INLINE_CALL = "--call=";
+
+/** Whether the word after this one is a script: `sh -c`, `cmd /c`, `--call`. */
 function takesScript(word: string): boolean {
-  return /^-\w*c$/.test(word) || /^-command$/i.test(word);
+  return /^-\w*c$/.test(word) || /^(?:--call|-command|\/[ck])$/i.test(word);
 }
 
 /** One word of a command, without the password that a one-letter option holds. */
 function shownWord(before: string, word: string, hide: Hide): string {
   if (takesScript(before)) return shownScript(word, hide);
+  if (word.startsWith(INLINE_CALL))
+    return INLINE_CALL + shownScript(word.slice(INLINE_CALL.length), hide);
   // `-phunter2` and `-p=hunter2`, but `-port` and `-port=8080` name an option.
   const [, option = "", value = ""] =
     /^(-[akpPsw]=|-[pP](?![a-z-]+(?:=|$)))(.+)$/s.exec(word) ?? [];

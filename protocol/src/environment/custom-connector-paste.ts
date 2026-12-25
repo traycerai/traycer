@@ -1227,12 +1227,29 @@ function tomlValue(text: string): unknown {
   }
 }
 
+/** The lines of a TOML text, an array written over several of them as one. */
+function tomlLines(text: string): readonly string[] {
+  const lines: string[] = [];
+  let open = 0;
+  for (const line of text.split(/\r?\n/)) {
+    const array = open > 0 || /^\s*"?[\w-]+"?\s*=\s*\[/.test(line);
+    const code = array
+      ? line.replace(/("(?:\\.|[^"\\])*"|'[^']*')|#.*/g, "$1")
+      : line;
+    if (open > 0) lines[lines.length - 1] += ` ${code.trim()}`;
+    else lines.push(code);
+    const bare = array ? code.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "") : "";
+    open += bare.split("[").length - bare.split("]").length;
+  }
+  return lines;
+}
+
 function tomlServers(text: string): readonly ServerDraft[] | null {
   // Maps, so that a table named `__proto__` is a table like any other.
   const servers = new Map<string, Map<string, unknown>>();
   let table: Map<string, unknown> | null = null;
   let around = "";
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of tomlLines(text)) {
     const heading =
       /^\s*\[mcp_servers\.(?:"([^"]+)"|([\w-]+))(?:\.(\w+))?\]/.exec(line);
     if (heading !== null) {
@@ -1516,10 +1533,22 @@ function readProse(text: string): PasteReading {
   // With nothing read the text stays in the box, and all it holds with it.
   if ((found || servers.length > 0) && !notes.has("split-key"))
     for (const note of leftOut(rest, draft)) notes.add(note);
-  if (servers.length > 0)
-    return serversOnly(
-      servers.map(({ address }) => ({ ...draft, address, notes: [...notes] })),
+  if (servers.length > 0) {
+    // Nothing says which of several sites a key is for, so none of them gets it.
+    const sites = new Set(
+      servers.map(({ address }) => {
+        const url = webAddress(address);
+        return url === null ? address : new URL(url).origin;
+      }),
     );
+    const given =
+      sites.size > 1 && (found || draft.headers.length > 0)
+        ? { ...draft, key: "", keyHeader: null, headers: [], wantsKey: true }
+        : draft;
+    return serversOnly(
+      servers.map(({ address }) => ({ ...given, address, notes: [...notes] })),
+    );
+  }
   if (links.length > 0 && found) notes.add("link-not-server");
   return {
     servers: [],

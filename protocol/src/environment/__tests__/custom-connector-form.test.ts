@@ -416,6 +416,17 @@ describe("adding from a paste", () => {
     expect(form.target).toBeNull();
   });
 
+  it("gives a pasted key to none of two sites", () => {
+    const two = pasted(
+      `https://one.acme.example/mcp and https://docs.two.example/mcp\nAuthorization: Bearer ${KEY}`,
+    );
+    const { form } = submit(answered(chooseServer(two, 1), "none"));
+    expect(
+      JSON.stringify([trialBody(form), customConnectorDefinition(form)]),
+    ).not.toContain(KEY);
+    expect(JSON.stringify(patchCredential(form))).not.toContain(KEY);
+  });
+
   it("asks which of two keys is meant", () => {
     const form = answered(
       pasted(`${ADDRESS}\nLive key: ${LIVE_KEY}\nTest key: ${TEST_KEY}`),
@@ -1133,6 +1144,18 @@ describe("a command's password, in the list and in Edit", () => {
       expect(box).toBe(line);
     },
   );
+
+  it.each<[readonly string[], string]>([
+    [["--call", "acme-mcp -p hunter2"], 'npx --call "acme-mcp -p ••••"'],
+    [["--call=acme-mcp -p hunter2"], 'npx "--call=acme-mcp -p ••••"'],
+  ])("is hidden in the script of npx %j", (args, line) => {
+    expect(shownIn("npx", args)).toEqual([line, line]);
+  });
+
+  it("is hidden in the script of cmd /c", () => {
+    const line = 'cmd /c "npx acme -p ••••"';
+    expect(shownIn("cmd", ["/c", "npx acme -p hunter2"])).toEqual([line, line]);
+  });
 
   it("is hidden whole when a script escapes the quotes in it", () => {
     const script = 'tool -p "alpha \\"beta gamma\\" delta" --readonly';
