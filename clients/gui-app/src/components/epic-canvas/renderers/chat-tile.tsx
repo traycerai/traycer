@@ -4254,6 +4254,7 @@ function useRestoredComposerForTile(input: {
       readonly access: {
         readonly isCopy: boolean;
         readonly messageInput: boolean;
+        readonly parksEvictedSend?: boolean;
       };
       readonly readOnlyReason: ChatReadOnlyReason | null;
     };
@@ -4268,14 +4269,19 @@ function useRestoredComposerForTile(input: {
   const restoredOwner = use(RestoredComposerContext);
   const restoredDraft =
     restoredOwner?.pending === true ? restoredOwner.binding : null;
-  const servingHostId = view.handle.servingHostId;
+  // A chat its host dropped has no session there until a message brings it
+  // back, so its copy takes the draft.
+  const draftHostId =
+    view.lower.access.parksEvictedSend === true
+      ? hostId
+      : view.handle.servingHostId;
   const composerRuntime = useMemo(
     () =>
       composerRuntimeForTile({
         draft: restoredDraft,
         tile,
         hostId,
-        servingHostId,
+        draftHostId,
         active,
         runtime: view.lower.runtime,
         fatalClose: view.fatalClose,
@@ -4285,7 +4291,7 @@ function useRestoredComposerForTile(input: {
       restoredDraft,
       tile,
       hostId,
-      servingHostId,
+      draftHostId,
       active,
       view.lower.runtime,
       view.fatalClose,
@@ -4298,6 +4304,7 @@ function useRestoredComposerForTile(input: {
       <RestoredChatLiveVerdict
         tile={tile}
         hostId={restoredDraft.hostId}
+        parksSend={view.lower.access.parksEvictedSend === true}
         handle={view.handle}
         messageInput={view.lower.access.messageInput}
         isCopy={view.lower.access.isCopy}
@@ -4309,7 +4316,7 @@ function useRestoredComposerForTile(input: {
     restoredVerdict,
     hasRestoredDock:
       restoredOwner !== null &&
-      (restoredOwner.pending || restoredOwner.binding.hostId === servingHostId),
+      (restoredOwner.pending || restoredOwner.binding.hostId === draftHostId),
   };
 }
 
@@ -4317,7 +4324,8 @@ function composerRuntimeForTile(input: {
   readonly draft: BoundRestoredChatDraft | null;
   readonly tile: StartupChatTile;
   readonly hostId: string;
-  readonly servingHostId: string | undefined;
+  /** The host whose chat takes the draft now. */
+  readonly draftHostId: string | undefined;
   readonly active: boolean;
   readonly runtime: ChatLowerRuntimeState;
   readonly fatalClose: FatalErrorDetails | null;
@@ -4327,13 +4335,13 @@ function composerRuntimeForTile(input: {
     draft,
     tile,
     hostId,
-    servingHostId,
+    draftHostId,
     active,
     runtime,
     fatalClose,
     isCopy,
   } = input;
-  if (draft !== null && draft.hostId !== servingHostId)
+  if (draft !== null && draft.hostId !== draftHostId)
     return { snapshotLoaded: false };
   return !runtime.snapshotLoaded &&
     active &&

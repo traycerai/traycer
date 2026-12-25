@@ -588,6 +588,7 @@ describe("text typed before the chat's host answers", () => {
                 tile={TILE}
                 hostId={RESTORED_BINDING.hostId}
                 handle={handle}
+                parksSend={false}
                 isCopy={false}
                 readOnlyReason={null}
                 messageInput={false}

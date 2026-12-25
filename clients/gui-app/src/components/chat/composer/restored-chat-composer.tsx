@@ -745,16 +745,27 @@ export function RestoredChatLiveVerdict(props: {
   readonly tile: StartupChatTile;
   readonly hostId: string;
   readonly handle: ChatSessionStoreHandle;
+  /** The host dropped the chat, and a message sent on its copy brings it back. */
+  readonly parksSend: boolean;
   readonly isCopy: boolean;
   readonly readOnlyReason: ChatReadOnlyReason | null;
   readonly messageInput: boolean;
 }): ReactNode {
-  const { handle, hostId, isCopy, readOnlyReason, messageInput, tile } = props;
+  const {
+    handle,
+    hostId,
+    parksSend,
+    isCopy,
+    readOnlyReason,
+    messageInput,
+    tile,
+  } = props;
   // Another host can show the chat without answering for this local draft.
   const local = handle.servingHostId === hostId;
   const verdict = useStore(handle.store, (state) =>
     resolveRestoredChatLiveVerdict(state, {
       local,
+      parksSend,
       isCopy,
       readOnlyReason,
       messageInput,
@@ -767,6 +778,7 @@ function resolveRestoredChatLiveVerdict(
   state: ChatSessionState,
   options: {
     readonly local: boolean;
+    readonly parksSend: boolean;
     readonly isCopy: boolean;
     readonly readOnlyReason: ChatReadOnlyReason | null;
     readonly messageInput: boolean;
@@ -774,6 +786,11 @@ function resolveRestoredChatLiveVerdict(
 ): "pending" | "writable" | "refused" {
   const accessVerdict = effectiveChatAccessVerdict(state);
   if (accessVerdict.kind === "inapplicable") return "refused";
+  if (options.parksSend) {
+    return options.messageInput && hasCurrentSnapshot(state)
+      ? "writable"
+      : "pending";
+  }
   if (!options.local) return "pending";
   if (state.fatalClose !== null) {
     return state.fatalClose.retryable === true ||

@@ -60,6 +60,7 @@ const NODE = {
 };
 const HostChat = createContext<{
   handle: ChatSessionStoreHandle;
+  parksSend: boolean;
   isCopy: boolean;
   readOnlyReason: ChatReadOnlyReason | null;
   messageInput: boolean;
@@ -192,14 +193,16 @@ function createHostedVerdictTree(isCopy: boolean) {
   return (
     handle: ChatSessionStoreHandle,
     reason: ChatReadOnlyReason | null,
+    dropped: { readonly messageInput: boolean } | null,
   ) => (
     <SelectedRestoredChatDraftContext value={binding}>
       <HostChat
         value={{
           handle,
+          parksSend: dropped !== null,
           isCopy,
           readOnlyReason: reason,
-          messageInput: reason === null,
+          messageInput: dropped?.messageInput ?? reason === null,
         }}
       >
         <StableTileSurfaceHost
@@ -271,7 +274,7 @@ it.each([
                 : TEST_HOST_ID,
           };
     try {
-      const view = render(tree(firstHandle, temporaryReason));
+      const view = render(tree(firstHandle, temporaryReason, null));
       const verdict = await screen.findByTestId("hosted-verdict");
       const editor = screen.getByRole<HTMLTextAreaElement>("textbox");
       fireEvent.input(editor, { target: { value: "before the snapshot" } });
@@ -288,7 +291,7 @@ it.each([
         expect(confirmDraft).not.toHaveBeenCalled();
         expect(screen.getByRole("textbox")).toBe(editor);
         expect(editor.value).toBe("before the snapshot");
-        view.rerender(tree(local, null));
+        view.rerender(tree(local, null, null));
       }
       expect(confirmDraft).toHaveBeenCalledTimes(isCopy ? 0 : 1);
       expect(screen.getByTestId("hosted-verdict").dataset.refused).toBe(
@@ -313,7 +316,7 @@ async function mountReconnectedAllowedSession(
   expect(chat.handle.store.getState().transcriptBaselineEpoch).toBeLessThan(
     chat.handle.store.getState().connectionEpoch,
   );
-  render(tree(local, null));
+  render(tree(local, null, null));
   const verdict = await screen.findByTestId("hosted-verdict");
   const editor = screen.getByRole<HTMLTextAreaElement>("textbox");
   fireEvent.input(editor, { target: { value: "before epoch 2 verdict" } });
@@ -384,3 +387,33 @@ it("keeps a pre-snapshot temporary refusal pending during reconnect until the ne
     chat.handle.dispose();
   }
 });
+
+it.each([
+  { box: "open", messageInput: true, confirmed: 1 },
+  { box: "closed", messageInput: false, confirmed: 0 },
+])(
+  "settles the draft of a chat its host dropped on the cloud's current copy, with the message box $box",
+  async ({ messageInput, confirmed }) => {
+    const chat = createLegacyChatSessionHarness(IDENTITY);
+    const copy = { ...chat.handle, servingHostId: "provisional-cloud" };
+    const tree = createHostedVerdictTree(false);
+    try {
+      render(tree(copy, null, { messageInput }));
+      const verdict = await screen.findByTestId("hosted-verdict");
+      expect(confirmDraft).not.toHaveBeenCalled();
+
+      act(() =>
+        emitLegacySnapshot(chat.callbacks(), IDENTITY, {
+          pendingFallback: undefined,
+          pendingReturn: undefined,
+          accessVerdict: { kind: "refused", code: "read-only-pool" },
+        }),
+      );
+
+      expect(confirmDraft).toHaveBeenCalledTimes(confirmed);
+      expect(verdict.dataset.refused).toBe("false");
+    } finally {
+      chat.handle.dispose();
+    }
+  },
+);
