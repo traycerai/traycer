@@ -27,7 +27,7 @@ const RETURNS_PATH = "/api/v3/environments/env-a/connector-returns";
 /** The family the projected test session carries; the harness's own token has none. */
 const TEST_SESSION_FAMILY = "test-session-family";
 export const WIRE_PHASE_ID = "22222222-2222-4222-8222-222222222222";
-export const LAUNCH_PATH = "/api/connector-returns/launch";
+export const LAUNCH_PATH = "/connect/launch";
 export const WIRE_LAUNCH_NONCE = "A".repeat(43);
 
 function base64url(text: string): string {

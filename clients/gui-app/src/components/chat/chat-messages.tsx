@@ -8942,11 +8942,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         row instanceof Element && row.getBoundingClientRect().top < top;
       if (!passed) return null;
     }
-    const isLoaded = (row: TranscriptListRow) => row.kind === "hydrated";
-    const row =
-      listRowsRef.current.slice(start).find(isLoaded) ??
-      listRowsRef.current.findLast(isLoaded);
-    return row?.model.id ?? null;
+    const seen = chatRowsRef.current.slice(listStartRef.current + start);
+    const loaded = seen.find((row) => row.kind === "hydrated");
+    return loaded?.model.id ?? seen.at(0)?.key ?? null;
   }, [getScroller]);
   const drawnReplyQuote = useDrawnReplyQuoteReader();
   const isBotConversationRow = useCallback(
@@ -8992,6 +8990,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     rowIndexByKeyRef,
     getFirstRowKey,
     getTopVisibleMessageId,
+    visible,
     revealRowInSlice,
     openFoldOverRow,
     getScroller,
