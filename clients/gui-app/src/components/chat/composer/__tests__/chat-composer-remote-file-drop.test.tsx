@@ -62,6 +62,11 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 import { UNUSED_REQUESTER } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import {
   containsFileAttachments,
   containsPendingFileAttachment,
 } from "@/lib/composer/file-attachments";
@@ -487,6 +492,7 @@ beforeEach(() => {
   answers.harnesses = [harnessRow("traycer", {})];
   answers.providers = [providerRow("traycer", null)];
   answers.tabHostId = "host-local";
+  installHostDirectoryRows([sandboxHostEntry("host-local", null)]);
   answers.localHostId = null;
   answers.document = null;
   answers.editorHandle = null;
@@ -515,6 +521,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetHostDirectoryRows();
   signIn?.dispose();
   signIn = null;
   useAuthStore.getState().setSignedOut();
@@ -556,6 +563,7 @@ function composerElement(
       steerProtocolSupported
       autoPermissionModeProtocolSupported={null}
       ultracodeProtocolSupported={false}
+      supplyFiles={() => null}
       getDraftBlobBridgeSupported={() => false}
       getActiveTurnForSteer={() => null}
       editingQueueItemId={null}
@@ -1172,13 +1180,24 @@ describe("a file dropped or pasted into a regular chat's composer", () => {
     await expectUploaded();
   });
 
-  it("is uploaded when the chat's tab is on this machine but its sandbox, where its turn runs, is not", async () => {
+  it("is attached without an upload while the sandbox its turn runs on rests, though the chat's tab is on this machine", async () => {
     answers.localHostId = "host-local";
     const editor = await mountComposer(RESTING);
 
     dropReport(editor);
 
-    await expectUploaded();
+    await waitFor(() =>
+      expect(
+        nodesOfType(answers.document, "fileAttachment").map((node) => ({
+          fileName: node.attrs?.fileName,
+          uploadState: node.attrs?.uploadState,
+        })),
+      ).toEqual([{ fileName: "report.pdf", uploadState: null }]),
+    );
+    await settled();
+    expect(host.requestWithOptions).not.toHaveBeenCalled();
+    expect(typedPathSpans(answers.document)).toEqual([]);
+    expect(toasts.error).not.toHaveBeenCalled();
   });
 
   it("is uploaded when it is pasted rather than dropped, on another machine", async () => {

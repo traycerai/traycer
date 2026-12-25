@@ -80,6 +80,7 @@ import type {
   RequestOfMethod,
   RequiredHostMethodVersion,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { SendableEpicCreate } from "@/lib/composer/message-files";
 
 interface TaskWorkspaceInput {
   readonly hostId: string;
@@ -118,10 +119,7 @@ interface CapturedCreateVariables {
   readonly repairSignal?: AbortSignal;
 }
 
-type CapturedMutationVariables = RequestOfMethod<
-  HostRpcRegistry,
-  "epic.create"
-> & {
+type CapturedMutationVariables = SendableEpicCreate & {
   readonly deadline?: LandingSendDeadline;
   readonly deadlineOwnsOutcome?: true;
   readonly repairSignal?: AbortSignal;

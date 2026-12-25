@@ -7,9 +7,7 @@ import {
 } from "@/stores/chats/hidden-transcript-notices";
 import {
   buildChatActivityTimeline,
-  hidesSoleReasoningHeader,
   isMcpAppToolCall,
-  reasoningBlockLabel,
 } from "@/components/chat/chat-activity-groups";
 import {
   deriveA2AReceivedCollapsibleKey,
@@ -26,7 +24,6 @@ import {
   subagentHasChildText,
   subagentProgressItems,
 } from "@/components/chat/segments/subagent-display";
-import { importedChatMarkerLabel } from "@/components/chat/segments/imported-chat-marker-display";
 import { autoJudgeUnattendedDenialText } from "@/components/chat/segments/auto-judge-unattended-denial-display";
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
 import {
@@ -71,17 +68,12 @@ import {
 import { parseTraycerNextStepsMarkdown } from "@/markdown/traycer-next-steps";
 import { drawnComposerText } from "@/components/chat/composer/content-renderer/drawn-composer-text";
 import { COURIER_QUOTE_BLOCKS_SHOWN } from "@/components/courier/courier-reply-quote";
-import {
-  artifactOperationVerb,
-  skillOperationVerb,
-} from "@/lib/chat/artifact-operation-verb";
 import { segmentStepLabel } from "@/lib/chat/todo-status-tones";
 import {
   PLAN_PREVIEW_STEP_LIMIT,
   planCardSubtitle,
   planFallbackMarkdown,
   planHeadline,
-  planStatusBadgeLabel,
 } from "@/components/chat/segments/plan-display";
 import {
   normalizeSearchableText,
@@ -119,7 +111,9 @@ import {
   questionAnswerWords,
   settledFieldValue,
 } from "@/components/chat/segments/request-question-values";
-import { skillsLineFindText } from "@/components/chat/segments/skills-line-find";
+import { skillsLineNames } from "@/components/chat/segments/skills-line-find";
+import type { AgentSkillChange } from "@/components/chat/segments/skill-change-standing";
+import { workerSkillChanges } from "@/components/chat/segments/worker-skills";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import type {
   ChatRequestInput,
@@ -354,12 +348,13 @@ export function chatFindSegmentUnitId(segmentId: string): string {
   return `segment:${segmentId}`;
 }
 
-export function chatFindToolImageGalleryUnitId(segmentId: string): string {
-  return `tool:${segmentId}:image-gallery`;
+/** The command a background command's card folds away. */
+export function chatFindBackgroundCommandUnitId(segmentId: string): string {
+  return `tool:${segmentId}:background-command`;
 }
 
-export function chatFindActivityGroupSummaryUnitId(groupId: string): string {
-  return `activity-group:${groupId}:summary`;
+export function chatFindToolImageGalleryUnitId(segmentId: string): string {
+  return `tool:${segmentId}:image-gallery`;
 }
 
 export function chatFindActivityGroupChildHeaderUnitId(
@@ -606,15 +601,26 @@ function courierLineUnits(
     ];
   }
   const skillChanges = courierSkillChangesOf(item);
-  return compactUnits([
-    skillChanges === null
-      ? null
-      : chatFindUnit({
-          unitId: chatFindSegmentUnitId(item.id),
-          text: skillsLineFindText(skillChanges),
-          owningChain: [],
-        }),
-  ]);
+  return skillChanges === null
+    ? []
+    : skillsLineUnits(item.id, skillChanges, reading);
+}
+
+/** The names on a line about changed skills. */
+function skillsLineUnits(
+  lineId: string,
+  changes: readonly AgentSkillChange[],
+  reading: ChatFindUnitReading,
+): ReadonlyArray<ChatFindUnit> {
+  const { names, counts } = skillsLineNames(changes);
+  const line = {
+    unitId: chatFindSegmentUnitId(lineId),
+    text: names.map(searchableLine).join("\n"),
+  };
+  // A match on names the line only counts shows them under it.
+  return counts
+    ? foldingCardUnits({ cardId: lineId, texts: [line] }, reading, [])
+    : compactUnits([chatFindUnit({ ...line, owningChain: [] })]);
 }
 
 /** The chips of the threads started from a message or bubble, under it. */
@@ -692,6 +698,45 @@ function requestCard(
     };
   }
   return segment.kind === "tool" ? toolCard(segment, reading) : null;
+}
+
+/** A line of the app's own words over text it folds away. */
+function textCard(
+  segment: MessageSegment,
+  reading: ChatFindUnitReading,
+): FoldingCard | null {
+  const unitId = chatFindSegmentUnitId(segment.id);
+  if (segment.kind === "compaction") {
+    const { status, summary, notApplied, error } = segment;
+    const failure = notApplied ? null : error;
+    const text =
+      status === "completed" ? reading.markdownText(summary ?? "") : failure;
+    return { cardId: unitId, texts: [{ unitId, text: text ?? "" }] };
+  }
+  if (
+    segment.kind === "provider_notice" &&
+    isUncheckedCommandNotice(segment.id)
+  ) {
+    const text = uncheckedCommandOf(segment.message ?? null);
+    return { cardId: unitId, texts: [{ unitId, text }] };
+  }
+  if (segment.kind === "tool" && segment.managedCommand !== null) {
+    const { inputDetail, managedCommand } = segment;
+    const commandUnitId = chatFindBackgroundCommandUnitId(segment.id);
+    const asked = inputDetail?.kind === "command" ? inputDetail.command : "";
+    const text =
+      managedCommand.event === "restarted"
+        ? managedCommand.effectiveCommand
+        : asked;
+    return {
+      cardId: commandUnitId,
+      texts: [
+        { unitId, text: searchableLine(managedCommand.description) },
+        { unitId: commandUnitId, text },
+      ],
+    };
+  }
+  return null;
 }
 
 function toolCard(
@@ -808,7 +853,7 @@ function permissionAnswer(
 /** A message drawn by `UserMessageBody`: its content, and what stands around it. */
 function personMessageSearchUnits(
   message: ChatMessageModel,
-  rendering: ChatFindRendering,
+  rendering: ChatFindReading,
 ): ReadonlyArray<ChatFindUnit> {
   // Every other user/system message renders its own words as ONE anchor
   // (message:{id}:content) via UserMessageBody - never per-segment anchors. Its
@@ -845,7 +890,13 @@ function personMessageSearchUnits(
         replyQuote?.rest ?? message.structuredContent,
         rendering,
       ),
-      owningChain: [],
+      // A long message is folded past its first lines.
+      owningChain: [
+        deriveInterviewCollapsibleKey(
+          rendering.tileInstanceId,
+          chatFindMessageContentUnitId(message.id),
+        ),
+      ],
     }),
     slackMessage === undefined || externalMessage !== undefined
       ? null
@@ -945,6 +996,8 @@ function timelineItemSearchUnits(
   }
   // The sandbox card paints live state and is `data-find-skip`.
   if (item.kind === "sandbox_group") return [];
+  if (item.kind === "worker_skills")
+    return skillsLineUnits(item.id, workerSkillChanges(item.segments), reading);
   if (item.kind === "promoted_subagent") {
     const renderId = derivePromotedSubagentRenderId(item.segment.id);
     return subagentSegmentSearchUnits({
@@ -972,31 +1025,15 @@ function activityGroupSearchUnits(
     reading.tileInstanceId,
     group.id,
   );
-  // Hoisted: a group property, not a per-child one, and computing it inside the
-  // flatMap would walk the segment list once per segment.
-  const headerlessReasoning = hidesSoleReasoningHeader(group.segments);
-  return compactUnits([
-    chatFindUnit({
-      unitId: chatFindActivityGroupSummaryUnitId(group.id),
-      text: group.label,
-      owningChain: parentChain,
+  // A match opens the group, and each of these rows is then drawn.
+  return group.segments.flatMap((segment) =>
+    activityGroupChildSearchUnits({
+      segment,
+      groupId: group.id,
+      groupChain: [...parentChain, groupKey],
+      reading,
     }),
-    // A reveal force-opens the group, and every child that renders a header
-    // renders it in both the live window and the expanded body, so each of
-    // these units has somewhere to paint. The ONE child that renders no header
-    // is a group's sole reasoning block, and it is skipped below - its label is
-    // already the group summary's own leading clause, so nothing leaves the
-    // index with it.
-    ...group.segments.flatMap((segment) =>
-      activityGroupChildSearchUnits({
-        segment,
-        groupId: group.id,
-        groupChain: [...parentChain, groupKey],
-        reading,
-        headerlessReasoning,
-      }),
-    ),
-  ]);
+  );
 }
 
 interface ActivityGroupChildSearchUnitsArgs {
@@ -1004,16 +1041,12 @@ interface ActivityGroupChildSearchUnitsArgs {
   readonly groupId: string;
   readonly groupChain: ReadonlyArray<ChatCollapsibleKey>;
   readonly reading: ChatFindUnitReading;
-  /** The group's sole reasoning block renders unheaded, so it has no anchor. */
-  readonly headerlessReasoning: boolean;
 }
 
 function activityGroupChildSearchUnits(
   args: ActivityGroupChildSearchUnitsArgs,
 ): ReadonlyArray<ChatFindUnit> {
   const { segment, groupId, groupChain, reading } = args;
-  if (segment.kind === "autonomous_resume") return [];
-  if (segment.kind === "reasoning" && args.headerlessReasoning) return [];
   if (segment.kind === "subagent") {
     const renderId = segment.id;
     return subagentSegmentSearchUnits({
@@ -1115,17 +1148,8 @@ function segmentSearchUnits(
       nextStepsSearchUnit(segment, parentChain),
     ]);
   }
-  const card = requestCard(segment, reading);
+  const card = requestCard(segment, reading) ?? textCard(segment, reading);
   if (card !== null) return foldingCardUnits(card, reading, parentChain);
-  if (
-    segment.kind === "provider_notice" &&
-    isUncheckedCommandNotice(segment.id)
-  ) {
-    const unitId = chatFindSegmentUnitId(segment.id);
-    const text = uncheckedCommandOf(segment.message ?? null);
-    const notice = { cardId: unitId, texts: [{ unitId, text }] };
-    return foldingCardUnits(notice, reading, parentChain);
-  }
   if (segment.kind === "approval") {
     return decidedApprovalUnits(
       segment,
@@ -1255,74 +1279,32 @@ function segmentSearchText(
   switch (segment.kind) {
     case "text":
       return textSegmentSearchText(segment, reading);
-    case "reasoning":
-      return reasoningSegmentSearchText(segment);
     case "tool":
       return toolSegmentSearchText(segment);
     case "file_change":
       return fileChangeSegmentSearchText(segment);
-    case "file_change_group":
-      return [fileChangeGroupSearchText(segment)];
     case "command":
       return commandSegmentSearchText(segment);
     case "subagent":
       return subagentBodySearchText(segment);
     case "approval":
-      // Drawn as units of their own (`decidedApprovalUnits`).
+    case "compaction":
+    case "interview":
+      // Drawn as units of their own.
       return [];
     case "artifact_operation":
-      return [
-        normalizeSearchableText(
-          [
-            artifactOperationVerb(segment.operation),
-            segment.artifactKind,
-            segment.title ?? "",
-          ].join(" "),
-        ),
-      ];
+      return [searchableLine(segment.title ?? "")];
     case "plan":
       return planSegmentSearchText(segment);
     case "todo":
       return todoSegmentSearchText(segment);
     case "error":
       return [transcriptErrorText(segment)];
-    case "compaction":
-      if (segment.status === "errored" && segment.notApplied) {
-        return [
-          normalizeSearchableText(
-            segment.trigger === "auto"
-              ? "Auto-compaction not applied"
-              : "Compaction not applied",
-          ),
-        ];
-      }
-      return [
-        normalizeSearchableText(
-          [segment.summary ?? "", segment.error ?? "", segment.status].join(
-            " ",
-          ),
-        ),
-      ];
     case "provider_notice":
-      return providerNoticeSegmentSearchText(segment);
-    case "interview":
-      return [];
+      return [providerNoticeSearchText(segment)];
     case "forked-chat-link":
       return [
         normalizeSearchableText(`Forked from ${segment.sourceChatTitle}`),
-      ];
-    case "imported-chat-marker":
-      // The marker's own label, and nothing else it does not paint. The raw
-      // `sourceProvider` id is never on screen (the row shows "Claude Code"),
-      // and `sourceCwd` lives in a tooltip portal outside the find anchor -
-      // indexing either counts matches the highlighter has no text to paint.
-      return [
-        normalizeSearchableText(
-          importedChatMarkerLabel({
-            sourceProvider: segment.sourceProvider,
-            importedAt: segment.importedAt,
-          }),
-        ),
       ];
     case "auto-judge-unattended-denial":
       // The one line the row paints, through the row's own formatter - the
@@ -1337,28 +1319,12 @@ function segmentSearchText(
         ),
       ];
     case "auto-judge-notice":
-      // Never drawn (`rowPaintsNothing`: the tile withholds the row), so it
-      // has no text a find hit could be painted onto.
-      return [];
-    case "setup-card":
-      return [
-        normalizeSearchableText(
-          [
-            "Folder setup",
-            segment.model.aggregate.state,
-            ...segment.model.workspaces.flatMap((workspace) => [
-              workspace.label,
-              workspace.workspacePath,
-              workspace.worktreePath ?? "",
-              workspace.branch ?? "",
-              workspace.state,
-            ]),
-          ].join(" "),
-        ),
-      ];
     case "autonomous_resume":
-      // Not find-indexed: the autonomous-resume card carries no find-unit
-      // anchor, so indexing it would count matches that cannot be highlighted.
+    case "file_change_group":
+    case "imported-chat-marker":
+    case "reasoning":
+    case "setup-card":
+      // The app's own words, or text that is not drawn where find can light it.
       return [];
     default: {
       const _exhaustive: never = segment;
@@ -1372,8 +1338,6 @@ function activityGroupChildHeaderSearchText(
   segment: ActivityGroupModel["segments"][number],
 ): ReadonlyArray<string> {
   switch (segment.kind) {
-    case "autonomous_resume":
-      return [];
     case "tool":
       return toolSegmentSearchText(segment);
     case "command":
@@ -1384,8 +1348,9 @@ function activityGroupChildHeaderSearchText(
     case "subagent":
       // Each has units of its own.
       return [];
+    case "autonomous_resume":
     case "reasoning":
-      return reasoningSegmentSearchText(segment);
+      return [];
     default: {
       const _exhaustive: never = segment;
       void _exhaustive;
@@ -1410,19 +1375,15 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
   if (segment.artifact !== null) return [];
-  // A skill card is found as an artifact card is: its change, kind and name.
+  // A skill card is found as an artifact card is: by its name.
   if (segment.skillChange !== undefined)
-    return [
-      normalizeSearchableText(
-        [
-          skillOperationVerb(segment.skillChange.operation),
-          "skill",
-          segment.skillChange.name,
-        ].join(" "),
-      ),
-    ];
+    return [searchableLine(segment.skillChange.name)];
   // The same for an app row: the app is a sandboxed document too.
   if (isMcpAppToolCall(segment)) return [];
+  // Its name and its command are units of its card (`textCard`).
+  if (segment.managedCommand !== null) return [];
+  // Its card shows the picture, and what was asked for in a fold.
+  if (segment.toolName === "image_generation") return [];
   if (segment.agentMessageSend !== null) {
     // The header's "Sent message" label is screen-reader-only, so it is not
     // indexed: a find hit on it would highlight nothing. The collapsed
@@ -1445,7 +1406,6 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
           segment.inputSummary,
           segment.inputDetail,
         ) ?? "",
-        segment.error === null || segment.error.length === 0 ? "" : "error",
       ].join(" "),
     ),
   ];
@@ -1468,49 +1428,23 @@ function fileChangeSegmentSearchText(
   ];
 }
 
-function fileChangeGroupSearchText(
-  segment: Extract<MessageSegment, { kind: "file_change_group" }>,
-): string {
-  const additions = segment.files.reduce(
-    (total, file) => total + file.additions,
-    0,
-  );
-  const deletions = segment.files.reduce(
-    (total, file) => total + file.deletions,
-    0,
-  );
-  return normalizeSearchableText(
-    [
-      "Changes",
-      changeCountLabel(segment.files.length, segment.artifacts.length),
-      additions > 0 ? `+${additions}` : "",
-      deletions > 0 ? `-${deletions}` : "",
-    ].join(" "),
-  );
-}
-
 function commandSegmentSearchText(
   segment: CommandSegment,
 ): ReadonlyArray<string> {
   return [normalizeSearchableText(segment.command)];
 }
 
-function providerNoticeSegmentSearchText(
+/** A notice's line. The details it folds away are the harness's own. */
+function providerNoticeSearchText(
   segment: Extract<MessageSegment, { kind: "provider_notice" }>,
-): ReadonlyArray<string> {
-  // Retry diagnostics are optional disclosure content, outside the Find unit.
-  if (segment.presentation === "retry") {
-    return [normalizeSearchableText(segment.title)];
-  }
-  return [
-    normalizeSearchableText(
-      [
-        segment.title,
-        inlineMessageFor(segment.noticeKind, segment.message ?? null) ?? "",
-        ...segment.details.flatMap((detail) => [detail.label, detail.value]),
-      ].join(" "),
-    ),
-  ];
+): string {
+  const message =
+    segment.presentation === "retry"
+      ? null
+      : inlineMessageFor(segment.noticeKind, segment.message ?? null);
+  return normalizeSearchableText(
+    message === null ? segment.title : `${segment.title} · ${message}`,
+  );
 }
 
 // A subagent card projects, in DOM order:
@@ -1598,7 +1532,8 @@ function subagentConversationSearchUnits(
     if (item.kind === "activity_group") {
       return activityGroupSearchUnits(item.group, reading, bodyChain);
     }
-    if (item.kind === "sandbox_group") return [];
+    if (item.kind === "sandbox_group" || item.kind === "worker_skills")
+      return [];
     if (item.kind === "promoted_subagent") {
       return subagentSegmentSearchUnits({
         segment: item.segment,
@@ -1650,22 +1585,10 @@ function subagentBodySearchText(
   ];
 }
 
-// Reasoning is intentionally summary-only: the find unit is the header BUTTON,
-// whose only text is this label ("Thinking" while streaming, "Thought for Xs"
-// once done). The streaming tail and the expanded full trace render in a SIBLING
-// element OUTSIDE the find-unit anchor, so they are neither paintable nor
-// counted - indexing them would be a phantom match. Keep this in lockstep with
-// the button label in `reasoning-segment.tsx`.
-function reasoningSegmentSearchText(
-  segment: Extract<MessageSegment, { kind: "reasoning" }>,
-): ReadonlyArray<string> {
-  return [reasoningBlockLabel(segment.isStreaming, segment.durationMs)];
-}
-
-// Index ONLY what the inline plan card renders: the headline, the status badge
-// label (suppressed for awaiting_approval), the optional subtitle, and the first
-// N step labels. The full markdown preview and the remaining steps live behind
-// an unopened dialog, so indexing them would over-count un-findable matches.
+// Index ONLY what the inline plan card says: the headline, the optional
+// subtitle, and the first N step labels. The full markdown preview and the
+// remaining steps live behind an unopened dialog, so indexing them would
+// over-count un-findable matches.
 function planSegmentSearchText(
   segment: PlanSegmentModel,
 ): ReadonlyArray<string> {
@@ -1674,7 +1597,6 @@ function planSegmentSearchText(
     normalizeSearchableText(
       [
         cardHeadline,
-        planStatusBadgeLabel(segment.planStatus) ?? "",
         planCardSubtitle(segment, cardHeadline) ?? "",
         ...segment.steps
           .slice(0, PLAN_PREVIEW_STEP_LIMIT)
@@ -1684,19 +1606,12 @@ function planSegmentSearchText(
   ];
 }
 
-// The todo card renders a "<done> of <total> Done" header line and one
-// status-aware label per item. The status / priority words are NOT rendered, so
-// they must not be indexed (they were phantom matches before).
+// One status-aware label per item. The status / priority words are NOT rendered,
+// so they must not be indexed (they were phantom matches before).
 function todoSegmentSearchText(
   segment: Extract<MessageSegment, { kind: "todo" }>,
 ): ReadonlyArray<string> {
-  const done = segment.items.filter(
-    (item) => item.status === "completed",
-  ).length;
-  return [
-    `${done} of ${segment.items.length} Done`,
-    ...segment.items.map((item) => segmentStepLabel(item)),
-  ];
+  return segment.items.map((item) => segmentStepLabel(item));
 }
 
 function fileChangeVerb(operation: string): string {
@@ -1710,15 +1625,4 @@ function fileChangeVerb(operation: string): string {
     default:
       return "Edit";
   }
-}
-
-function changeCountLabel(fileCount: number, artifactCount: number): string {
-  const parts: string[] = [];
-  if (fileCount > 0) {
-    parts.push(`${fileCount} file${fileCount > 1 ? "s" : ""}`);
-  }
-  if (artifactCount > 0) {
-    parts.push(`${artifactCount} artifact${artifactCount > 1 ? "s" : ""}`);
-  }
-  return parts.join(" ");
 }

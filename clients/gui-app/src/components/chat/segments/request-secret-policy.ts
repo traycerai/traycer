@@ -97,7 +97,7 @@ function environmentView(
   const taken =
     place.host === "sandbox"
       ? takenNameOnSandbox(holdings, name, hostId)
-      : takenNameOnComputer(holdings, name);
+      : takenNameOnComputer(holdings, name, environment);
   if (taken !== null) {
     if (!taken.usable) return saying(taken.line);
     return {
@@ -143,10 +143,16 @@ function savedToLine(
   reachesComputers: boolean,
 ): string {
   const savedTo = `Saved to ${environment.label} › Secrets for all its sandboxes`;
-  if (!reachesComputers) return `${savedTo}.`;
+  return reachesComputers
+    ? `${savedTo} and computers. ${readersLine(environment)}`
+    : `${savedTo}.`;
+}
+
+/** Who can read a secret that the environment's computers get. */
+function readersLine(environment: SecretEnvironment): string {
   return environment.personal
-    ? `${savedTo} and computers. Programs on your computers can read it.`
-    : `${savedTo} and computers. Anyone who can run work on one of its computers can read it.`;
+    ? "Programs on your computers can read it."
+    : "Anyone who can run work on one of its computers can read it.";
 }
 
 type TakenName =
@@ -189,6 +195,7 @@ function replaceTargetOf(secret: SecretHolding): SecretReplaceTarget | null {
 function takenNameOnComputer(
   holdings: readonly SecretHolding[],
   name: string,
+  environment: SecretEnvironment,
 ): TakenName | null {
   const named = holdings.find((secret) => secret.name === name);
   if (named === undefined) {
@@ -200,7 +207,11 @@ function takenNameOnComputer(
     };
   }
   if (named.computerRelease === "released") {
-    return { usable: true, line: null, replace: replaceTargetOf(named) };
+    return {
+      usable: true,
+      line: readersLine(environment),
+      replace: replaceTargetOf(named),
+    };
   }
   return {
     usable: false,

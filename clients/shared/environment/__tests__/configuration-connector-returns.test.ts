@@ -13,6 +13,7 @@ import {
   startConnectorReturn,
 } from "../configuration-connector-returns";
 import { listConfigurationMcpServers } from "../configuration-settings";
+import { CONNECTOR_RETRY_LINK_CAPABILITY } from "@traycer/protocol/environment/connector-installs";
 import {
   EnvironmentCloudError,
   type EnvironmentCloud,
@@ -851,6 +852,11 @@ describe("connector return recovery requests", () => {
 
 describe("GitHub connector return requests", () => {
   function otherAuthorize(url: string) {
+    if (url.includes("/mcp/"))
+      return {
+        url: "https://mcp.example.test/authorize",
+        authorizationEndpoint: "https://mcp.example.test/authorize",
+      };
     if (url.includes("/linear/"))
       return { url: "https://linear.app/oauth/authorize" };
     if (url.includes("/teams/"))
@@ -866,7 +872,7 @@ describe("GitHub connector return requests", () => {
       case "capabilities":
         return {
           version: 1,
-          providers: ["github", "linear", "teams"],
+          providers: ["github", "linear", "mcp", "teams"],
           fixedMcpCatalogueIds: [],
         };
       case "prepare":
@@ -926,8 +932,8 @@ describe("GitHub connector return requests", () => {
     ]);
     expect(headerByOperation).toEqual([
       ["capabilities", undefined],
-      ["prepare", "github-connect"],
-      ["start", "github-connect"],
+      ["prepare", `github-connect,${CONNECTOR_RETRY_LINK_CAPABILITY}`],
+      ["start", `github-connect,${CONNECTOR_RETRY_LINK_CAPABILITY}`],
       ["status", undefined],
       ["cancel", undefined],
       ["redeem", undefined],
@@ -939,8 +945,9 @@ describe("GitHub connector return requests", () => {
   });
 
   it.each([
-    ["linear", undefined],
-    ["teams", "teams-sign-in-first"],
+    ["linear", CONNECTOR_RETRY_LINK_CAPABILITY],
+    ["mcp", CONNECTOR_RETRY_LINK_CAPABILITY],
+    ["teams", `teams-sign-in-first,${CONNECTOR_RETRY_LINK_CAPABILITY}`],
   ] as const)(
     "sends %s the capability header %s on prepare and start",
     async (provider, header) => {
@@ -952,14 +959,24 @@ describe("GitHub connector return requests", () => {
         false,
         null,
       );
+      // A server somebody added signs in for its tools alone.
+      const custom = provider === "mcp";
       await prepareConnectorReturn(admission, {
         ...githubPrepare,
+        purpose: custom ? "tools" : "install",
         selection: {
-          catalogueId: provider,
-          part: "events",
-          offer: { tools: null, events: "disconnected" },
-          actionSnapshot: { tools: null, install: null },
-          serverId: null,
+          catalogueId: custom ? null : provider,
+          part: custom ? "tools" : "events",
+          offer: custom
+            ? { tools: "disconnected", events: null }
+            : { tools: null, events: "disconnected" },
+          actionSnapshot: {
+            tools: custom
+              ? { serverId: PHASE_ID, updatedAt: "2026-12-12T08:30:00.000Z" }
+              : null,
+            install: null,
+          },
+          serverId: custom ? PHASE_ID : null,
         },
       });
       await startConnectorReturn(admission, {

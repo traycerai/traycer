@@ -598,6 +598,79 @@ function fencedTransport(
   return { transport, requests };
 }
 
+describe("setConfigurationMcpServerEnabled switching on", () => {
+  function authnNaming(heldKey: string | null) {
+    const writes: EnvironmentTransportRequest[] = [];
+    const transport: EnvironmentTransport = async (request) => {
+      const path = new URL(request.url).pathname;
+      if (request.method !== "GET") {
+        writes.push(request);
+        return { status: 200, text: JSON.stringify({}) };
+      }
+      if (path === SERVERS_PATH) {
+        return {
+          status: 200,
+          text: JSON.stringify({
+            servers: [{ ...MCP_SERVER_BODY.server, name: "Acme mcp" }],
+          }),
+        };
+      }
+      const other = {
+        ...mcpServerRow(3),
+        key: heldKey,
+        value: { mcpServerId: "server-2", toolToggles: {}, offFor: [] },
+      };
+      return {
+        status: 200,
+        text: JSON.stringify({ items: heldKey === null ? [] : [other] }),
+      };
+    };
+    const switchOn = () =>
+      setConfigurationMcpServerEnabled(
+        { ...createEnvironmentCloud("bearer"), transport },
+        {
+          environmentId: ENVIRONMENT_ID,
+          serverId: SERVER_ID,
+          enabled: true,
+        },
+        null,
+      );
+    return { switchOn, writes };
+  }
+
+  it("keys the item of a name with a space by its key", async () => {
+    const { switchOn, writes } = authnNaming(null);
+    await expect(switchOn()).resolves.toMatchObject({ outcome: "saved" });
+    expect(writes.map(({ method, body }) => ({ method, body }))).toEqual([
+      {
+        method: "PUT",
+        body: {
+          key: "Acme-mcp",
+          os: null,
+          value: {
+            mcpServerId: SERVER_ID,
+            toolToggles: MCP_SERVER_BODY.server.toolToggles,
+          },
+          revision: null,
+          upload: null,
+        },
+      },
+    ]);
+  });
+
+  it.each(["Acme mcp", "Acme-mcp"])(
+    "refuses while another connector's item is keyed %s",
+    async (heldKey) => {
+      const { switchOn, writes } = authnNaming(heldKey);
+      await expect(switchOn()).resolves.toEqual({
+        outcome: "refused",
+        reason: "name_taken",
+      });
+      expect(writes).toEqual([]);
+    },
+  );
+});
+
 describe("setConfigurationMcpServerEnabled switching off", () => {
   it("removes the item when the PATCH marked it at a later revision", async () => {
     const { transport, rows } = authnHolding(

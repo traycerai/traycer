@@ -19,9 +19,7 @@ import { withHeldConnectorNotifications } from "./environment-connectors-support
 import {
   answerWith,
   holdNext,
-  requireSingleItem,
   rereadServices,
-  rowActions,
   settled,
 } from "./environment-connectors-plain-row-support";
 import type { TeamPageHarness } from "./team-configuration-test-support";
@@ -45,6 +43,7 @@ import {
   saves,
   picked,
 } from "./environment-connectors-gitlab-projects-support";
+import { connectorNamed, offeredBy } from "./connector-list-test-support";
 
 describe("how many projects GitLab's row says are on", () => {
   it.each([
@@ -70,7 +69,7 @@ describe("how many projects GitLab's row says are on", () => {
     );
 
     await screen.findByRole("button", { name: "3 projects" });
-    expect(rowActions(requireSingleItem("GitLab"))).toContain("3 projects");
+    expect(offeredBy(connectorNamed("GitLab"))).toContain("3 projects");
   });
 
   it("shows a viewer plain text", async () => {
@@ -91,11 +90,9 @@ describe("how many projects GitLab's row says are on", () => {
       );
       await settled(harness);
 
-      const row = requireSingleItem("GitLab");
+      const row = connectorNamed("GitLab");
       expect(within(row).queryByText(/project/u)).toBeNull();
-      expect(
-        within(row).getByRole("button", { name: "Disconnect" }),
-      ).toBeTruthy();
+      expect(offeredBy(row)).toContain("Disconnect");
     },
   );
 
@@ -105,7 +102,7 @@ describe("how many projects GitLab's row says are on", () => {
       { all: false, count: 3 },
     );
     openPage(harness, "editor");
-    await waitFor(() => requireSingleItem("GitLab"));
+    await waitFor(() => connectorNamed("GitLab"));
     await settled(harness);
 
     expect(requestsTo(harness, "GET", PROJECTS_PATH)).toEqual([]);

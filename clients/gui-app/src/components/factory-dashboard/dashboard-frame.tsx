@@ -267,6 +267,7 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
           onAdd={adding ? selection.cancel : askForTab}
           adding={adding}
           formField={selection.field}
+          restoreFocus={keepFocus.restore}
           onMove={movable ? moveIn(dashboard.tabs, props.edits) : null}
           naming={
             naming === null || props.edits === null

@@ -29,6 +29,10 @@ const inputVariants = cva(
         default: "",
         bare: "rounded-none border-0 bg-transparent ring-0 focus-visible:ring-0 disabled:bg-transparent aria-invalid:ring-0 dark:bg-transparent dark:disabled:bg-transparent",
         inset: "rounded-sm",
+        // A cell of a table of fields: the table draws the lines, so the
+        // field's own states are drawn inside its edge. A struck-out cell
+        // strikes its text, which an input does not inherit.
+        cell: "in-data-struck:line-through rounded-none border-0 bg-transparent focus-visible:ring-0 focus-visible:inset-ring-2 focus-visible:inset-ring-ring disabled:bg-transparent aria-invalid:ring-0 aria-invalid:inset-ring-1 aria-invalid:inset-ring-destructive dark:bg-transparent dark:disabled:bg-transparent",
         title:
           "-ml-2.5 border-transparent bg-transparent font-medium not-read-only:hover:border-input dark:bg-transparent",
       },

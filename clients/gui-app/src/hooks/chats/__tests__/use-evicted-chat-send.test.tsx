@@ -53,6 +53,7 @@ import { useChatContinuingOnItsHost } from "@/lib/chats/chat-continuing-on-host"
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 const CHAT = {
   hostId: mockLocalHostEntry.hostId,
@@ -121,6 +122,7 @@ function submission(
 ): ChatComposerSubmitInput {
   return {
     content,
+    files: NO_FILES,
     contentText: "fix the login bug",
     attachments: [],
     settings: PICKED_SETTINGS,
@@ -222,6 +224,7 @@ function mount(initial: Props): {
         epicId: CHAT.epicId,
         chatId: CHAT.chatId,
         hostId: CHAT.hostId,
+        reopenRefusedHost: null,
         ...props,
       }),
     { wrapper: page.Wrapper, initialProps: initial },

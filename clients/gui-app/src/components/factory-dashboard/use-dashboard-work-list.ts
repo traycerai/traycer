@@ -60,6 +60,8 @@ export function useDashboardWorkList(input: {
   const left = useRef<LeftPlace | null>(null);
   const shown = tabId === WORK_TAB ? request : null;
   const isShown = shown !== null;
+  // Work went while its list was open: once it is back it shows its charts.
+  if (request !== null && openWork === null) setRequest(null);
   useLayoutEffect(() => {
     if (isShown) {
       scroller.current?.scrollTo({ top: 0 });

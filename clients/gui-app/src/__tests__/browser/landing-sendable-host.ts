@@ -49,6 +49,8 @@ export const readyEnvironmentStatus = environmentStatusResponseSchemaV14.parse({
   stoppedAt: null,
 });
 
+const storedBlobs = new Set<string>();
+
 export const sendableCodexHandlers: MockHandlerMap<HostRpcRegistry> = {
   "agent.gui.listHarnesses": () => ({ harnesses: [harnessRow("codex", {})] }),
   "agent.gui.listModels": ({ harnessId }) => ({
@@ -61,5 +63,14 @@ export const sendableCodexHandlers: MockHandlerMap<HostRpcRegistry> = {
     native: null,
   }),
   "environment.status": () => readyEnvironmentStatus,
-  "drafts.putBlob": () => ({ ok: true }),
+  "drafts.putBlob": ({ sha256 }) => {
+    storedBlobs.add(sha256);
+    return { ok: true };
+  },
+  "drafts.findFiles": ({ files }) => ({
+    missing: files
+      .map(({ sha256 }) => sha256)
+      .filter((sha256) => !storedBlobs.has(sha256)),
+    unread: [],
+  }),
 };

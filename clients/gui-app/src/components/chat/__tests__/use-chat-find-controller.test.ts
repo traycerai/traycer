@@ -1,4 +1,11 @@
-import { act, cleanup, renderHook } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -14,8 +21,9 @@ import type { StoreApi } from "zustand/vanilla";
 import { createElement, useRef } from "react";
 import type { ChatFindAdapter } from "@/components/chat/chat-find";
 import { FULLY_LOADED_TRANSCRIPT } from "@/components/chat/chat-find-index";
-import type { TileFindAdapter } from "@/stores/tile-find";
+import { useTileFindStore, type TileFindAdapter } from "@/stores/tile-find";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import { TileFindBar } from "@/components/epic-canvas/tile-find/tile-find-bar";
 import { useChatFindController } from "@/components/chat/use-chat-find-controller";
 import {
   ChatFindForceStoreContext,
@@ -121,9 +129,12 @@ describe("useChatFindController - chain-open on reveal", () => {
   let cancelManualNavigation: Mock;
   let setScrolledActiveUserMessageIdIfChanged: Mock;
   let restoreFrames: (() => void) | null;
+  // Registers with the real store, which replays the bar's search.
+  let registersInStore: boolean;
 
   beforeEach(() => {
     registeredAdapter = null;
+    registersInStore = false;
     // Matches `issueFreeTimelineNavigation`'s real contract: `afterSettle`
     // fires once row landing is done and the reader has not taken over. A
     // test that needs to hold the reveal pending, or to simulate the reader
@@ -158,6 +169,7 @@ describe("useChatFindController - chain-open on reveal", () => {
     scroller.remove();
     registeredAdapter = null;
     vi.restoreAllMocks();
+    useTileFindStore.getState().resetForTests();
   });
 
   interface ControllerScope {
@@ -165,12 +177,14 @@ describe("useChatFindController - chain-open on reveal", () => {
     readonly getSubagentViewRoot: () => HTMLElement | null;
     /** What the list draws; `null` is the whole transcript. */
     readonly drawn: ReadonlyArray<ChatMessageModel> | null;
+    readonly visible: boolean;
   }
 
   const TRANSCRIPT_SCOPE: ControllerScope = {
     openSubagentId: null,
     getSubagentViewRoot: () => null,
     drawn: null,
+    visible: true,
   };
 
   function renderController(
@@ -186,6 +200,7 @@ describe("useChatFindController - chain-open on reveal", () => {
       messages: ReadonlyArray<ChatMessageModel>,
     ) => void;
     readonly rerenderScope: (scope: ControllerScope) => void;
+    readonly unmount: () => void;
   } {
     const getScroller = (): HTMLElement => scroller;
     let currentScope = initialScope;
@@ -197,6 +212,18 @@ describe("useChatFindController - chain-open on reveal", () => {
         // safe to narrow for test-only access to notifyRowsChanged (not
         // part of the base TileFindAdapter interface).
         registeredAdapter = adapter as ChatFindAdapter;
+        if (registersInStore) {
+          return useTileFindStore.getState().registerTarget({
+            tileInstanceId: TILE_INSTANCE_ID,
+            contentId: "chat-1",
+            viewTabId: "tab-1",
+            tileId: "tile-1",
+            epicId: "epic-1",
+            tileKind: "chat",
+            isEligible: true,
+            adapter,
+          });
+        }
         return () => {
           if (registeredAdapter === adapter) {
             registeredAdapter = null;
@@ -267,6 +294,8 @@ describe("useChatFindController - chain-open on reveal", () => {
           requestIndexJump: () => undefined,
           requestIndexRead: () => undefined,
           rowIndexByKeyRef,
+          getTopVisibleMessageId: () => null,
+          visible: props.scope.visible,
           getFirstRowKey: () => null,
           revealRowInSlice: NOTHING_OUTSIDE_THE_LIST,
           openFoldOverRow: () => undefined,
@@ -306,6 +335,7 @@ describe("useChatFindController - chain-open on reveal", () => {
         currentScope = scope;
         rendered.rerender({ messages: currentMessages, scope });
       },
+      unmount: rendered.unmount,
     };
   }
 
@@ -335,6 +365,99 @@ describe("useChatFindController - chain-open on reveal", () => {
         .getState()
         .forcedKeyIds.has(serializeChatCollapsibleKey(expectedKey)),
     ).toBe(true);
+  });
+
+  it("does not scroll for a search made while the chat is off screen", () => {
+    const { getAdapter } = renderController(
+      makeTranscriptWithSubagentBodyNeedle(),
+      { ...TRANSCRIPT_SCOPE, visible: false },
+    );
+
+    act(() => {
+      void getAdapter().search({
+        requestId: 1,
+        query: UNIQUE_NEEDLE,
+        matchCase: false,
+      });
+    });
+    flushFrames();
+
+    expect(getAdapter().getSnapshot()).toMatchObject({ current: 0, total: 1 });
+    expect(scrollToLocation).not.toHaveBeenCalled();
+  });
+
+  it("only counts the bar's search when the view is remounted, until the reader steps", () => {
+    registersInStore = true;
+    const rows = ["msg-user", "msg-assistant"].map((id, index) => ({
+      ...makeMessage(index, "user"),
+      id,
+      content: "needle",
+    }));
+    const firstView = renderController(rows, {
+      ...TRANSCRIPT_SCOPE,
+      drawn: rows.slice(1),
+    });
+    act(() => {
+      const bar = useTileFindStore.getState();
+      bar.openForTile(TILE_INSTANCE_ID);
+      bar.setQuery(TILE_INSTANCE_ID, "needle");
+      bar.search(TILE_INSTANCE_ID);
+    });
+    flushFrames();
+    expect(scrollToLocation).toHaveBeenCalled();
+    firstView.unmount();
+    scrollToLocation.mockClear();
+    const snapshot = () =>
+      useTileFindStore.getState().uiByTileInstanceId[TILE_INSTANCE_ID]
+        ?.lastSnapshot;
+
+    renderController(rows, TRANSCRIPT_SCOPE);
+    flushFrames();
+
+    expect(snapshot()).toMatchObject({ current: 0, total: 2 });
+    expect(scrollToLocation).not.toHaveBeenCalled();
+    act(() => {
+      useTileFindStore.getState().next(TILE_INSTANCE_ID);
+    });
+    flushFrames();
+    expect(snapshot()).toMatchObject({ current: 1, total: 2 });
+    expect(scrollToLocation).toHaveBeenCalled();
+  });
+
+  it("only counts words still waiting for their search when the view is remounted", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    registersInStore = true;
+    const rows = ["msg-user", "msg-assistant"].map((id, index) => ({
+      ...makeMessage(index, "user"),
+      id,
+      content: "needle",
+    }));
+    const firstView = renderController(rows, TRANSCRIPT_SCOPE);
+    act(() => {
+      useTileFindStore.getState().openForTile(TILE_INSTANCE_ID);
+    });
+    render(createElement(TileFindBar, { tileInstanceId: TILE_INSTANCE_ID }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Find in tile" }), {
+      target: { value: "needle" },
+    });
+    const ui = () =>
+      useTileFindStore.getState().uiByTileInstanceId[TILE_INSTANCE_ID];
+
+    firstView.unmount();
+    renderController(rows, TRANSCRIPT_SCOPE);
+
+    expect(ui()?.lastSnapshot).toMatchObject({ current: 0, total: 2 });
+    const searched = ui()?.currentRequestId;
+    act(() => {
+      vi.runAllTimers();
+    });
+    flushFrames();
+    expect(ui()?.currentRequestId).toBe(searched);
+    expect(ui()?.lastSnapshot).toMatchObject({ current: 0, total: 2 });
+    expect(scrollToLocation).not.toHaveBeenCalled();
   });
 
   it("does not re-force-open on a passive reconcile of the same target", () => {
@@ -495,9 +618,9 @@ describe("useChatFindController - chain-open on reveal", () => {
     it("counts only the card's matches and reveals without scrolling the timeline", () => {
       const root = viewRoot();
       const { getAdapter } = renderController(transcriptWithCard(), {
+        ...TRANSCRIPT_SCOPE,
         openSubagentId: CARD_ID,
         getSubagentViewRoot: () => root,
-        drawn: null,
       });
       const adapter = getAdapter();
 
@@ -520,6 +643,7 @@ describe("useChatFindController - chain-open on reveal", () => {
       const root = viewRoot();
       const transcript = transcriptWithCard();
       const { getAdapter } = renderController(transcript, {
+        ...TRANSCRIPT_SCOPE,
         openSubagentId: CARD_ID,
         getSubagentViewRoot: () => root,
         drawn: transcript.slice(0, 1),
@@ -544,7 +668,7 @@ describe("useChatFindController - chain-open on reveal", () => {
       const getSubagentViewRoot = (): HTMLElement => root;
       const { getAdapter, rerenderScope } = renderController(
         transcriptWithCard(),
-        { openSubagentId: null, getSubagentViewRoot, drawn: null },
+        { ...TRANSCRIPT_SCOPE, openSubagentId: null, getSubagentViewRoot },
       );
       const adapter = getAdapter();
 
@@ -559,18 +683,18 @@ describe("useChatFindController - chain-open on reveal", () => {
 
       act(() =>
         rerenderScope({
+          ...TRANSCRIPT_SCOPE,
           openSubagentId: CARD_ID,
           getSubagentViewRoot,
-          drawn: null,
         }),
       );
       expect(getAdapter().getSnapshot().total).toBe(1);
 
       act(() =>
         rerenderScope({
+          ...TRANSCRIPT_SCOPE,
           openSubagentId: null,
           getSubagentViewRoot,
-          drawn: null,
         }),
       );
       expect(getAdapter().getSnapshot().total).toBe(2);
@@ -710,6 +834,8 @@ describe("useChatFindController - deferred settle gates reveal", () => {
           requestIndexJump: () => undefined,
           requestIndexRead: () => undefined,
           rowIndexByKeyRef,
+          getTopVisibleMessageId: () => null,
+          visible: true,
           getFirstRowKey: () => sliceOptions?.thread?.firstRowKey ?? null,
           revealRowInSlice:
             sliceOptions?.revealRowInSlice ?? NOTHING_OUTSIDE_THE_LIST,

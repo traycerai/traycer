@@ -9,6 +9,12 @@ const selectNodeHostStamp = createSelector(
   (chats) => stampHostIds(chats.allIds.map((id) => chats.byId[id].hostId)),
 );
 
+/** {@link useEpicNodeHostIds} of a task's state, for a caller outside React. */
+export const selectEpicNodeHostIds = createSelector(
+  [selectNodeHostStamp],
+  parseHostIdStamp,
+);
+
 /** The same task default for callers outside the Epic context, such as the palette. */
 export const selectSoleEpicNodeHostId = createSelector(
   [selectNodeHostStamp],
