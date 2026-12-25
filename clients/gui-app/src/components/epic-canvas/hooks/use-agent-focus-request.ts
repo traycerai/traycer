@@ -1,8 +1,10 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
-  readChatOwnerPoolState,
-  useChatOwnerPoolState,
-} from "@/lib/chats/chat-owner-pool-state";
+  listedWithoutCopy,
+  ownerIsAway,
+  readAddressServingNow,
+} from "@/lib/chats/address-open-serving";
+import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { useChatTileSurfaceRevision } from "@/lib/chats/chat-tile-surface-owner";
 import {
   hasUnprovenChatOccupant,
@@ -14,8 +16,8 @@ import {
 } from "@/lib/chats/chat-open-expectations";
 import {
   ChatServingWitnessContext,
+  type ChatServingFacts,
   type ChatServingForOpen,
-  readChatServingNow,
   useChatServingHostId,
   useChatServingSettled,
 } from "@/lib/chats/chat-serving-witness";
@@ -697,6 +699,7 @@ function withLatchedLanding(verdict: Verdict, latched: boolean): Verdict {
  */
 function useAnsweredServingLine(input: {
   readonly answered: ChatServingKey | null;
+  readonly answeredOwnerUserId: string | null;
   readonly sessionHostId: string | null;
 }): {
   readonly servingSettled: boolean;
@@ -707,23 +710,40 @@ function useAnsweredServingLine(input: {
   readonly servingHostId: string;
   readonly servingVersion: SchemaVersion | null;
 } {
-  const { answered, sessionHostId } = input;
+  const { answered, answeredOwnerUserId, sessionHostId } = input;
   const servingKey = answered ?? { hostId: "", epicId: "", chatId: "" };
   const servingSettled = useChatServingSettled(servingKey);
   const witnessHostId = useChatServingHostId(servingKey);
   const ownerPoolState = useChatOwnerPoolState(answered?.hostId ?? null);
+  const handle = useOpenEpicHandle();
+  const directory = useHostBinding()?.directory ?? null;
+  const readFacts = useCallback(
+    (): ChatServingFacts => ({
+      chatHost:
+        answered === null
+          ? null
+          : (directory?.findById(answered.hostId) ?? null),
+      listedStore: handle.store,
+      listHostId: getEpicSessionHandleHostId(handle) ?? sessionHostId,
+    }),
+    [answered, directory, handle, sessionHostId],
+  );
+  const withoutCopy = useSyncExternalStore(
+    handle.store.subscribe,
+    () =>
+      answered !== null &&
+      answeredOwnerUserId !== null &&
+      listedWithoutCopy(answered, answeredOwnerUserId, readFacts()),
+  );
   const servingPeerIsPool =
     (servingSettled && witnessHostId === POOL_HOST_ID) ||
-    ownerPoolState === "offline" ||
-    ownerPoolState === "connecting";
+    (ownerIsAway(ownerPoolState) && !withoutCopy);
   const servingHostId = servingPeerIsPool ? POOL_HOST_ID : witnessHostId;
   const servingVersion = useNegotiatedStreamMethodVersion(
     answered === null ? null : servingHostId,
     "chat.subscribe",
   );
   const servingWitness = use(ChatServingWitnessContext);
-  const handle = useOpenEpicHandle();
-  const directory = useHostBinding()?.directory ?? null;
   const subscribeWitness = useCallback(
     (listener: () => void): (() => void) =>
       servingWitness === null
@@ -734,21 +754,15 @@ function useAnsweredServingLine(input: {
   // Read by the chip's own reader: a stream the pool ended before any state
   // is the one outcome after which the peer is never decided.
   const readServingNow = useCallback((): ChatServingForOpen | null => {
-    if (answered === null) return null;
-    const ownerState = readChatOwnerPoolState(answered.hostId, directory);
-    if (ownerState === "offline" || ownerState === "connecting") {
-      return { kind: "served", hostId: POOL_HOST_ID };
-    }
-    return readChatServingNow({
+    if (answered === null || answeredOwnerUserId === null) return null;
+    return readAddressServingNow({
       chat: answered,
+      ownerUserId: answeredOwnerUserId,
       witness: servingWitness,
-      readFacts: () => ({
-        chatHost: directory?.findById(answered.hostId) ?? null,
-        listedStore: handle.store,
-        listHostId: getEpicSessionHandleHostId(handle) ?? sessionHostId,
-      }),
+      readFacts,
+      directory,
     });
-  }, [answered, servingWitness, directory, handle, sessionHostId]);
+  }, [answered, answeredOwnerUserId, servingWitness, readFacts, directory]);
   const servingUnserved = useSyncExternalStore(
     subscribeWitness,
     () => readServingNow()?.kind === "unserved",
@@ -1166,6 +1180,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     servingVersion,
   } = useAnsweredServingLine({
     answered: answeredServingKey,
+    answeredOwnerUserId,
     sessionHostId,
   });
 

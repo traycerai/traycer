@@ -22,6 +22,7 @@ import {
   expect,
   it,
   vi,
+  onTestFinished,
   type Mock,
 } from "vitest";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
@@ -45,6 +46,11 @@ import type {
   TileChromeCapabilities,
   TileController,
 } from "@/components/epic-canvas/renderers/tile-controller";
+import {
+  readBrowserGuestViewport,
+  startPersistentBrowserGuestHost,
+} from "@/lib/browser-view/guest/persistent-browser-guest-host";
+import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import { useTileFindStore } from "@/stores/tile-find";
@@ -3551,7 +3557,12 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     notice: false,
     native: true,
     focused: true,
+    visible: true,
+    disabled: false,
+    /** The tile's page is a registered window guest, which the host can ask. */
+    guest: false,
   };
+  const GUEST_REGISTRATION = "chrome-guest";
   const CHROME_CAPABILITIES: TileChromeCapabilities = {
     navigate: false,
     back: false,
@@ -3631,15 +3642,18 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
   function ChromeTile(props: {
     readonly native: boolean;
     readonly notice: boolean;
+    readonly visible: boolean;
+    readonly disabled: boolean;
+    readonly guest: boolean;
   }): ReactElement {
     const viewport = useBrowserViewport({
       hostId: "host-1",
       sessionId: "session-1",
       tabId: "tab-1",
       instanceId: "chrome-tile",
-      registrationId: null,
-      visible: true,
-      disabled: false,
+      registrationId: props.guest ? GUEST_REGISTRATION : null,
+      visible: props.visible,
+      disabled: props.disabled,
       pageZoom: 1,
       native: props.native,
     });
@@ -3780,7 +3794,13 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
               epicId="epic-1"
               isActive
             >
-              <ChromeTile native={setup.native} notice={setup.notice} />
+              <ChromeTile
+                native={setup.native}
+                notice={setup.notice}
+                visible={setup.visible}
+                disabled={setup.disabled}
+                guest={setup.guest}
+              />
             </TileFindScope>
           </PaneSurfaceActivityContext.Provider>
         </BrowserSessionsContext.Provider>
@@ -4213,6 +4233,206 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     await rerender(fitState(true, 1), 1, LOCAL);
     expect(screen.getByTestId("guest").textContent).toBe("none");
     expect(reports()).toHaveLength(1);
+  });
+
+  describe("an agent starting on a pane resized since the host last applied a size", () => {
+    const ACTING = { ...LOCAL, agentDriven: true };
+    const PANE = { width: 301, height: FULL.height };
+    const guest = () => screen.getByTestId("guest").textContent;
+
+    /** The pane becomes 301 wide; the 250 ms report has not gone yet. */
+    function resizePane(): void {
+      layout.width = PANE.width;
+      act(() => {
+        for (const observer of [...viewportResizeObservers]) observer.trigger();
+      });
+    }
+
+    /** This pane's Fit, resized, with an agent starting before the report. */
+    async function agentStartsAfterResize() {
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      const mounted = await mount(fitState(true, 1), LOCAL);
+      resizePane();
+      await mounted.rerender(fitState(true, 1), 1, ACTING);
+      return mounted;
+    }
+
+    it("keeps the pane's size on the page while the host's applied size is unchanged", async () => {
+      await agentStartsAfterResize();
+
+      expect(guest()).toBe("301x632");
+      await settle();
+      expect(guest()).toBe("301x632");
+    });
+
+    it("never draws the old size, from the resize until the host applies the pane's and the step ends", async () => {
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      const { rerender } = await mount(fitState(true, 1), LOCAL);
+      const resizedAt = layout.log.length;
+      resizePane();
+      await rerender(fitState(true, 1), 1, ACTING);
+      const confirmed = { ...fitState(true, 2), applied: { ...PANE, dpr: 1 } };
+      await rerender(confirmed, 1, ACTING);
+      expect(guest()).toBe("301x632");
+
+      await rerender(confirmed, 1, LOCAL);
+
+      // This pane's own Fit again: the page follows the pane itself.
+      expect(guest()).toBe("none");
+      const drawn = layout.log
+        .slice(resizedAt)
+        .flatMap((entry) => (entry === "claim" ? [] : [entry.guest]));
+      expect(drawn).toContain(PANE.width);
+      expect(drawn).not.toContain(FULL.width);
+    });
+
+    it("shows a size the agent chooses at once, and does not go back to the pane's when the host returns to the first size", async () => {
+      const { rerender } = await agentStartsAfterResize();
+      expect(guest()).toBe("301x632");
+
+      await rerender(
+        fixedState(true, 2, { width: 390, height: 844 }),
+        1,
+        ACTING,
+      );
+      expect(guest()).toBe("390x844");
+
+      await rerender(fitState(true, 3), 1, ACTING);
+      expect(guest()).toBe("373x632");
+    });
+
+    it("gives the kept size up for good when the host applies another size to the Fit", async () => {
+      const { rerender } = await agentStartsAfterResize();
+      expect(guest()).toBe("301x632");
+
+      await rerender(
+        { ...fitState(true, 2), applied: { width: 390, height: 844, dpr: 1 } },
+        1,
+        ACTING,
+      );
+      expect(guest()).toBe("390x844");
+
+      await rerender(fitState(true, 3), 1, ACTING);
+      expect(guest()).toBe("373x632");
+    });
+
+    it("keeps the pane's size through a new state that applies the same numbers", async () => {
+      const { rerender } = await agentStartsAfterResize();
+
+      await rerender(fitState(true, 2), 1, ACTING);
+
+      expect(guest()).toBe("301x632");
+    });
+
+    it.each([
+      {
+        ending: "the tab is hidden",
+        generation: 1,
+        setup: { ...ACTING, visible: false },
+      },
+      {
+        ending: "the viewer can no longer change the size",
+        generation: 1,
+        setup: { ...ACTING, disabled: true },
+      },
+      {
+        ending: "the connection is a new one",
+        generation: 2,
+        setup: ACTING,
+      },
+    ])("shows the applied size once $ending", async ({ generation, setup }) => {
+      const { rerender } = await agentStartsAfterResize();
+      expect(guest()).toBe("301x632");
+
+      await rerender(fitState(true, 1), generation, setup);
+
+      expect(guest()).toBe("373x632");
+    });
+
+    /** A window guest for the tile's page, and the request main sends it. */
+    function windowGuest() {
+      // jsdom has no animations; the guest host waits on one for a drawn frame.
+      Object.defineProperty(Element.prototype, "animate", {
+        configurable: true,
+        value: () => ({ ready: Promise.resolve() }),
+      });
+      onTestFinished(() => {
+        Reflect.deleteProperty(Element.prototype, "animate");
+      });
+      const bridge = new FakeBrowserViewBridge({});
+      onTestFinished(
+        startPersistentBrowserGuestHost(bridge, {
+          pointerDown: () => undefined,
+          focus: () => undefined,
+        }),
+      );
+      bridge.emitGuestMountRequested({
+        registrationId: GUEST_REGISTRATION,
+        partition: "persist:chrome",
+      });
+      const webview = document.querySelector("webview");
+      if (!(webview instanceof HTMLElement)) throw new Error("no guest page");
+      /** Asks for the Fit at `FULL`, which the page lays out at once. */
+      const askForFullSize = (revision: number): void => {
+        Object.defineProperties(webview, {
+          offsetWidth: { configurable: true, value: FULL.width },
+          offsetHeight: { configurable: true, value: FULL.height },
+        });
+        bridge.emitGuestViewportRequested({
+          requestId: "fit-again",
+          registrationId: GUEST_REGISTRATION,
+          revision,
+          ...FULL,
+          intent: { mode: "fit" },
+          zoom: 1,
+          remoteHolder: false,
+        });
+      };
+      return { askForFullSize };
+    }
+
+    it("gives the kept size up when the window is asked for the applied size again", async () => {
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      const { askForFullSize } = windowGuest();
+      const own = { ...LOCAL, guest: true };
+      const acting = { ...ACTING, guest: true };
+      const { rerender } = await mount(fitState(true, 1), own);
+      resizePane();
+      await rerender(fitState(true, 1), 1, acting);
+      expect(guest()).toBe("301x632");
+
+      // The pane goes back, and main asks ahead of the host's next state.
+      layout.width = FULL.width;
+      await act(async () => {
+        askForFullSize(2);
+        await Promise.resolve();
+      });
+      await settle();
+      expect(guest()).toBe("373x632");
+
+      // The state the request waited for, with the same applied size, ends it.
+      await rerender(fitState(true, 2), 1, acting);
+      expect(readBrowserGuestViewport(GUEST_REGISTRATION)).toBeNull();
+      expect(guest()).toBe("373x632");
+    });
+
+    it("leaves another viewer's Fit at the applied size", async () => {
+      const { rerender } = await mount(fitState(false, 1), LOCAL);
+      resizePane();
+
+      await rerender(fitState(false, 1), 1, ACTING);
+
+      expect(guest()).toBe("373x632");
+    });
+
+    it("draws the tile when the viewport state arrives after an agent has started", async () => {
+      const { rerender } = await mount(null, ACTING);
+      expect(guest()).toBe("none");
+
+      await rerender(fitState(true, 1), 1, ACTING);
+
+      expect(guest()).toBe("373x632");
+    });
   });
 
   it("repeats a claim the host did not take once the agent's step ends, and then stops", async () => {

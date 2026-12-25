@@ -59,12 +59,32 @@ const computerReceiptSchema = lazySchema(() =>
 );
 
 /**
- * `GET .../secrets?include=access,computers`, read for each live secret's
- * access fields and what computers get of it. Not strict: a row carries more
- * than this reads.
- *
- * A server that doesn't know `computers`, or doesn't give secrets to
- * computers, leaves both of its fields out.
+ * What `?include=computers` adds to a listed secret: what the environment's
+ * computers get of it. A server that doesn't know `computers`, or doesn't give
+ * secrets to computers, leaves both fields out.
+ */
+export const sandboxSecretComputersSchema = lazySchema(() =>
+  z.object({
+    /** Left out for a secret with its own path to computers, such as a provider key. */
+    computerRelease: computerReleaseSchema.optional(),
+    /**
+     * Left out for a person who can't change the secret; `[]` when none did.
+     * One this build can't read is left out too: it doesn't cost the list, and
+     * "none" would be wrong.
+     */
+    receivedByComputers: z
+      .array(computerReceiptSchema)
+      .optional()
+      .catch(undefined),
+  }),
+);
+export type SandboxSecretComputers = z.infer<
+  typeof sandboxSecretComputersSchema
+>;
+
+/**
+ * `GET .../secrets?include=access`, read for each live secret's access fields.
+ * Not strict: a row carries more than this reads.
  */
 export const sandboxSecretsAccessListSchema = lazySchema(() =>
   z.object({
@@ -74,17 +94,6 @@ export const sandboxSecretsAccessListSchema = lazySchema(() =>
         accessMode: z.enum(SANDBOX_SECRET_ACCESS_MODES).optional(),
         destinationPatterns: z.array(z.string()).optional(),
         accessRevision: revisionSchema.optional(),
-        /** Left out for a secret with its own path to computers, such as a provider key. */
-        computerRelease: computerReleaseSchema.optional(),
-        /**
-         * Left out for a person who can't change the secret; `[]` when none
-         * did. One this build can't read is left out too: it doesn't cost the
-         * list, and "none" would be wrong.
-         */
-        receivedByComputers: z
-          .array(computerReceiptSchema)
-          .optional()
-          .catch(undefined),
       }),
     ),
   }),

@@ -1,3 +1,4 @@
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { cleanup, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -752,13 +753,12 @@ describe("auto-mode judge notices in the windowed transcript", () => {
       for (const notice of notices) {
         expect(screen.queryByText(notice.message)).toBeNull();
         expect(
-          buildChatFindRows([notice.model], "tile-notice", new Set(), {
-            hideReasoning: false,
-            queuePauseReasonProtocolSupported: null,
-            splitLongTurns: true,
-            drawnReplyQuote: null,
-            isBotConversationRow: () => false,
-          })[0]?.units,
+          buildChatFindRows(
+            [notice.model],
+            "tile-notice",
+            new Set(),
+            PLAIN_FIND_RENDERING,
+          )[0]?.units,
         ).toEqual([]);
       }
     } finally {

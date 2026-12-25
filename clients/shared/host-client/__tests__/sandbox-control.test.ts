@@ -266,6 +266,28 @@ describe("runSandboxVerbViaHttp", () => {
     });
   });
 
+  it("sends force on a stop, as signing out everywhere asks", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(200, { sandbox: SUMMARY }),
+    );
+    await runSandboxVerbViaHttp(
+      BASE,
+      BEARER,
+      null,
+      SUMMARY.id,
+      "stop",
+      null,
+      VERB_TIMEOUT_MS,
+      false,
+      true,
+      true,
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      answerOnceRecorded: true,
+      force: true,
+    });
+  });
+
   it("ignores the opt-in for suspend", async () => {
     const fetchMock = stubFetch(async () =>
       jsonResponse(200, { sandbox: SUMMARY }),

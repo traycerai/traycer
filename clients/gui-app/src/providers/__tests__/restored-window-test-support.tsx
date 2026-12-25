@@ -6,6 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { act, render, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { expect } from "vitest";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { createFakeRunnerHost } from "../../../__tests__/create-fake-runner-host";
@@ -32,7 +33,7 @@ import type {
   DesktopPerWindowSnapshot,
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
-import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
+import { SignedInShell } from "@/providers/__tests__/signed-in-shell-test-support";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
 import { WindowsBridgeProvider } from "@/providers/windows-bridge-provider";
@@ -56,8 +57,19 @@ interface SavedWindows {
   readonly indexReadable: boolean;
 }
 
+/** What main answers the window, and when. */
+export interface MainAnswers {
+  readonly firstRead: Promise<void>;
+  /** Settles before each read of the window's tasks after the first answers. */
+  readonly laterRead: () => Promise<void>;
+  readonly localHostId: Promise<string | null>;
+  readonly keepsTabs: boolean;
+}
+
 export interface RestoredWindow {
   readonly start: () => void;
+  /** Starts it with main's `answers` and `shell` for what it shows. */
+  readonly startWith: (answers: MainAnswers, shell: ReactNode) => void;
   readonly firstLoadDone: () => Promise<void>;
   /** Holds the account's records back; answers the way to let them through. */
   readonly holdAccountRecords: () => () => void;
@@ -170,45 +182,53 @@ export async function createRestoredWindow(
 
   let onOwnershipRead: () => void = () => undefined;
   let firstRead: Promise<void> = Promise.resolve();
-  const bridge = windowsBridge(windows, stops, {
-    read: async () => {
-      await firstRead;
-      return windows.landingProjection(RESTORED_WINDOW);
-    },
-    // As main's own handler answers it.
-    ownership: async (admission) => {
-      await Promise.resolve();
-      onOwnershipRead();
-      return windows.landingMoveLifetime(RESTORED_WINDOW, admission)()
-        ? ownership.snapshot()
-        : null;
-    },
-  });
+  // As main's own handler answers it.
+  const ownershipSnapshot: OwnershipSnapshot = async (admission) => {
+    await Promise.resolve();
+    onOwnershipRead();
+    return windows.landingMoveLifetime(RESTORED_WINDOW, admission)()
+      ? ownership.snapshot()
+      : null;
+  };
 
   let firstLoad = false;
-  function Shell() {
+  function FirstLoadProbe() {
     firstLoad = useWindowsBridgeHydrated();
-    const signedIn = useAuthStore((state) => state.status === "signed-in");
-    return signedIn ? (
-      <AccountPreferencesGate>
-        <div />
-      </AccountPreferencesGate>
-    ) : null;
+    return null;
   }
+
+  const startWith = (answers: MainAnswers, shell: ReactNode): void => {
+    const runnerHost = Object.assign(
+      createFakeRunnerHost({
+        getLastKnownLocalHostId: () => answers.localHostId,
+      }),
+      { windows: windowsBridge(windows, answers, ownershipSnapshot, stops) },
+    );
+    render(
+      <RunnerHostProvider runnerHost={runnerHost}>
+        <WindowsBridgeProvider>
+          <FirstLoadProbe />
+          {shell}
+        </WindowsBridgeProvider>
+      </RunnerHostProvider>,
+    );
+  };
 
   return {
     start: () => {
-      const runnerHost = Object.assign(createFakeRunnerHost({}), {
-        windows: bridge,
-      });
-      render(
-        <RunnerHostProvider runnerHost={runnerHost}>
-          <WindowsBridgeProvider>
-            <Shell />
-          </WindowsBridgeProvider>
-        </RunnerHostProvider>,
+      startWith(
+        {
+          firstRead,
+          laterRead: () => Promise.resolve(),
+          localHostId: Promise.resolve(null),
+          keepsTabs: true,
+        },
+        <SignedInShell>
+          <div />
+        </SignedInShell>,
       );
     },
+    startWith,
     firstLoadDone: () =>
       waitFor(() => {
         expect(firstLoad).toBe(true);
@@ -262,15 +282,16 @@ export async function createRestoredWindow(
   };
 }
 
+type OwnershipSnapshot = DesktopWindowsBridge["ownership"]["snapshot"];
+
 /** Main's window bridge, answered by main's own window state. */
 function windowsBridge(
   windows: PerWindowState,
+  answers: MainAnswers,
+  ownershipSnapshot: OwnershipSnapshot,
   stops: Array<() => void>,
-  answers: {
-    readonly read: () => Promise<DesktopPerWindowSnapshot>;
-    readonly ownership: DesktopWindowsBridge["ownership"]["snapshot"];
-  },
 ): DesktopWindowsBridge {
+  let reads = 0;
   const handlers = new Set<(snapshot: DesktopPerWindowSnapshot) => void>();
   const onWindowChange = (change: PerWindowStateChange): void => {
     if (change.windowId !== RESTORED_WINDOW || change.origin === "update")
@@ -286,10 +307,19 @@ function windowsBridge(
   return {
     ...base,
     windowId: RESTORED_WINDOW,
-    ownership: { ...base.ownership, snapshot: answers.ownership },
+    ownership: { ...base.ownership, snapshot: ownershipSnapshot },
     perWindowState: {
-      get: answers.read,
-      capabilities: () => Promise.resolve(windows.capabilities()),
+      get: async () => {
+        reads += 1;
+        await (reads === 1 ? answers.firstRead : answers.laterRead());
+        return windows.landingProjection(RESTORED_WINDOW);
+      },
+      capabilities: () =>
+        Promise.resolve(
+          answers.keepsTabs
+            ? windows.capabilities()
+            : { schemaVersion: 1, features: [] },
+        ),
       update: (patch) => windows.update(RESTORED_WINDOW, patch),
       onChange: (handler) => {
         handlers.add(handler);

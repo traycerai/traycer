@@ -477,7 +477,7 @@ export const hostSandboxUsageSummaryRequestSchema = lazySchema(() =>
     })
     .strict(),
 );
-export type HostSandboxUsageSummaryRequest = z.infer<
+export type HostSandboxUsageSummaryRequestV10 = z.infer<
   typeof hostSandboxUsageSummaryRequestSchema
 >;
 
@@ -517,8 +517,43 @@ export const hostSandboxUsageSummaryResponseSchema = lazySchema(() =>
     ),
   }),
 );
-export type HostSandboxUsageSummaryResponse = z.infer<
+export type HostSandboxUsageSummaryResponseV10 = z.infer<
   typeof hostSandboxUsageSummaryResponseSchema
+>;
+
+/**
+ * `host.usage.sandboxSummary@2.0`: a page also says its order, by charge
+ * (largest first, as `@1`) or by time awake (longest first).
+ */
+export const hostSandboxUsageSummaryRequestSchemaV20 = lazySchema(() =>
+  hostSandboxUsageSummaryRequestSchema
+    .extend({
+      page: z
+        .object({
+          limit: z.number().int().min(1).max(SANDBOX_USAGE_PAGE_LIMIT_MAX),
+          cursor: sandboxUsageCursorSchema.nullable(),
+          sortBy: z.enum(["charge", "awake"]),
+        })
+        .strict()
+        .nullable(),
+    })
+    .strict(),
+);
+export type HostSandboxUsageSummaryRequest = z.infer<
+  typeof hostSandboxUsageSummaryRequestSchemaV20
+>;
+
+/**
+ * `sortedBy` is the order a page was answered in, which is by charge when a
+ * task has too many sandboxes to order by time awake. Null without a page.
+ */
+export const hostSandboxUsageSummaryResponseSchemaV20 = lazySchema(() =>
+  hostSandboxUsageSummaryResponseSchema.extend({
+    sortedBy: z.enum(["charge", "awake"]).nullable(),
+  }),
+);
+export type HostSandboxUsageSummaryResponse = z.infer<
+  typeof hostSandboxUsageSummaryResponseSchemaV20
 >;
 
 const sandboxResourcesOwnerSchema = lazySchema(() =>
