@@ -41,6 +41,7 @@ import {
   useInitialChatHandoffStore,
   type InitialChatHandoff,
 } from "@/stores/epics/initial-chat-handoff-store";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 const EPIC_ID = "epic-initial-chat";
 const CHAT_ID = "host-chat";
@@ -1025,6 +1026,7 @@ describe("initial chat handoff route coordinator", () => {
       sourceOwnerUserId: null,
       command: "btw",
       content: HANDOFF_CONTENT,
+      files: NO_FILES,
       settings: HANDOFF_SETTINGS,
       accountContext: { type: "PERSONAL" },
       worktreeIntent: null,

@@ -50,6 +50,7 @@ import {
   payDisplacedInSibling,
   restartImageLedger,
 } from "./chat-draft-send-recovery.fixture";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const harness = createMirroredDraftDeliveryHarness();
 const { openRenderer } = harness;
@@ -1949,7 +1950,7 @@ async function dispatchDraftForLateRefusal({
   await main.flush();
   const messageId = isImage
     ? renderer.session.handle.store.getState().sendMessage({
-        content,
+        content: sendable(content),
         sender: { type: "user", userId: "account-a" },
         settings: PICKED_SETTINGS,
         attachments: [],

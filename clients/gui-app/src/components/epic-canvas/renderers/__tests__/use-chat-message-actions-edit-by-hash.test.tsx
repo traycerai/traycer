@@ -19,6 +19,18 @@ import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
+import {
+  deviceFile,
+  docOfDeviceFiles,
+  fileComputer,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
+import { messageFiles } from "@/lib/composer/message-files";
+import {
+  installHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 
 /**
  * Item A: EDIT-AND-RESEND UPLOADS THE IMAGES THE USER ADDED, AND SENDS THEM AS
@@ -71,6 +83,12 @@ const USER_ID = "user-edit-byhash";
 
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
   useTabHostId: () => HOST_ID,
+}));
+
+const toasts = vi.hoisted(() => ({ error: vi.fn() }));
+
+vi.mock("@/lib/reportable-error-toast", () => ({
+  reportableErrorToast: toasts.error,
 }));
 
 const clientMocks = vi.hoisted(() => ({
@@ -291,6 +309,7 @@ function inputFor(
     revertOnEditRevertArtifacts: true,
     messageInput: true,
     queuedCount: 0,
+    supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => bridgeSupported,
   };
 }
@@ -343,6 +362,7 @@ beforeEach(() => {
     contextMetadata: { userId: USER_ID, username: USER_ID },
   });
   editUserMessage.mockClear();
+  toasts.error.mockClear();
   clientMocks.putBlobCalls.length = 0;
   clientMocks.ackedHashes.clear();
 });
@@ -449,5 +469,79 @@ describe("useChatMessageActions: edit-and-resend by-hash arm", () => {
     expect(atoms).toHaveLength(1);
     expect(atoms[0]?.hash).toBe(hash);
     expect(atoms[0]?.b64content).toBeNull();
+  });
+});
+
+describe("useChatMessageActions: the files of an edit", () => {
+  afterEach(() => {
+    resetHostConnectionRegistryForTest();
+  });
+
+  it("uploads what the computer lacks before the edit goes out", async () => {
+    installHostDirectoryRows([sandboxHostEntry(HOST_ID, null)]);
+    const file = await deviceFile("a.csv");
+    const computer = fileComputer({
+      hostId: HOST_ID,
+      files: [file],
+      held: [file],
+    });
+    const sent = docOfDeviceFiles([file]);
+    const { result } = renderHook(() =>
+      useChatMessageActions({
+        ...inputFor(
+          inlineEdit({ initialContent: sent, currentContent: sent }),
+          false,
+        ),
+        supplyFiles: computer.supply,
+      }),
+    );
+
+    act(() => {
+      result.current.revertOnEdit.onDontRevert();
+    });
+    await waitFor(() => expect(editUserMessage).toHaveBeenCalledTimes(1));
+
+    expect(computer.put).toHaveBeenCalledTimes(1);
+    expect(computer.put.mock.invocationCallOrder[0]).toBeLessThan(
+      editUserMessage.mock.invocationCallOrder[0],
+    );
+    expect(messageFiles(dispatchedContent()).map(({ hash }) => hash)).toEqual([
+      file.hash,
+    ]);
+  });
+
+  it("keeps the edit open and says to remove a file a team's computer cannot be given", async () => {
+    installHostDirectoryRows([
+      sandboxHostEntry(HOST_ID, { id: "team-1", name: "Team" }),
+    ]);
+    const file = await deviceFile("a.csv");
+    const computer = fileComputer({
+      hostId: HOST_ID,
+      files: [file],
+      held: [],
+    });
+    const sent = docOfDeviceFiles([file]);
+    const input = {
+      ...inputFor(
+        inlineEdit({ initialContent: sent, currentContent: sent }),
+        false,
+      ),
+      supplyFiles: computer.supply,
+    };
+    const { result } = renderHook(() => useChatMessageActions(input));
+
+    act(() => {
+      result.current.revertOnEdit.onDontRevert();
+    });
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledTimes(1));
+
+    expect(toasts.error.mock.calls[0][0]).toBe("a.csv isn't available.");
+    expect(toasts.error.mock.calls[0][1]).toEqual({
+      description: "Nothing was sent. Remove what's missing, then save again.",
+    });
+    expect(editUserMessage).not.toHaveBeenCalled();
+    expect(input.dispatchUi).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "markInlineEditPending" }),
+    );
   });
 });

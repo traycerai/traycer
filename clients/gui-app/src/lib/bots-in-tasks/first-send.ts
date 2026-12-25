@@ -115,10 +115,7 @@ interface FirstSend {
    */
   readLaterText?: () => JsonContent | null;
   onFlushError: (() => void) | null;
-  dispatch: (
-    request: CreateChatRequestV18,
-    files: ChatDraft["files"],
-  ) => Promise<CreateChatResponseV18>;
+  dispatch: (request: CreateChatRequestV18) => Promise<CreateChatResponseV18>;
 }
 
 function openingSettings(
@@ -466,10 +463,7 @@ export async function sendChatDraft(
   let outcome: Outcome;
   let mismatch: ChatDraftAddress | null = null;
   try {
-    const result = await input.dispatch(
-      pending.submission.request,
-      pending.submission.files,
-    );
+    const result = await input.dispatch(pending.submission.request);
     outcome = settle(pending, result);
     if (outcome.destination !== null && signedIn())
       keepStartMessage(pending, outcome.destination);

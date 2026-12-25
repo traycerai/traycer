@@ -10,7 +10,6 @@ import {
   HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
-  RequestOfMethod,
   RequiredHostMethodVersion,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -79,6 +78,7 @@ import {
   type EpicCreateTerminalPreChatStep,
 } from "@/lib/epics/report-epic-create-refusal";
 import { hashOnlyImageHashes } from "@/lib/composer/image-atoms";
+import type { SendableEpicCreate } from "@/lib/composer/message-files";
 import {
   currentDraftBlobOwnerId,
   invalidateDraftBlobConfirmations,
@@ -109,7 +109,7 @@ interface CreateEpicMutationContext {
   readonly teamSlug: string | null;
 }
 
-type CreateEpicVariables = RequestOfMethod<HostRpcRegistry, "epic.create"> & {
+type CreateEpicVariables = SendableEpicCreate & {
   readonly deadline?: LandingSendDeadline;
   readonly deadlineOwnsOutcome?: true;
   readonly openingIntent?: true;

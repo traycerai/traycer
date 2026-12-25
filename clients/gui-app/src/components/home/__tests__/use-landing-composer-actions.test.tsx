@@ -26,6 +26,16 @@ import {
 } from "./use-landing-composer-actions.fixture";
 
 import {
+  deviceFile,
+  docOfDeviceFiles,
+  type DeviceFile,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
+import {
+  installHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
   clearLandedInitialChats,
   useInitialChatLanded,
 } from "@/lib/epics/landed-initial-chats";
@@ -182,6 +192,205 @@ function foldedChatMarkedLanded(): boolean {
   return renderHook(() => useInitialChatLanded(TEST_HOST_ID, epicId, chatId))
     .result.current;
 }
+
+// First in the file: a desktop case below leaves its bridge installed.
+describe("useLandingComposerActions: the first message's files", () => {
+  setupLandingComposerActions();
+
+  afterEach(() => {
+    resetHostConnectionRegistryForTest();
+    imageStoreMocks.hasLandingImageBytes.mockReset();
+    imageStoreMocks.hasLandingImageBytes.mockReturnValue(false);
+  });
+
+  function editorWithFile(file: DeviceFile): ComposerPromptEditorHandle {
+    const content: JsonContent = {
+      type: "doc",
+      content: [
+        ...(jsonContentForPrompt(SUBMITTED_PROMPT).content ?? []),
+        ...(docOfDeviceFiles([file]).content ?? []),
+      ],
+    };
+    return {
+      ...editorHandleForPrompt(SUBMITTED_PROMPT),
+      getJSON: () => content,
+    };
+  }
+
+  function holdOnDevice(file: DeviceFile): void {
+    imageStoreMocks.hasLandingImageBytes.mockImplementation(
+      (hash) => hash === file.hash,
+    );
+    imageStoreMocks.getImageBytes.mockResolvedValue(file.bytes);
+  }
+
+  function methodsSent(): string[] {
+    return landingMocks.request.mock.calls.map(([method]) => method);
+  }
+
+  function submitDraftWithFile(file: DeviceFile, draftId: string) {
+    useLandingDraftStore.getState().createDraftWithId(draftId, null);
+    const queryClient = newLandingQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    // The press that opens the task, then its Send.
+    const submit = (): void => {
+      const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+      if (runtime === null) throw new Error("expected draft runtime");
+      const editor = editorWithFile(file);
+      act(() => {
+        result.current.beginTask({
+          runtime,
+          content: editor.getJSON(),
+          hostId: TEST_HOST_ID,
+          toolbar: defaultToolbar(),
+          slashCatalog: null,
+        });
+      });
+      act(() => {
+        result.current.submit({
+          draftId,
+          editor,
+          slashCatalog: null,
+          owner: null,
+          settled: null,
+          toolbar: defaultToolbar(),
+        });
+      });
+    };
+    submit();
+    return { submit, queryClient };
+  }
+
+  it("creates only once the computer has the file it lacked", async () => {
+    const file = await deviceFile("a.csv");
+    holdOnDevice(file);
+    const answer = deferred<{ missing: string[]; unread: string[] }>();
+    let stored = false;
+    landingMocks.request.mockImplementation((method) => {
+      if (method === "drafts.findFiles") {
+        return stored
+          ? Promise.resolve({ missing: [], unread: [] })
+          : answer.promise;
+      }
+      if (method === "drafts.putBlob") {
+        stored = true;
+        return Promise.resolve({ ok: true });
+      }
+      return Promise.resolve({ roomInfo: null });
+    });
+
+    const { queryClient } = submitDraftWithFile(file, "draft-files");
+    await waitFor(() => expect(methodsSent()).toContain("drafts.findFiles"));
+    expect(methodsSent()).not.toContain("epic.create");
+
+    answer.resolve({ missing: [file.hash], unread: [] });
+    await waitFor(() => expect(methodsSent()).toContain("epic.create"));
+
+    expect(
+      methodsSent().filter(
+        (method) => method === "drafts.putBlob" || method === "epic.create",
+      ),
+    ).toEqual(["drafts.putBlob", "epic.create"]);
+    const create = landingMocks.request.mock.calls.find(
+      ([method]) => method === "epic.create",
+    );
+    expect(JSON.stringify(create?.[1])).toContain(file.hash);
+    queryClient.clear();
+  });
+
+  it("says on the draft why nothing was created, and asks again on the next Send", async () => {
+    installHostDirectoryRows([
+      sandboxHostEntry(TEST_HOST_ID, { id: "team-1", name: "Team" }),
+    ]);
+    const file = await deviceFile("a.csv");
+    landingMocks.request.mockImplementation((method) =>
+      Promise.resolve(
+        method === "drafts.findFiles"
+          ? { missing: [file.hash], unread: [] }
+          : { roomInfo: null },
+      ),
+    );
+
+    const { submit, queryClient } = submitDraftWithFile(
+      file,
+      "draft-files-stopped",
+    );
+    const runtime = draftRuntimeRegistry.getOrHydrate("draft-files-stopped");
+    if (runtime === null) throw new Error("expected draft runtime");
+    await waitFor(() =>
+      expect(runtime.store.getState().isSubmitting).toBe(false),
+    );
+
+    // `failed` is what puts Retry beside the reason.
+    expect(runtime.pendingTask.view.getState()).toMatchObject({
+      failed: true,
+      deliveryError: "a.csv isn't available.",
+    });
+    expect(methodsSent()).toEqual(["drafts.findFiles"]);
+
+    submit();
+    await waitFor(() =>
+      expect(methodsSent()).toEqual(["drafts.findFiles", "drafts.findFiles"]),
+    );
+    queryClient.clear();
+  });
+
+  it("uploads a setup's log before it asks about the files", async () => {
+    const file = await deviceFile("setup.log");
+    landingMocks.request.mockImplementation((method) =>
+      Promise.resolve(
+        method === "drafts.findFiles"
+          ? { missing: [], unread: [] }
+          : { roomInfo: null },
+      ),
+    );
+    const preparation = deferred<void>();
+    fixFileMocks.prepare.mockReturnValue(preparation.promise);
+    useLandingDraftStore
+      .getState()
+      .createDraftWithId("draft-fix-file-asked", null);
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.map((draft) => ({
+        ...draft,
+        sandboxSetupFixFile: {
+          environmentId: "env-1",
+          versionId: "version-1",
+          buildId: "build-1",
+          nodeId: "node-1",
+        },
+      })),
+    }));
+    const queryClient = newLandingQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+
+    act(() => {
+      result.current.submit({
+        draftId: "draft-fix-file-asked",
+        editor: editorWithFile(file),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await waitFor(() => expect(fixFileMocks.prepare).toHaveBeenCalledTimes(1));
+    expect(methodsSent()).not.toContain("drafts.findFiles");
+
+    preparation.resolve();
+    await waitFor(() => expect(methodsSent()).toContain("epic.create"));
+
+    expect(methodsSent().indexOf("drafts.findFiles")).toBeLessThan(
+      methodsSent().indexOf("epic.create"),
+    );
+    queryClient.clear();
+  });
+});
 
 describe("useLandingComposerActions", () => {
   setupLandingComposerActions();

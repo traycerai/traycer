@@ -134,6 +134,16 @@ import {
 } from "@/lib/composer/file-attachments";
 import type { FileNodeSettle } from "@/lib/composer/file-attachment-upload";
 import { useDraftsPutFileBlob } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
+import { useSupplyMessageFiles } from "@/hooks/composer/use-supply-message-files";
+import {
+  messageFiles,
+  NO_FILES,
+  sendableOrTold,
+  suppliedOrTold,
+  type SendableContent,
+  type SendableMessage,
+  type SuppliedFiles,
+} from "@/lib/composer/message-files";
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
 import { useEditorEmptiesOnClear } from "@/hooks/composer/use-editor-empties-on-clear";
 import {
@@ -589,19 +599,43 @@ function registerModalFirstMessage(handoff: ModalFirstMessageHandoff) {
   return { scope, registered };
 }
 
+/** What the preparation of a document settled for the create it goes out in. */
+interface SuppliedDraftBytes {
+  /**
+   * Whether the document still carries hash-only image nodes for the host to
+   * materialize out of this account's draft-blob tier -
+   * `epic.createChat@1.2`'s `attachmentsByHash`.
+   *
+   * Handed over rather than re-derived by the create, because only the
+   * preparation knows the remaining hash-only nodes are host-CONFIRMED rather
+   * than simply unresolved, and the two look identical in the document.
+   */
+  readonly attachmentsByHash: boolean;
+  readonly files: SuppliedFiles;
+}
+
+function createContentOrTold(
+  content: JsonContent,
+  supplied: SuppliedDraftBytes,
+): SendableContent | null {
+  return sendableOrTold(
+    supplied.attachmentsByHash ? stripInlineImageHashes(content) : content,
+    supplied.files,
+  );
+}
+
 /** `epic.createChat@1.5`: the first message carries the annotation sidecar. */
 function modalInitialMessage(
   handoff: ModalFirstMessageHandoff,
+  content: SendableContent,
   attachmentsByHash: boolean,
   browserAnnotations: readonly BrowserAnnotationRecord[],
-): CreateChatInitialMessageV15 | null {
+): (CreateChatInitialMessageV15 & SendableMessage) | null {
   if (handoff.userId === null) return null;
   return {
     messageId: handoff.messageId,
     clientActionId: handoff.clientActionId,
-    content: attachmentsByHash
-      ? stripInlineImageHashes(handoff.content)
-      : handoff.content,
+    content,
     sender: { type: "user", userId: handoff.userId },
     settings: handoff.settings,
     accountContext: handoff.accountContext,
@@ -1337,6 +1371,7 @@ function ComputerNewConversationModalBody(
   },
 ) {
   const takeWritePress = useWritePress();
+  const supplyMessageFiles = useSupplyMessageFiles();
   const {
     epicId,
     tabId,
@@ -2218,17 +2253,7 @@ function ComputerNewConversationModalBody(
   const submitPreparedDraft = useCallback(
     async (
       liveContent: JsonContent,
-      /**
-       * Whether `liveContent` still carries hash-only image nodes for the host
-       * to materialize out of this account's draft-blob tier -
-       * `epic.createChat@1.2`'s `attachmentsByHash`.
-       *
-       * A parameter rather than something re-derived here, because it is a fact
-       * about the document its caller prepared: only that caller knows the
-       * remaining hash-only nodes are host-CONFIRMED rather than simply
-       * unresolved, and the two look identical from inside this function.
-       */
-      attachmentsByHash: boolean,
+      supplied: SuppliedDraftBytes,
       lifetime: AccountWriteLifetime,
       press: WritePress,
     ) => {
@@ -2255,6 +2280,8 @@ function ComputerNewConversationModalBody(
         appendImageAttachmentAtoms(liveContent, crops),
         pickerStore.getState().knownSlashCommands,
       );
+      const sentContent = createContentOrTold(content, supplied);
+      if (sentContent === null) return;
       const messageId = uuidv4();
       const clientActionId = uuidv4();
       const now = Date.now();
@@ -2348,7 +2375,8 @@ function ComputerNewConversationModalBody(
         );
         const initialMessage = modalInitialMessage(
           handoff,
-          attachmentsByHash,
+          sentContent,
+          supplied.attachmentsByHash,
           browserAnnotations,
         );
         if (initialMessage !== null) {
@@ -2790,8 +2818,13 @@ function ComputerNewConversationModalBody(
         if (live === null) return [];
         return draftImageInliningNeeded(live.getJSON(), liveHostHeld());
       };
-      if (pending.length === 0) {
-        void submitPreparedDraft(editorContent, false, lifetime, press);
+      if (pending.length === 0 && messageFiles(captured).length === 0) {
+        void submitPreparedDraft(
+          editorContent,
+          { attachmentsByHash: false, files: NO_FILES },
+          lifetime,
+          press,
+        );
         return;
       }
       draftImagePrepFlight.current = true;
@@ -2809,6 +2842,25 @@ function ComputerNewConversationModalBody(
         holderId,
         captured,
         async () => {
+          const files = suppliedOrTold(
+            await supplyMessageFiles({
+              content: captured,
+              target:
+                submitTarget.client === null || flightHostId === null
+                  ? null
+                  : {
+                      hostId: flightHostId,
+                      client: submitTarget.client,
+                      epicId,
+                      chatId: null,
+                    },
+              press,
+              signal: null,
+              readKept: null,
+            }),
+            "message",
+          );
+          if (files === null) return;
           // `epic.createChat@1.2` MATERIALIZES from the host's own draft-blob
           // tier, so a digest this host confirms need not be inlined at all.
           // Uploaded first, before `prepareDraftImageInlining`, because the
@@ -2887,10 +2939,13 @@ function ComputerNewConversationModalBody(
               const live = editorRef.current;
               if (live === null) return;
               // Within the same draft, re-plan from the current editor once
-              // so the attachment checks and the text sent agree.
+              // so the attachment checks and the text sent agree. The files
+              // went to the computer picked then, so another one needs them too.
               if (
                 live.getEditorIncarnation() !== incarnation ||
-                !generation.stillCurrent()
+                !generation.stillCurrent() ||
+                (messageFiles(captured).length > 0 &&
+                  submitTargetRef.current.resolvedHostId !== flightHostId)
               ) {
                 if (submitReentryAttempt.current === 0) {
                   submitReentryRequested.current = true;
@@ -2935,7 +2990,7 @@ function ComputerNewConversationModalBody(
               }
               void submitPreparedDraftRef.current(
                 inlined,
-                wireHashes.length > 0,
+                { attachmentsByHash: wireHashes.length > 0, files },
                 lifetime,
                 press,
               );
@@ -3013,6 +3068,7 @@ function ComputerNewConversationModalBody(
       setSubmitReentryTick,
       submitStagedSandbox,
       submitPreparedDraft,
+      supplyMessageFiles,
       toolbarStore,
     ],
   );

@@ -21,6 +21,7 @@ import {
   identity,
   target,
 } from "./mirrored-draft-delivery-test-support";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 it("holds a confirmed mirrored delivery through a failed ledger write and Clear", async () => {
   const { main, ledger, renderer } = await start();
@@ -59,7 +60,7 @@ it.each(["first press", "retry after host refusal", "restored window"])(
     expect(composer.readComposerDraftSnapshot(address).draftId).toBe(draftId);
     const dispatch = () => {
       const sent = session.handle.store.getState().sendMessage({
-        content: MESSAGE_CONTENT,
+        content: sendable(MESSAGE_CONTENT),
         sender: { type: "user", userId: target.accountId },
         settings: PICKED_SETTINGS,
         attachments: [],

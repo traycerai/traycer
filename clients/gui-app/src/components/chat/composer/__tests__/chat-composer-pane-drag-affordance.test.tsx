@@ -368,6 +368,7 @@ function composerElement(restingSandbox: RestingChatSandbox | null) {
       steerProtocolSupported
       autoPermissionModeProtocolSupported={null}
       ultracodeProtocolSupported={false}
+      supplyFiles={() => null}
       getDraftBlobBridgeSupported={() => false}
       getActiveTurnForSteer={() => null}
       editingQueueItemId={null}

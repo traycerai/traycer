@@ -26,6 +26,7 @@ import {
   type KeptPick,
 } from "@/stores/composer/kept-picks-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const CHAT = {
   userId: "user-1",
@@ -307,7 +308,7 @@ describe("a kept Auto and the chat's own settings", () => {
     const chat = settling(FULL_ACCESS);
     chat.host.showChat(view(FULL_ACCESS));
     const send = chat.host.handle.store.getState().sendMessage({
-      content: MESSAGE_CONTENT,
+      content: sendable(MESSAGE_CONTENT),
       sender: PERSON,
       settings: { ...FULL_ACCESS, model: "sonnet" },
       attachments: [],
@@ -630,7 +631,7 @@ describe("a kept Auto and the waiting messages", () => {
     const chat = settling(ON_AUTO);
     chat.host.showChat(running(ON_AUTO, turn("turn-1", "cursor")));
     const send = chat.host.handle.store.getState().sendMessage({
-      content: MESSAGE_CONTENT,
+      content: sendable(MESSAGE_CONTENT),
       sender: PERSON,
       settings: FULL_ACCESS,
       attachments: [],

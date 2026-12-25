@@ -85,6 +85,7 @@ import {
 } from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 vi.mock(
   "@/hooks/host/use-host-directory-entry",
@@ -1829,6 +1830,7 @@ describe("useLandingComposerActions durable create intent", () => {
           },
           {
             content: jsonContentForPrompt("from the other tab"),
+            files: NO_FILES,
             contentText: "from the other tab",
             attachments: [],
             settings: row.settings,

@@ -73,6 +73,14 @@ import {
 } from "@/lib/composer/image-atoms";
 import { withHeldComposerContentImageRoots } from "@/lib/composer/composer-content-image-roots";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import {
+  messageFiles,
+  NO_FILES,
+  sendableOrTold,
+  suppliedOrTold,
+  type SuppliedFiles,
+} from "@/lib/composer/message-files";
+import type { ChatFilesSupply } from "@/hooks/composer/use-supply-message-files";
 import { toast } from "sonner";
 
 import { appLogger } from "@/lib/logger";
@@ -369,6 +377,7 @@ export interface ChatMessageActionsInput {
    * a module here.
    */
   readonly getDraftBlobBridgeSupported: () => boolean;
+  readonly supplyFiles: ChatFilesSupply;
 }
 
 export interface ChatMessageActionsResult {
@@ -413,6 +422,12 @@ export interface ChatMessageActionsResult {
     readonly artifactCount: number | null;
     readonly queuedCount: number;
   };
+}
+
+/** The bytes an edit's preparation settled for it. */
+interface SuppliedEditBytes {
+  readonly imageBase64ByHash: ReadonlyMap<string, string>;
+  readonly files: SuppliedFiles;
 }
 
 /**
@@ -726,6 +741,7 @@ export function useChatMessageActions(
     setForkTarget,
     worktreeBinding,
     getDraftBlobBridgeSupported,
+    supplyFiles,
     messageInput,
     revertOnEditOpen,
   } = input;
@@ -939,7 +955,7 @@ export function useChatMessageActions(
   const submitPreparedEdit = useCallback(
     (
       edit: LiveInlineEdit,
-      draftImageBase64ByHash: ReadonlyMap<string, string>,
+      supplied: SuppliedEditBytes,
       revertFileChanges: boolean,
       revertArtifacts: boolean,
     ) => {
@@ -961,17 +977,22 @@ export function useChatMessageActions(
       const sender = userMessageSenderForProfile(profile);
       if (sender === null) return;
       const committed = committedInlineEditRef.current;
-      const sent = chatActions.editUserMessage({
-        targetMessageId: edit.targetMessageId,
-        content: withCourierReplyTarget(
+      const content = sendableOrTold(
+        withCourierReplyTarget(
           committed?.sessionId === edit.sessionId
             ? committed.originalMessage.structuredContent
             : null,
           buildSubmittedChatJSONContent(
-            inlineHashOnlyImageBytes(edit.content, draftImageBase64ByHash),
+            inlineHashOnlyImageBytes(edit.content, supplied.imageBase64ByHash),
             slashCatalog,
           ),
         ),
+        supplied.files,
+      );
+      if (content === null) return;
+      const sent = chatActions.editUserMessage({
+        targetMessageId: edit.targetMessageId,
+        content,
         sender,
         settings: editSettings,
         revertFileChanges,
@@ -1163,10 +1184,11 @@ export function useChatMessageActions(
       // message keeps `targetMessageId` and is a different edit entirely - the
       // user did not press send on it.
       const sessionId = live.sessionId;
-      if (pending.length === 0) {
+      const hasFiles = messageFiles(live.content).length > 0;
+      if (pending.length === 0 && !hasFiles) {
         submitPreparedEdit(
           live,
-          NO_DRAFT_IMAGE_BYTES,
+          { imageBase64ByHash: NO_DRAFT_IMAGE_BYTES, files: NO_FILES },
           revertFileChanges,
           revertArtifacts,
         );
@@ -1230,6 +1252,10 @@ export function useChatMessageActions(
               currentDraftBlobOwnerId(),
             );
           }
+          const files = hasFiles
+            ? suppliedOrTold(await supplyFiles(live.content, press), "edit")
+            : NO_FILES;
+          if (files === null) return;
           await prepareDraftImageInlining({
             // Post-upload, so a digest the host just acked is never read for
             // bytes. Empty is the ordinary outcome of a successful upload, and
@@ -1273,7 +1299,7 @@ export function useChatMessageActions(
               if (writePressEnded(press)) return;
               submitPreparedEditRef.current(
                 current,
-                base64ByHash,
+                { imageBase64ByHash: base64ByHash, files },
                 revertFileChanges,
                 revertArtifacts,
               );
@@ -1311,6 +1337,7 @@ export function useChatMessageActions(
       takeWritePress,
       dispatchUi,
       getDraftBlobBridgeSupported,
+      supplyFiles,
       submitPreparedEdit,
       tabHostClient,
       tabHostId,

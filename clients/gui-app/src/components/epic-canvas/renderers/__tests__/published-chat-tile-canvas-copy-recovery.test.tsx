@@ -11,6 +11,7 @@ import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 installPublishedChatTileHooks(undefined);
 
@@ -289,7 +290,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     };
     act(() => {
       owner.store.getState().sendMessage({
-        content,
+        content: sendable(content),
         sender: { type: "user", userId: "u-1" },
         settings: {
           ultracode: false,

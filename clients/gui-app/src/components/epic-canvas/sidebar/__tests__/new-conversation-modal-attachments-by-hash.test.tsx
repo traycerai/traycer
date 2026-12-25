@@ -72,6 +72,20 @@ import {
   createAccountHost,
   type AccountHost,
 } from "@/lib/host/__tests__/account-host-fixtures";
+import {
+  deviceFile,
+  docOfDeviceFiles,
+  type DeviceFile,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
+import { messageFiles } from "@/lib/composer/message-files";
+import {
+  installHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { NewConversationModalBody } from "../new-conversation-modal";
 import { NewConversationTransientContext } from "../new-conversation-transient-context";
 
@@ -2044,6 +2058,121 @@ describe("new-conversation modal: destination race during the by-hash upload", (
     const atoms = collectImageAtoms(message.content);
     expect(atoms[0]?.b64content).not.toBeNull();
     expect(atoms[0]?.hash ?? null).toBeNull();
+  });
+});
+
+describe("new-conversation modal: the first message's files", () => {
+  afterEach(() => {
+    resetHostConnectionRegistryForTest();
+  });
+
+  /** A computer that lacks `file` until it is put to it. */
+  function fileTarget(hostId: string, file: DeviceFile) {
+    let stored = false;
+    const asked = vi.fn();
+    const requestWithOptions = vi.fn((method: string): Promise<unknown> => {
+      if (method === "drafts.findFiles") {
+        asked();
+        return Promise.resolve({
+          missing: stored ? [] : [file.hash],
+          unread: [],
+        });
+      }
+      stored = true;
+      return Promise.resolve({ ok: true });
+    });
+    const target: PlacementTarget = {
+      ...makePlacementTarget(hostId, "Files Host"),
+      client: {
+        getActiveHostId: () => hostId,
+        request: vi.fn<(method: string, params: unknown) => Promise<unknown>>(),
+        requestWithOptions,
+      },
+    };
+    return { target, asked, requestWithOptions };
+  }
+
+  async function deviceHolds(file: DeviceFile): Promise<void> {
+    installFreshIndexedDb();
+    await putAndEnd(startImageWrite(), file.bytes);
+    imageStoreMocks.getImageBytes.mockResolvedValue(file.bytes);
+  }
+
+  it("uploads what the computer lacks before the chat is created", async () => {
+    const file = await deviceFile("a.csv");
+    await deviceHolds(file);
+    const computer = fileTarget(HOST_ID, file);
+    PLACEMENT_TARGET = computer.target;
+    renderModal(docOfDeviceFiles([file]));
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() => expect(testState.createRequests).toHaveLength(1));
+
+    expect(
+      computer.requestWithOptions.mock.calls.map(([method]) => method),
+    ).toEqual(["drafts.findFiles", "drafts.putBlob", "drafts.findFiles"]);
+    const message = sentInitialMessage(testState.createRequests[0]);
+    expect(messageFiles(message.content).map(({ hash }) => hash)).toEqual([
+      file.hash,
+    ]);
+  });
+
+  it("stays open and names a file a team's computer cannot be given", async () => {
+    installHostDirectoryRows([
+      sandboxHostEntry(HOST_ID, { id: "team-1", name: "Team" }),
+    ]);
+    const file = await deviceFile("a.csv");
+    PLACEMENT_TARGET = fileTarget(HOST_ID, file).target;
+    const typed = docOfDeviceFiles([file]);
+    renderModal(typed);
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+
+    expect(vi.mocked(toast.error).mock.calls[0][0]).toBe(
+      "a.csv isn't available.",
+    );
+    expect(testState.createRequests).toEqual([]);
+    expect(testState.onSubmitted).not.toHaveBeenCalled();
+    expect(testState.editor?.getJSON()).toEqual(typed);
+  });
+
+  it("asks the newly picked computer when the pick changes during the question", async () => {
+    const file = await deviceFile("a.csv");
+    await deviceHolds(file);
+    let answer: () => void = () => undefined;
+    const first = fileTarget(HOST_ID, file);
+    first.requestWithOptions.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ missing: [], unread: [] });
+        }),
+    );
+    const second = fileTarget(HOST_ID_B, file);
+    PLACEMENT_TARGET = first.target;
+    const view = renderModal(docOfDeviceFiles([file]));
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() =>
+      expect(first.requestWithOptions).toHaveBeenCalledTimes(1),
+    );
+    PLACEMENT_TARGET = second.target;
+    act(() => {
+      view.rerender(<Harness />);
+    });
+    act(() => {
+      answer();
+    });
+    await waitFor(() => expect(testState.createRequests).toHaveLength(1));
+
+    expect(second.asked).toHaveBeenCalled();
+    expect(testState.createRequests[0]?.hostId).toBe(HOST_ID_B);
   });
 });
 

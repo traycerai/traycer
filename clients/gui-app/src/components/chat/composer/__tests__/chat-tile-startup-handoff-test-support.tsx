@@ -604,6 +604,7 @@ export function surfaceProps(
     },
     composer: {
       sessionSettingsSeed: committedSettings,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: CHAT,
       isActive: true,

@@ -514,12 +514,14 @@ function requestFromHost(
   return new Promise(() => {});
 }
 
-/** Takes a file. Anything else, a provider's models too, is refused. */
+/** Has every file it is asked about, and takes one. Anything else, a provider's models too, is refused. */
 function requestWithOptionsFromHost(
   hostId: string,
   method: string,
   params: HostRequestParams | undefined,
 ): Promise<unknown> {
+  if (method === "drafts.findFiles")
+    return Promise.resolve({ missing: [], unread: [] });
   if (method !== "drafts.putBlob")
     return Promise.reject(new Error(`${method} is not answered here`));
   void requestFromHost(hostId, method, params);
@@ -1696,6 +1698,7 @@ import {
   group as canvasGroup,
   pane as canvasPane,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import { buildComposerClipboardHtml } from "@/lib/composer/composer-clipboard";
 import { fileTransfer } from "@/lib/composer/__tests__/file-drop-fixtures";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -6481,7 +6484,7 @@ describe("<ChatTile />", () => {
 
     act(() => {
       ownerHandle.store.getState().sendMessage({
-        content: PENDING_DRAFT_CONTENT,
+        content: sendable(PENDING_DRAFT_CONTENT),
         sender: { type: "user", userId: "owner-1" },
         settings: SESSION_SETTINGS,
         attachments: [],
@@ -6854,7 +6857,7 @@ describe("<ChatTile />", () => {
     expect(ownerHandle.store.getState().transcriptWindow.rowCount).toBe(1);
     act(() => {
       ownerHandle.store.getState().sendMessage({
-        content: PENDING_DRAFT_CONTENT,
+        content: sendable(PENDING_DRAFT_CONTENT),
         sender: { type: "user", userId: "owner-1" },
         settings: SESSION_SETTINGS,
         attachments: [],
@@ -7092,7 +7095,7 @@ describe("<ChatTile />", () => {
     const sentConnectionEpoch = ownerHandle.store.getState().connectionEpoch;
     act(() => {
       ownerHandle.store.getState().sendMessage({
-        content: PENDING_DRAFT_CONTENT,
+        content: sendable(PENDING_DRAFT_CONTENT),
         sender: { type: "user", userId: "owner-1" },
         settings: SESSION_SETTINGS,
         attachments: [],
@@ -12616,7 +12619,7 @@ describe("<ChatTile />", () => {
         if (handle === null) throw new Error("expected chat session handle");
         act(() => {
           handle.store.getState().sendMessage({
-            content: PENDING_DRAFT_CONTENT,
+            content: sendable(PENDING_DRAFT_CONTENT),
             sender: { type: "user", userId: "owner-1" },
             settings: SESSION_SETTINGS,
             attachments: [],
@@ -12971,7 +12974,7 @@ describe("<ChatTile />", () => {
       const sent = await captureSentPrompt(() => {
         act(() => {
           handle.store.getState().sendMessage({
-            content: PENDING_DRAFT_CONTENT,
+            content: sendable(PENDING_DRAFT_CONTENT),
             sender: { type: "user", userId: "owner-1" },
             settings: SESSION_SETTINGS,
             attachments: [],
@@ -13076,7 +13079,7 @@ describe("<ChatTile />", () => {
       const front = await captureSentPrompt(() => {
         act(() => {
           handle.store.getState().sendMessage({
-            content: PENDING_DRAFT_CONTENT,
+            content: sendable(PENDING_DRAFT_CONTENT),
             sender: { type: "user", userId: "owner-1" },
             settings: SESSION_SETTINGS,
             attachments: [],
@@ -13173,7 +13176,7 @@ describe("<ChatTile />", () => {
       const second = await captureSentPrompt(() => {
         act(() => {
           handle.store.getState().sendMessage({
-            content: PENDING_DRAFT_CONTENT,
+            content: sendable(PENDING_DRAFT_CONTENT),
             sender: { type: "user", userId: "owner-1" },
             settings: SESSION_SETTINGS,
             attachments: [],
@@ -15375,7 +15378,7 @@ describe("<ChatTile />", () => {
 
     fireEvent.click(getButtonContainingText("Ask with a file"));
 
-    expect(setupAsk.answer).toBe(true);
+    await expect(setupAsk.answer).resolves.toBe(true);
     expect(chatHarness.sent).toHaveLength(1);
     const frame = chatHarness.sent[0];
     if (frame.kind !== "send") throw new Error("expected send frame");

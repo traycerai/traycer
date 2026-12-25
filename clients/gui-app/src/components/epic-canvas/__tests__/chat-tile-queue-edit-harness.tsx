@@ -71,6 +71,7 @@ import {
   createChatMutationTestState,
   tileSlashLookups,
 } from "./chat-tile-queue-edit-captures";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 /** Classic chats always expose the queue. Bot chats expose it in Detailed view. */
 const classicChat = vi.hoisted(() => ({ forced: false }));
@@ -870,6 +871,7 @@ export function saveEdit(
   act(() => {
     outcome = onSubmitMessage({
       content: SAVED_CONTENT,
+      files: NO_FILES,
       contentText: "saved queue item",
       attachments: [],
       settings: QUEUED_SETTINGS,

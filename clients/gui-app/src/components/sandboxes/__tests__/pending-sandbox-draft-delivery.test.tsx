@@ -76,6 +76,7 @@ import {
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { createMessageSessionHarness } from "./message-session-harness";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 it("keeps the modal take through sandbox creation and owes deletion after the fallback is returned", async () => {
   const ledger = await LandingSendsTestMain.start(null);
@@ -172,6 +173,7 @@ it("keeps the modal take through sandbox creation and owes deletion after the fa
       draftTarget,
       scope,
       profileUserId: userId,
+      supplyFiles: supplyWithNoComputer,
       getDraftBlobBridgeSupported: () => true,
       isQueueEditOpen: () => false,
     }),

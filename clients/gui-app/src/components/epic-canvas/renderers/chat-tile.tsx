@@ -664,6 +664,19 @@ import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-
 import type { NextStepSend } from "@/components/chat/segments/next-steps-action-group";
 import { promptWithFileContent } from "@/lib/composer/file-attachments";
 import {
+  messageFiles,
+  NO_FILES,
+  sendableOrTold,
+  suppliedOrTold,
+  type SuppliedFiles,
+} from "@/lib/composer/message-files";
+import {
+  useSupplyMessageFiles,
+  type ChatFilesSupply,
+} from "@/hooks/composer/use-supply-message-files";
+import { useWritePress } from "@/hooks/use-write-press";
+import type { ComposerFilesSupply } from "@/components/chat/composer/use-chat-composer-submit";
+import {
   AGENT_CHAT_NOTICE,
   ChatDockWorkspaceControls,
   ChatTileLowerSurfaces,
@@ -4578,6 +4591,7 @@ function useStartSideChatFromComposer(tile: {
         command: input.command,
         browserAnnotations: input.browserAnnotations,
         content: input.content,
+        files: input.files,
         settings: input.settings,
         ...(input.draftDeliveries === undefined
           ? {}
@@ -5560,6 +5574,28 @@ function useChatTileSessionViewModel(
         .bindComposerRestoreTarget(restoreDraftTarget.resolve),
     [handle.store, restoreDraftTarget],
   );
+  const tabHostClient = useTabHostClient();
+  const takeWritePress = useWritePress();
+  const supplyMessageFiles = useSupplyMessageFiles();
+  const supplyChatFiles = useCallback<ChatFilesSupply>(
+    (content, press) =>
+      supplyMessageFiles({
+        content,
+        target:
+          tabHostClient === null
+            ? null
+            : {
+                hostId: activeHostId,
+                client: tabHostClient,
+                epicId: currentEpicId,
+                chatId: node.id,
+              },
+        press,
+        signal: null,
+        readKept: null,
+      }),
+    [activeHostId, currentEpicId, node.id, supplyMessageFiles, tabHostClient],
+  );
   // Declared HERE rather than beside its other readers further down: the
   // initial-chat handoff driver below consumes it too, and a `const` used above
   // its declaration is a TDZ error rather than a hoist. Nothing about the
@@ -5573,6 +5609,7 @@ function useChatTileSessionViewModel(
     profileUserId: profile?.userId ?? null,
     getDraftBlobBridgeSupported,
     isQueueEditOpen,
+    supplyFiles: supplyChatFiles,
   });
   useChatSetupFailureRestoreDriver({
     handle,
@@ -5846,7 +5883,6 @@ function useChatTileSessionViewModel(
   // cannot invoke those actions and stay detached. For live surfaces, identical
   // gating means an off-screen tile adds no `agent.gui.listCommands` subscription,
   // and when both are on, TanStack Query dedupes the subscribers into one fetch.
-  const tabHostClient = useTabHostClient();
   const sandboxSend = useSandboxSendRefusal({
     epicId: currentEpicId,
     chatId: node.id,
@@ -6210,6 +6246,7 @@ function useChatTileSessionViewModel(
     // for the same reason: an edit's image preparation is asynchronous, so the
     // capability has to be read where it is used rather than captured here.
     getDraftBlobBridgeSupported,
+    supplyFiles: supplyChatFiles,
   });
 
   const snapshotTeardownHolders = useOwnerTeardownSnapshot({
@@ -6267,6 +6304,8 @@ function useChatTileSessionViewModel(
     (input: ChatComposerSubmitInput): boolean => {
       if (!canAct) return false;
       if (profile === null) return false;
+      const content = sendableOrTold(input.content, input.files);
+      if (content === null) return false;
       const sender: UserMessageSender = {
         type: "user",
         userId: profile.userId,
@@ -6289,7 +6328,7 @@ function useChatTileSessionViewModel(
         },
       );
       const sent = chatActions.sendMessage({
-        content: input.content,
+        content,
         sender,
         settings: input.settings,
         attachments: input.attachments,
@@ -6651,13 +6690,17 @@ function useChatTileSessionViewModel(
         return submitThroughRebindGate({
           submit: input,
           dispatch: (message) => {
+            const content = sendableOrTold(
+              replyQuote === null
+                ? message.content
+                : withHeldReplyQuote(replyQuote, message.content),
+              message.files,
+            );
+            if (content === null) return false;
             const actionId = chatActions.submitQueueEdit({
               queueItemId,
               editSessionId,
-              content:
-                replyQuote === null
-                  ? message.content
-                  : withHeldReplyQuote(replyQuote, message.content),
+              content,
               // A save the host refuses hands this back to the person, a
               // reply's held quote in front as in the queued message.
               restore:
@@ -6730,6 +6773,28 @@ function useChatTileSessionViewModel(
       steerByDefault,
     ],
   );
+  // A message `submitMessage` would hold is given its files on delivery. A side
+  // chat is asked of this computer at once, whatever this chat waits for.
+  const supplyComposerFiles = useCallback<ComposerFilesSupply>(
+    (content, press, toSideChat) => {
+      const live = handle.store.getState();
+      const held =
+        !toSideChat &&
+        activeEditingQueueItemId === null &&
+        (waitsForOpeningSend(opening, live, selectUserMessageIds(live)) ||
+          props.restingSandbox !== undefined ||
+          evictedSend?.parks === true);
+      return held ? null : supplyChatFiles(content, press);
+    },
+    [
+      activeEditingQueueItemId,
+      evictedSend?.parks,
+      handle.store,
+      opening,
+      props.restingSandbox,
+      supplyChatFiles,
+    ],
+  );
   // A terminal refusal retires parked sends even during hydration or when a
   // grant arrives before React renders the refusal.
   useLayoutEffect(() => {
@@ -6771,11 +6836,20 @@ function useChatTileSessionViewModel(
         return;
       const send = evictedSend.take().at(0);
       if (send === undefined) break;
-      const accepted = submitLiveMessage(
-        send.input,
-        (result) => evictedSend.settle(send, result),
-        send.onOriginSignIn,
-      );
+      const deliver = (files: SuppliedFiles): boolean | Promise<boolean> =>
+        submitLiveMessage(
+          { ...send.input, files },
+          (result) => evictedSend.settle(send, result),
+          send.onOriginSignIn,
+        );
+      const { content } = send.input;
+      const accepted =
+        messageFiles(content).length === 0
+          ? deliver(NO_FILES)
+          : supplyChatFiles(content, takeWritePress()).then((outcome) => {
+              const files = suppliedOrTold(outcome, "message");
+              return files !== null && deliver(files);
+            });
       if (typeof accepted === "boolean") {
         evictedSend.settle(send, accepted);
       } else {
@@ -6791,6 +6865,8 @@ function useChatTileSessionViewModel(
     connectionAccessVerdict,
     canAct,
     submitLiveMessage,
+    supplyChatFiles,
+    takeWritePress,
     servedByPool,
     handle.store,
     handle.userId,
@@ -6868,21 +6944,28 @@ function useChatTileSessionViewModel(
         slashCatalog,
       );
       // An armed send is not yet a send: the dialog's confirm dispatches it.
-      return submitThroughRebindGate({
-        submit: {
-          content,
-          contentText: step.prompt,
-          attachments: [],
-          settings: nextStepSettings,
-          deliveryPolicy: "auto",
-          restore: { content, browserAnnotations: [] },
-          restartConfirmed: false,
-        },
-        dispatch: dispatchUserSend,
-        refusal: nextStepSendRefusal,
-        fromEviction: false,
-        folders: STAGED_SEND_FOLDERS,
-      }).accepted;
+      const send = (files: SuppliedFiles): boolean | Promise<boolean> =>
+        submitThroughRebindGate({
+          submit: {
+            content,
+            files,
+            contentText: step.prompt,
+            attachments: [],
+            settings: nextStepSettings,
+            deliveryPolicy: "auto",
+            restore: { content, browserAnnotations: [] },
+            restartConfirmed: false,
+          },
+          dispatch: dispatchUserSend,
+          refusal: nextStepSendRefusal,
+          fromEviction: false,
+          folders: STAGED_SEND_FOLDERS,
+        }).accepted;
+      if (step.file === undefined) return send(NO_FILES);
+      return supplyChatFiles(content, takeWritePress()).then((outcome) => {
+        const files = suppliedOrTold(outcome, "message");
+        return files !== null && nextStepSendRefusal() === null && send(files);
+      });
     },
     [
       canSendNextStep,
@@ -6892,6 +6975,8 @@ function useChatTileSessionViewModel(
       profile,
       slashCatalog,
       submitThroughRebindGate,
+      supplyChatFiles,
+      takeWritePress,
     ],
   );
   const reactionsValue = usePersonReactionsValue({
@@ -6929,6 +7014,7 @@ function useChatTileSessionViewModel(
     const outcome = submitThroughRebindGate({
       submit: {
         content,
+        files: NO_FILES,
         contentText: "Implement the plan above.",
         attachments: [],
         settings: nextStepSettings,
@@ -7559,6 +7645,7 @@ function useChatTileSessionViewModel(
       fallbackToGlobalMentionRoots: !isFolderlessWorkspace,
       currentEpicId,
       onSubmitMessage: submitMessage,
+      supplyFiles: supplyComposerFiles,
       onSideChat: startSideChatFromComposer,
       onClone: cloneChat,
       onSettingsChange: onComposerSettingsChange,
@@ -7586,6 +7673,7 @@ function useChatTileSessionViewModel(
       isFolderlessWorkspace,
       currentEpicId,
       submitMessage,
+      supplyComposerFiles,
       startSideChatFromComposer,
       cloneChat,
       onComposerSettingsChange,

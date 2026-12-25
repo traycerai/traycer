@@ -244,6 +244,23 @@ function runSerially<T>(job: () => Promise<T>): Promise<T> {
   return run;
 }
 
+type PutOutcome = "stored" | "host-outdated" | "failed" | "cancelled";
+
+/** Uploads that have not settled, by computer and digest. */
+const unsettledUploads = new Map<string, Promise<PutOutcome>>();
+
+function uploadKey(hostId: string, hash: string): string {
+  return `${hostId}\u0000${hash}`;
+}
+
+function trackUpload(key: string, run: Promise<PutOutcome>): void {
+  unsettledUploads.set(key, run);
+  const settled = (): void => {
+    if (unsettledUploads.get(key) === run) unsettledUploads.delete(key);
+  };
+  run.then(settled, settled);
+}
+
 /** Whether the gate is open: waits while it is shut, `false` once it is gone. */
 function gateOpens(
   gate: FileUploadGate,
@@ -436,9 +453,7 @@ export function refuseFileAttachment(
   return null;
 }
 
-type PutOutcome = "stored" | "host-outdated" | "failed" | "cancelled";
-
-async function readFileBytes(file: File): Promise<ImageBytes> {
+export async function readFileBytes(file: File): Promise<ImageBytes> {
   return new Uint8Array(await file.arrayBuffer());
 }
 
@@ -448,15 +463,45 @@ function fileUploadIsCurrent(signal: AbortSignal, press: WritePress): boolean {
   );
 }
 
+/** A file as a message names it. */
+export interface MessageFile {
+  readonly hash: string;
+  readonly fileName: string;
+  readonly mediaType: string;
+}
+
+/**
+ * Upload a file that a message needs to the computer that is to run it. One
+ * already on its way there is waited for instead of sent twice.
+ */
+export async function uploadMessageFile(input: {
+  readonly file: MessageFile;
+  readonly target: FileAttachmentUploadTarget;
+  readonly read: () => Promise<ImageBytes>;
+  readonly put: PutFileBlob;
+  readonly press: WritePress;
+  readonly signal: AbortSignal;
+}): Promise<PutOutcome> {
+  const { file, target, read, put, press, signal } = input;
+  const key = uploadKey(target.hostId, file.hash);
+  const running = unsettledUploads.get(key);
+  if (
+    running !== undefined &&
+    (await untilAborted(running, signal)) === "stored"
+  )
+    return "stored";
+  const run = runSerially(() =>
+    putFile({ put, target, read, identity: file, signal, press }),
+  );
+  trackUpload(key, run);
+  return run;
+}
+
 async function putFile(input: {
   readonly put: PutFileBlob;
   readonly target: FileAttachmentUploadTarget;
   readonly read: () => Promise<ImageBytes>;
-  readonly identity: {
-    readonly hash: string;
-    readonly fileName: string;
-    readonly mediaType: string;
-  };
+  readonly identity: MessageFile;
   readonly signal: AbortSignal;
   readonly press: WritePress;
 }): Promise<PutOutcome> {
@@ -556,9 +601,12 @@ function queueFileUpload(input: FileUpload): void {
     anyAbortSignal([controller.signal, lifetime]),
     () => draftMirrorWriteIsCurrent(lifetime),
   );
-  const upload = async (): Promise<void> => {
-    if (!ownsUpload(attrs.id, controller)) return;
-    if (gate !== undefined && gate.read() !== "open") return start();
+  const upload = async (): Promise<PutOutcome> => {
+    if (!ownsUpload(attrs.id, controller)) return "cancelled";
+    if (gate !== undefined && gate.read() !== "open") {
+      start();
+      return "cancelled";
+    }
     const stopWatching = watchForShut(gate);
     const outcome = await putFile({
       put: input.put,
@@ -569,30 +617,36 @@ function queueFileUpload(input: FileUpload): void {
       press,
     });
     const shut = stopWatching();
-    if (!ownsUpload(attrs.id, controller)) return;
+    if (!ownsUpload(attrs.id, controller)) return outcome;
     if (outcome === "cancelled" || !fileUploadIsCurrent(signal, press)) {
       endUpload(attrs.id, controller, "cancelled");
-      return;
+      return "cancelled";
     }
     if (outcome === "stored") {
       endUpload(attrs.id, controller, "stored");
       input.settle(attrs.id, { kind: "stored" });
-      return;
+      return outcome;
     }
-    if (outcome === "failed" && shut) return start();
-    input.onRefused(outcome);
+    if (outcome === "failed" && shut) start();
+    else input.onRefused(outcome);
+    return outcome;
   };
   const cancel = (): void => {
     if (ownsUpload(attrs.id, controller)) cancelFileAttachmentUpload(attrs.id);
   };
+  const queue = (): void =>
+    trackUpload(
+      uploadKey(input.target.hostId, attrs.hash),
+      runSerially(upload),
+    );
   // A wait leaves the serial queue free for other composers.
   const start = (): void => {
     if (gate === undefined) {
-      void runSerially(upload);
+      queue();
       return;
     }
     void gateOpens(gate, signal).then((opened) => {
-      if (opened) void runSerially(upload);
+      if (opened) queue();
       else if (ownsUpload(attrs.id, controller)) input.onRefused("gone");
     }, cancel);
   };

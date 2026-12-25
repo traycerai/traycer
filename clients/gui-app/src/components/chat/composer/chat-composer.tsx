@@ -63,6 +63,7 @@ import {
 import { useTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { settleFileNodeInContent } from "@/lib/composer/file-attachments";
+import type { SuppliedFiles } from "@/lib/composer/message-files";
 import type { FileNodeSettle } from "@/lib/composer/file-attachment-upload";
 import {
   EMPTY_COMPOSER_DRAFT,
@@ -192,6 +193,7 @@ import { useComposerReingestOnReplacement } from "./use-composer-reingest-on-rep
 import {
   useChatComposerSubmit,
   type ChatComposerSideChatInput,
+  type ComposerFilesSupply,
 } from "./use-chat-composer-submit";
 import { NO_LOCAL_SLASH_COMMANDS } from "@/hooks/composer/use-slash-commands";
 import { sideChatSlashCommands } from "@/lib/chats/side-chat-command";
@@ -350,6 +352,7 @@ export interface ChatComposerProps {
    * read, so the flag is the chat's own, never an app-wide one.
    */
   readonly getDraftBlobBridgeSupported: () => boolean;
+  readonly supplyFiles: ComposerFilesSupply;
   readonly getQueuedSteerRestartConfirmationSupported?: () => boolean;
   /** Reads the live session: a steer with other settings ends the turn. */
   readonly getSteerWithOtherSettingsEndsTurn?: () => boolean;
@@ -420,6 +423,8 @@ export interface ChatComposerKeptPicks {
 
 export interface ChatComposerSubmitInput {
   readonly content: JsonContent;
+  /** The files the chat's computer was given; none for a message to be held. */
+  readonly files: SuppliedFiles;
   readonly contentText: string;
   readonly attachments: ReadonlyArray<Attachment>;
   readonly settings: ChatRunSettings;
@@ -832,6 +837,7 @@ function ChatComposerImpl(
     topSpacing,
     topSlot,
     getDraftBlobBridgeSupported,
+    supplyFiles,
     getQueuedSteerRestartConfirmationSupported,
     getSteerWithOtherSettingsEndsTurn,
     restingSandbox,
@@ -1392,6 +1398,7 @@ function ChatComposerImpl(
       imagesUnsupported,
       attachmentPreparationPending: pastePending,
       getDraftBlobBridgeSupported,
+      supplyFiles,
       getQueuedSteerRestartConfirmationSupported,
       getSteerWithOtherSettingsEndsTurn,
       onSubmitMessage: submitWithGuide,

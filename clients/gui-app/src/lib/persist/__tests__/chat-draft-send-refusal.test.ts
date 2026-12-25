@@ -22,6 +22,7 @@ import {
 } from "./mirrored-draft-delivery-test-support";
 
 import { payDisplacedInSibling } from "./chat-draft-send-recovery.fixture";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const harness = createMirroredDraftDeliveryHarness();
 const { openRenderer, start } = harness;
@@ -75,7 +76,7 @@ it.each([
     const { draftId } = renderer.composer.readComposerDraftSnapshot(address);
     if (draftId === null) throw new Error("expected a draft");
     const sent = store.getState().sendMessage({
-      content,
+      content: sendable(MESSAGE_CONTENT),
       settings: PICKED_SETTINGS,
       sender: { type: "user", userId: "account-a" },
       attachments: [],

@@ -27,6 +27,13 @@ import {
   inlineHashOnlyImageBytes,
 } from "@/lib/composer/image-atoms";
 import { containsFileAttachments } from "@/lib/composer/file-attachments";
+import {
+  messageFiles,
+  NO_FILES,
+  suppliedOrTold,
+  type MessageFilesOutcome,
+  type SuppliedFiles,
+} from "@/lib/composer/message-files";
 import { NO_HOST_HELD_HASHES } from "@/lib/composer/host-held-image-hashes";
 import { submitHostHeldImageHashes } from "@/lib/composer/submit-host-held-image-hashes";
 import {
@@ -114,6 +121,17 @@ function defaultSteerOrNextTurn(input: {
     ? "auto"
     : input.policy;
 }
+
+/**
+ * Gives the computer that is to run the message its files, or answers `null`
+ * while the message would be held for one: it takes that step on delivery. A
+ * side chat never waits.
+ */
+export type ComposerFilesSupply = (
+  content: JsonContent,
+  press: WritePress,
+  toSideChat: boolean,
+) => Promise<MessageFilesOutcome> | null;
 
 interface UseChatComposerSubmitArgs {
   readonly taskId: string;
@@ -247,6 +265,7 @@ interface UseChatComposerSubmitArgs {
    * of this that is true when it is asked.
    */
   readonly getDraftBlobBridgeSupported: () => boolean;
+  readonly supplyFiles: ComposerFilesSupply;
   readonly getQueuedSteerRestartConfirmationSupported?: () => boolean;
   /**
    * Reads the live session: a steer with other settings ends the running turn
@@ -261,6 +280,7 @@ export interface ChatComposerSideChatInput {
   readonly browserAnnotations?: readonly BrowserAnnotationRecord[];
   /** The prompt with the command token stripped; may be empty (bare `/btw`). */
   readonly content: JsonContent;
+  readonly files: SuppliedFiles;
   readonly settings: ChatRunSettings;
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
 }
@@ -317,6 +337,7 @@ interface PendingSteerConflict {
   // dialog is open can never let a stale `after_safe_point` slip past the
   // negotiated gate.
   readonly content: JsonContent;
+  readonly files: SuppliedFiles;
   readonly contentText: string;
   readonly attachments: ReadonlyArray<Attachment>;
   readonly restore: ChatSendRestore;
@@ -386,6 +407,7 @@ export function useChatComposerSubmit(
     targetHostId,
     queueEditTargetId,
     getDraftBlobBridgeSupported,
+    supplyFiles,
     getQueuedSteerRestartConfirmationSupported,
     getSteerWithOtherSettingsEndsTurn,
   } = args;
@@ -777,6 +799,7 @@ export function useChatComposerSubmit(
       const submitPreparedDraft = (
         annotationImages: ReadonlyArray<AnnotationImageAtom>,
         draftImageBase64ByHash: ReadonlyMap<string, string>,
+        files: SuppliedFiles,
       ): void => {
         // LIVE, not the `submitBlocked` this render built. Every call below
         // reaches here after an awaited image read, and a workspace that became
@@ -919,6 +942,7 @@ export function useChatComposerSubmit(
                 command: sideChat.command,
                 browserAnnotations: liveAnnotationRecords,
                 content: sideChat.rest,
+                files,
                 settings,
                 ...custody,
               },
@@ -954,6 +978,7 @@ export function useChatComposerSubmit(
         });
         const sendInput: ChatComposerSubmitInput = {
           content: submittedContent,
+          files,
           contentText: liveContentText,
           attachments,
           settings,
@@ -992,6 +1017,7 @@ export function useChatComposerSubmit(
             setPendingConflict({
               press,
               content: submittedContent,
+              files,
               contentText: liveContentText,
               attachments,
               restore,
@@ -1096,14 +1122,19 @@ export function useChatComposerSubmit(
         () => readComposerDraftSnapshot(storedDraft).revision,
       );
 
-      if (annotationRecords.length === 0 && pendingImageHashes.length === 0) {
+      const hasFiles = messageFiles(editorContent).length > 0;
+      if (
+        annotationRecords.length === 0 &&
+        pendingImageHashes.length === 0 &&
+        !hasFiles
+      ) {
         // This exit never enters the flight, so the latch owner below never
         // runs to reset the bound. Without this, a re-entry that lands here -
         // the user deleted the image during the read - leaves `attempt` at 1
         // and the NEXT unrelated submit that needs a re-entry is silently
         // refused one.
         submitReentryAttempt.current = 0;
-        submitPreparedDraft([], NO_DRAFT_IMAGE_BYTES);
+        submitPreparedDraft([], NO_DRAFT_IMAGE_BYTES, NO_FILES);
         return;
       }
 
@@ -1166,6 +1197,12 @@ export function useChatComposerSubmit(
             );
             return;
           }
+          const supplied = hasFiles
+            ? await supplyFiles(editorContent, press, sideChatPreflight)
+            : null;
+          const files =
+            supplied === null ? NO_FILES : suppliedOrTold(supplied, "message");
+          if (files === null) return;
           await prepareDraftImageInlining({
             initialHashes: pendingImageHashes,
             // Resolved inside the continuation: a draft mirror is acquired and
@@ -1240,7 +1277,11 @@ export function useChatComposerSubmit(
               // annotation reads: a Send made as one account is never sent as
               // the next. It ends here unsent, the text still in the composer.
               if (writePressEnded(press)) return;
-              submitPreparedDraft(annotationImages, draftImageBase64ByHash);
+              submitPreparedDraft(
+                annotationImages,
+                draftImageBase64ByHash,
+                files,
+              );
             },
           });
         },
@@ -1329,6 +1370,7 @@ export function useChatComposerSubmit(
       hasStagedWorktreeIntent,
       queueEditTargetId,
       getDraftBlobBridgeSupported,
+      supplyFiles,
       getQueuedSteerRestartConfirmationSupported,
       getSteerWithOtherSettingsEndsTurn,
       noteRefusedSubmit,
@@ -1436,6 +1478,7 @@ export function useChatComposerSubmit(
       if (
         finalizeSend({
           content: pendingConflict.content,
+          files: pendingConflict.files,
           contentText: pendingConflict.contentText,
           attachments: pendingConflict.attachments,
           settings: pendingConflict.settings,
