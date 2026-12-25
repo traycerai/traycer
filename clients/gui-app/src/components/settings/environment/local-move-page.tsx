@@ -6,7 +6,10 @@ import { SECRETS } from "@/components/settings/panels/secrets.definitions";
 import { MoveProgressLine } from "@/components/settings/move/move-progress-line";
 import { hostSettingsCardState } from "@/components/settings/panels/host-overview-settings-card-model";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
-import { UnreachableNotice } from "@/components/settings/host-scope/host-scope-gate";
+import {
+  HostMinimumVersionGate,
+  UnreachableNotice,
+} from "@/components/settings/host-scope/host-scope-gate";
 import {
   hostReadsAway,
   hostScopeNeedsUpdate,
@@ -26,6 +29,8 @@ interface LocalMovePageCopy {
   readonly gain: string;
   /** What moving the computer adds on it. */
   readonly afterMove: (hostName: string) => string;
+  /** A computer below the minimum version shows its update notice, not the offer. */
+  readonly updateFirst: boolean;
 }
 
 /**
@@ -43,6 +48,7 @@ const LOCAL_MOVE_PAGES: ReadonlyMap<SettingsSectionId, LocalMovePageCopy> =
         gain: "Secrets are kept in an environment, not on a computer.",
         afterMove: (hostName) =>
           `Move ${hostName} to Personal to see Personal's secrets here.`,
+        updateFirst: true,
       },
     ],
     [
@@ -53,6 +59,7 @@ const LOCAL_MOVE_PAGES: ReadonlyMap<SettingsSectionId, LocalMovePageCopy> =
         gain: "You can start a sandbox from any task now.",
         afterMove: (hostName) =>
           `Move ${hostName} to Personal and your sandboxes get the settings you set up here, and agents on ${hostName} can start sandboxes too.`,
+        updateFirst: false,
       },
     ],
     [
@@ -63,6 +70,7 @@ const LOCAL_MOVE_PAGES: ReadonlyMap<SettingsSectionId, LocalMovePageCopy> =
         gain: "Keep agents in the cloud instead of on disk, and clear out tasks nobody has used.",
         afterMove: (hostName) =>
           `Move ${hostName} to Personal to choose this once for every computer you use.`,
+        updateFirst: false,
       },
     ],
   ]);
@@ -94,9 +102,9 @@ function LocalMovePage(props: {
   // The page sits outside the frame, so it reads the picked computer's scope
   // itself: while that computer is away its status is not read again, and
   // the away notice takes the place of the offer. `unreachable` also covers
-  // a computer below the minimum version, which this page has no update path
-  // for, so a reachable one keeps the offer; one the HOSTS list shows offline
-  // and not serving here is away whatever its version.
+  // a computer below the minimum version: a reachable one keeps the offer, or
+  // is asked to update first; one the HOSTS list shows offline and not serving
+  // here is away whatever its version.
   const scope = usePersonalHostScope();
   const lease = useHostLease(scope.host === null ? null : scope.host.hostId);
   const away =
@@ -111,7 +119,7 @@ function LocalMovePage(props: {
       </SettingsPanelShell>
     );
   }
-  return (
+  const page = (
     <SettingsPanelShell title={copy.title} description={copy.description}>
       <div
         className="flex flex-col items-start gap-3 p-5 text-ui-sm"
@@ -141,6 +149,11 @@ function LocalMovePage(props: {
         )}
       </div>
     </SettingsPanelShell>
+  );
+  return copy.updateFirst && progress === null ? (
+    <HostMinimumVersionGate host={scope.host}>{page}</HostMinimumVersionGate>
+  ) : (
+    page
   );
 }
 

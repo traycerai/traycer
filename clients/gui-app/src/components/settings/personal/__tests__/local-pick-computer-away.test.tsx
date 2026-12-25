@@ -661,6 +661,27 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
     },
   );
 
+  it("Secrets on a computer online and below the minimum version asks to update it, and offers no move", async () => {
+    world.minimumHostVersion = "1.4.0";
+    world.awayAppVersion = "1.3.0";
+    recordRegionManifests();
+    localPick();
+    setHostLists({ awayConnectivity: "connectable", leases: [] });
+    const harness = mountWindowHost({
+      "environment.status": () => NOT_MOVED_STATUS,
+    });
+    nameAwayHostInHarnessDirectory();
+    render(settingsPage(harness, "secrets"));
+
+    const notice = await screen.findByTestId("host-scope-update-needed");
+    expect(
+      within(notice).getByRole("button", { name: "Update now" }),
+    ).not.toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Move to Personal" }),
+    ).toBeNull();
+  });
+
   it("Secrets on a computer whose move stopped after its secrets moved shows the stopped move, and Personal shows the secrets", async () => {
     world.activeHostId = WINDOW_HOST_ID;
     serveComputer(WINDOW_HOST_ID);
