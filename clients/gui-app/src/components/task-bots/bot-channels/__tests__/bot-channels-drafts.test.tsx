@@ -12,7 +12,6 @@ import {
   LATER,
   MENTION_ONLY,
   NOT_CONNECTED_SLACK,
-  STAMP,
   binding,
   buttonNamed,
   buttonOf,
@@ -147,13 +146,6 @@ async function openHandleEditor(user: UserEvent): Promise<HTMLInputElement> {
     within(service).getByRole("button", { name: "Edit handle" }),
   );
   return handleTextbox(service);
-}
-
-async function chooseAudience(user: UserEvent, name: string): Promise<void> {
-  await user.click(
-    await screen.findByRole("combobox", { name: "Who can message" }, FAST_WAIT),
-  );
-  await user.click(await screen.findByRole("option", { name }, FAST_WAIT));
 }
 
 beforeEach(() => {
@@ -383,17 +375,11 @@ describe("a draft belongs to its bot and viewer", () => {
     await user.clear(handle);
     await user.type(handle, "renamed");
     await addChannelNamed(user, /random/);
-    await chooseAudience(user, "Everyone in the environment");
-    expect(pendingFields()).toBe("Handle,Channels,Who can message");
+    expect(pendingFields()).toBe("Handle,Channels");
   }
 
   async function expectNoDraft(user: UserEvent): Promise<void> {
     await openSlackRule(user, "general");
-    await waitFor(() => {
-      expect(
-        screen.getByRole("combobox", { name: "Who can message" }).textContent,
-      ).toContain("People with access to this bot");
-    }, FAST_WAIT);
     const handle = await openHandleEditor(user);
     expect(handle.value).toBe("triage-bot");
     await openSlackRule(user, "general");
@@ -754,46 +740,6 @@ describe("a write that lost to a newer one", () => {
       },
     ]);
   });
-
-  it("keeps the person's audience pick after a stale answer, and sends the fresh version on the next Save", async () => {
-    const server = createServer({
-      channels: [ENABLED_SLACK],
-      audience: { audience: "environment", updatedAt: STAMP },
-      audienceUpdateFailure: { kind: "stale" },
-    });
-    const user = setupUser();
-    mount(server, EDITABLE);
-
-    await chooseAudience(user, "People with access to this bot");
-    expect(pendingFields()).toBe("Who can message");
-    server.state.audience = { audience: "environment", updatedAt: LATER };
-    await user.click(buttonNamed("Save"));
-
-    await waitFor(() => {
-      expect(saveResult()).toBe("Who can message:false");
-    }, FAST_WAIT);
-    expect(
-      screen.getByRole("combobox", { name: "Who can message" }).textContent,
-    ).toContain("People with access to this bot");
-    expect(pendingFields()).toBe("Who can message");
-
-    server.state.audienceUpdateFailure = null;
-    await user.click(buttonNamed("Save"));
-
-    await waitFor(() => {
-      expect(saveResult()).toBe("Who can message:true");
-    }, FAST_WAIT);
-    expect(opsOf(server, "audience.update")).toEqual([
-      {
-        op: "audience.update",
-        write: { ...BOT, audience: "bot_access", updatedAt: STAMP },
-      },
-      {
-        op: "audience.update",
-        write: { ...BOT, audience: "bot_access", updatedAt: LATER },
-      },
-    ]);
-  });
 });
 
 describe("Save order", () => {
@@ -840,7 +786,7 @@ describe("Save order", () => {
 /** Asks the app's cache to read one of the bot's connector reads again. */
 async function refetch(
   queryClient: QueryClient,
-  read: "bindings" | "channels" | "audience",
+  read: "bindings" | "channels",
 ): Promise<void> {
   await act(async () => {
     await queryClient.invalidateQueries({
@@ -962,42 +908,6 @@ describe("an edit held while its read is down", () => {
     }, FAST_WAIT);
   });
 
-  it("holds Save through an audience outage, and sends the pick once Retry under the select answers", async () => {
-    const server = createServer({ channels: [ENABLED_SLACK] });
-    const user = setupUser();
-    const view = mount(server, EDITABLE);
-
-    await chooseAudience(user, "Everyone in the environment");
-    expect(pendingFields()).toBe("Who can message");
-    server.state.audienceFailure = { kind: "unavailable" };
-    await refetch(view.queryClient, "audience");
-
-    await screen.findByText("Couldn't load Channels.", {}, FAST_WAIT);
-    expect(buttonNamed("Save").disabled).toBe(true);
-    const region = screen.getByRole("region", { name: "Channels" });
-    expect(
-      within(region).getByRole("combobox", { name: "Who can message" })
-        .textContent,
-    ).toContain("Everyone in the environment");
-    server.state.audienceFailure = null;
-    await user.click(within(region).getByRole("button", { name: "Retry" }));
-
-    await waitFor(() => {
-      expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
-    }, FAST_WAIT);
-    expect(buttonNamed("Save").disabled).toBe(false);
-    await user.click(buttonNamed("Save"));
-
-    await waitFor(() => {
-      expect(opsOf(server, "audience.update")).toEqual([
-        {
-          op: "audience.update",
-          write: { ...BOT, audience: "environment", updatedAt: STAMP },
-        },
-      ]);
-    }, FAST_WAIT);
-  });
-
   it("does not hold a handle edit for a bindings outage it does not rest on", async () => {
     const server = createServer({
       ...enabled,
@@ -1052,10 +962,7 @@ function writeRequests(
 ): ReadonlyArray<BotConnectorSettingsRequest> {
   return server.requests
     .slice(since)
-    .filter(
-      (request) =>
-        !request.op.endsWith(".list") && request.op !== "audience.get",
-    );
+    .filter((request) => !request.op.endsWith(".list"));
 }
 
 describe("a Save and the sign-in it was made under", () => {
@@ -1247,42 +1154,6 @@ describe("what a lost write leaves held", () => {
         },
       },
     ]);
-  });
-
-  it("does not send an audience pick again that already landed while Channels failed", async () => {
-    const server = createServer({
-      channels: [ENABLED_SLACK],
-      bindings: [MENTION_ONLY],
-      bindingUpdateFailure: { kind: "unavailable" },
-    });
-    const user = setupUser();
-    const view = mount(server, EDITABLE);
-
-    const rule = await openSlackRule(user, "general");
-    await user.click(ruleCheckbox(rule, "Every message"));
-    await chooseAudience(user, "Everyone in the environment");
-    expect(pendingFields()).toBe("Channels,Who can message");
-    await user.click(buttonNamed("Save"));
-
-    await waitFor(() => {
-      expect(saveResult()).toBe("Channels:false,Who can message:true");
-    }, FAST_WAIT);
-    expect(pendingFields()).toBe("Channels");
-    server.state.audience = { audience: "bot_access", updatedAt: LATER };
-    await refetch(view.queryClient, "audience");
-
-    await waitFor(() => {
-      expect(
-        screen.getByRole("combobox", { name: "Who can message" }).textContent,
-      ).toContain("People with access to this bot");
-    }, FAST_WAIT);
-    server.state.bindingUpdateFailure = null;
-    await user.click(buttonNamed("Save"));
-
-    await waitFor(() => {
-      expect(saveResult()).toBe("Channels:true");
-    }, FAST_WAIT);
-    expect(opsOf(server, "audience.update")).toHaveLength(1);
   });
 });
 
