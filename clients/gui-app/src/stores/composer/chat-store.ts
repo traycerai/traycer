@@ -261,6 +261,8 @@ export interface ToolSegment {
   readonly connectorProposal?: ConnectorProposalStamp;
   readonly triggerProposal?: TriggerProposalStamp;
   readonly deferredTriggerProposal?: DeferredTriggerProposalStamp;
+  // A webhook the bot added, showed or asked for. Absent for every other call.
+  readonly webhook?: WebhookStamp;
   // A message the call posted into a service: drawn as the message, with what
   // became of it under it.
   readonly connectorPost?: ConnectorPostStamp;
@@ -268,8 +270,6 @@ export interface ToolSegment {
   readonly connectorLine?: ConnectorLine;
   // The outside message this call answers, which it folds with.
   readonly answersEvent?: AnswersEvent;
-  // A webhook the bot added, showed or asked for. Absent for every other call.
-  readonly webhook?: WebhookStamp;
   // The question or secret request this call raised for a person
   // (`chat.subscribe@1.54`), or its request to hear more in a place: one of
   // `input`, `secret` and `listening` is always there.
@@ -951,12 +951,19 @@ export interface ChatMessage {
     | "replyable"
     | "late"
     | "occurredAt"
+    | "fromCreator"
     | "place"
     | "note"
     | "event"
     | "ended"
     | "webhook"
   >;
+  /**
+   * The key of the turn that took in this webhook request, once that turn has
+   * ended by itself. Absent while the turn runs or is not loaded, when it was
+   * stopped, interrupted or failed, and on every other row.
+   */
+  finishedInTurn?: string;
   /**
    * The announcement this assistant row is, on a bot channel (Tracy Bots):
    * its kind and the one thing it points at. Absent on every other row.

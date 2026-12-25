@@ -177,6 +177,151 @@ describe("Send to bot", () => {
   });
 });
 
+describe("how often the list is read", () => {
+  const HELD = request("r-1", "First", "paused");
+  const WAITING = request("r-1", "First", "waiting");
+  const DELIVERED = request("r-1", "First", "delivered");
+  const OTHER = request("r-2", "Second", "waiting");
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+
+  function reads(server: Server): number {
+    return opsOf(server, "webhooks.requests").length;
+  }
+
+  function listReads(server: Server): number {
+    return opsOf(server, "webhooks.list").length;
+  }
+
+  async function pass(milliseconds: number): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(milliseconds);
+    });
+  }
+
+  function keep(
+    server: Server,
+    requests: ReadonlyArray<ConnectorWebhookRequest>,
+  ): void {
+    server.state.webhooks.requests = { [ALERTS_ID]: requests };
+  }
+
+  /** Send to bot on the first line, answered that the bot doesn't have it. */
+  async function sendAndWait(
+    others: ReadonlyArray<ConnectorWebhookRequest>,
+  ): Promise<Server> {
+    const { server, user } = await openRequests([HELD, ...others]);
+    server.state.webhooks.answers["webhooks.requests.send"] = {
+      kind: "ok",
+      answer: { op: "webhooks.requests.send", request: WAITING },
+    };
+    const gate = deferred();
+    server.state.webhooks.holds["webhooks.requests.send"] = gate.promise;
+    await user.click(
+      screen.getByRole("button", { name: "Send to bot: First" }),
+    );
+    keep(server, [WAITING, ...others]);
+    gate.resolve();
+    await settled();
+    expect(within(lines()[0]).getByText("Waiting")).not.toBeNull();
+    return server;
+  }
+
+  it("reads a second after Send to bot, and every ten once the bot has it", async () => {
+    const server = await sendAndWait([OTHER]);
+    const lists = listReads(server);
+    keep(server, [DELIVERED, OTHER]);
+
+    await pass(1_100);
+
+    expect(within(lines()[0]).getByText("Delivered")).not.toBeNull();
+    const delivered = reads(server);
+    await pass(8_000);
+    expect(reads(server)).toBe(delivered);
+    await pass(3_000);
+    expect(reads(server)).toBe(delivered + 1);
+    expect(listReads(server) - lists).toBeLessThanOrEqual(2);
+  });
+
+  it("reads the webhook's own line again with the read that says Delivered", async () => {
+    const server = await sendAndWait([OTHER]);
+    const lists = listReads(server);
+
+    await pass(1_100);
+    expect(within(lines()[0]).getByText("Waiting")).not.toBeNull();
+    expect(listReads(server)).toBe(lists);
+
+    keep(server, [DELIVERED, OTHER]);
+    await pass(1_100);
+
+    expect(within(lines()[0]).getByText("Delivered")).not.toBeNull();
+    expect(listReads(server)).toBe(lists + 1);
+  });
+
+  it("reads every second for fifteen at most, then every ten", async () => {
+    const server = await sendAndWait([]);
+    const sent = reads(server);
+    const lists = listReads(server);
+
+    await pass(15_500);
+
+    expect(reads(server) - sent).toBeGreaterThanOrEqual(13);
+    expect(reads(server) - sent).toBeLessThanOrEqual(17);
+    const after = reads(server);
+    await pass(40_000);
+    expect(reads(server) - after).toBeGreaterThanOrEqual(3);
+    expect(reads(server) - after).toBeLessThanOrEqual(5);
+    expect(listReads(server) - lists).toBeLessThanOrEqual(6);
+  });
+
+  it("reads every ten seconds for a waiting request nobody sent", async () => {
+    const { server } = await openRequests([WAITING]);
+    await settled();
+    const opened = reads(server);
+    const lists = listReads(server);
+
+    await pass(8_000);
+
+    expect(reads(server)).toBe(opened);
+    await pass(23_000);
+    expect(reads(server) - opened).toBe(3);
+    expect(listReads(server) - lists).toBeLessThanOrEqual(4);
+  });
+
+  it("reads every second after a Test until the bot has the newest request", async () => {
+    const webhooks = webhookServer([ALERTS]);
+    webhooks.requests = { [ALERTS_ID]: [WAITING] };
+    const server = createServer({ channels: [], webhooks });
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const user = userEvent.setup();
+    const row = await screen.findByRole("region", { name: "Alerts" });
+    await user.click(within(row).getByRole("button", { name: "Alerts" }));
+    await user.click(within(row).getByRole("button", { name: "Test" }));
+    await within(row).findAllByText(/Test arrived/);
+    await settled();
+    const lists = listReads(server);
+    await user.click(screen.getByRole("button", { name: "More for Alerts" }));
+    await user.click(screen.getByRole("menuitem", { name: "Recent requests" }));
+    await screen.findByRole("list");
+    await settled();
+    const opened = reads(server);
+
+    await pass(5_000);
+
+    expect(reads(server) - opened).toBeGreaterThanOrEqual(4);
+    expect(reads(server) - opened).toBeLessThanOrEqual(6);
+    keep(server, [DELIVERED]);
+    await pass(1_100);
+    expect(within(lines()[0]).getByText("Delivered")).not.toBeNull();
+    const delivered = reads(server);
+    await pass(8_000);
+    expect(reads(server)).toBe(delivered);
+    expect(listReads(server) - lists).toBeLessThanOrEqual(2);
+  });
+});
+
 describe("a Couldn’t send that no longer holds", () => {
   const sent = request("r-1", "First", "delivered");
   const gone = { ...request("r-1", "First", "expired"), canSend: false };

@@ -11,13 +11,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentDeleteConfirmDialog } from "@/components/epic-canvas/sidebar/agent-delete-confirm-dialog";
 import type { ConfirmDestructiveDialogProps } from "@/components/ui/confirm-destructive-dialog";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   setGivenPlaces,
   useListeningAgentsStore,
 } from "@/stores/task-bots/listening-agents-store";
 import { givenPlace } from "@/stores/task-bots/__tests__/given-place-fixture";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -214,8 +214,8 @@ function render(dialog: ReactNode) {
 describe("AgentDeleteConfirmDialog", () => {
   afterEach(() => {
     cleanup();
-    useListeningAgentsStore.setState({ given: new Map() });
     signOut();
+    useListeningAgentsStore.setState({ given: new Map() });
   });
 
   beforeEach(() => {
@@ -434,7 +434,7 @@ describe("AgentDeleteConfirmDialog", () => {
     );
   });
 
-  it("says what the bot hears again first, and its rules last", async () => {
+  it("says what the bot hears again before it, and where its webhook goes after", async () => {
     setGivenPlaces("bot", "slack", [
       givenPlace("agent-root", {
         name: "#eng",

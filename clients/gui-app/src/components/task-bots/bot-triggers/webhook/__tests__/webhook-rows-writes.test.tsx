@@ -337,6 +337,22 @@ describe("while a pause is under way", () => {
   });
 });
 
+it("says Saving while a Save waits for its answer", async () => {
+  const server = serverWith([ALERTS]);
+  const gate = hold(server, "webhooks.update");
+  const user = open(server);
+  const row = await openRow(user, "Alerts");
+  type(row, "What to do", "Page me");
+  fireEvent.click(save(row));
+
+  const saving = await within(row).findByRole("button", { name: "Saving" });
+  expect(saving.getAttribute("aria-disabled")).toBe("true");
+
+  gate.resolve();
+  await settled();
+  expect(within(row).queryByRole("button", { name: "Saving" })).toBeNull();
+});
+
 describe("what a failed Save said", () => {
   async function discard(user: UserEvent, row: HTMLElement): Promise<void> {
     await user.click(within(row).getByRole("button", { name: "Cancel" }));

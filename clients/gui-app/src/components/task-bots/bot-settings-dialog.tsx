@@ -438,7 +438,7 @@ function BotSettingsSurface(props: {
         onFocusReturnComplete={completeFocusReturn}
         returnFocusTo={props.opener}
         layout="padded"
-        className="h-[min(30.5rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem))] grid-rows-[auto_minmax(0,1fr)] overflow-visible sm:max-w-154"
+        className="max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem)] min-h-[min(30.5rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem))] grid-rows-[auto_minmax(0,1fr)] overflow-visible sm:max-w-154"
         onPointerDownOutside={(event) => {
           // A backdrop press dismisses just the visible submenu.
           if (surface.current?.querySelector("[data-channel-submenu]"))
@@ -1683,12 +1683,17 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     else setTab(next);
   };
   const nameWanted = useRef(false);
-  const closeSettings = (): void =>
+  const closeWindow = (): void =>
     closeSettingsOf(epicId, chat.id, props.opening);
   const requestClose = (): void => {
     if (connectors?.mentions.active) connectors.mentions.leave(() => {});
-    else closing.request(closeSettings, null);
+    else closing.request(closeWindow, null);
   };
+  const leaveFor = (then: () => void): void =>
+    closing.request(() => {
+      closeWindow();
+      then();
+    }, null);
   const saveAndClose = (): void => {
     // An unfinished trigger cannot be sent: its form says what it needs.
     if (triggers.held && !triggers.sendable) {
@@ -1791,14 +1796,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       opener={props.opener}
       anchor={props.anchor}
       form={
-        <LeaveBotSettingsContext
-          value={(then, opener) =>
-            closing.request(() => {
-              closeSettings();
-              then();
-            }, opener)
-          }
-        >
+        <LeaveBotSettingsContext value={leaveFor}>
           {form}
         </LeaveBotSettingsContext>
       }

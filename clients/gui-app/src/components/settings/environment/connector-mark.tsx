@@ -87,6 +87,7 @@ const MARK_SIZES: Readonly<Record<string, string>> = {
   asana: "size-9",
   paypal: "size-9",
   stripe: "size-8",
+  webhook: "size-5",
 };
 
 /** The same in the Connectors list, whose box is smaller. */
@@ -121,12 +122,16 @@ function connectorMarkUrls(
   return light === null || dark === null ? null : [light, dark];
 }
 
-/** A catalogue or service id's mark in both themes, else the fallback. */
+/**
+ * A catalogue or service id's mark in both themes, else the fallback. A
+ * webhook belongs to no service, so the app draws its icon.
+ */
 export function ConnectorMarkImage(props: {
   readonly id: string;
   readonly className: string;
   readonly fallback: ReactNode;
 }): ReactNode {
+  if (props.id === "webhook") return <Webhook className={props.className} />;
   const urls = connectorMarkUrls(props.id);
   if (urls === null) return props.fallback;
   const [light, dark] = urls;
@@ -142,12 +147,8 @@ export function ConnectorMarkImage(props: {
 }
 
 /** What stands for a connector whose service has no mark. */
-function plainMark(id: string | null, name: string): ReactNode {
-  return id === "webhook" ? (
-    <Webhook className="size-5" />
-  ) : (
-    name.trim().slice(0, 1).toUpperCase()
-  );
+function initialOf(name: string): string {
+  return name.trim().slice(0, 1).toUpperCase();
 }
 
 /**
@@ -159,15 +160,15 @@ export function ConnectorMark(props: {
   readonly catalogueId: string | null;
 }): ReactNode {
   const id = props.catalogueId;
-  const plain = plainMark(id, props.name);
+  const initial = initialOf(props.name);
   const content =
     id === null ? (
-      plain
+      initial
     ) : (
       <ConnectorMarkImage
         id={id}
         className={Object.hasOwn(MARK_SIZES, id) ? MARK_SIZES[id] : "size-6"}
-        fallback={plain}
+        fallback={initial}
       />
     );
   return (
@@ -198,7 +199,7 @@ export function ConnectorListMark(props: {
   readonly catalogueId: string | null;
 }): ReactNode {
   const id = props.catalogueId;
-  const plain = plainMark(id, props.name);
+  const initial = initialOf(props.name);
   return (
     <span
       aria-hidden
@@ -208,7 +209,7 @@ export function ConnectorListMark(props: {
       )}
     >
       {id === null ? (
-        plain
+        initial
       ) : (
         <ConnectorMarkImage
           id={id}
@@ -216,7 +217,7 @@ export function ConnectorListMark(props: {
             "shrink-0",
             Object.hasOwn(LIST_MARK_SIZES, id) ? LIST_MARK_SIZES[id] : "size-5",
           )}
-          fallback={plain}
+          fallback={initial}
         />
       )}
     </span>

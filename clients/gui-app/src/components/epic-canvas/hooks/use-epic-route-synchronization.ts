@@ -21,9 +21,13 @@ import {
 import { v4 as uuidv4 } from "uuid";
 import { readOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { retireStaleTerminalTiles } from "@/lib/canvas/tile-open/retire-stale-terminal-tiles";
-import { observeOpenedAgentTile } from "@/components/chat/focus-loading-agent-tile";
+import {
+  observeOpenedAgentTile,
+  pendingAgentTileIn,
+} from "@/components/chat/focus-loading-agent-tile";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import {
   useActiveEpicArtifactId,
   useActiveEpicArtifactRef,
@@ -1109,20 +1113,18 @@ export function useEpicRouteSynchronization(
       epicId,
       answer: agentAnswer,
       intent,
-      observeCreated: (answer: AgentFocusOpen, instanceId: string) =>
+      observeOpened: (answer: AgentFocusOpen, instanceId: string) =>
         observeOpenedAgentTile(
           handle,
-          {
-            identity: {
-              taskId: epicId,
-              chatId: answer.target.id,
-              ownerUserId: answer.ownerUserId,
-            },
-            ownerHostId: answer.target.hostId,
-            publicId: answer.publicId,
-            title: answer.target.name,
-          },
+          answeredAgentOf(epicId, answer),
           instanceId,
+        ),
+      readPendingTile: (answer: AgentFocusOpen): string | null =>
+        pendingAgentTileIn(
+          tabId,
+          answeredAgentOf(epicId, answer),
+          handle,
+          sessionHostId,
         ),
       // Read at install and at placement: a match the request's wait latched
       // since the answer was read stands over it, and a handle no longer
@@ -2850,7 +2852,8 @@ function checkRouteFocusReuse(
     })
   )
     return CHAT_OPEN_EXPECTATION_REFUSED;
-  if (answer.joinConnection) return CHAT_OPEN_EXPECTATION_UNCHANGED;
+  if (answer.joinConnection || answer.pendingInstanceId !== undefined)
+    return CHAT_OPEN_EXPECTATION_UNCHANGED;
   return answer.existingInstanceId !== undefined &&
     openTileExistingInstanceId(intent) === answer.existingInstanceId
     ? CHAT_OPEN_EXPECTATION_UNCHANGED
@@ -2878,6 +2881,12 @@ function installAnswerExpectation(
     chatId: answer.target.id,
     hostId: answer.target.hostId,
   };
+  if (answer.pendingInstanceId !== undefined) {
+    // One that shows its agent by now, or closed, is decided again.
+    return args.readPendingTile(answer) === answer.pendingInstanceId
+      ? checkRouteFocusReuse(address, answer, intent, readListed)
+      : "retry";
+  }
   if (answer.joinConnection)
     return checkRouteFocusReuse(address, answer, intent, readListed);
   if (
@@ -2903,6 +2912,23 @@ function installAnswerExpectation(
   );
 }
 
+/** The agent an answer opens, as the chip names one. */
+function answeredAgentOf(
+  epicId: string,
+  answer: AgentFocusOpen,
+): ReferencedAgent {
+  return {
+    identity: {
+      taskId: epicId,
+      chatId: answer.target.id,
+      ownerUserId: answer.ownerUserId,
+    },
+    ownerHostId: answer.target.hostId,
+    publicId: answer.publicId,
+    title: answer.target.name,
+  };
+}
+
 function listedRouteAgent(
   handle: OpenEpicStoreHandle,
   epicId: string,
@@ -2911,15 +2937,7 @@ function listedRouteAgent(
 ) {
   return listedAgentMatchIn(
     handle,
-    {
-      identity: {
-        taskId: epicId,
-        chatId: answer.target.id,
-        ownerUserId: answer.ownerUserId,
-      },
-      ownerHostId: answer.target.hostId,
-      publicId: answer.publicId,
-    },
+    answeredAgentOf(epicId, answer),
     sessionHostId,
   );
 }
@@ -2929,7 +2947,10 @@ interface RoutePlacementDecision {
   readonly answer: AgentFocusOpen | null;
   readonly intent: TileOpenIntent;
   readonly readListed: (answer: AgentFocusOpen) => ListedAgentMatch;
-  readonly observeCreated: (answer: AgentFocusOpen, instanceId: string) => void;
+  /** Judges what an opened tile shows against the agent, once it shows something. */
+  readonly observeOpened: (answer: AgentFocusOpen, instanceId: string) => void;
+  /** The agent's own tile open in this tab but showing no agent yet. */
+  readonly readPendingTile: (answer: AgentFocusOpen) => string | null;
 }
 
 function routePlacementRefusal({
@@ -2968,7 +2989,10 @@ function placeRouteAutoOpen(args: {
   const intent = withRoutePlacementAuthority({ ...decision, install });
   if (alreadyActive) {
     const keepFocus = mayKeepRouteFocus(intent, tabId);
-    if (keepFocus) spend(decision.answer !== null);
+    if (keepFocus) {
+      spend(decision.answer !== null);
+      observePendingTile(decision);
+    }
     discardUnplacedChatOpenExpectation(install, TILE_NOT_PLACED);
 
     return;
@@ -2982,8 +3006,17 @@ function placeRouteAutoOpen(args: {
     );
   }
   if (decision.answer?.joinConnection === true && placement.kind === "created")
-    decision.observeCreated(decision.answer, placement.instanceId);
+    decision.observeOpened(decision.answer, placement.instanceId);
+  if (placement.kind === "focused-existing") observePendingTile(decision);
   discardUnplacedChatOpenExpectation(install, placement);
+}
+
+function observePendingTile({
+  answer,
+  observeOpened,
+}: RoutePlacementDecision): void {
+  if (answer?.pendingInstanceId === undefined) return;
+  observeOpened(answer, answer.pendingInstanceId);
 }
 
 function mayKeepRouteFocus(intent: TileOpenIntent, tabId: string): boolean {
@@ -3004,6 +3037,41 @@ function mayKeepRouteFocus(intent: TileOpenIntent, tabId: string): boolean {
   );
 }
 
+/**
+ * Lets the open select the agent's own tile, which shows no agent yet, and
+ * nothing else: no surface vouches for that tile, so it is judged once shown.
+ */
+function withPendingTileAuthority(
+  { epicId, intent, readListed, readPendingTile }: RoutePlacementDecision,
+  answer: AgentFocusOpen,
+  pendingInstanceId: string,
+): TileOpenIntent {
+  const address = {
+    epicId,
+    chatId: answer.target.id,
+    hostId: answer.target.hostId,
+  };
+  const token = answer.heldToken ?? null;
+  return {
+    ...intent,
+    addressAuthority: {
+      address,
+      token,
+      focusOnly: true,
+      isCurrent: () =>
+        (readChatOpenExpectation(address)?.token ?? null) === token,
+      allows: (_state, tabId, placement) =>
+        placement.kind === "focused-existing" &&
+        placement.instanceId === pendingInstanceId &&
+        "tabId" in intent.target &&
+        intent.target.tabId === tabId &&
+        canSpendAgentFocusAnswer(answer.viewerUserId) &&
+        readListed(answer) === "same" &&
+        readPendingTile(answer) === pendingInstanceId,
+    },
+  };
+}
+
 function withRoutePlacementAuthority(
   args: RoutePlacementDecision & {
     readonly install: ChatOpenExpectationInstall;
@@ -3011,6 +3079,9 @@ function withRoutePlacementAuthority(
 ): TileOpenIntent {
   const { epicId, answer, intent, install, readListed } = args;
   if (answer === null) return intent;
+  if (answer.pendingInstanceId !== undefined) {
+    return withPendingTileAuthority(args, answer, answer.pendingInstanceId);
+  }
   const existing =
     answer.existingInstanceId ?? openTileExistingInstanceId(intent);
   return {

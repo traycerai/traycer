@@ -169,6 +169,82 @@ test.describe("Discard changes? from ⋯", () => {
   }
 });
 
+test.describe("an open row", () => {
+  test.use({ viewport: { width: 1280, height: 900 } });
+
+  /** How far the settings scroll. */
+  function overflow(editor: Locator): Promise<number> {
+    return editor
+      .getByRole("tabpanel")
+      .locator("xpath=..")
+      .evaluate((fields) => fields.scrollHeight - fields.clientHeight);
+  }
+
+  test("is whole down to Test, with nothing to scroll", async ({ page }) => {
+    const editor = await openTriggers(page, "settings-webhooks=alerts");
+    const row = editor.getByRole("region", { name: "Alerts" });
+
+    await row.getByRole("button", { name: "Alerts", exact: true }).click();
+
+    await expect(row.getByRole("button", { name: "Test" })).toBeInViewport({
+      ratio: 1,
+    });
+    await expect.poll(() => overflow(editor)).toBe(0);
+  });
+
+  for (const { height, fits } of [
+    { height: 760, fits: true },
+    { height: 500, fits: false },
+  ]) {
+    test(`keeps a new key's Copy clear of Save in a window ${String(height)} px high`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1200, height });
+      const editor = await openTriggers(page, "settings-webhooks=alerts");
+      const row = editor.getByRole("region", { name: "Alerts" });
+      await editor.getByRole("button", { name: "More for Alerts" }).click();
+      await page.getByRole("menuitem", { name: "Key" }).click();
+      await page
+        .getByTestId("webhook-key-dialog")
+        .getByRole("button", { name: "Replace" })
+        .click();
+      const question = page.getByTestId("confirm-destructive-dialog");
+      await question.getByRole("button", { name: "Replace" }).click();
+      await expect(question).toBeHidden();
+      const copy = row.getByRole("button", { name: "Copy key" });
+      await expect(copy).toHaveAttribute("data-variant", "default");
+
+      const name = row.getByRole("textbox", { name: "Name" });
+      await name.fill("Alerts two");
+
+      const footer = row
+        .getByRole("button", { name: "Save" })
+        .locator("xpath=..");
+      const covered = async (): Promise<number> => {
+        const button = await boxOf(copy);
+        return button.y + button.height - (await boxOf(footer)).y;
+      };
+      await expect.poll(covered).toBeLessThanOrEqual(0);
+      for (const seen of [name, copy, row.getByLabel(/^Key/)])
+        await expect(seen).toBeInViewport({ ratio: 1 });
+      expect((await overflow(editor)) === 0).toBe(fits);
+
+      // From the address, as if scrolled back up before.
+      await row.getByRole("button", { name: "Copy address" }).focus();
+      await editor
+        .getByRole("tabpanel")
+        .locator("xpath=..")
+        .evaluate((fields) => {
+          fields.scrollTop = 0;
+        });
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Tab");
+      await expect(copy).toBeFocused();
+      await expect.poll(covered).toBeLessThanOrEqual(0);
+    });
+  }
+});
+
 test.describe("while a pause is under way", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
 

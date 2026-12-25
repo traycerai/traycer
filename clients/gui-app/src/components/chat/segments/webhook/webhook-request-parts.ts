@@ -23,7 +23,10 @@ export interface WebhookRequestParts {
     readonly label: string;
     readonly value: string;
   }>;
-  /** The body's start, where it stands on its own: one with no fields. */
+  /**
+   * The body's start, where it stands on its own: one with no fields that says
+   * more than the title.
+   */
   readonly text: string | null;
   /** The full body for Copy whenever Show all is offered. */
   readonly whole: string | null;
@@ -53,8 +56,9 @@ export function webhookRequestParts(
   }));
   const body = drawnBody(request);
   const alone = fields.length === 0;
-  const split = alone && body !== null ? splitBody(body) : null;
-  const hasMore = split !== null ? split.rest !== null : saysMore(request);
+  const more = saysMore(request);
+  const split = alone && more && body !== null ? splitBody(body) : null;
+  const hasMore = split !== null ? split.rest !== null : more;
   const whole = body !== null && hasMore ? body : null;
   return {
     name: connectorHeaderLabel(request.name),

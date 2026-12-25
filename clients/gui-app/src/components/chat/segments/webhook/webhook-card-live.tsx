@@ -107,11 +107,13 @@ function BotWebhookCard(
   },
 ): ReactNode {
   const { blockId, session } = props;
-  const { bot, hostId } = session;
-  const canEdit = useCanEditProposals();
+  const { bot, hostId, publishedCopy } = session;
+  const canEditProposals = useCanEditProposals();
+  const canEdit = publishedCopy ? session.canEdit : canEditProposals;
   const answer = useWebhookCardAnswer({
     bot,
     hostId,
+    publishedCopy,
     blockId,
     stamp: props.stamp,
   });
@@ -144,7 +146,8 @@ function BotWebhookCard(
   const shared = { blockId, view, section, receiver };
   if (view.body.kind === "live") {
     const { webhook } = view.body;
-    return canEdit ? (
+    // The server gives the address to whoever may edit the bot.
+    return canEdit && webhook.address !== null ? (
       <EditedCard
         {...shared}
         webhook={webhook}
@@ -165,7 +168,12 @@ function BotWebhookCard(
   return (
     <PlainCard {...shared}>
       {canEdit ? (
-        <Answers body={view.body} answer={answer} onPress={pressed} />
+        <Answers
+          body={view.body}
+          answer={answer}
+          publishedCopy={publishedCopy}
+          onPress={pressed}
+        />
       ) : null}
     </PlainCard>
   );
@@ -234,19 +242,23 @@ function Outcome(props: {
   }
 }
 
-/** The card's answers for a person who can edit the bot. */
+/**
+ * The card's answers for a person who can edit the bot. In a published copy
+ * the ones its computer has to take stay in view, disabled.
+ */
 function Answers(props: {
   readonly body: WebhookCardBody;
   readonly answer: WebhookCardAnswer;
+  readonly publishedCopy: boolean;
   readonly onPress: () => void;
 }): ReactNode {
-  const { body, answer } = props;
+  const { body, answer, publishedCopy } = props;
   const button = (
     label: string,
     variant: "ghost" | "outline" | "default",
     choice: {
       readonly sends: WebhookCardAnswer["sending"];
-      /** Null while there is nothing to send yet. */
+      /** Null while there is nothing to send, or nobody to take it. */
       readonly press: (() => void) | null;
     },
   ): ReactNode => (
@@ -267,7 +279,7 @@ function Answers(props: {
   );
   const allow = (always: boolean) => ({
     sends: "allow" as const,
-    press: () => answer.allow(always),
+    press: publishedCopy ? null : () => answer.allow(always),
   });
   if (body.kind === "failed") {
     return (
@@ -291,10 +303,10 @@ function Answers(props: {
         />
       )}
       <WebhookCardAnswers>
-        {answer.settles
+        {answer.settles || publishedCopy
           ? button("Not now", "ghost", {
               sends: "dismiss",
-              press: answer.dismiss,
+              press: publishedCopy ? null : answer.dismiss,
             })
           : null}
         {body.kind === "ask" && body.always
@@ -322,7 +334,7 @@ function EditedCard(
   },
 ): ReactNode {
   const { view, webhook, section, computer } = props;
-  const { bot } = props.session;
+  const { bot, publishedCopy } = props.session;
   const { bindingId } = webhook;
   const actions = useWebhookActions(bot, webhook, true);
   useValuesToCopy(webhook, props.toCopy);
@@ -381,6 +393,7 @@ function EditedCard(
               webhook={webhook}
               actions={actions}
               computer={computer}
+              publishedCopy={publishedCopy}
               onKey={openDialog("key")}
             />
           }
@@ -415,6 +428,7 @@ function EndButton(props: {
   readonly webhook: ConnectorWebhook;
   readonly actions: WebhookActions;
   readonly computer: string | null;
+  readonly publishedCopy: boolean;
   readonly onKey: (opener: HTMLElement) => void;
 }): ReactNode {
   const { webhook, actions, onKey } = props;
@@ -461,7 +475,7 @@ function EndButton(props: {
       type="button"
       size="default-touch"
       variant="outline"
-      disabled={webhook.waiting !== null}
+      disabled={props.publishedCopy || webhook.waiting !== null}
       aria-disabled={actions.testing ? true : writing}
       onClick={actions.test}
     >

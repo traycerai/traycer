@@ -147,6 +147,8 @@ interface Scene {
   readonly webhooks: ReadonlyArray<ConnectorWebhook>;
   readonly canEdit: boolean;
   readonly session: boolean;
+  /** Drawn as the chat's published copy does. */
+  readonly copy: boolean;
   readonly startedAt: number;
   readonly turnId: string | null;
   /** What the cards' block ids begin with. */
@@ -158,6 +160,7 @@ const SCENE: Scene = {
   webhooks: [],
   canEdit: true,
   session: true,
+  copy: false,
   startedAt: 0,
   turnId: null,
   block: "block",
@@ -188,15 +191,17 @@ export function mount(changes: Partial<Scene>) {
     bot: BOT,
     hostId: "host-1",
     canEdit: scene.canEdit,
+    publishedCopy: scene.copy,
     connecting: false,
     connect: () => undefined,
     confirmation: () => null,
   };
+  const canEditProposals = scene.canEdit && !scene.copy;
   const tree = (cards: ReadonlyArray<Scene>) => (
     <QueryClientProvider client={queryClient}>
       <BotConnectorSettingsClientContext value={client}>
         <TriggerProposalContext value={scene.session ? session : null}>
-          <ProposalEditContext value={scene.canEdit}>
+          <ProposalEditContext value={canEditProposals}>
             <ChatRowTurnContext value={scene.turnId}>
               {cards.map((card, index) => (
                 <WebhookCardLive

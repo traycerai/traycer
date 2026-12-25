@@ -10,6 +10,7 @@ import { ChevronDown, ChevronRight, Webhook } from "lucide-react";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
 import { useWebhookActions } from "@/components/task-bots/bot-triggers/webhook/use-webhook-actions";
 import type { BotWebhooksForm } from "@/components/task-bots/bot-triggers/webhook/use-bot-webhooks-form";
+import { useNextToCopy } from "@/components/task-bots/bot-triggers/webhook/use-next-to-copy";
 import {
   draftOver,
   type WebhookSaveFailure,
@@ -21,6 +22,7 @@ import {
   type WebhookDialog,
 } from "@/components/task-bots/bot-triggers/webhook/webhook-dialogs";
 import { WebhookMenu } from "@/components/task-bots/bot-triggers/webhook/webhook-menu";
+import type { WebhookCopyPart } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
 import {
   WebhookStatusLine,
   WebhookWords,
@@ -259,7 +261,8 @@ function WebhookRowBody(props: {
   const failure = draft?.failure ?? null;
   const saving = actions.writing === "save";
   const fields = useRef<HTMLFormElement | null>(null);
-  useFieldInView(fields);
+  const toCopy = useNextToCopy(webhook);
+  useClearOfFooter(fields, typed === null ? null : toCopy);
   const blank = text.name.trim() === "";
   const save = (): void => {
     if (draft === null || typed === null || blank || actions.writing !== null)
@@ -289,7 +292,9 @@ function WebhookRowBody(props: {
         readOnly={saving}
         onChange={(next) => form.type(webhook, next)}
       />
-      <WebhookAddressAndKey webhook={webhook} actions={actions} />
+      <div className="[&_:is(button,input)]:scroll-mb-20">
+        <WebhookAddressAndKey webhook={webhook} actions={actions} />
+      </div>
       {typed === null ? (
         <TestButton webhook={webhook} actions={actions} />
       ) : (
@@ -327,7 +332,7 @@ function WebhookRowBody(props: {
                 tone="inherit"
               />
             ) : null}
-            Save
+            {saving ? "Saving" : "Save"}
           </Button>
         </RowFooter>
       )}
@@ -342,15 +347,23 @@ const SAVE_FAILED = {
 } as const satisfies Record<WebhookSaveFailure, string>;
 
 /**
- * Keeps the field being typed in clear of Cancel and Save when they appear
- * over it, and when a phone's keyboard takes the room.
+ * Keeps the field being typed in and the Copy to press next clear of Cancel
+ * and Save when they appear over them, and when a phone's keyboard takes the
+ * room. Where both don't fit, the field stays.
  */
-function useFieldInView(form: RefObject<HTMLFormElement | null>): void {
+function useClearOfFooter(
+  form: RefObject<HTMLFormElement | null>,
+  toCopy: WebhookCopyPart | null,
+): void {
   useEffect(() => {
     const element = form.current;
     const surface = element?.closest('[role="dialog"]');
     if (!element || !surface) return;
     const observer = new ResizeObserver(() => {
+      if (toCopy !== null)
+        element
+          .querySelector(`[data-copy="${toCopy}"]`)
+          ?.scrollIntoView({ block: "nearest" });
       const active = document.activeElement;
       if (element.contains(active))
         active?.scrollIntoView({ block: "nearest" });
@@ -358,7 +371,7 @@ function useFieldInView(form: RefObject<HTMLFormElement | null>): void {
     observer.observe(element);
     observer.observe(surface);
     return () => observer.disconnect();
-  }, [form]);
+  }, [form, toCopy]);
 }
 
 /** Stays in reach while the text above it scrolls, and above a phone's keyboard. */

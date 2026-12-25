@@ -52,6 +52,7 @@ export function BotTriggersSection(props: {
   const sandboxRemoved = props.sandboxRemoved === true;
   const bot = props.bot;
   const justPicked = useRef<string | null>(null);
+  const listening = useListeningTriggers(bot, "slack");
   const changed = controller.bindings.some((binding) =>
     controller.drafts.some(
       (draft) => draft.bindingId === binding.id && bindingDirty(draft, binding),
@@ -59,7 +60,6 @@ export function BotTriggersSection(props: {
   );
   const onlyAdding =
     !changed && Object.values(controller.newDrafts).some(hasNewDraftEdit);
-  const listening = useListeningTriggers(bot, "slack");
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
@@ -236,12 +236,14 @@ function LoadFailed(props: {
   const { controller, webhooks, listening } = props;
   const webhooksFailed = webhooks?.failed === true;
   // Someone who can only look is refused the other services' triggers.
-  const servicesFailed = controller.loadFailed && webhooks?.canEdit !== false;
-  if (!servicesFailed && !webhooksFailed && !listening.failed) return null;
+  const readsServices = webhooks?.canEdit !== false;
+  const servicesFailed = controller.loadFailed && readsServices;
+  const listeningFailed = listening.failed && readsServices;
+  if (!servicesFailed && !webhooksFailed && !listeningFailed) return null;
   const fetching =
     (servicesFailed && controller.loadFetching) ||
     (webhooksFailed && webhooks.fetching) ||
-    (listening.failed && listening.fetching);
+    (listeningFailed && listening.fetching);
   return (
     <div className="flex items-center gap-2">
       <span className="text-ui-xs text-destructive">
@@ -255,7 +257,7 @@ function LoadFailed(props: {
         onClick={() => {
           if (servicesFailed) controller.retryLoad();
           if (webhooksFailed) webhooks.retry();
-          if (listening.failed) listening.retry();
+          if (listeningFailed) listening.retry();
         }}
       >
         Retry

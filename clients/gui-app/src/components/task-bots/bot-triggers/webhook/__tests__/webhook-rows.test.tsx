@@ -443,6 +443,20 @@ describe("who sees what", () => {
     expect(screen.queryByRole("button", { name: "Add by hand" })).toBeNull();
   });
 
+  it("says nothing failed to someone who may only look, whom the server keeps Slack's places from", async () => {
+    const server = serverWith([ALERTS]);
+    server.state.placesFailure = { kind: "unavailable" };
+    open(server);
+    await screen.findByText("Couldn't load Triggers.");
+
+    setOwned(false);
+
+    await waitFor(() =>
+      expect(screen.queryByText("Couldn't load Triggers.")).toBeNull(),
+    );
+    expect(await rowNamed("Alerts")).not.toBeNull();
+  });
+
   it("keeps the other services and offers no Webhook on a server without webhooks", async () => {
     const server = createServer({
       channels: [],

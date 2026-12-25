@@ -3,6 +3,7 @@ import type {
   ConnectorWebhook,
   ConnectorWebhookRefusalReason,
 } from "@traycer/protocol/environment/connector-webhooks";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
 import {
   webhookRequestMark,
   type WebhookPress,
@@ -17,6 +18,8 @@ import { ALERTS } from "@/components/task-bots/bot-triggers/webhook/__tests__/we
 /** Friday 25 December 2026, 18:40, where the test runs. */
 const NOW = new Date(2026, 11, 25, 18, 40).getTime();
 const COMPUTER = "Maya's MacBook";
+/** 18:31, as the bot's conversation writes it. */
+const CLOCK = courierClockLabel(new Date(2026, 11, 25, 18, 31).getTime());
 
 function minutesAgo(minutes: number): string {
   return new Date(NOW - minutes * 60_000).toISOString();
@@ -70,7 +73,11 @@ describe("webhookStatus, one line of the table at a time", () => {
     [
       "requests waiting for the bot's computer",
       { waiting: WAITING },
-      status("bad", "3 requests waiting since 18:31 for Maya's MacBook", PLAIN),
+      status(
+        "bad",
+        `3 requests waiting since ${CLOCK} for Maya's MacBook`,
+        PLAIN,
+      ),
     ],
     [
       "one request waiting since another day",
@@ -82,7 +89,7 @@ describe("webhookStatus, one line of the table at a time", () => {
       },
       status(
         "bad",
-        "1 request waiting since Thu 18:31 for Maya's MacBook",
+        `1 request waiting since Thu ${CLOCK} for Maya's MacBook`,
         PLAIN,
       ),
     ],
@@ -162,7 +169,7 @@ describe("webhookStatus, one line of the table at a time", () => {
         { ...ALERTS, waiting: WAITING },
         { press: null, now: NOW, computer: null },
       ).text,
-    ).toBe("3 requests waiting since 18:31");
+    ).toBe(`3 requests waiting since ${CLOCK}`);
   });
 });
 
@@ -171,7 +178,7 @@ describe("webhookStatus, where two lines apply", () => {
     [
       "waiting before paused",
       { waiting: WAITING, state: "paused", notDelivered: 2 },
-      "3 requests waiting since 18:31 for Maya's MacBook",
+      `3 requests waiting since ${CLOCK} for Maya's MacBook`,
     ],
     [
       "paused before refused",

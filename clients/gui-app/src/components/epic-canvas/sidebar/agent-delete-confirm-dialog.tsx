@@ -37,6 +37,22 @@ export function AgentDeleteConfirmDialog(props: AgentDeleteConfirmDialogProps) {
   );
 }
 
+/** The question, after what the bot hears again and before the rules it gets back. */
+function withReturns(
+  goesBack: string | null,
+  description: ReactNode,
+  returning: string | null,
+): ReactNode {
+  if (goesBack === null && returning === null) return description;
+  return (
+    <>
+      {goesBack === null ? null : `${goesBack} `}
+      {description}
+      {returning === null ? null : ` ${returning}`}
+    </>
+  );
+}
+
 function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
   const checkboxId = useId();
   const [includeNestedAgents, setIncludeNestedAgents] = useState(false);
@@ -67,7 +83,13 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
       };
     }),
   );
-  const given = useGivenPlaces(includeNestedAgents ? ids : [props.nodeId]);
+  const deletedIds = includeNestedAgents ? ids : [props.nodeId];
+  const returning = useRulesReturningToBot(
+    props.nodeId,
+    deletedIds,
+    props.open,
+  );
+  const given = useGivenPlaces(deletedIds);
   const goesBack = useEpicStore((state) => {
     if (given.length === 0) return null;
     const bot = outsideBotOf(state, handle.epicId, props.nodeId);
@@ -75,11 +97,6 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
       .map(({ place }) => givenBackText(bot?.name ?? "The bot", place))
       .join(" ");
   });
-  const returning = useRulesReturningToBot(
-    props.nodeId,
-    includeNestedAgents ? ids : [props.nodeId],
-    props.open,
-  );
   const pending = props.isPending || deletion.mutation.isPending;
   if (props.open !== wasOpen) {
     setWasOpen(props.open);
@@ -100,7 +117,7 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
         if (!open) deletion.mutation.reset();
         props.onOpenChange(open);
       }}
-      description={betweenBotSentences(goesBack, description, returning)}
+      description={withReturns(goesBack, description, returning)}
       actionLabel={
         includeNestedAgents ? `Delete ${ids.length} agents` : props.actionLabel
       }
@@ -168,21 +185,6 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
       />
       {props.children}
     </ConfirmDestructiveDialog>
-  );
-}
-
-function betweenBotSentences(
-  first: string | null,
-  description: ReactNode,
-  last: string | null,
-): ReactNode {
-  if (first === null && last === null) return description;
-  return (
-    <>
-      {first === null ? null : `${first} `}
-      {description}
-      {last === null ? null : ` ${last}`}
-    </>
   );
 }
 

@@ -59,9 +59,9 @@ export interface BotSettingsTarget {
   readonly listening?: ConnectorProviderId;
   /** The list of teams to add the bot with opens with Channels, until it has. */
   readonly pickTeams?: true;
-  readonly webhook?: BotWebhookOpening;
   /** The service that Channels starts adding the bot to, until it has. */
   readonly adding?: ConnectorProviderId;
+  readonly webhook?: BotWebhookOpening;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
   /** The control that opened the settings, which closing returns focus to. */
@@ -73,8 +73,8 @@ export interface BotSettingsTarget {
 export interface PendingUsage {
   readonly bot: ConnectorBotKey;
   readonly initialTab: "channels" | "triggers";
-  readonly webhook?: BotWebhookOpening;
   readonly adding: ConnectorProviderId | null;
+  readonly webhook?: BotWebhookOpening;
   readonly opener: HTMLElement | null;
 }
 
@@ -198,15 +198,15 @@ export function settleUsageBotSettings(
     useBotSettingsDialogStore.setState({ pendingUsage: null });
     return;
   }
-  const { bot, initialTab, webhook, adding, opener } = request;
+  const { bot, initialTab, adding, webhook, opener } = request;
   openBotView({
     taskId: bot.taskId,
     botChatId: bot.botChatId,
     botOwnerKey: bot.botOwnerKey,
     usageTabId: tabId,
     initialTab,
-    ...(webhook === undefined ? {} : { webhook }),
     ...(adding === null ? {} : { adding }),
+    ...(webhook === undefined ? {} : { webhook }),
     opener,
     view: "settings",
     releaseAnchor: null,
@@ -344,8 +344,8 @@ interface BotViewRequest {
   readonly initialTab?: "profile" | "channels" | "triggers";
   readonly listening?: ConnectorProviderId;
   readonly pickTeams?: true;
-  readonly webhook?: BotWebhookOpening;
   readonly adding?: ConnectorProviderId;
+  readonly webhook?: BotWebhookOpening;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
   /** The control that opened it, which closing returns focus to. */
@@ -381,6 +381,7 @@ function openBotView(request: BotViewRequest): void {
       ...(request.initialTab === undefined
         ? {}
         : { initialTab: request.initialTab }),
+      ...(request.webhook === undefined ? {} : { webhook: request.webhook }),
       ...(request.listening === undefined
         ? {}
         : { listening: request.listening }),

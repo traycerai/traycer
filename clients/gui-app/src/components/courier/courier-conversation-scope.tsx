@@ -8,6 +8,7 @@ import {
 import { useCourierJudgingApprovals } from "@/components/courier/courier-skin-context";
 import { usePublishCourierThreadSummary } from "@/components/courier/courier-thread-summary";
 import { CourierThreadStart } from "@/components/courier/courier-thread-start";
+import { threadOpenerOf } from "@/components/courier/thread-starter";
 import { courierHasMessages } from "@/components/courier/use-courier-chat";
 import { useCourierChatScopeValue } from "@/components/courier/use-courier-chat-scope";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -57,6 +58,13 @@ export function CourierConversationScope(props: {
     transcriptWindow,
   });
   const hasMessages = courierHasMessages(props.messages, transcriptWindow);
+  const { messages } = props;
+  const read = useMemo(
+    () => (isThread ? threadOpenerOf(messages, transcriptWindow) : null),
+    [isThread, messages, transcriptWindow],
+  );
+  const openerKind = read?.kind ?? null;
+  const openerValue = read?.value ?? null;
   // One element per thread, so the list header is not rebuilt per message.
   const threadStart = useMemo(
     () =>
@@ -66,9 +74,22 @@ export function CourierConversationScope(props: {
           chatId={chatId}
           sessionHostId={sessionHostId}
           hasMessages={hasMessages}
+          opener={
+            openerKind === null
+              ? null
+              : { kind: openerKind, value: openerValue }
+          }
         />
       ) : null,
-    [chatId, hasMessages, isThread, sessionHostId, taskId],
+    [
+      chatId,
+      hasMessages,
+      isThread,
+      openerKind,
+      openerValue,
+      sessionHostId,
+      taskId,
+    ],
   );
   const siblingThreads = useCourierSiblingThreadsValue({
     taskId,

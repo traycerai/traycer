@@ -37,6 +37,9 @@ import {
 } from "@/lib/query-keys";
 
 const WEBHOOKS_POLL_MS = 10_000;
+/** While a person waits for the request they sent, for so long at most. */
+const AWAITED_POLL_MS = 1_000;
+const AWAITED_FOR_MS = 15_000;
 
 /**
  * `GET /api/connector-bindings/webhooks`: every webhook of the bot, in one
@@ -76,29 +79,82 @@ export function useBotWebhooksQuery(
   return query;
 }
 
-/** `GET /api/connector-bindings/webhooks/:bindingId/requests`: Recent requests. */
+/** A request a person just sent to the bot, by Send to bot or by Test. */
+export interface AwaitedWebhookRequest {
+  /** Null for a Test, which is the newest one. */
+  readonly id: string | null;
+  readonly since: number;
+}
+
+function isStillAwaited(
+  awaited: AwaitedWebhookRequest | null,
+  requests: ReadonlyArray<ConnectorWebhookRequest> | undefined,
+): boolean {
+  if (awaited === null || Date.now() - awaited.since > AWAITED_FOR_MS) {
+    return false;
+  }
+  const request =
+    awaited.id === null
+      ? requests?.at(0)
+      : requests?.find((entry) => entry.id === awaited.id);
+  return request?.outcome === "waiting";
+}
+
+/** Whether a request that waited for the bot in `before` waits no longer. */
+function stoppedWaiting(
+  before: ReadonlyArray<ConnectorWebhookRequest> | undefined,
+  after: ReadonlyArray<ConnectorWebhookRequest>,
+): boolean {
+  const waiting = new Set(
+    after.flatMap(({ id, outcome }) => (outcome === "waiting" ? [id] : [])),
+  );
+  return (
+    before?.some(
+      ({ id, outcome }) => outcome === "waiting" && !waiting.has(id),
+    ) === true
+  );
+}
+
+/**
+ * `GET /api/connector-bindings/webhooks/:bindingId/requests`: Recent requests.
+ * `awaited` is read often until the bot has it. Any other that waits may wait
+ * for a computer that is off, and keeps the usual pace. Once one waits no
+ * longer, the webhook's card and row, which count those that do, are read
+ * again too.
+ */
 export function useBotWebhookRequestsQuery(
   bot: ConnectorBotKey,
   bindingId: string,
-  enabled: boolean,
+  awaited: AwaitedWebhookRequest | null,
 ): UseQueryResult<ReadonlyArray<ConnectorWebhookRequest>> {
   const viewer = useBotConnectorViewer();
   return useQuery(
     queryOptions<ReadonlyArray<ConnectorWebhookRequest>>({
       queryKey: botConnectorQueryKeys.webhookRequests(viewer, bot, bindingId),
       meta: signInReadMeta(viewer.userId, null),
-      queryFn: async () =>
-        (
-          await sendBotConnectorRead(viewer, {
-            op: "webhooks.requests",
-            bindingId,
-            bot,
-          })
-        ).requests,
-      enabled: viewer.ready && enabled,
+      queryFn: async ({ client, queryKey }) => {
+        const { requests } = await sendBotConnectorRead(viewer, {
+          op: "webhooks.requests",
+          bindingId,
+          bot,
+        });
+        const before =
+          client.getQueryData<ReadonlyArray<ConnectorWebhookRequest>>(queryKey);
+        if (stoppedWaiting(before, requests)) {
+          void refreshBotConnectorReads(client, {
+            queryKey: botConnectorQueryKeys.webhooks(viewer, bot),
+            exact: true,
+          });
+        }
+        return requests;
+      },
+      enabled: viewer.ready,
       retry: retryBotConnectorRead,
       staleTime: 0,
-      refetchInterval: WEBHOOKS_POLL_MS,
+      refetchInterval: ({ state }) =>
+        isStillAwaited(awaited, state.data)
+          ? AWAITED_POLL_MS
+          : WEBHOOKS_POLL_MS,
     }),
   );
 }

@@ -22,6 +22,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useHostDirectoryReading } from "@/hooks/host/use-host-directory-reading";
 import {
   useActiveEpicHostId,
@@ -97,7 +98,8 @@ function PickerItems(props: {
   readonly opener: () => HTMLElement | null;
 }): ReactNode {
   const { service } = props;
-  const { task, bots, startable, loading, hostsFailed } = usePickerChoices();
+  const { task, newBotTaskId, bots, startable, loading, hostsFailed } =
+    usePickerChoices();
   const heading =
     props.heading === "service" ? service.addTo : (task?.name ?? null);
   return (
@@ -126,7 +128,7 @@ function PickerItems(props: {
       {startable.length > 0 ? (
         <NewBotItem
           service={service}
-          taskId={task?.id ?? null}
+          taskId={newBotTaskId}
           hostIds={startable}
         />
       ) : null}
@@ -143,6 +145,8 @@ function PickerItems(props: {
 /** What the open task and the environment shown have to offer. */
 function usePickerChoices(): {
   readonly task: OpenTask | null;
+  /** The task a new bot joins, or null for a new one. */
+  readonly newBotTaskId: string | null;
   readonly bots: readonly PickableBot[];
   /** The computers a new bot can start on. None while its task is opened. */
   readonly startable: readonly string[];
@@ -152,6 +156,9 @@ function usePickerChoices(): {
   readonly hostsFailed: boolean;
 } {
   const task = useOpenTask();
+  const openTaskId = task?.id ?? null;
+  // The assistant's task holds one bot.
+  const takesNoNewBot = useIsAssistantTask(openTaskId);
   const environment = useEnvironmentOverrideHostList();
   const directory = useHostDirectoryReading(true);
   const thisComputer = useHostScopeFor(WINDOW_HOST_SELECTION).hosts.find(
@@ -168,6 +175,7 @@ function usePickerChoices(): {
     (environment.state === "ready" && !environment.complete && ownStatusFailed);
   return {
     task,
+    newBotTaskId: takesNoNewBot ? null : openTaskId,
     // A bot whose computer is in another environment would add it there.
     bots: (task === null ? NO_BOTS : ownBots(task)).filter(
       ({ hostId }) => hostId !== null && here.has(hostId),

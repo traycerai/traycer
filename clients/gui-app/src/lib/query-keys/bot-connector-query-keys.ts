@@ -376,20 +376,6 @@ export const botConnectorMutationKeys = {
       hashAppQueryKey(botConnectorQueryKeys.people(scope, bot, provider)),
       person,
     ] as const,
-  savePlaceLevel: (
-    scope: BotConnectorReadScope,
-    bot: ConnectorBotKey,
-    provider: string,
-    at: { readonly place: string; readonly thread: string | null },
-  ) =>
-    [
-      "bot-connector-settings.savePlaceLevel",
-      hashAppQueryKey(
-        botConnectorQueryKeys.places(scope, bot, provider, "all"),
-      ),
-      at.place,
-      at.thread,
-    ] as const,
   writeWebhooks: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [
       "bot-connector-settings.webhooks",
@@ -404,5 +390,19 @@ export const botConnectorMutationKeys = {
     [
       "bot-connector-settings.removeInUse",
       hashAppQueryKey(botConnectorQueryKeys.inUse(scope, bot)),
+    ] as const,
+  savePlaceLevel: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+    at: { readonly place: string; readonly thread: string | null },
+  ) =>
+    [
+      "bot-connector-settings.savePlaceLevel",
+      hashAppQueryKey(
+        botConnectorQueryKeys.places(scope, bot, provider, "all"),
+      ),
+      at.place,
+      at.thread,
     ] as const,
 };

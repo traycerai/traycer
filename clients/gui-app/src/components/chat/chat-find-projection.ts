@@ -937,10 +937,8 @@ function personMessageSearchUnits(
 }
 
 function messageSenderText(message: ChatMessageModel): string {
-  const { externalMessage } = message;
-  if (externalMessage?.webhook !== undefined)
-    return webhookRequestParts(externalMessage.webhook).name;
-  if (externalMessage !== undefined) return externalSenderText(externalMessage);
+  const external = message.externalMessage;
+  if (external !== undefined) return externalSenderText(external);
   return message.slackMessage === undefined
     ? ""
     : slackSenderName(message.slackMessage);
@@ -950,7 +948,8 @@ function messageSenderText(message: ChatMessageModel): string {
 function externalSenderText(
   external: NonNullable<ChatMessageModel["externalMessage"]>,
 ): string {
-  const { note } = external;
+  const { note, webhook } = external;
+  if (webhook !== undefined) return webhookRequestParts(webhook).name;
   return note === undefined
     ? `${externalSenderName(external.sender)}${externalHeadDetail(external)}`
     : (externalNoteSentence(external, note, "", "").who ?? "");

@@ -205,6 +205,15 @@ export interface ConnectorMenuItem {
   readonly onSelect: (menu: HTMLButtonElement) => void;
 }
 
+/** An entry of a row's "⋯" that opens a list of its own. */
+export interface ConnectorMenuList {
+  readonly label: string;
+  /** The list's menu items. */
+  readonly list: ReactNode;
+}
+
+export type ConnectorMenuEntry = ConnectorMenuItem | ConnectorMenuList;
+
 /** A row's "⋯" itself, for whichever menu it opens. */
 export function ConnectorMenuButton({
   name,
@@ -233,15 +242,6 @@ export function ConnectorMenuButton({
     </Button>
   );
 }
-
-/** An entry of a row's "⋯" that opens a list of its own. */
-export interface ConnectorMenuList {
-  readonly label: string;
-  /** The list's menu items. */
-  readonly list: ReactNode;
-}
-
-export type ConnectorMenuEntry = ConnectorMenuItem | ConnectorMenuList;
 
 /** A row's "⋯", absent where it would hold nothing. */
 export function ConnectorMenu(props: {
