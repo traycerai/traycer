@@ -292,7 +292,18 @@ function returnedDraftSend(
   };
 }
 
+/** The sends the last connection took with it, by what happens to each. */
+export interface LostSends {
+  /** Still pending: each goes out once more on this connection. */
+  readonly resent: readonly PendingChatAction[];
+  /** Lost again after going out a second time. */
+  readonly unsent: readonly PendingChatAction[];
+}
+
+const NO_LOST_SENDS: LostSends = { resent: [], unsent: [] };
+
 export type ReconcileSnapshotPatch = {
+  readonly lostSends?: LostSends;
   readonly returnedDraftSends?: readonly ReturnedDraftSend[];
   readonly pendingActions: Readonly<Record<string, PendingChatAction>>;
   readonly acceptedActions: Readonly<Record<string, AcceptedChatAction>>;
@@ -1303,6 +1314,38 @@ export function reconcileSnapshotChange(
       // Its ack, or the next connection's snapshot, settles it truthfully.
       if (!fromEarlierConnection(pending, input.connectionEpoch)) {
         return next;
+      }
+      // The host takes a message id once, so a message it may already have is
+      // safe to send again. Its first loss does that; the next one leaves the
+      // message in the chat as "Not sent".
+      if (pending.wireContent !== null) {
+        const lost = next.lostSends ?? NO_LOST_SENDS;
+        if (pending.resent !== true) {
+          const resent: PendingChatAction = {
+            ...pending,
+            resent: true,
+            connectionEpoch: input.connectionEpoch,
+          };
+          return {
+            ...next,
+            pendingActions: {
+              ...next.pendingActions,
+              [pending.clientActionId]: resent,
+            },
+            lostSends: { ...lost, resent: [...lost.resent, resent] },
+          };
+        }
+        return {
+          ...next,
+          pendingActions: withoutPendingAction(
+            next.pendingActions,
+            pending.clientActionId,
+          ),
+          pendingUserMessages: next.pendingUserMessages.filter(
+            (message) => message.clientActionId !== pending.clientActionId,
+          ),
+          lostSends: { ...lost, unsent: [...lost.unsent, pending] },
+        };
       }
       const handBack = returnedDraftSend(next.returnedDraftSends, {
         ...pending,

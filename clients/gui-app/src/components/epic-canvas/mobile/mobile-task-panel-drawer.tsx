@@ -22,6 +22,7 @@ import {
 } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { SidebarProvider } from "@/components/ui/sidebar";
+import { TooltipsOnVisibleFocusContext } from "@/components/ui/tooltip-wrapper";
 import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
@@ -168,29 +169,33 @@ function PresentedTaskPanelDrawer(
               )
             }
           >
-            {/* Not a column: its menus open under their buttons. */}
-            <ColumnEdgeContext.Provider value={null}>
-              <SidebarProvider
-                defaultOpen
-                // The keyboard covers the home indicator, whose room is then
-                // the list's.
-                className="h-full min-h-0 w-full flex-col mb-[max(0px,calc(var(--spacing-safe-bottom)-var(--keyboard-inset)))]"
-              >
-                <MobileTileOpenTargetContext value={pickTarget}>
-                  <TaskPanelDrawerCloseThenContext value={closeThen}>
-                    {sessionReady || handoff !== null ? (
-                      <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
-                    ) : (
-                      <TaskPanelLoading
-                        key={epicId}
-                        epicId={epicId}
-                        tabId={tabId}
-                      />
-                    )}
-                  </TaskPanelDrawerCloseThenContext>
-                </MobileTileOpenTargetContext>
-              </SidebarProvider>
-            </ColumnEdgeContext.Provider>
+            {/* A tap that closes a menu hands the focus back to its button,
+                whose label would open with it and stay up over the list. */}
+            <TooltipsOnVisibleFocusContext value>
+              {/* Not a column: its menus open under their buttons. */}
+              <ColumnEdgeContext.Provider value={null}>
+                <SidebarProvider
+                  defaultOpen
+                  // The keyboard covers the home indicator, whose room is then
+                  // the list's.
+                  className="h-full min-h-0 w-full flex-col mb-[max(0px,calc(var(--spacing-safe-bottom)-var(--keyboard-inset)))]"
+                >
+                  <MobileTileOpenTargetContext value={pickTarget}>
+                    <TaskPanelDrawerCloseThenContext value={closeThen}>
+                      {sessionReady || handoff !== null ? (
+                        <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
+                      ) : (
+                        <TaskPanelLoading
+                          key={epicId}
+                          epicId={epicId}
+                          tabId={tabId}
+                        />
+                      )}
+                    </TaskPanelDrawerCloseThenContext>
+                  </MobileTileOpenTargetContext>
+                </SidebarProvider>
+              </ColumnEdgeContext.Provider>
+            </TooltipsOnVisibleFocusContext>
           </TaskPanelDrawerFrontItemsContext>
         </TaskPanelDrawerContext>
       </SheetContent>

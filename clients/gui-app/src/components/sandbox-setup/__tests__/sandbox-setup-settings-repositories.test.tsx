@@ -235,15 +235,6 @@ describe("the setup's repositories", () => {
 
   it.each([
     {
-      when: "approved and running",
-      approved: [widget],
-      running: [widget],
-      waiting: [],
-      build: null,
-      shown: "Included",
-      menu: ["Remove"],
-    },
-    {
       when: "approved and not yet running",
       approved: [widget],
       running: [],
@@ -346,6 +337,21 @@ describe("the setup's repositories", () => {
       ).toEqual(row.menu);
   });
 
+  it("says nothing beside a repository the image has, and what the list is for while there is one", async () => {
+    const purpose = "New sandboxes come with the tools these need.";
+    serveLinux(linux);
+    const client = queryClient();
+    renderSettings(client);
+
+    expect((await repositoryRow(both)).textContent).toBe(both);
+    expect(screen.getByText(purpose)).toBeTruthy();
+
+    serveLinux({ ...linux, approved: [], running: [] });
+    await rereadSettings(client);
+    expect(screen.queryByText(both)).toBeNull();
+    expect(screen.queryByText(purpose)).toBeNull();
+  });
+
   it("keeps a failed repository's log open when a new build starts", async () => {
     serveLinux({ ...linux, approved: [widget], running: [] });
     const failed = proposalBuild({
@@ -413,7 +419,7 @@ describe("the setup's repositories", () => {
 
     serveBoth({ ...dropped, running: [] }, kept);
     await rereadSettings(client);
-    expect(within(listed).getByText("Included")).toBeTruthy();
+    expect(listed.textContent).toBe(widget);
     expect(actionsButton(widget)).toBeTruthy();
   });
 
@@ -441,7 +447,7 @@ describe("the setup's repositories", () => {
 
     await screen.findByRole("tab", { name: "Windows" });
     const listed = await repositoryRow(widget);
-    expect(within(listed).getByText("Included")).toBeTruthy();
+    expect(listed.textContent).toBe(widget);
     expect(actionsButton(widget)).toBeNull();
     expect(actionsButton(both)).toBeTruthy();
   });
@@ -547,9 +553,7 @@ describe("the setup's repositories", () => {
 
     serveLinux({ ...added, running: [both, widget] });
     await rereadSettings(client);
-    expect(
-      within(await repositoryRow(widget)).getByText("Included"),
-    ).toBeTruthy();
+    expect((await repositoryRow(widget)).textContent).toBe(widget);
   });
 
   it("sends one change for two presses of a repository in the picker", async () => {
@@ -1032,6 +1036,14 @@ describe("the setup's repositories", () => {
     expect((await addButton()).getAttribute("aria-busy")).toBe("false");
   });
 
+  /** Shows the box of a Windows whose settings never loaded. */
+  async function openFailedWindows(): Promise<void> {
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: "Windows" }), {
+      button: 0,
+    });
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+  }
+
   it("cannot change repositories while a platform's settings could not be read, until Retry reads them", async () => {
     serveLinux(linux);
     state.accountResponses.set("windows-settings", {
@@ -1041,8 +1053,7 @@ describe("the setup's repositories", () => {
     serveGithub([widget]);
     serveApproval(4);
     renderSettings(queryClient());
-
-    expect(await screen.findByText("Could not load setup.")).toBeTruthy();
+    await openFailedWindows();
     const add = await addButton();
     expect(add.disabled).toBe(true);
     const menu = openMenu(
@@ -1073,22 +1084,21 @@ describe("the setup's repositories", () => {
     });
   });
 
-  it("reads every failed read again on one Retry", async () => {
-    const failure = { status: 500, body: { statusCode: 500 } };
+  it("reads every failed read again on one Retry, and nothing else", async () => {
     const settingsReads = () => {
       const windows = callsOf("settings").filter(isWindowsRequest).length;
       return { linux: callsOf("settings").length - windows, windows };
     };
-    serveBoth(linux, linux);
+    serve("settings", platformBody(linux));
+    state.accountResponses.set("windows-settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    state.buildsReply = "unavailable";
     const client = queryClient();
     renderSettings(client);
-    await screen.findByRole("tab", { name: "Windows" });
-
-    state.accountResponses.set("settings", failure);
-    state.accountResponses.set("windows-settings", failure);
-    state.buildsReply = "unavailable";
-    await rereadSettings(client);
-    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    await openFailedWindows();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
     const settingsBefore = settingsReads();
     const buildsBefore = state.buildListCalls.length;
 
@@ -1099,9 +1109,8 @@ describe("the setup's repositories", () => {
     await waitFor(() =>
       expect(screen.queryByText("Could not load setup.")).toBeNull(),
     );
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(settingsReads()).toEqual({
-      linux: settingsBefore.linux + 1,
+      linux: settingsBefore.linux,
       windows: settingsBefore.windows + 1,
     });
     expect(state.buildListCalls).toHaveLength(buildsBefore + 1);
@@ -1256,7 +1265,7 @@ describe("the setup's repositories", () => {
     approved: [both, widget],
   };
 
-  it("keeps a change waiting while a platform's settings cannot be read, until Retry reads them", async () => {
+  it("keeps a change waiting while a platform's settings cannot be read, until a later read answers", async () => {
     serveBoth(linux, linux);
     serveGithub([widget]);
     serveApprovals(["linux", "windows"], 4);
@@ -1271,14 +1280,11 @@ describe("the setup's repositories", () => {
     });
     await rereadSettings(client);
     const add = await addButton();
-    expect(screen.getByText("Could not load setup.")).toBeTruthy();
     expect(add.getAttribute("aria-busy")).toBe("true");
 
     serveBoth(widgetAdded, widgetAdded);
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(add.getAttribute("aria-busy")).toBe("false"));
-    expect(screen.queryByText("Could not load setup.")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await rereadSettings(client);
+    expect(add.getAttribute("aria-busy")).toBe("false");
   });
 
   function answered(body: unknown) {

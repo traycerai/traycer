@@ -213,17 +213,17 @@ describe("composerMenuMiddleware with a software keyboard up", () => {
 
 describe("clearOfRow, on the focus layout's one row", () => {
   // The row sits on the keyboard (top 508), 41 tall, with the caret in it.
-  // The menu is the Pro Max's measured 189; its header and first three rows
-  // take 116.
+  // The header and the first two result rows, 44 each on a touch screen, take
+  // 120 of the menu's 189.
   const ROW_TOP = 467;
-  const THREE_ROWS = 116;
+  const TWO_ROWS = 120;
 
-  it("ends the menu above the row while its first three rows fit above it", async () => {
+  it("ends the menu above the row while its first two rows fit above it", async () => {
     const reserved = clearOfRow(
       KEYBOARD_UP,
       ROW_TOP,
       VIEWPORT.height,
-      THREE_ROWS,
+      TWO_ROWS,
     );
     const placed = await place(
       initialComposerMenuPlacement(
@@ -239,10 +239,10 @@ describe("clearOfRow, on the focus layout's one row", () => {
     expect(placed.y).toBeGreaterThanOrEqual(PADDING);
   });
 
-  it("keeps the menu's bounds down to the keyboard, over the row, when fewer than three rows fit above it", () => {
+  it("keeps the menu's bounds down to the keyboard, over the row, when fewer than two rows fit above it", () => {
     // 59 of status bar and the two gutters leave 101 above a row at 176.
     const statusBar = { ...KEYBOARD_UP, topPx: 59 };
-    expect(clearOfRow(statusBar, 176, VIEWPORT.height, THREE_ROWS)).toBe(
+    expect(clearOfRow(statusBar, 176, VIEWPORT.height, TWO_ROWS)).toBe(
       statusBar,
     );
   });

@@ -48,9 +48,11 @@ import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   callEnvironmentCloud,
   environmentCloudHostError,
+  readEnvironmentCloud,
   type AwaitedEnvironmentHandOver,
   type EnvironmentCloudFollowedSend,
   type EnvironmentCloudMethod,
+  type EnvironmentCloudOwnReadQuery,
   type EnvironmentCloudResponse,
   type EnvironmentCloudSend,
   type EnvironmentHandOver,
@@ -410,12 +412,21 @@ export function useEnvironmentCloudAnswers(): () => EnvironmentCloudAnswers {
   return useCallback(() => beginEnvironmentCloudAnswers(source), [source]);
 }
 
-export function useEnvironmentCloudOperation(): () => EnvironmentCloudSend {
+/** Reads `method` for one page's query, on the sign-in current when it begins. */
+type EnvironmentCloudRead = <Method extends EnvironmentCloudMethod>(
+  method: Method,
+  request: RequestOfMethod<HostRpcRegistry, Method>,
+  query: EnvironmentCloudOwnReadQuery,
+) => Promise<EnvironmentCloudResponse<Method>>;
+
+export function useEnvironmentCloudRead(): EnvironmentCloudRead {
   const source = useEnvironmentCloud();
-  const handOver = useEnvironmentHandOver();
   return useCallback(
-    () => beginEnvironmentCloudOperation(source, handOver),
-    [source, handOver],
+    (method, request, query) =>
+      beginEnvironmentCloudRead(source, method, (cloud) =>
+        readEnvironmentCloud(cloud, method, request, query),
+      ),
+    [source],
   );
 }
 
@@ -440,7 +451,7 @@ export function useEnvironmentCloudQuery<
 ): UseQueryResult<TData, HostRpcError> {
   const { method, params, mapResponse } = args;
   const cloud = useEnvironmentCloud();
-  const begin = useEnvironmentCloudOperation();
+  const read = useEnvironmentCloudRead();
   const viewerId = useCloudChatViewerId();
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
@@ -453,20 +464,13 @@ export function useEnvironmentCloudQuery<
     queryOptions<TData, HostRpcError, TData>({
       ...tablePolling,
       ...environmentCloudQuery(method, params, viewerId, args.cacheKeyIdentity),
-      queryFn: async () => mapResponse(await begin()(method, params)),
+      // The context is handed on whole, so its `signal` is touched only by a
+      // read that uses it.
+      queryFn: async (query) => mapResponse(await read(method, params, query)),
       enabled:
         args.enabled && cloud !== null && viewerId.length > 0 && authorized,
     }),
   );
-}
-
-/**
- * The query an own read answers. TanStack aborts `signal` when it cancels the
- * query, and only once a read has touched `signal`: a read that never does is
- * not cancelled.
- */
-export interface EnvironmentCloudOwnReadQuery {
-  readonly signal: AbortSignal;
 }
 
 /** Keyed where a host read of `method` would be, with `params` naming the environment. */

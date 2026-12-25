@@ -385,7 +385,7 @@ export class PendingLandingReturnMain {
   }
 
   private settings(admission: Admission, snapshot: Snapshot): boolean {
-    const expected = pendingLandingRunExpectation(snapshot.record.settings);
+    const expected = pendingLandingRunExpectation(snapshot.record.raw);
     if (expected === null) return false;
     try {
       return (
@@ -450,7 +450,7 @@ export class PendingLandingReturnMain {
       if (
         record === null ||
         !pendingLandingIntroAdmitted(record.raw.intro, admission.accountId) ||
-        pendingLandingRunExpectation(record.raw.settings) === null
+        pendingLandingRunExpectation(record.raw) === null
       )
         return false;
       const setup = pendingLandingSetup(record.raw);
@@ -722,7 +722,7 @@ export class PendingLandingReturnMain {
       if (
         record === null ||
         !pendingLandingIntroAdmitted(record.raw.intro, admission.accountId) ||
-        pendingLandingRunExpectation(record.raw.settings) === null
+        pendingLandingRunExpectation(record.raw) === null
       )
         return held;
       const setup = pendingLandingSetup(record.raw);
@@ -935,7 +935,7 @@ export class PendingLandingReturnMain {
         parsed === null ||
         (unissued && parsed.state !== "unclaimed") ||
         !pendingLandingIntroAdmitted(parsed.raw.intro, admission.accountId) ||
-        pendingLandingRunExpectation(parsed.raw.settings) === null
+        pendingLandingRunExpectation(parsed.raw) === null
       )
         return held;
       const setup = pendingLandingSetup(parsed.raw);
@@ -1922,7 +1922,7 @@ export class PendingLandingReturnMain {
       record.landingSource.ownershipEpoch !==
         (expected.ownershipEpoch ?? null) ||
       !pendingLandingIntroAdmitted(record.raw.intro, admission.accountId) ||
-      pendingLandingRunExpectation(record.raw.settings) === null
+      pendingLandingRunExpectation(record.raw) === null
     )
       return null;
     const future = pendingLandingDriverRecord(
@@ -2364,7 +2364,7 @@ export class PendingLandingReturnMain {
       )
         return null;
       const accepted = snapshot;
-      const expected = pendingLandingRunExpectation(accepted.record.settings);
+      const expected = pendingLandingRunExpectation(accepted.record.raw);
       if (expected === null) return null;
       const current = (): boolean =>
         slot.isCurrent() &&

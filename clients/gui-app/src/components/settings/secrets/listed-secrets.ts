@@ -1,8 +1,3 @@
-import type {
-  ListedSecret,
-  SecretsList,
-} from "@traycer-clients/shared/environment/configuration-secrets";
-
 /**
  * Whether the Secrets page lists a secret. A model provider's key is set and
  * cleared on that provider's page, so it never appears here. The list read
@@ -32,22 +27,27 @@ export function isEnvironmentListedSecret(secret: {
   return isListedSecret(secret) && !SIGN_IN_KINDS.has(secret.kind);
 }
 
+/** A live secret, as every list of them names it. */
+export interface NamedSecret {
+  readonly secretId: string;
+  readonly name: string;
+}
+
 /**
- * The key a create saved although its answer was lost: one the list names now
- * that was not in `before`, the list its press was made on. A key that already
- * had the name proves nothing, and neither does an unknown `before`.
+ * The key a create saved although its answer was lost: one listed `now` that
+ * was not in `before`, what its press was made on. A key that already had the
+ * name proves nothing, and neither does an unknown `before`.
  */
-export function secretSavedSince(
-  before: SecretsList | null,
-  now: SecretsList,
+export function secretSavedSince<Listed extends NamedSecret>(
+  before: readonly NamedSecret[] | null,
+  now: readonly Listed[],
   name: string,
-): ListedSecret | null {
+): Listed | null {
   if (before === null) return null;
-  const known = new Set(before.secrets.map((secret) => secret.secretId));
+  const known = new Set(before.map((secret) => secret.secretId));
   return (
-    now.secrets.find(
-      (secret) => secret.name === name && !known.has(secret.secretId),
-    ) ?? null
+    now.find((secret) => secret.name === name && !known.has(secret.secretId)) ??
+    null
   );
 }
 

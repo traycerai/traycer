@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ITEM_ROUTE_KINDS } from "../authn-environment-schemas";
-import {
-  EnvironmentTransportError,
-  type EnvironmentCloud,
-} from "../environment-cloud";
+import { type EnvironmentCloud } from "../environment-cloud";
 import {
   readConfigurationItemKind,
   readConfigurationItemsSettled,
@@ -94,7 +91,7 @@ describe("readConfigurationItemsSettled", () => {
         [],
         controller.signal,
       ),
-    ).rejects.toBeInstanceOf(EnvironmentTransportError);
+    ).rejects.toBe(reason);
 
     expect(bearerReads).toBe(0);
     expect(transportCalls).toBe(0);

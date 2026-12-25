@@ -288,10 +288,12 @@ describe("new-chat frozen settings echoes", () => {
     expect(patchSettings()).toMatchObject({ ultracode: true });
 
     const nextDraftId = "new-chat-after-frozen-echo";
+    // Only the draft that replaced the held one takes its place.
     expect(
-      applyNewChatHostDocument(
-        frozenHostDocument(nextDraftId, 1, FROZEN_CLAUDE_SETTINGS),
-      ),
+      applyNewChatHostDocument({
+        ...frozenHostDocument(nextDraftId, 1, FROZEN_CLAUDE_SETTINGS),
+        supersedes: draftId,
+      }),
     ).toBe(true);
     expect(patchForEpic()?.draftId).toBe(nextDraftId);
     expect(patchSettings()).toMatchObject({ ultracode: false });
@@ -351,7 +353,7 @@ const ACK_REVISION = 4;
 function acknowledgeNewChat(draftId: string, revision: number): void {
   const patch = patchForEpic();
   if (patch === undefined) throw new Error("expected a patch");
-  newChatDraftRememberSynced(draftId, revision, patch.generation);
+  newChatDraftRememberSynced(draftId, revision, patch.generation, undefined);
 }
 
 function acknowledgedTerminalPatch(): string {
@@ -437,10 +439,12 @@ describe("new-chat account provenance follows this window's own acknowledgement"
     expect(patchForEpic()?.draftId).toBe(draftId);
     const otherId = "new-chat-other-line";
 
+    // Only the draft that replaced the held one takes its place.
     expect(
-      applyNewChatHostDocument(
-        frozenHostDocument(otherId, ACK_REVISION, FROZEN_CLAUDE_SETTINGS),
-      ),
+      applyNewChatHostDocument({
+        ...frozenHostDocument(otherId, ACK_REVISION, FROZEN_CLAUDE_SETTINGS),
+        supersedes: draftId,
+      }),
     ).toBe(true);
 
     const patch = patchForEpic();
@@ -508,7 +512,12 @@ describe("new-chat account provenance follows this window's own acknowledgement"
     expect(held.accountFollowsDefault).toBe(true);
     expect(held.hostRevision).toBe(ownRevision + 1);
 
-    newChatDraftRememberSynced(draftId, ownRevision, held.generation);
+    newChatDraftRememberSynced(
+      draftId,
+      ownRevision,
+      held.generation,
+      undefined,
+    );
     const acked = patchForEpic();
     if (acked === undefined) throw new Error("expected a patch");
     expect(acked.generation).toBe(acked.syncedGeneration);
@@ -556,7 +565,12 @@ describe("new-chat caret reconciliation", () => {
       .setAccountFollowsDefault(EPIC_ID, true);
     const acknowledged = patchForEpic();
     if (acknowledged === undefined) throw new Error("expected a patch");
-    newChatDraftRememberSynced(draftId, ACK_REVISION, acknowledged.generation);
+    newChatDraftRememberSynced(
+      draftId,
+      ACK_REVISION,
+      acknowledged.generation,
+      undefined,
+    );
     useNewConversationModalStore
       .getState()
       .setSelection(EPIC_ID, { from: 3, to: 3 });

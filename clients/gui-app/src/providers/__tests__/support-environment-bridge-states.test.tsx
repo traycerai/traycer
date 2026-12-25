@@ -51,16 +51,11 @@ import {
   installLegendListTestClock,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import type { QueryClient } from "@tanstack/react-query";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { cleanup, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import type {
-  EnvironmentSecretV12,
-  EnvironmentSecretsRotationResponse,
-} from "@traycer/protocol/host/environment-schemas";
-import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
 import {
   buildEnvironmentClient as buildHostEnvironmentClient,
   environmentStatusFixture,
@@ -80,12 +75,6 @@ import {
 } from "@/lib/support-context-registry";
 import type { SupportEnvironmentSection } from "@/lib/support-environment-section";
 import { SupportEnvironmentBridge } from "@/providers/support-environment-bridge";
-import {
-  RETIRED_PROVIDER_VARIABLES,
-  RETIRED_SECRET_ROW_FIELDS,
-} from "@traycer/protocol/host/released-wire-rows";
-
-type Rotation = NonNullable<EnvironmentSecretsRotationResponse["rotation"]>;
 
 const EARLIER_HOST_SECTION: SupportEnvironmentSection = {
   hostId: "host-earlier",
@@ -103,41 +92,6 @@ const EARLIER_HOST_SECTION: SupportEnvironmentSection = {
   reachDenials: null,
   servedTask: null,
 };
-
-function secret(secretId: string, name: string): EnvironmentSecretV12 {
-  return {
-    ...RETIRED_SECRET_ROW_FIELDS,
-    providerVariables: [...RETIRED_PROVIDER_VARIABLES],
-    secretId,
-    name,
-    kind: "api_key",
-    protocol: "https",
-    destinations: ["api.stripe.com"],
-    currentVersionId: "ver-2",
-    revoked: false,
-    updatedAt: 1,
-    variables: [],
-  };
-}
-
-function rotation(state: Rotation["state"], proven: boolean): Rotation {
-  return {
-    rotationId: "rot-1",
-    fromVersionId: "ver-1",
-    toVersionId: "ver-2",
-    state,
-    issuedAt: 1_700_000_000_000,
-    producers: [
-      {
-        producer: "worker",
-        workerClass: "https",
-        incarnation: "inc-1",
-        status: proven ? "acknowledged" : "missing",
-        evidence: proven ? [{ kind: "session_closed", count: 2 }] : null,
-      },
-    ],
-  };
-}
 
 const NEVER: Promise<never> = new Promise(() => undefined);
 
@@ -205,11 +159,7 @@ function mountBridge(client: HostClient<HostRpcRegistry>): {
 }
 
 function supportAll(): void {
-  for (const method of [
-    "environment.status",
-    "environment.setup.attempts",
-    "environment.secrets.list",
-  ]) {
+  for (const method of ["environment.status", "environment.setup.attempts"]) {
     harness.methods.add(method);
   }
 }
@@ -275,7 +225,6 @@ describe("SupportEnvironmentBridge's states", () => {
           return environmentStatusFixture({ reachability: "connected" });
         },
         "environment.setup.attempts": () => ({ attempts: [] }),
-        "environment.secrets.list": () => ({ removed: [], secrets: [] }),
       },
     });
     mountBridge(client);
@@ -303,7 +252,6 @@ describe("SupportEnvironmentBridge's states", () => {
         "environment.status": () =>
           environmentStatusFixture({ reachability: "connected" }),
         "environment.setup.attempts": () => ({ attempts: [] }),
-        "environment.secrets.list": () => ({ removed: [], secrets: [] }),
       },
     });
     harness.hostId = "host-a";
@@ -325,91 +273,16 @@ describe("SupportEnvironmentBridge's states", () => {
     });
   });
 
-  it("starts the new host's rotations from nothing, whichever secret ids the two hosts share", async () => {
-    supportAll();
-    const teamHost: EnvironmentHostRecordV12 = {
-      hostId: "host-b",
-      hostLabel: "host-b",
-      hostPlatform: "linux",
-      enrolledByUserId: "user-me",
-      kind: "personal",
-      boundAt: 1,
-      reachable: true,
-      lastReportedAt: 1,
-      hasLocalRow: false,
-      applied: [],
-    };
-    let secondHostRotationReads = 0;
-    const first = buildBridgeClient({
-      hostId: "host-a",
-      handlers: {
-        "environment.status": () =>
-          environmentStatusFixture({ principal: { kind: "personal" } }),
-        "environment.setup.attempts": () => ({ attempts: [] }),
-        "environment.host.list": (request) => ({
-          hosts: request.environmentId === "env-team" ? [teamHost] : [],
-        }),
-        "environment.secrets.list": () => ({
-          removed: [],
-          secrets: [secret("sec-1", "STRIPE_KEY")],
-        }),
-        "environment.secrets.rotation": (request) => {
-          if (request.environmentId === "env-team") {
-            secondHostRotationReads += 1;
-            return NEVER;
-          }
-          return {
-            rotation: rotation("enforced", true),
-            lastVerify: null,
-          };
-        },
-      },
-    });
-    harness.hostId = "host-a";
-    const view = mountBridge(first.client);
-    await waitFor(() => {
-      expect(knownSection().rotations).toHaveLength(1);
-    });
-
-    const second = buildHostEnvironmentClient({
-      hostId: "host-b",
-      handlers: {
-        "environment.status": () =>
-          environmentStatusFixture({
-            principal: { kind: "team", teamName: "Acme" },
-          }),
-        "environment.setup.attempts": () => ({ attempts: [] }),
-      },
-    });
-    harness.hostId = "host-b";
-    harness.client = second.client;
-    view.rerender();
-
-    await waitFor(() => {
-      expect(knownSection().hostId).toBe("host-b");
-    });
-    await waitFor(() => {
-      expect(secondHostRotationReads).toBeGreaterThan(0);
-      expect(knownSection().rotations).toEqual([]);
-    });
-  });
-
   it("asks a host that lacks environment.status for nothing else", async () => {
     installLegendListTestClock();
     harness.methods.add("environment.setup.attempts");
-    harness.methods.add("environment.secrets.list");
     let attempts = 0;
-    let listed = 0;
     const { client } = buildBridgeClient({
       hostId: "host-env",
       handlers: {
         "environment.setup.attempts": () => {
           attempts += 1;
           return { attempts: [] };
-        },
-        "environment.secrets.list": () => {
-          listed += 1;
-          return { removed: [], secrets: [] };
         },
       },
     });
@@ -421,26 +294,6 @@ describe("SupportEnvironmentBridge's states", () => {
     });
     await advanceLegendListTime(100);
     expect(attempts).toBe(0);
-    expect(listed).toBe(0);
-  });
-
-  it("has no rotations to report until the secrets have been listed", async () => {
-    supportAll();
-    const { client } = buildBridgeClient({
-      hostId: "host-env",
-      handlers: {
-        "environment.status": () => environmentStatusFixture({}),
-        "environment.setup.attempts": () => ({ attempts: [] }),
-        "environment.secrets.list": () => NEVER,
-      },
-    });
-
-    mountBridge(client);
-
-    await waitFor(() => {
-      expect(knownSection().setupAttempts).toEqual([]);
-    });
-    expect(knownSection().rotations).toBeNull();
   });
 
   it("carries the account policy's source and read state, never its body", async () => {
@@ -459,7 +312,6 @@ describe("SupportEnvironmentBridge's states", () => {
       handlers: {
         "environment.status": () => environmentStatusFixture({}),
         "environment.setup.attempts": () => ({ attempts: [] }),
-        "environment.secrets.list": () => ({ removed: [], secrets: [] }),
       },
     });
 
@@ -499,7 +351,6 @@ describe("SupportEnvironmentBridge's states", () => {
         handlers: {
           "environment.status": () => environmentStatusFixture({}),
           "environment.setup.attempts": () => ({ attempts: [] }),
-          "environment.secrets.list": () => ({ removed: [], secrets: [] }),
         },
       });
 
@@ -534,7 +385,6 @@ describe("SupportEnvironmentBridge's states", () => {
       handlers: {
         "environment.status": () => environmentStatusFixture({}),
         "environment.setup.attempts": () => ({ attempts: [] }),
-        "environment.secrets.list": () => ({ removed: [], secrets: [] }),
       },
     });
 
@@ -548,112 +398,5 @@ describe("SupportEnvironmentBridge's states", () => {
         teamPolicyVersion: null,
       });
     });
-  });
-
-  it("drops a secret from the section when the list no longer has it", async () => {
-    supportAll();
-    let secrets = [secret("sec-1", "STRIPE_KEY"), secret("sec-2", "GH_TOKEN")];
-    const { client } = buildBridgeClient({
-      hostId: "host-env",
-      handlers: {
-        "environment.status": () => environmentStatusFixture({}),
-        "environment.setup.attempts": () => ({ attempts: [] }),
-        "environment.secrets.list": () => ({ removed: [], secrets }),
-        "environment.secrets.rotation": () => ({
-          rotation: rotation("enforced", true),
-          lastVerify: null,
-        }),
-      },
-    });
-    mountBridge(client);
-    await waitFor(() => {
-      expect(
-        knownSection()
-          .rotations?.map((entry) => entry.secretName)
-          .sort(),
-      ).toEqual(["GH_TOKEN", "STRIPE_KEY"]);
-    });
-
-    secrets = [secret("sec-1", "STRIPE_KEY")];
-    await queryClient.invalidateQueries();
-
-    await waitFor(() => {
-      expect(
-        knownSection().rotations?.map((entry) => entry.secretName),
-      ).toEqual(["STRIPE_KEY"]);
-    });
-  });
-});
-
-describe("SupportEnvironmentBridge's rotation reads", () => {
-  function rotationHost(settled: boolean): {
-    readonly client: HostClient<HostRpcRegistry>;
-    readonly reads: () => number;
-  } {
-    let reads = 0;
-    const { client } = buildBridgeClient({
-      hostId: "host-env",
-      handlers: {
-        "environment.status": () => environmentStatusFixture({}),
-        "environment.setup.attempts": () => ({ attempts: [] }),
-        "environment.secrets.list": () => ({
-          removed: [],
-          secrets: [secret("sec-1", "STRIPE_KEY")],
-        }),
-        "environment.secrets.rotation": () => {
-          reads += 1;
-          return {
-            rotation: settled
-              ? rotation("enforced", true)
-              : rotation("enforcing", false),
-            lastVerify: null,
-          };
-        },
-      },
-    });
-    return { client, reads: () => reads };
-  }
-
-  async function waitForInitialRotationRead(
-    reads: () => number,
-  ): Promise<void> {
-    for (let turn = 0; turn < 20 && reads() === 0; turn += 1) {
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(50);
-      });
-    }
-    expect(reads()).toBe(1);
-  }
-
-  it("re-reads a rotation that is still moving", async () => {
-    supportAll();
-    const host = rotationHost(false);
-    vi.useFakeTimers();
-
-    mountBridge(host.client);
-    await waitForInitialRotationRead(host.reads);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(8_000);
-    });
-
-    expect(host.reads()).toBeGreaterThanOrEqual(2);
-  });
-
-  it("stops re-reading a rotation once every producer has proved it", async () => {
-    supportAll();
-    const host = rotationHost(true);
-    vi.useFakeTimers();
-
-    mountBridge(host.client);
-    await waitForInitialRotationRead(host.reads);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(host.reads()).toBe(1);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(4_000);
-    });
-    expect(host.reads()).toBe(1);
   });
 });

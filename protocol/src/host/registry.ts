@@ -787,8 +787,10 @@ import { hostRebindLocalStoreV10 } from "@traycer/protocol/host/local-store/cont
 import { chatForkGetV10 } from "@traycer/protocol/host/chat-fork/contracts";
 import {
   chatFindUpgradeV10ToV11,
+  chatFindUpgradeV11ToV12,
   chatFindV10,
   chatFindV11,
+  chatFindV12,
 } from "@traycer/protocol/host/chat-find/contracts";
 import {
   chatSearchUpgradeV10ToV11,
@@ -875,17 +877,27 @@ import {
 import {
   hostFactoryDashboardCopyLayoutV10,
   hostFactoryDashboardEditV10,
-  hostFactoryDashboardGetDowngradeV20ToV10,
+  hostFactoryDashboardEditV11,
+  hostFactoryDashboardEditUpgradeV10ToV11,
+  hostFactoryDashboardGetDowngradeV21ToV10,
   hostFactoryDashboardGetUpgradeV10ToV20,
   hostFactoryDashboardGetV10,
   hostFactoryDashboardGetV20,
+  hostFactoryDashboardGetV21,
+  hostFactoryDashboardGetUpgradeV20ToV21,
   hostFactoryDashboardLayoutDefaultV10,
   hostFactoryDashboardRequestV10,
-  hostFactoryDashboardResetDowngradeV20ToV10,
+  hostFactoryDashboardRequestV11,
+  hostFactoryDashboardRequestUpgradeV10ToV11,
+  hostFactoryDashboardResetDowngradeV21ToV10,
   hostFactoryDashboardResetUpgradeV10ToV20,
   hostFactoryDashboardResetV10,
   hostFactoryDashboardResetV20,
+  hostFactoryDashboardResetV21,
+  hostFactoryDashboardResetUpgradeV20ToV21,
   hostFactoryDashboardUndoV10,
+  hostFactoryDashboardUndoV11,
+  hostFactoryDashboardUndoUpgradeV10ToV11,
   hostFactoryMetricsCustomV10,
   hostFactoryMetricsPublishV10,
   hostFactoryMetricsV10,
@@ -1292,6 +1304,7 @@ import {
   browserScreencastV210,
   browserScreencastV211,
   browserScreencastV212,
+  browserScreencastV213,
 } from "@traycer/protocol/host/browser/contracts";
 import {
   BROWSER_SESSIONS_STREAM_DEFINITION,
@@ -9090,13 +9103,18 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.find": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: { contract: chatFindV10, upgradeFromPreviousVersion: null },
         // A request names the text to match.
         1: {
           contract: chatFindV11,
           upgradeFromPreviousVersion: chatFindUpgradeV10ToV11,
+        },
+        // A request can name ids to match too.
+        2: {
+          contract: chatFindV12,
+          upgradeFromPreviousVersion: chatFindUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -16056,15 +16074,19 @@ const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
     },
     // Every tab. `@1` stays the Work tab alone, without the new sources.
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFactoryDashboardGetV20,
           upgradeFromPreviousVersion: hostFactoryDashboardGetUpgradeV10ToV20,
         },
+        1: {
+          contract: hostFactoryDashboardGetV21,
+          upgradeFromPreviousVersion: hostFactoryDashboardGetUpgradeV20ToV21,
+        },
       },
       downgradePathsFromLatest: {
-        1: hostFactoryDashboardGetDowngradeV20ToV10,
+        1: hostFactoryDashboardGetDowngradeV21ToV10,
       },
     },
   },
@@ -16082,15 +16104,19 @@ const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
     },
     // A MAJOR: the request is `.strict()`. `@1` resets the Work tab.
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFactoryDashboardResetV20,
           upgradeFromPreviousVersion: hostFactoryDashboardResetUpgradeV10ToV20,
         },
+        1: {
+          contract: hostFactoryDashboardResetV21,
+          upgradeFromPreviousVersion: hostFactoryDashboardResetUpgradeV20ToV21,
+        },
       },
       downgradePathsFromLatest: {
-        1: hostFactoryDashboardResetDowngradeV20ToV10,
+        1: hostFactoryDashboardResetDowngradeV21ToV10,
       },
     },
   },
@@ -16150,14 +16176,22 @@ const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+} as const;
+
+/** The rest of the dashboard's methods, cut once more for TS7056. */
+const HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION = {
   "host.factory.dashboard.edit": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFactoryDashboardEditV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostFactoryDashboardEditV11,
+          upgradeFromPreviousVersion: hostFactoryDashboardEditUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -16166,11 +16200,15 @@ const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
   "host.factory.dashboard.undo": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFactoryDashboardUndoV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostFactoryDashboardUndoV11,
+          upgradeFromPreviousVersion: hostFactoryDashboardUndoUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -16179,11 +16217,16 @@ const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
   "host.factory.dashboard.request": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFactoryDashboardRequestV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostFactoryDashboardRequestV11,
+          upgradeFromPreviousVersion:
+            hostFactoryDashboardRequestUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -16702,6 +16745,9 @@ type HostRpcBaseMethods = typeof HOST_RPC_REGISTRY_BASE_DEFINITION &
   typeof HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION &
   typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION;
 
+type HostRpcDashboardMethods = typeof HOST_RPC_DASHBOARD_REGISTRY_DEFINITION &
+  typeof HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION;
+
 type DuplicateHostRpcMethodNames =
   | Extract<
       keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION,
@@ -16714,6 +16760,10 @@ type DuplicateHostRpcMethodNames =
     >
   | Extract<
       keyof typeof HOST_RPC_DASHBOARD_REGISTRY_DEFINITION,
+      keyof typeof HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION
+    >
+  | Extract<
+      keyof HostRpcDashboardMethods,
       | keyof typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION
       | keyof HostRpcEnvironmentRedesignMethods
       | keyof HostRpcEnvironmentMethods
@@ -16842,7 +16892,7 @@ type HostRpcRegistryDefinition = HostRpcBaseMethods &
   typeof HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION &
   typeof HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION &
   typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION &
-  typeof HOST_RPC_DASHBOARD_REGISTRY_DEFINITION &
+  HostRpcDashboardMethods &
   HostRpcNotificationMethodMap &
   Record<AssertNever<DuplicateHostRpcMethodNames>, never>;
 
@@ -16859,6 +16909,7 @@ const HOST_RPC_REGISTRY_DEFINITION: HostRpcRegistryDefinition = {
   ...HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION,
   ...HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION,
   ...HOST_RPC_DASHBOARD_REGISTRY_DEFINITION,
+  ...HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION,
   ...HOST_RPC_NOTIFICATION_METHODS,
 };
 
@@ -17476,7 +17527,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 12,
+      latestMinor: 13,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -17505,6 +17556,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         10: { contract: browserScreencastV210 },
         11: { contract: browserScreencastV211 },
         12: { contract: browserScreencastV212 },
+        13: { contract: browserScreencastV213 },
       },
     },
   },

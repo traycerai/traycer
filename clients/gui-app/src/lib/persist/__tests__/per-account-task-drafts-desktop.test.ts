@@ -529,12 +529,9 @@ describe("per-account task drafts (desktop main + bridge path)", () => {
         composerMod.readComposerDraftSnapshot(ADDRESS);
       if (draftId === null) throw new Error("the edit minted no draft id");
       if (ownerHostId !== null)
-        composerMod.composerDraftRememberSynced(
-          draftId,
-          1,
-          generation,
+        composerMod.composerDraftRememberSynced(draftId, 1, generation, {
           ownerHostId,
-        );
+        });
       await main.flush();
       expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
         content,
