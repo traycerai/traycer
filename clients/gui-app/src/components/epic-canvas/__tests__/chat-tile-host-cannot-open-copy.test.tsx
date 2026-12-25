@@ -6,7 +6,6 @@ import {
   hostDirectoryTestState,
   HOST_ID,
   MOCK_HOST_DIRECTORY,
-  SAVED_CREATOR_USER_ID,
 } from "./chat-tile-evicted-send-mock-state";
 import {
   teardownEvictedSendFixture,
@@ -19,8 +18,9 @@ import {
   sendFramesOf,
   snapshotMessages,
   streams,
-  textOnlyDraftOf,
   HOSTS,
+  HOST_ONLY_MESSAGE,
+  HOST_ONLY_TEXT,
   SANDBOXES,
   runsOn,
   justWoke,
@@ -38,7 +38,6 @@ import {
  */
 
 const OWN_COMPUTER = "own-computer";
-const HOST_ONLY_TEXT = "Only the host has this";
 const CLOSED_BOX = /can't open this bot right now/;
 
 /** The host closes the chat for good, with `code`. */
@@ -92,7 +91,7 @@ afterEach(teardownEvictedSendFixture);
 
 describe("a chat its running host cannot open now", () => {
   it.each(HOSTS)(
-    "is shown from the cloud with its box closed, the reason and Retry, on $host",
+    "is shown from the cloud with its box closed, the reason and Retry, on a $host",
     async (hostCase) => {
       runsOn(hostCase);
       await mountRefused(hostCase.source, OWN_COMPUTER);
@@ -120,24 +119,13 @@ describe("a chat its running host cannot open now", () => {
   });
 
   it.each(HOSTS)(
-    "is shown from its host with its box open once the host delivers it, on $host",
+    "is shown from its host with its box open once the host delivers it, on a $host",
     async (hostCase) => {
       const { source } = hostCase;
       runsOn(hostCase);
       await mountRefused(source, null);
 
-      snapshotMessages.push({
-        role: "user",
-        messageId: "message-host-only",
-        sender: { type: "user", userId: SAVED_CREATOR_USER_ID },
-        message: {
-          kind: "user",
-          content: textOnlyDraftOf(HOST_ONLY_TEXT),
-          browserAnnotations: [],
-        },
-        timestamp: 2,
-        sessionAnchor: null,
-      });
+      snapshotMessages.push(HOST_ONLY_MESSAGE);
       openStream(
         streams[0],
         { role: "owner", ownerUserId: source.ownerUserId, canAct: true },
@@ -153,7 +141,7 @@ describe("a chat its running host cannot open now", () => {
   );
 
   it.each(SANDBOXES)(
-    "keeps its box, with Send off, while $host has just woken",
+    "keeps its box, with Send off, while a $host has just woken",
     async (hostCase) => {
       runsOn(hostCase);
       justWoke();
