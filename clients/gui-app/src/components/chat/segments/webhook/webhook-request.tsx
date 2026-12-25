@@ -1,7 +1,10 @@
 import { useId, useState, type ReactNode } from "react";
 import { ChevronRight, Webhook } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { WebhookRequestParts } from "@/components/chat/segments/webhook/webhook-request-parts";
+import {
+  WEBHOOK_REQUEST_NO_TEXT,
+  type WebhookRequestParts,
+} from "@/components/chat/segments/webhook/webhook-request-parts";
 import { cn } from "@/lib/utils";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
@@ -16,7 +19,7 @@ export function WebhookRequest(props: {
   readonly senderFindUnitId: string | undefined;
   readonly contentFindUnitId: string | undefined;
 }): ReactNode {
-  const { fields, name, text, title, whole } = props.parts;
+  const { fields, name, noText, text, title, whole } = props.parts;
   const [open, setOpen] = useState(false);
   const wholeId = useId();
   return (
@@ -40,7 +43,9 @@ export function WebhookRequest(props: {
           {title}
         </p>
         {fields.length === 0 ? null : (
-          <dl className="m-0 grid min-w-0 grid-cols-[minmax(0,max-content)_minmax(0,1fr)] gap-x-3 gap-y-1">
+          // A name is the sender's and can be long: it takes what it needs of
+          // the row and no more, so the value it belongs to keeps its own.
+          <dl className="m-0 grid min-w-0 grid-cols-[fit-content(40%)_minmax(0,1fr)] gap-x-3 gap-y-1">
             {fields.map((field, index) => (
               // A sender may name two fields alike; their order never changes.
               <div key={`${String(index)}:${field.label}`} className="contents">
@@ -54,8 +59,13 @@ export function WebhookRequest(props: {
             ))}
           </dl>
         )}
+        {noText ? (
+          <p className="m-0 text-muted-foreground">{WEBHOOK_REQUEST_NO_TEXT}</p>
+        ) : null}
         {text === null ? null : (
-          <p dir="auto" className="m-0 whitespace-pre-wrap" hidden={open}>
+          // Show all adds the rest below: what the box showed stays where it
+          // is, so a word found in it is still painted while the body is open.
+          <p dir="auto" className="m-0 whitespace-pre-wrap">
             {text}
           </p>
         )}

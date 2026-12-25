@@ -6,6 +6,7 @@ import { ALERTS_ID } from "@/components/task-bots/bot-triggers/webhook/__tests__
 import { WebhookRequest } from "../webhook-request";
 import {
   webhookRequestCopyText,
+  webhookRequestFindText,
   webhookRequestParts,
 } from "../webhook-request-parts";
 
@@ -125,7 +126,7 @@ describe("WebhookRequest", () => {
       start: `${"x".repeat(600)}…`,
     },
   ])(
-    "shows the start of $size until Show all takes its place",
+    "keeps the start of $size in place, with the whole under it",
     async ({ raw, start }) => {
       const user = userEvent.setup();
       show(plain(raw));
@@ -134,10 +135,28 @@ describe("WebhookRequest", () => {
       expect(preview.hidden).toBe(false);
 
       await user.click(screen.getByRole("button", { name: "Show all" }));
-      expect(exact(raw)).toBeTruthy();
-      expect(preview.hidden).toBe(true);
+      expect(preview.hidden).toBe(false);
+      expect(preview.compareDocumentPosition(exact(raw))).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
     },
   );
+
+  it.each([
+    { body: "an empty body", raw: "" },
+    { body: "a body of whitespace only", raw: " \n\t\n " },
+  ])("says there is no text for $body", ({ raw }) => {
+    show(plain(raw));
+
+    expect(screen.getByText("No text in this request")).toBeTruthy();
+  });
+
+  it("says nothing of the kind for fields with an empty body", () => {
+    show(drawing({ raw: "" }));
+
+    expect(screen.getByText("web-checkout")).toBeTruthy();
+    expect(screen.queryByText("No text in this request")).toBeNull();
+  });
 
   it("draws what the sender wrote as plain characters", async () => {
     const user = userEvent.setup();
@@ -193,5 +212,16 @@ describe("webhookRequestCopyText", () => {
     expect(
       webhookRequestCopyText(webhookRequestParts(plain("Backup done"))),
     ).toBe("Request\nBackup done");
+  });
+});
+
+describe("a request with none of the sender's words", () => {
+  it.each([
+    { read: "Copy", text: webhookRequestCopyText },
+    { read: "find", text: webhookRequestFindText },
+  ])("gives $read the line its box draws", ({ text }) => {
+    expect(text(webhookRequestParts(plain("")))).toBe(
+      "Request\nNo text in this request",
+    );
   });
 });

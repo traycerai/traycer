@@ -1,6 +1,13 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
+declare global {
+  interface Window {
+    __openFind: () => void;
+    __receive: (count: number) => void;
+  }
+}
+
 /** One scene for each way a card or a request is laid out. */
 const SCENES = [
   "c-ask",
@@ -13,6 +20,7 @@ const SCENES = [
   "c-arrives",
   "e-any",
   "long-text",
+  "long-field",
 ] as const;
 
 const MIN_TOUCH_PX = 43.5;
@@ -237,5 +245,94 @@ for (const form of [
 
       expect(await pastEdge(column)).toBeLessThanOrEqual(0.5);
     });
+
+    test("a long field name leaves the value its share of the row", async ({
+      page,
+    }) => {
+      await open(page, "long-field");
+      const fields = page.getByTestId("webhook-scene").locator("dl").first();
+      await expect(fields.getByText("eu-west")).toBeVisible();
+      await nextFrames(page, 2);
+
+      const share = await fields.evaluate((list) => {
+        const name = list.querySelector("dt");
+        if (name === null) throw new Error("the request drew no field");
+        return (
+          name.getBoundingClientRect().width /
+          list.getBoundingClientRect().width
+        );
+      });
+      expect(share).toBeLessThanOrEqual(0.41);
+    });
   });
 }
+
+/** The words find is lighting now, or null where none are painted. */
+function litWords(page: Page): Promise<string | null> {
+  return page.evaluate(() => {
+    const active = [...CSS.highlights].find(([name]) =>
+      name.startsWith("traycer-find-active"),
+    )?.[1];
+    const range = active === undefined ? undefined : [...active][0];
+    if (!(range instanceof Range)) return null;
+    // A range inside a hidden part of the drawing has no box to paint in.
+    return range.getBoundingClientRect().width === 0 ? null : range.toString();
+  });
+}
+
+async function findInTile(page: Page, query: string): Promise<void> {
+  await page.evaluate(() => {
+    window.__openFind();
+  });
+  const input = page.locator('input[aria-label="Find in tile"]');
+  await expect(input).toBeVisible();
+  await input.fill(query);
+  // The count label is the search's own answer: the query is debounced.
+  await expect(page.getByText(/^\d+ of \d+$/)).toBeVisible();
+}
+
+test.describe("a webhook in the chat's own message list", () => {
+  test.use({ viewport: { width: 900, height: 700 }, colorScheme: "dark" });
+
+  test("find lights the words Show all leaves in place", async ({ page }) => {
+    await open(page, "long-text");
+    const column = page.getByTestId("webhook-scene");
+    await expect(column.getByText(/disk 0: 2 warnings/)).toBeVisible();
+    await findInTile(page, "disk 3: 2 warnings");
+
+    await column.getByRole("button", { name: "Show all" }).click();
+    await expect(column.locator("pre")).toBeVisible();
+    await nextFrames(page, 2);
+
+    expect(await litWords(page)).toBe("disk 3: 2 warnings");
+  });
+
+  test("the Remove window stays while requests push its card off the list", async ({
+    page,
+  }) => {
+    await open(page, "c-remove-out");
+    const line = page.getByText("I’ll look into each alert as it arrives.");
+    await expect(line).toBeVisible();
+    await page.getByRole("button", { name: "More for Alerts" }).click();
+    await page.getByRole("menuitem", { name: "Remove" }).click();
+    const removing = page.getByRole("dialog", { name: "Remove Alerts?" });
+    await expect(removing).toBeVisible();
+
+    await page.evaluate(() => {
+      window.__receive(25);
+    });
+    // The list scrolled down and dropped the assistant row right beside the card.
+    await expect(
+      page.locator("[data-message-id]", { hasText: "Alert 25 investigated." }),
+    ).toHaveCount(1);
+    await expect(
+      page.locator("[data-message-id]", {
+        hasText: "I’ll look into each alert as it arrives.",
+      }),
+    ).toHaveCount(0);
+
+    await expect(
+      removing.getByRole("button", { name: "Remove" }),
+    ).toBeVisible();
+  });
+});
