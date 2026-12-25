@@ -762,6 +762,20 @@ function createHeldBodyJournal(): HeldBodyJournal {
     );
   }
 
+  /** Gives back what a fence left in a batch that no live cut is in any more. */
+  function giveBackLeftEdits(batch: Batch): void {
+    if (
+      batch.custody !== "held" ||
+      batch.liveCuts.size > 0 ||
+      !batch.data.edits.some((edit) => edit.pending)
+    )
+      return;
+    batch.custody = "abandoned";
+    batch.tail = null;
+    const path = JSON.stringify(batch.key.slice(0, 3));
+    if (open.get(path) === batch) open.delete(path);
+  }
+
   function appendRestoredBody(
     bodies: Map<string, TakenHeldEdit[]>,
     batch: Batch,
@@ -924,6 +938,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
       if (ref.batch.custody === "claimed" || !edit.pending) return;
       edit.pending = false;
       if (!ref.batch.data.edits.some((e) => e.pending)) ref.batch.tail = null;
+      giveBackLeftEdits(ref.batch);
       mark(ref.batch);
     },
 
@@ -1158,6 +1173,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
           mark(batch);
         }
       }
+      for (const { batch } of edits) giveBackLeftEdits(batch);
     },
 
     abandon(body) {
