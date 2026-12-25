@@ -4,13 +4,17 @@ import type { CommentedNote, PlacedNote } from "./canvas-model";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { CanvasNodeContext } from "./canvas-node-context";
 import {
+  use,
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
+  useId,
   useRef,
   useState,
   type ReactNode,
 } from "react";
+import { TilePageFindContext } from "@/components/epic-canvas/tile-find/tile-page-find-context";
 import { UnreachablePageStandIn } from "@/components/html-artifact/artifact-pages-frame";
 import {
   SandboxFrame,
@@ -38,6 +42,8 @@ export interface CanvasFrameEvents {
   /** A wheel gesture the playing board could not scroll by, handed over as a
    * canvas pan. */
   readonly onPan?: (gesture: CanvasPanGesture) => void;
+  /** A search in the full view board stepped to a hit at this height on screen. */
+  readonly onHitShown?: (clientY: number) => void;
   readonly commentsEnabled?: boolean;
   readonly onCanvasView?: (view: CanvasCommentView | null) => void;
   /** Asked before comment mode ends. It settles an unsent comment the way
@@ -328,8 +334,27 @@ export function CanvasBoardFrame({
     },
     [events, path, onError, remountEpoch],
   );
+  const [readyBridge, setReadyBridge] = useState<SandboxBridgeHost | null>(
+    null,
+  );
+  const finder = use(TilePageFindContext)?.adapter;
+  const frameId = useId();
+  // A tall board's frame does not scroll, the canvas scrolls around it.
+  const onHitShown = useEffectEvent((shownAt: number) => {
+    const frame = frameRef.current;
+    if (frame === null) return;
+    const bounds = frame.getBoundingClientRect();
+    events?.onHitShown?.(
+      bounds.top + (shownAt * bounds.height) / frame.clientHeight,
+    );
+  });
+  useEffect(() => {
+    if (finder === undefined || !fullscreen || readyBridge === null) return;
+    return finder.showPage(readyBridge, frameId, onHitShown);
+  }, [finder, frameId, fullscreen, readyBridge]);
   const onStatus = useCallback(
     (status: SandboxStatus) => {
+      setReadyBridge(status === "ready" ? bridgeRef.current : null);
       if (status === "ready") {
         void bridgeRef.current?.setMode(mode);
         void bridgeRef.current?.setCovered(covered);

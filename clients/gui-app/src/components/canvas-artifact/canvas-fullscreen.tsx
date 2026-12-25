@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { CanvasLayoutSnapshot } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-button";
+import { TileFindBarPlace } from "@/components/epic-canvas/tile-find/tile-find-bar-place";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -114,7 +115,7 @@ export function CanvasFullscreen({
   return (
     <div
       className={cn(
-        "flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b bg-background px-3 py-2",
+        "relative flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b bg-background px-3 py-2",
         WINDOW_LEADING_INSET_CLASS,
         WINDOW_TRAILING_INSET_CLASS,
       )}
@@ -206,6 +207,7 @@ export function CanvasFullscreen({
         {events.renderToolbarControls?.(path)}
         <ArtifactExpandButton />
       </div>
+      <TileFindBarPlace top="100%" />
     </div>
   );
 }
