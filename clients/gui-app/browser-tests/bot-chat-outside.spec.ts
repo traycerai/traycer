@@ -1,6 +1,6 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // A bot's conversation with people in Slack, in dark, at 1280 and 390 wide:
 // nothing runs past the column, and on a phone an open request card's buttons
@@ -31,6 +31,7 @@ const PICTURES: ReadonlyArray<Picture> = [
   { view: "fold", long: true, press: null, ready: "Omar Farouk ·" },
   shown("incidents", "Four are still open."),
   shown("incidents-resolved", "Checkout errors started"),
+  shown("waited", "The payments one still needs someone."),
   shown("ask-asked", "Add to Slack"),
   {
     view: "ask-waiting",
@@ -186,5 +187,40 @@ for (const form of FORMS) {
         }
       });
     }
+
+    test("Change host stands under the list of what waited", async ({
+      page,
+    }) => {
+      await page.goto(`${fixture("bot-chat-outside")}?view=waited`);
+      const list = page.getByRole("group", {
+        name: "PagerDuty incidents that waited",
+      });
+      const button = page.getByRole("button", { name: "Change host" });
+      await expect(button).toBeVisible();
+      await nextFrames(page, 2);
+
+      const card = await boxOf(list);
+      const box = await boxOf(button);
+      const gap = box.y - (card.y + card.height);
+      expect(Math.abs(box.x - card.x)).toBeLessThanOrEqual(0.5);
+      expect(gap).toBeGreaterThanOrEqual(6);
+      expect(gap).toBeLessThanOrEqual(12);
+
+      // A finger reaches 21px either way from the button's middle.
+      if (form.touch) {
+        const reached = await button.evaluate((element) => {
+          const { left, width, top, height } = element.getBoundingClientRect();
+          return [-21, 21].map((step) =>
+            element.contains(
+              document.elementFromPoint(
+                left + width / 2,
+                top + height / 2 + step,
+              ),
+            ),
+          );
+        });
+        expect(reached).toEqual([true, true]);
+      }
+    });
   });
 }

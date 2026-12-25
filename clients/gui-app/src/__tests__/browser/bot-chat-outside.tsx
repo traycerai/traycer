@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, type ReactNode } from "react";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
   BotConnectorSettingsRequest,
@@ -22,8 +23,14 @@ import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-
 import {
   INCIDENT,
   incidentMessage,
+  offerSegment,
+  waitedIncidents,
 } from "@/components/chat/__tests__/incident-fixtures";
-import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal-context";
+import {
+  ProposalEditContext,
+  TriggerProposalContext,
+  type TriggerProposalSession,
+} from "@/components/chat/segments/trigger-proposal-context";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
@@ -37,6 +44,7 @@ import {
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { HostDirectoryReadingContext } from "@/hooks/host/use-host-directory-reading";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import {
   EpicSessionContext,
@@ -80,6 +88,7 @@ import "@/index.css";
  * `cant`, `added`, `dismissed`), `lines`, `lines-permissions` and `raise`.
  * `incidents` is a card of five PagerDuty incidents with one of them resolved,
  * and `incidents-resolved` a day of resolved ones before an open one.
+ * `waited` is what came in while the bot's computer, a Mac, was off.
  * `&long=1` gives the channel a 60-letter name and the writer a 40-letter one.
  */
 const { epicId: EPIC_ID, chatId: CHAT_ID, userId: OWNER_ID } = REQUEST_IDS;
@@ -357,6 +366,22 @@ function resolvedIncidentsTranscript(): ChatMessage[] {
   ];
 }
 
+function waitedTranscript(): ChatMessage[] {
+  return [
+    turn(0, [
+      sendTool(
+        "was-off",
+        "Sam’s Mac was off from 02:10 to 08:05. 3 incidents came in, and I’ve looked at all of them.",
+      ),
+      offerSegment("waited", waitedIncidents(START)),
+      sendTool(
+        "still-open",
+        "The payments one still needs someone. I only answer while Sam’s Mac is on.",
+      ),
+    ]),
+  ];
+}
+
 const ASK_STATE = VIEW.startsWith("ask-") ? VIEW.slice("ask-".length) : null;
 
 function askTranscript(state: string): ChatMessage[] {
@@ -458,6 +483,7 @@ function transcript(): ChatMessage[] {
   if (VIEW === "fold") return foldTranscript();
   if (VIEW === "incidents") return incidentsTranscript();
   if (VIEW === "incidents-resolved") return resolvedIncidentsTranscript();
+  if (VIEW === "waited") return waitedTranscript();
   if (VIEW === "raise") return raiseTranscript();
   if (VIEW.startsWith("lines")) return linesTranscript();
   return rowsTranscript();
@@ -676,6 +702,27 @@ if (VIEW.startsWith("lines")) {
   ]);
 }
 
+/** The computer the bot is on, and the bot as its chat's cards act for it. */
+const BOT_COMPUTER: HostDirectoryEntry = {
+  hostId: HOST_ID,
+  label: "Sam’s Mac",
+  kind: "local",
+  websocketUrl: "ws://127.0.0.1:9/bot-chat-outside",
+  version: "0.0.0-fixture",
+  transportDialability: "dialable",
+};
+const COMPUTERS = { entries: [BOT_COMPUTER], loading: false };
+const BOT_SESSION: TriggerProposalSession = {
+  bot: { taskId: EPIC_ID, botOwnerKey: OWNER_ID, botChatId: CHAT_ID },
+  hostId: HOST_ID,
+  tabId: VIEW_TAB_ID,
+  canEdit: true,
+  publishedCopy: false,
+  connecting: false,
+  connect: () => undefined,
+  confirmation: () => null,
+};
+
 const MESSAGES = transcript();
 const connectorClient = new FixtureConnectorClient();
 const queryClient = createPageQueryClient();
@@ -766,7 +813,15 @@ export function BotChatOutsideFixture(): ReactNode {
                   <ProposalEditContext value>
                     <CourierSkinContext value>
                       <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
-                        <Conversation />
+                        {VIEW === "waited" ? (
+                          <HostDirectoryReadingContext value={COMPUTERS}>
+                            <TriggerProposalContext value={BOT_SESSION}>
+                              <Conversation />
+                            </TriggerProposalContext>
+                          </HostDirectoryReadingContext>
+                        ) : (
+                          <Conversation />
+                        )}
                       </div>
                     </CourierSkinContext>
                   </ProposalEditContext>
