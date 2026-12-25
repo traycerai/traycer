@@ -159,7 +159,7 @@ export function watchRemovedRequests(
   ) => Promise<RemovalOutcome>,
 ): () => void {
   let held = heldRequests(epicId);
-  let stopped = false;
+  // The latest check of each request, from its wait to its outcome.
   const waiting = new Map<string, number>();
   const tellAfter = (
     ms: number,
@@ -169,12 +169,12 @@ export function watchRemovedRequests(
   ): void => {
     window.clearTimeout(waiting.get(requestId));
     const tell = async (): Promise<void> => {
-      waiting.delete(requestId);
       const outcome = await onRemoved(requestId, from);
+      // Put back meanwhile, and maybe taken out again, which has its own check.
+      if (waiting.get(requestId) !== timer) return;
+      waiting.delete(requestId);
       const failed = outcome === "cancelFailed";
       if (outcome === "settled" || (failed && cancelFailed)) return;
-      // Put back meanwhile, and maybe taken out again, which waits by itself.
-      if (stopped || held.has(requestId) || waiting.has(requestId)) return;
       tellAfter(
         REMOVED_REQUEST_RETRY_MS,
         requestId,
@@ -182,10 +182,8 @@ export function watchRemovedRequests(
         failed || cancelFailed,
       );
     };
-    waiting.set(
-      requestId,
-      window.setTimeout(() => void tell(), ms),
-    );
+    const timer = window.setTimeout(() => void tell(), ms);
+    waiting.set(requestId, timer);
   };
   const settle = (requestId: string, from: RequestTakenFrom): void =>
     tellAfter(
@@ -220,11 +218,11 @@ export function watchRemovedRequests(
   asideListeners.add(read);
   queueListeners.add(fromQueue);
   return () => {
-    stopped = true;
     stop();
     asideListeners.delete(read);
     queueListeners.delete(fromQueue);
     for (const timer of waiting.values()) window.clearTimeout(timer);
+    waiting.clear();
   };
 }
 

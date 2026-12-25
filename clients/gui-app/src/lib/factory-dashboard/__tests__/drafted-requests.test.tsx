@@ -486,6 +486,31 @@ describe("cancelling a removed request", () => {
       expect(host.request(requestId).state).toBe("sent");
     });
 
+    it("tries no more for a removal the person made again since", async () => {
+      const asked = Promise.withResolvers<never>();
+      const read = vi
+        .spyOn(host.handlers, READ)
+        .mockReturnValueOnce(asked.promise);
+      watch();
+      host.send(requestId);
+      type(TYPED);
+      await wait(REMOVED_REQUEST_SETTLE_MS);
+      expect(read).toHaveBeenCalledOnce();
+      read.mockRejectedValue(new Error("connection lost"));
+
+      type(drafted);
+      const deliver = queueMessage(drafted);
+      type(TYPED);
+      await wait(REMOVED_REQUEST_SETTLE_MS);
+      asked.reject(new Error("connection lost"));
+      await wait(10_000);
+      read.mockRestore();
+      deliver();
+
+      await wait(REMOVED_REQUEST_RETRY_MS);
+      expect(host.request(requestId).state).toBe("sent");
+    });
+
     it("tries no more once the dashboard is gone", async () => {
       const { unmount } = watch();
       const recover = failing(READ);
