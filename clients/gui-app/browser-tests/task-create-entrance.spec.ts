@@ -1,15 +1,136 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture } from "./support/fixtures.ts";
+import { fixture, nextFrames } from "./support/fixtures.ts";
 
 type CapturedAnimation = {
   readonly target: HTMLElement;
   readonly animation: Animation;
 };
 
+type MessageRect = {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+};
+
+type MessageFrame = {
+  readonly frame: number;
+  readonly painted: boolean;
+  readonly rect: MessageRect | null;
+};
+
+type MessageFrameRecord = {
+  readonly frames: MessageFrame[];
+  started: boolean;
+  stopped: boolean;
+};
+
 declare global {
   interface Window {
     __taskEntranceAnimations?: CapturedAnimation[];
+    __taskEntranceMessageFrames?: MessageFrameRecord;
   }
+}
+
+async function armMessageFrameRecorder(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const record: MessageFrameRecord = {
+      frames: [],
+      started: false,
+      stopped: false,
+    };
+    window.__taskEntranceMessageFrames = record;
+    const sample = (): void => {
+      const message = document.querySelector<HTMLElement>(
+        "[data-user-message-display]",
+      );
+      let painted = message !== null;
+      for (
+        let node: Element | null = message;
+        node !== null;
+        node = node.parentElement
+      ) {
+        const style = getComputedStyle(node);
+        if (
+          style.opacity === "0" ||
+          style.visibility === "hidden" ||
+          style.display === "none"
+        ) {
+          painted = false;
+          break;
+        }
+      }
+      const box = message?.getBoundingClientRect();
+      if (box === undefined || box.width === 0 || box.height === 0)
+        painted = false;
+      record.frames.push({
+        frame: record.frames.length + 1,
+        painted,
+        rect:
+          box === undefined
+            ? null
+            : { x: box.x, y: box.y, width: box.width, height: box.height },
+      });
+    };
+    const watch = (): void => {
+      if (record.stopped) return;
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        sample();
+        if (!record.stopped) requestAnimationFrame(watch);
+      });
+      observer.observe(document.documentElement);
+    };
+    const start = (): void => {
+      if (record.started) return;
+      record.started = true;
+      watch();
+    };
+    document.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key === "Enter") start();
+      },
+      { capture: true },
+    );
+    document.addEventListener(
+      "click",
+      (event) => {
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (target.closest('button[aria-label="Send"]') !== null) start();
+      },
+      { capture: true },
+    );
+  });
+}
+
+async function stopMessageFrameRecorder(page: Page): Promise<MessageFrame[]> {
+  return page.evaluate(() => {
+    const record = window.__taskEntranceMessageFrames;
+    if (record === undefined || !record.started)
+      throw new Error("the sent-message frame recorder did not start");
+    record.stopped = true;
+    return record.frames;
+  });
+}
+
+function expectMessagePaintedFromFirstFrame(
+  frames: readonly MessageFrame[],
+): void {
+  expect(frames.length).toBeGreaterThan(0);
+  expect(frames[0]?.frame).toBe(1);
+  expect(frames[0]?.painted, "sent message is painted in frame 1").toBe(true);
+  expect(
+    frames.filter((frame) => !frame.painted).map((frame) => frame.frame),
+    "sent message remains painted through entrance completion",
+  ).toEqual([]);
+  const firstRect = frames[0]?.rect;
+  expect(firstRect).not.toBeNull();
+  expect(
+    frames.map((frame) => frame.rect),
+    "sent message rect remains stable through entrance completion",
+  ).toEqual(frames.map(() => firstRect));
 }
 
 async function captureAnimations(page: Page): Promise<void> {
@@ -34,7 +155,13 @@ async function captureAnimations(page: Page): Promise<void> {
 
 async function openAndSend(
   page: Page,
-  options: { phone?: boolean; query?: string } | undefined,
+  options:
+    | {
+        phone?: boolean;
+        query?: string;
+        recordMessageFrames?: boolean;
+      }
+    | undefined,
 ) {
   const settings = options ?? {};
   if (!settings.phone) await page.setViewportSize({ width: 1280, height: 800 });
@@ -50,6 +177,7 @@ async function openAndSend(
   await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
   const before = await page.locator("[data-composer-shell]").boundingBox();
   if (before === null) throw new Error("draft composer has no box");
+  if (settings.recordMessageFrames) await armMessageFrameRecorder(page);
   if (settings.phone) await page.getByRole("button", { name: "Send" }).tap();
   else await page.keyboard.press("Enter");
   await expect(page.getByTestId("task-entrance")).toBeAttached();
@@ -120,7 +248,7 @@ test("desktop entrance uses the measured outline and restores the column's norma
   page,
 }) => {
   await captureAnimations(page);
-  const sent = await openAndSend(page, undefined);
+  const sent = await openAndSend(page, { recordMessageFrames: true });
   const all = await captured(page);
   expect(all).toHaveLength(3);
   const sheet = all.find((item) => item.targetId === "task-entrance-sheet");
@@ -146,24 +274,10 @@ test("desktop entrance uses the measured outline and restores the column's norma
   });
   expect(outline?.rect).toEqual(sent);
 
-  const firstFrame = await page.evaluate(() => {
-    const message = document.querySelector("[data-user-message-display]");
-    if (message === null) return false;
-    for (let node: Element | null = message; node; node = node.parentElement) {
-      const style = getComputedStyle(node);
-      if (
-        style.opacity === "0" ||
-        style.visibility === "hidden" ||
-        style.display === "none"
-      )
-        return false;
-    }
-    return message.getBoundingClientRect().height > 0;
-  });
-  expect(firstFrame).toBe(true);
-
   await finishAll(page);
   await expect(page.getByTestId("task-entrance")).toHaveCount(0);
+  await nextFrames(page, 1);
+  expectMessagePaintedFromFirstFrame(await stopMessageFrameRecorder(page));
   const finalColumn = await page
     .locator("[data-epic-sidebar-panel]")
     .boundingBox();
@@ -252,13 +366,17 @@ test.describe("touch phone", () => {
   });
   test("only the pane sheet animates", async ({ page }) => {
     await captureAnimations(page);
-    await openAndSend(page, { phone: true });
+    await openAndSend(page, { phone: true, recordMessageFrames: true });
     const phoneAnimations = await captured(page);
     expect(phoneAnimations).toHaveLength(1);
     expect(phoneAnimations[0]).toMatchObject({
       targetId: "task-entrance-sheet",
       duration: 140,
     });
+    await finishAll(page);
+    await expect(page.getByTestId("task-entrance")).toHaveCount(0);
+    await nextFrames(page, 1);
+    expectMessagePaintedFromFirstFrame(await stopMessageFrameRecorder(page));
   });
 });
 
@@ -272,12 +390,13 @@ test("resize cancels the stale outline while sheet and column keep running", asy
     .poll(() =>
       page.evaluate(
         () =>
-          (window.__taskEntranceAnimations ?? []).filter(({ target }) =>
-            target.matches("[data-epic-sidebar-panel]"),
-          ).length,
+          (window.__taskEntranceAnimations ?? []).find(
+            ({ target }) =>
+              target.getAttribute("data-testid") === "task-entrance-outline",
+          )?.animation.playState,
       ),
     )
-    .toBe(1);
+    .toBe("idle");
   const statuses = await page.evaluate(() =>
     (window.__taskEntranceAnimations ?? []).map(({ target, animation }) => ({
       id: target.getAttribute("data-testid"),
