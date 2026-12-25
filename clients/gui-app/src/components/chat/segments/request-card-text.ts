@@ -34,10 +34,26 @@ export type PermissionSubject =
     }
   | { readonly kind: "listening"; readonly listening: ChatRequestListening };
 
-/** What a request to hear more asks for, "#sentry-alerts: Everything". */
+/**
+ * What a request to hear more asks for, "#sentry-alerts: Everything". A
+ * Telegram group has no mark that tells its name from other words.
+ */
 export function listeningAsk(listening: ChatRequestListening): string {
-  const { place, thread, threadTitle, level } = listening;
-  return `${heardPlace({ ...place, thread, threadTitle })}: ${LEVEL_LABELS[level]}`;
+  const { provider, place, thread, threadTitle, level } = listening;
+  const heard = heardPlace({ ...place, thread, threadTitle });
+  return provider === "telegram" && level === "everything"
+    ? `Hear all messages in ${heard}`
+    : `${heard}: ${LEVEL_LABELS[level]}`;
+}
+
+/** What heads the card: the service, for more to hear in Telegram. */
+export function permissionKind(
+  subject: PermissionSubject,
+): "Permission" | "Telegram" {
+  return subject.kind === "listening" &&
+    subject.listening.provider === "telegram"
+    ? "Telegram"
+    : "Permission";
 }
 
 /** How much would come, and to whom: "214 posts in 24 h, to Sentry triage", or "". */

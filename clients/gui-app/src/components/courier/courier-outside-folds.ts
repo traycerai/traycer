@@ -219,7 +219,8 @@ function waitsForPerson(segment: MessageSegment): boolean {
     triggerProposal?.dismissed === false ||
     deferredTriggerProposal?.state === "waiting" ||
     (connectorProposal?.dismissed === false &&
-      connectorProposal.channel?.state !== "added")
+      connectorProposal.channel?.state !== "added" &&
+      connectorProposal.place?.state !== "added")
   );
 }
 

@@ -654,6 +654,18 @@ describe("foldOutsideExchanges: what waits for the person", () => {
       asked: true,
     },
     {
+      holds: "a place the bot was added to",
+      block: {
+        ...call("placed", at),
+        connectorProposal: {
+          ...connectorProposal,
+          place: { state: "added" as const, name: "Launch team" },
+        },
+        answersEvent: { messageId: "ask" },
+      },
+      asked: true,
+    },
+    {
       holds: "a failed post a person closed",
       block: post("closed", at, "ask", {
         status: "failed",

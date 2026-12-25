@@ -776,6 +776,27 @@ describe("RequestPermissionCard asking to hear more in a place", () => {
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 
+  it("asks for a Telegram group's messages in words, under the service's name", () => {
+    openListening({
+      ...LISTENING,
+      provider: "telegram",
+      place: {
+        ...LISTENING.place,
+        id: "-1001",
+        name: "Launch team",
+        kind: "group",
+      },
+      posts: null,
+      receiver: null,
+    });
+
+    expect(
+      screen.getByText(markedLine("Hear all messages in Launch team")),
+    ).toBeDefined();
+    expect(screen.getByText("Telegram")).toBeDefined();
+    expect(screen.queryByText("Permission")).toBeNull();
+  });
+
   it.each([
     ["Allow", "allowOnce"],
     ["Not now", "deny"],

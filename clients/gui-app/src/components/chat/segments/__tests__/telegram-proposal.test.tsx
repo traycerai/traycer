@@ -685,6 +685,18 @@ describe("a bot's request to be added to a Telegram group", () => {
     },
   );
 
+  it("is headed by the service in a bot's conversation", async () => {
+    const queryClient = renderCard(connectedServer(), {
+      ...GROUP_OWN,
+      focused: true,
+    });
+    await settled(queryClient);
+
+    const request = screen.getByRole("region", { name: "Telegram request" });
+    expect(request.textContent).toContain("Telegram");
+    expect(request.textContent).not.toContain("Connector");
+  });
+
   it("closes an open scan panel and releases its row when the group becomes added", async () => {
     const view = mountCard(connectedServer(), GROUP_OWN);
     fireEvent.click(await chooseGroupButton(view.queryClient));

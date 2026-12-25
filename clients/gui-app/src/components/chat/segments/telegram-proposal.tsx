@@ -41,6 +41,7 @@ export function TelegramProposal(props: TelegramProposalProps): ReactNode {
     return (
       <DismissedConnectorProposal
         blockId={props.blockId}
+        kind={place === undefined ? "Connector" : "Telegram"}
         name={name}
         renderRequest={props.renderRequest}
       />
@@ -54,7 +55,9 @@ export function TelegramProposal(props: TelegramProposalProps): ReactNode {
         renderRequest={props.renderRequest}
         name={name}
         addedBot={undefined}
-        place={place === undefined ? undefined : { press: null }}
+        place={
+          place === undefined ? undefined : { service: "Telegram", press: null }
+        }
         environmentLabel={undefined}
         returnControls={null}
         waiting={false}

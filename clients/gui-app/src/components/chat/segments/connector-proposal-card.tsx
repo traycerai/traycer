@@ -23,9 +23,11 @@ interface ConnectorProposalCardProps {
   readonly addedBot: string | undefined;
   /**
    * `name` is one place in a service the bot is in already, and the press
-   * leads the person to where they add it.
+   * leads the person to where they add it. The card is headed by the service.
    */
-  readonly place: { readonly press: ReactNode } | undefined;
+  readonly place:
+    | { readonly service: "Telegram"; readonly press: ReactNode }
+    | undefined;
   readonly returnControls: ReactNode;
   readonly waiting: boolean;
   readonly workspace: string | null | undefined;
@@ -86,7 +88,7 @@ export function ConnectorProposalCard(props: ConnectorProposalCardProps) {
   const actions = showActions ? <ConnectorActions {...props} /> : null;
   if (props.renderRequest !== undefined) {
     return props.renderRequest({
-      kind: "Connector",
+      kind: props.place?.service ?? "Connector",
       readOnly: props.readOnly,
       subject: props.name,
       verdict: props.connected ? done : null,
@@ -140,12 +142,13 @@ export function ConnectorProposalCard(props: ConnectorProposalCardProps) {
 /** A bot's conversation keeps one line of a proposal the person dismissed. */
 export function DismissedConnectorProposal(props: {
   readonly blockId: string;
+  readonly kind: "Connector" | "Telegram";
   readonly name: string;
   readonly renderRequest: RenderProposalRequest | undefined;
 }): ReactNode {
   if (props.renderRequest === undefined) return null;
   return props.renderRequest({
-    kind: "Connector",
+    kind: props.kind,
     readOnly: true,
     subject: props.name,
     verdict: "Dismissed",
