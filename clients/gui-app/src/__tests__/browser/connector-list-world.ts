@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import type {
   ConnectorBindingDetails,
+  ConnectorBotKey,
   ConnectorReceivedEvent,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
@@ -336,24 +337,20 @@ export class ConnectorListWorld {
           answer: {
             op: request.op,
             supportsPause: true,
-            bindings: mine
-              ? [added.binding]
-              : (this.botDetails.triggers ?? []).map(({ bindingId }) => ({
-                  ...request.bot,
-                  id: bindingId,
-                  environmentId: ENVIRONMENT_ID,
-                  provider: "sentry",
-                  installKey: this.installKey("sentry"),
-                  scopeKey: "all",
-                  triggers: [{ kind: "issue.created", parameters: {} }],
-                  createdByUserId: "u-1",
-                  createdAt: SAVED_AT,
-                  updatedAt: SAVED_AT,
-                  paused: false,
-                  origin: "manual",
-                })),
+            bindings: mine ? [added.binding] : this.bindingsOf(request.bot),
           },
         };
+      }
+      case "bindings.state": {
+        const { bindingId, paused } = request.write;
+        const { paused: _paused, ...running } = this.botDetails;
+        this.botDetails = paused ? { ...running, paused } : running;
+        const binding = this.bindingsOf(request.write).find(
+          ({ id }) => id === bindingId,
+        );
+        return binding === undefined
+          ? { kind: "not_found" }
+          : { kind: "ok", answer: { op: request.op, binding } };
       }
       case "bindings.create": {
         const { binding } = request;
@@ -396,6 +393,28 @@ export class ConnectorListWorld {
       default:
         return { kind: "not_found" };
     }
+  }
+
+  /** What `botDetails` says a bot listens to, as its own list has it. */
+  private bindingsOf(bot: ConnectorBotKey): ConnectorBindingDetails[] {
+    const { taskId, botOwnerKey, botChatId } = bot;
+    const { triggers = [], paused } = this.botDetails;
+    return triggers.map(({ bindingId }) => ({
+      taskId,
+      botOwnerKey,
+      botChatId,
+      id: bindingId,
+      environmentId: ENVIRONMENT_ID,
+      provider: "sentry",
+      installKey: this.installKey("sentry"),
+      scopeKey: "all",
+      triggers: [{ kind: "issue.created", parameters: {} }],
+      createdByUserId: "u-1",
+      createdAt: SAVED_AT,
+      updatedAt: SAVED_AT,
+      paused: paused === true,
+      origin: "manual",
+    }));
   }
 
   private countedBots(count: number) {

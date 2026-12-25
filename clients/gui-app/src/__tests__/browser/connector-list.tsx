@@ -265,6 +265,24 @@ const SCENES: Readonly<Record<string, () => void>> = {
       ["Release notes", "Releases"],
     ];
   },
+  pagerDutyPaused: () => {
+    world.connect("pagerduty", "acme", 1);
+    world.firstBotName = "Incident triage";
+    world.connectedBy = "Sam Rivera";
+    world.editable = [["Incident triage", "On-call"]];
+    world.botDetails = {
+      canEdit: true,
+      paused: true,
+      lastEvent: {
+        at: new Date(new Date().setHours(14, 22, 0, 0)).toISOString(),
+        chatId: "chat-0",
+        deliveryId: "delivery-1",
+      },
+      triggers: [
+        { bindingId: "binding-1", line: EVERY_INCIDENT, answers: null },
+      ],
+    };
+  },
   pagerDutyIncident: () => {
     world.connect("pagerduty", "acme", 1);
     world.firstBotName = "Incident triage";

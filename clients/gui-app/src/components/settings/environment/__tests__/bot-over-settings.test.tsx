@@ -103,6 +103,7 @@ function SettingsPage(props: Page): ReactNode {
                 environmentId: "env-a",
                 installKey: "S1",
                 connectedBy: null,
+                connected: true,
                 bots: props.bots,
               }}
               catalogueId="sentry"

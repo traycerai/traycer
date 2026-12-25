@@ -74,6 +74,38 @@ export function PagerDutyActivity(props: {
   ) : null;
 }
 
+/** What stands in place of the last incident while a bot is paused. */
+export function PausedLine(props: { readonly failed: boolean }): ReactNode {
+  return props.failed ? (
+    <ConnectorLine tone="failed">Couldn't resume. Try again.</ConnectorLine>
+  ) : (
+    <ConnectorLine tone="plain">Paused</ConnectorLine>
+  );
+}
+
+export function ResumeBotButton(props: {
+  readonly title: string;
+  readonly resuming: boolean;
+  readonly onPress: (button: HTMLButtonElement) => void;
+}): ReactNode {
+  const { title, resuming, onPress } = props;
+  return (
+    <Button
+      type="button"
+      size="sm"
+      aria-label={`Resume ${title}`}
+      // Not `disabled`, which would drop the focus until the answer.
+      aria-disabled={resuming || undefined}
+      aria-busy={resuming}
+      className="aria-disabled:opacity-50"
+      onClick={(event) => onPress(event.currentTarget)}
+    >
+      Resume
+      {resuming ? <MutedAgentSpinner /> : null}
+    </Button>
+  );
+}
+
 /** When the last incident came, on the list of what the connection sent. */
 export function LastIncident(props: {
   readonly bot: ConnectorUsageBot;
