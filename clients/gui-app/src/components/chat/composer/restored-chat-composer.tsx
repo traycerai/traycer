@@ -192,6 +192,8 @@ function createComposerPlacement(
     binding,
     pendingDraft: {
       mayEdit: binding.mayEdit,
+      mayKeep: binding.mayKeep,
+      awaitsChat: () => !settled && binding.mayEdit(),
       onConfirmation(callback) {
         confirm = callback;
         return () => {
@@ -461,8 +463,8 @@ function ComposerDockPane(props: {
     onDockRows,
   } = props;
   // A record that rests is `aria-hidden` for its dock too. The dock's own would
-  // restyle the whole record with each switch: the record's class looks into
-  // it with `:has()`, and other rules look for an `aria-hidden` that way.
+  // restyle much of the record with each switch: some rules look for an
+  // `aria-hidden` with `:has()`, as a button group's do.
   const hiddenByItself = hidden && !use(RecordRestsContext);
   const dropClaim = contexts.drop?.claim;
   const drop = useMemo<ComposerDropScopeBinding | null>(() => {

@@ -2578,10 +2578,12 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Asks for a read begun after the save it follows: one already sent, which
-  // the other modes may answer it with, could have begun before that save.
+  // Asks for a read begun after the save it follows, so it never shares one
+  // already sent. Nor does it wait for that one's answer: a host that holds new
+  // turns for a read holds them from the moment it is asked. A later read has
+  // every earlier save.
   "environment.readNow": {
-    mode: "fifo",
+    mode: "newest",
     joinResponseTimeoutMs: null,
     poll: null,
   },
@@ -3010,6 +3012,36 @@ export const HOST_METHOD_POLL_TABLE = {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
+  },
+  "host.factory.dashboard.edit": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.factory.dashboard.undo": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.factory.dashboard.request": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.factory.dashboard.copyLayout": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.factory.dashboard.layoutDefault": {
+    mode: (params) => (params.action === "read" ? "latest" : "fifo"),
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.work.agents": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
+    poll: { kind: "fixed", intervalMs: 15 * MINUTE_MS },
   },
 } satisfies Pick<HostMethodPolicyTable, ClientHostUnaryRpcMethod>;
 

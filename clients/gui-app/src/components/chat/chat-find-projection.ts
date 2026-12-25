@@ -1,10 +1,8 @@
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
-import { lexer, type MarkedToken, type Token, type Tokens } from "marked";
 import {
   inlineMessageFor,
   segmentsShownInTranscript,
-  visibleErrorMessage,
 } from "@/stores/chats/hidden-transcript-notices";
 import {
   buildChatActivityTimeline,
@@ -30,9 +28,34 @@ import {
 import { importedChatMarkerLabel } from "@/components/chat/segments/imported-chat-marker-display";
 import { autoJudgeUnattendedDenialText } from "@/components/chat/segments/auto-judge-unattended-denial-display";
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
-import { conversationErrorText } from "@/components/chat/segments/error-row-words";
+import {
+  conversationErrorText,
+  transcriptErrorText,
+} from "@/components/chat/segments/error-row-words";
+import {
+  proposalFindText,
+  proposalFindUnitId,
+} from "@/components/chat/segments/proposal-card-text";
+import {
+  answeredCallSubject,
+  approvalReasonFindUnitId,
+  decidedApprovalCall,
+  denialNote,
+  permissionCardFindTexts,
+  secretCardFindTexts,
+} from "@/components/chat/segments/request-card-text";
 import { uncheckedCommandOf } from "@traycer/protocol/host/agent/gui/unchecked-command";
 import { genericToolImageCaption } from "@/components/chat/segments/image-result-presentation";
+import { canvasAnnotationCardText } from "@traycer/protocol/host/agent/gui/annotation-card-text";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import {
+  externalSenderName,
+  omittedSlackFileNames,
+  slackSenderName,
+} from "@/components/chat/external-sender-label";
+import { sentMessageParts } from "@/components/chat/sent-message-parts";
+import { mentionChipLabel } from "@/lib/composer/mentions/attachments";
 import type { ImageGenerationResult } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
   rowPaintsNothing,
@@ -44,7 +67,8 @@ import {
   assistantTurnPartKey,
 } from "@/stores/chats/assistant-turn-parts";
 import { parseTraycerNextStepsMarkdown } from "@/markdown/traycer-next-steps";
-import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
+import { drawnComposerText } from "@/components/chat/composer/content-renderer/drawn-composer-text";
+import { COURIER_QUOTE_BLOCKS_SHOWN } from "@/components/courier/courier-reply-quote";
 import {
   artifactOperationVerb,
   skillOperationVerb,
@@ -57,12 +81,16 @@ import {
   planHeadline,
   planStatusBadgeLabel,
 } from "@/components/chat/segments/plan-display";
-import { normalizeSearchableText } from "@/lib/find-engine/searchable-text";
+import {
+  normalizeSearchableText,
+  searchableLine,
+} from "@/lib/find-engine/searchable-text";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import { answeredQuestionFindTexts } from "@/components/courier/courier-answered-question";
 import { isCourierLine } from "@/components/courier/courier-lines";
+import { courierSkillChangesOf } from "@/components/courier/courier-skills";
 import {
   questionBodyFindUnitId,
   questionLabelFindUnitId,
@@ -70,9 +98,9 @@ import {
 } from "@/components/chat/segments/question-find-units";
 import {
   questionAnswerWords,
-  recommendedAnswerLine,
   settledFieldValue,
 } from "@/components/chat/segments/request-question-values";
+import { skillsLineFindText } from "@/components/chat/segments/skills-line-find";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import type {
   ChatRequestInput,
@@ -123,36 +151,24 @@ export interface ChatFindUnit {
   readonly rowKey?: string;
 }
 
-const BUILT_IN_MARKED_TOKEN_TYPES = [
-  "blockquote",
-  "br",
-  "checkbox",
-  "code",
-  "codespan",
-  "def",
-  "del",
-  "em",
-  "escape",
-  "heading",
-  "hr",
-  "html",
-  "image",
-  "link",
-  "list",
-  "list_item",
-  "paragraph",
-  "space",
-  "strong",
-  "table",
-  "text",
-] as const;
+/** What every unit is read with, whichever card it is in. */
+export interface ChatFindUnitReading {
+  readonly tileInstanceId: string;
+  /** The drawn text of a message's Markdown; see `DrawnMarkdownTexts`. */
+  readonly markdownText: (markdown: string) => string;
+  /** A file's path as a permission card shows it, under the chat's folder. */
+  readonly shownPath: (path: string) => string;
+}
 
 /**
  * How the transcript is being DRAWN, which Find has to mirror exactly: hidden
  * thinking and hidden notices have no painted text to match, and a turn drawn
  * as several list rows needs its units to name the row that paints them.
  */
-interface ChatFindRendering {
+interface ChatFindRendering extends Omit<
+  ChatFindUnitReading,
+  "tileInstanceId"
+> {
   readonly hideReasoning: boolean;
   readonly queuePauseReasonProtocolSupported: boolean | null;
   /**
@@ -175,8 +191,8 @@ interface ChatFindRendering {
 }
 
 /** The rendering, and what one row reads of the others. */
-interface ChatFindReading extends ChatFindRendering {
-  /** An answer bubble's words by its row id; see `questionAnswerReader`. */
+interface ChatFindReading extends ChatFindRendering, ChatFindUnitReading {
+  /** An answer bubble's words by its row id; see `requestAnswerReader`. */
   readonly answerWords: (messageId: string) => string | null;
 }
 
@@ -203,19 +219,15 @@ export function buildChatFindRows(
 ): ReadonlyArray<ChatFindRow> {
   const reading: ChatFindReading = {
     ...rendering,
-    answerWords: questionAnswerReader(messages),
+    tileInstanceId,
+    answerWords: requestAnswerReader(messages),
   };
   return messages.map((message) => {
     // A row the tile withholds (`rowPaintsNothing`: a person's reaction, which
     // is a mark under the message it names) has no text to paint a hit on.
     const units = rowPaintsNothing(message)
       ? NO_UNITS
-      : chatFindUnitsForMessage(
-          message,
-          tileInstanceId,
-          promotedToolBlockIds,
-          reading,
-        );
+      : chatFindUnitsForMessage(message, promotedToolBlockIds, reading);
     return {
       messageId: message.id,
       recordIds: message.turnMessageIds ?? [
@@ -226,20 +238,34 @@ export function buildChatFindRows(
   });
 }
 
-/** What `TextSegment` paints of Markdown: its next-step blocks' prose, and the rest as rendered. */
+/** What `TextSegment` paints of Markdown: its next-step blocks' prose and steps, and the rest as rendered. */
 function textSegmentSearchText(
-  markdown: string,
-  isStreaming: boolean,
+  segment: Extract<MessageSegment, { kind: "text" }>,
+  reading: ChatFindUnitReading,
 ): ReadonlyArray<string> {
-  return parseTraycerNextStepsMarkdown(markdown, isStreaming).map((part) =>
-    markdownToChatSearchText(
-      part.kind === "markdown" ? part.markdown : part.prose,
-    ),
+  return parseTraycerNextStepsMarkdown(
+    segment.markdown,
+    segment.isStreaming,
+  ).flatMap((part) =>
+    part.kind === "markdown"
+      ? [reading.markdownText(part.markdown)]
+      : [
+          reading.markdownText(part.prose),
+          ...part.options.map((option) => searchableLine(option.prompt)),
+        ],
   );
 }
 
-export function markdownToChatSearchText(markdown: string): string {
-  return normalizeSearchableText(tokensToText(lexer(markdown, { gfm: true })));
+/** The steps `ReplyNextSteps` draws under a bot's message to the person. */
+function nextStepsSearchUnit(
+  segment: { readonly id: string; readonly nextSteps?: readonly string[] },
+  parentChain: ReadonlyArray<ChatCollapsibleKey>,
+): ChatFindUnit | null {
+  return chatFindUnit({
+    unitId: chatFindNextStepsUnitId(segment.id),
+    text: (segment.nextSteps ?? []).map(searchableLine).join("\n"),
+    owningChain: parentChain,
+  });
 }
 
 export function chatFindMessageContentUnitId(messageId: string): string {
@@ -249,6 +275,26 @@ export function chatFindMessageContentUnitId(messageId: string): string {
 /** The strip of a reply's quote, above the message's own content. */
 export function chatFindReplyQuoteUnitId(messageId: string): string {
   return `message:${messageId}:reply-quote`;
+}
+
+/** Who sent a message from another app, above it. */
+export function chatFindMessageSenderUnitId(messageId: string): string {
+  return `message:${messageId}:sender`;
+}
+
+/** The names of the files a Slack message left behind, under it. */
+export function chatFindOmittedFilesUnitId(messageId: string): string {
+  return `message:${messageId}:omitted-files`;
+}
+
+/** The notes a person made on a page or canvas, above their message. */
+export function chatFindAnnotationsUnitId(messageId: string): string {
+  return `message:${messageId}:annotations`;
+}
+
+/** The next steps a bot's message to the person offers, under it. */
+export function chatFindNextStepsUnitId(segmentId: string): string {
+  return `next-steps:${segmentId}`;
 }
 
 export function chatFindSegmentUnitId(segmentId: string): string {
@@ -306,7 +352,7 @@ export function chatFindSubagentChatResultUnitId(cardId: string): string {
  */
 export function buildSubagentChatFindRows(
   card: SubagentSegment | null,
-  tileInstanceId: string,
+  reading: ChatFindUnitReading,
 ): ReadonlyArray<ChatFindRow> {
   if (card === null) return [];
   // Mirrors the view: no Result panel once the conversation has text.
@@ -326,13 +372,13 @@ export function buildSubagentChatFindRows(
             owningChain: [],
           }),
         ]),
-        ...subagentConversationSearchUnits(card, [], tileInstanceId),
+        ...subagentConversationSearchUnits(card, [], reading),
         ...compactUnits([
           shownResult === null
             ? null
             : chatFindUnit({
                 unitId: chatFindSubagentChatResultUnitId(card.id),
-                text: markdownToChatSearchText(shownResult),
+                text: reading.markdownText(shownResult),
                 owningChain: [],
               }),
           toolImageGallerySearchUnit(card.id, card.toolImageResults, []),
@@ -352,7 +398,6 @@ export function chatFindA2AReceivedBodyUnitId(messageId: string): string {
 
 function chatFindUnitsForMessage(
   message: ChatMessageModel,
-  tileInstanceId: string,
   promotedToolBlockIds: ReadonlySet<string>,
   rendering: ChatFindReading,
 ): ReadonlyArray<ChatFindUnit> {
@@ -378,23 +423,30 @@ function chatFindUnitsForMessage(
     ): ReadonlyArray<ChatFindUnit> => {
       if (botConversation && item.kind === "segment") {
         if (item.segment.kind === "interview") {
-          return foldingCardUnits(
-            tileInstanceId,
-            [],
-            item.segment.id,
-            answeredQuestionFindTexts(item.segment),
-          );
+          const card = {
+            cardId: item.segment.id,
+            texts: answeredQuestionFindTexts(item.segment),
+          };
+          return foldingCardUnits(card, rendering, []);
+        }
+        const proposal =
+          item.segment.kind === "tool"
+            ? proposalFindText(item.segment, true)
+            : null;
+        if (proposal !== null) {
+          const card = proposalCard(item.segment.id, proposal);
+          return foldingCardUnits(card, rendering, []);
         }
         if (item.segment.kind === "error" && settled === null) {
           const unitId = chatFindSegmentUnitId(item.segment.id);
-          return foldingCardUnits(tileInstanceId, [], unitId, [
-            { unitId, text: conversationErrorText(item.segment) },
-          ]);
+          const text = conversationErrorText(item.segment);
+          const card = { cardId: unitId, texts: [{ unitId, text }] };
+          return foldingCardUnits(card, rendering, []);
         }
       }
       return settled !== null && item.kind === "segment"
-        ? settledCardSearchUnits(item.segment, settled, tileInstanceId)
-        : timelineItemSearchUnits(item, tileInstanceId);
+        ? settledCardSearchUnits(item.segment, settled, rendering)
+        : timelineItemSearchUnits(item, rendering);
     };
     const cuts = rendering.splitLongTurns
       ? assistantTurnPartCuts(message.segments)
@@ -430,9 +482,9 @@ function chatFindUnitsForMessage(
     return compactUnits([
       chatFindUnit({
         unitId: chatFindA2AReceivedBodyUnitId(message.id),
-        text: markdownToChatSearchText(message.content),
+        text: rendering.markdownText(message.content),
         owningChain: [
-          deriveA2AReceivedCollapsibleKey(tileInstanceId, message.id),
+          deriveA2AReceivedCollapsibleKey(rendering.tileInstanceId, message.id),
         ],
       }),
     ]);
@@ -445,26 +497,91 @@ function chatFindUnitsForMessage(
   // singleSpecialSegment predicate), so index the segment.
   const specialSegment = singleSpecialSegment(message.segments);
   if (specialSegment !== null) {
-    return segmentSearchUnits(specialSegment, tileInstanceId, []);
+    return segmentSearchUnits(specialSegment, rendering, []);
   }
 
   return personMessageSearchUnits(message, rendering);
 }
 
-/** The units of a card that folds its words away, which a match opens (`useCardFind`). */
+/** A card that folds its words away. A match opens it by `cardId` (`useCardFind`). */
+interface FoldingCard {
+  readonly cardId: string;
+  readonly texts: ReadonlyArray<{
+    readonly unitId: string;
+    readonly text: string;
+  }>;
+}
+
 function foldingCardUnits(
-  tileInstanceId: string,
+  card: FoldingCard,
+  reading: ChatFindUnitReading,
   parentChain: ReadonlyArray<ChatCollapsibleKey>,
-  cardId: string,
-  texts: ReadonlyArray<{ readonly unitId: string; readonly text: string }>,
 ): ReadonlyArray<ChatFindUnit> {
   const owningChain = [
     ...parentChain,
-    deriveInterviewCollapsibleKey(tileInstanceId, cardId),
+    deriveInterviewCollapsibleKey(reading.tileInstanceId, card.cardId),
   ];
   return compactUnits(
-    texts.map((entry) => chatFindUnit({ ...entry, owningChain })),
+    card.texts.map((entry) => chatFindUnit({ ...entry, owningChain })),
   );
+}
+
+function proposalCard(blockId: string, text: string): FoldingCard {
+  return {
+    cardId: blockId,
+    texts: [{ unitId: proposalFindUnitId(blockId), text }],
+  };
+}
+
+/**
+ * The card a segment is, where it asks the person for something or proposes
+ * it; `null` for any other segment.
+ */
+function requestCard(
+  segment: MessageSegment,
+  reading: ChatFindUnitReading,
+): FoldingCard | null {
+  if (segment.kind === "approval" && segment.request !== undefined) {
+    const { requestId, settlement } = segment.request;
+    const subject = { kind: "tool", segment } as const;
+    return {
+      cardId: requestId,
+      texts: permissionCardFindTexts(requestId, subject, settlement),
+    };
+  }
+  if (segment.kind === "file_change" && segment.request !== undefined) {
+    const { requestId, settlement } = segment.request.stamp;
+    const subject = {
+      kind: "fileEdit",
+      paths: segment.request.paths.map(reading.shownPath),
+      operation: segment.operation,
+    } as const;
+    return {
+      cardId: requestId,
+      texts: permissionCardFindTexts(requestId, subject, settlement),
+    };
+  }
+  return segment.kind === "tool" ? toolCard(segment, reading) : null;
+}
+
+function toolCard(
+  segment: ToolSegment,
+  reading: ChatFindUnitReading,
+): FoldingCard | null {
+  if (segment.request === undefined) {
+    const proposal = proposalFindText(segment, false);
+    return proposal === null ? null : proposalCard(segment.id, proposal);
+  }
+  const { input, requestId, secret, settlement } = segment.request;
+  if (secret !== null) {
+    return { cardId: requestId, texts: secretCardFindTexts(requestId, secret) };
+  }
+  return input === null
+    ? null
+    : {
+        cardId: requestId,
+        texts: questionCardTexts(requestId, input, settlement, reading),
+      };
 }
 
 /** What `RequestQuestionCard` draws of a question, by the unit it is drawn in. */
@@ -472,6 +589,7 @@ function questionCardTexts(
   requestId: string,
   input: ChatRequestInput,
   settlement: ChatRequestSettlement | null,
+  reading: ChatFindUnitReading,
 ): ReadonlyArray<{ readonly unitId: string; readonly text: string }> {
   return [
     { unitId: questionTitleFindUnitId(requestId), text: input.title ?? "" },
@@ -488,15 +606,13 @@ function questionCardTexts(
         {
           unitId: questionBodyFindUnitId(requestId, index),
           text: [
-            field.details === null
-              ? ""
-              : markdownToChatSearchText(field.details),
+            field.details === null ? "" : reading.markdownText(field.details),
             ...field.options.flatMap((option) => [
               option.label,
               option.description ?? "",
             ]),
             typed ?? "",
-            recommendedAnswerLine(field) ?? "",
+            field.pick?.text ?? "",
           ].join("\n"),
         },
       ];
@@ -505,55 +621,85 @@ function questionCardTexts(
 }
 
 /**
- * The words an answer's bubble draws, read from the question the rows hold it
- * under; `null` for one whose question is not among them, which the bubble
- * cannot name either. The questions are gathered on the first answer asked
+ * The words an answer's bubble draws, read from the request the rows hold it
+ * under; `null` for one whose request is not among them, which the bubble
+ * cannot name either. The requests are gathered on the first answer asked
  * about, so a chat with none walks nothing.
  */
-function questionAnswerReader(
+function requestAnswerReader(
   messages: ReadonlyArray<ChatMessageModel>,
 ): (messageId: string) => string | null {
-  let stamps: ReadonlyMap<string, ChatRequestStamp> | null = null;
+  let answers: ReadonlyMap<string, string> | null = null;
   return (messageId) => {
     const requestId = requestIdOfAnswerMessage(messageId);
     if (requestId === null) return null;
-    stamps ??= new Map(
+    answers ??= new Map(
       messages.flatMap((message) =>
-        message.segments.flatMap((segment) =>
-          segment.kind === "tool" && segment.request !== undefined
-            ? [[segment.request.requestId, segment.request] as const]
-            : [],
-        ),
+        message.segments.flatMap((segment) => {
+          const answer = requestAnswerOf(segment);
+          return answer === null ? [] : [answer];
+        }),
       ),
     );
-    const stamp = stamps.get(requestId);
-    if (stamp === undefined || stamp.input === null) return null;
-    return stamp.settlement === null
-      ? null
-      : questionAnswerWords(stamp.input, stamp.settlement);
+    return answers.get(requestId) ?? null;
   };
 }
 
-/** A message drawn by `UserMessageBody` as its content, and a reply's quote above it. */
+/** The request `segment` raised, and its answer as `RequestAnswerWords` draws it. */
+function requestAnswerOf(
+  segment: MessageSegment,
+): readonly [requestId: string, words: string] | null {
+  if (segment.kind === "file_change" && segment.request !== undefined) {
+    return permissionAnswer(segment.request.stamp, segment.filePath);
+  }
+  if (segment.kind === "approval" && segment.request !== undefined) {
+    return permissionAnswer(segment.request, answeredCallSubject(segment));
+  }
+  if (segment.kind !== "tool" || segment.request === undefined) return null;
+  const { input, requestId, secret, settlement } = segment.request;
+  if (settlement === null) return null;
+  if (secret !== null) return [requestId, secret.name];
+  return input === null
+    ? null
+    : [requestId, questionAnswerWords(input, settlement)];
+}
+
+function permissionAnswer(
+  { requestId, settlement }: ChatRequestStamp,
+  subject: string,
+): readonly [requestId: string, words: string] | null {
+  if (settlement === null) return null;
+  return [
+    requestId,
+    [searchableLine(subject), denialNote(settlement)].join("\n"),
+  ];
+}
+
+/** A message drawn by `UserMessageBody`: its content, and what stands around it. */
 function personMessageSearchUnits(
   message: ChatMessageModel,
   rendering: ChatFindRendering,
 ): ReadonlyArray<ChatFindUnit> {
-  // Every other user/system message renders its whole body as ONE anchor
+  // Every other user/system message renders its own words as ONE anchor
   // (message:{id}:content) via UserMessageBody - never per-segment anchors. Its
   // `text` segments mirror that content, so also projecting them would
   // double-count every match with a phantom unit that has no anchor to paint.
   // Project the content unit alone so the count matches what actually renders.
-  // The DISPLAY projection, not the clipboard one: find has to index the text
-  // the DOM actually paints, or a `$`-written chip is unfindable by what it
-  // reads as and findable by a `/name` the highlighter cannot locate.
   // A reply's quote is drawn apart, one line of it: the rest of what it quotes
   // is on screen only at the message it answers.
   const replyQuote = rendering.drawnReplyQuote?.(message) ?? null;
-  const content = replyQuote?.rest ?? message.structuredContent;
-  const contentText =
-    content === null ? message.content : composerDisplayPlainText(content);
+  const { externalMessage, slackMessage } = message;
   return compactUnits([
+    chatFindUnit({
+      unitId: chatFindMessageSenderUnitId(message.id),
+      text: messageSenderText(message),
+      owningChain: [],
+    }),
+    chatFindUnit({
+      unitId: chatFindAnnotationsUnitId(message.id),
+      text: (message.browserAnnotations ?? []).map(annotationText).join("\n"),
+      owningChain: [],
+    }),
     replyQuote === null
       ? null
       : chatFindUnit({
@@ -564,10 +710,59 @@ function personMessageSearchUnits(
         }),
     chatFindUnit({
       unitId: chatFindMessageContentUnitId(message.id),
-      text: contentText,
+      text: personMessageText(
+        message,
+        replyQuote?.rest ?? message.structuredContent,
+        rendering,
+      ),
       owningChain: [],
     }),
+    slackMessage === undefined || externalMessage !== undefined
+      ? null
+      : chatFindUnit({
+          unitId: chatFindOmittedFilesUnitId(message.id),
+          text: omittedSlackFileNames(slackMessage),
+          owningChain: [],
+        }),
   ]);
+}
+
+function messageSenderText(message: ChatMessageModel): string {
+  if (message.externalMessage !== undefined)
+    return externalSenderName(message.externalMessage.sender);
+  return message.slackMessage === undefined
+    ? ""
+    : slackSenderName(message.slackMessage);
+}
+
+/** A note's card: what the person wrote, and on a canvas what it points at. */
+function annotationText(record: BrowserAnnotationRecord): string {
+  if ("tabId" in record) return searchableLine(record.comment);
+  const { title, label } = canvasAnnotationCardText(record);
+  return [title, label].map(searchableLine).join("\n");
+}
+
+function personMessageText(
+  message: ChatMessageModel,
+  content: JsonContent | null,
+  rendering: ChatFindRendering,
+): string {
+  // Drawn as sent, on its own lines (`SlackMessageDisplayView`).
+  if (message.slackMessage !== undefined) return message.content;
+  if (content === null)
+    return searchableLine(
+      sentMessageParts(message.content, message.attachments)
+        .map((part) =>
+          part.kind === "text" ? part.text : mentionChipLabel(part.mention),
+        )
+        .join(""),
+    );
+  return drawnComposerText(
+    content,
+    rendering.isBotConversationRow(message)
+      ? COURIER_QUOTE_BLOCKS_SHOWN
+      : Number.POSITIVE_INFINITY,
+  );
 }
 
 /**
@@ -596,7 +791,7 @@ function settledCardSegmentIds(
 function settledCardSearchUnits(
   segment: MessageSegment,
   settled: { readonly noticeId: string; readonly anchorId: string },
-  tileInstanceId: string,
+  reading: ChatFindUnitReading,
 ): ReadonlyArray<ChatFindUnit> {
   if (segment.id === settled.anchorId) return [];
   if (segment.id === settled.noticeId && segment.kind === "provider_notice") {
@@ -608,15 +803,15 @@ function settledCardSearchUnits(
       }),
     ]);
   }
-  return segmentSearchUnits(segment, tileInstanceId, []);
+  return segmentSearchUnits(segment, reading, []);
 }
 
 function timelineItemSearchUnits(
   item: ChatActivityTimelineItem,
-  tileInstanceId: string,
+  reading: ChatFindUnitReading,
 ): ReadonlyArray<ChatFindUnit> {
   if (item.kind === "segment") {
-    return segmentSearchUnits(item.segment, tileInstanceId, []);
+    return segmentSearchUnits(item.segment, reading, []);
   }
   // The sandbox card paints live state and is `data-find-skip`.
   if (item.kind === "sandbox_group") return [];
@@ -626,11 +821,11 @@ function timelineItemSearchUnits(
       segment: item.segment,
       renderId,
       parentChain: [],
-      ownKey: deriveSubagentCollapsibleKey(tileInstanceId, renderId),
-      tileInstanceId,
+      ownKey: deriveSubagentCollapsibleKey(reading.tileInstanceId, renderId),
+      reading,
     });
   }
-  return activityGroupSearchUnits(item.group, tileInstanceId, []);
+  return activityGroupSearchUnits(item.group, reading, []);
 }
 
 /**
@@ -640,10 +835,13 @@ function timelineItemSearchUnits(
  */
 function activityGroupSearchUnits(
   group: ActivityGroupModel,
-  tileInstanceId: string,
+  reading: ChatFindUnitReading,
   parentChain: ReadonlyArray<ChatCollapsibleKey>,
 ): ReadonlyArray<ChatFindUnit> {
-  const groupKey = deriveActivityGroupCollapsibleKey(tileInstanceId, group.id);
+  const groupKey = deriveActivityGroupCollapsibleKey(
+    reading.tileInstanceId,
+    group.id,
+  );
   // Hoisted: a group property, not a per-child one, and computing it inside the
   // flatMap would walk the segment list once per segment.
   const headerlessReasoning = hidesSoleReasoningHeader(group.segments);
@@ -664,7 +862,7 @@ function activityGroupSearchUnits(
         segment,
         groupId: group.id,
         groupChain: [...parentChain, groupKey],
-        tileInstanceId,
+        reading,
         headerlessReasoning,
       }),
     ),
@@ -675,7 +873,7 @@ interface ActivityGroupChildSearchUnitsArgs {
   readonly segment: ActivityGroupModel["segments"][number];
   readonly groupId: string;
   readonly groupChain: ReadonlyArray<ChatCollapsibleKey>;
-  readonly tileInstanceId: string;
+  readonly reading: ChatFindUnitReading;
   /** The group's sole reasoning block renders unheaded, so it has no anchor. */
   readonly headerlessReasoning: boolean;
 }
@@ -683,7 +881,7 @@ interface ActivityGroupChildSearchUnitsArgs {
 function activityGroupChildSearchUnits(
   args: ActivityGroupChildSearchUnitsArgs,
 ): ReadonlyArray<ChatFindUnit> {
-  const { segment, groupId, groupChain, tileInstanceId } = args;
+  const { segment, groupId, groupChain, reading } = args;
   if (segment.kind === "autonomous_resume") return [];
   if (segment.kind === "reasoning" && args.headerlessReasoning) return [];
   if (segment.kind === "subagent") {
@@ -692,21 +890,30 @@ function activityGroupChildSearchUnits(
       segment,
       renderId,
       parentChain: groupChain,
-      ownKey: deriveSubagentCollapsibleKey(tileInstanceId, renderId),
-      tileInstanceId,
+      ownKey: deriveSubagentCollapsibleKey(reading.tileInstanceId, renderId),
+      reading,
     });
   }
   if (segment.kind === "tool" && segment.agentMessageSend !== null) {
     return compactUnits([
       chatFindUnit({
         unitId: chatFindA2ASendBodyUnitId(segment.id),
-        text: markdownToChatSearchText(segment.agentMessageSend.message),
+        text: reading.markdownText(segment.agentMessageSend.message),
         owningChain: [
           ...groupChain,
-          deriveA2ASendCollapsibleKey(tileInstanceId, segment.id),
+          deriveA2ASendCollapsibleKey(reading.tileInstanceId, segment.id),
         ],
       }),
     ]);
+  }
+
+  if (segment.kind === "approval") {
+    return decidedApprovalUnits(
+      segment,
+      chatFindActivityGroupChildHeaderUnitId(groupId, segment.id),
+      groupChain,
+      reading,
+    );
   }
 
   return compactUnits([
@@ -744,13 +951,23 @@ function compactUnits(
 /** `parentChain`: see `activityGroupSearchUnits`. */
 function segmentSearchUnits(
   segment: MessageSegment,
-  tileInstanceId: string,
+  reading: ChatFindUnitReading,
   parentChain: ReadonlyArray<ChatCollapsibleKey>,
 ): ReadonlyArray<ChatFindUnit> {
-  // The line names chats, documents or a skill, not what was sent or written.
+  const skillChanges = courierSkillChangesOf(segment);
+  if (skillChanges !== null) {
+    return compactUnits([
+      chatFindUnit({
+        unitId: chatFindSegmentUnitId(segment.id),
+        text: skillsLineFindText(skillChanges),
+        owningChain: parentChain,
+      }),
+    ]);
+  }
+  // Any other line names chats or documents, not what was sent or written.
   if (isCourierLine(segment)) return [];
   if (segment.kind === "interview") {
-    return interviewSearchUnits(segment, tileInstanceId);
+    return interviewSearchUnits(segment, reading);
   }
   if (segment.kind === "subagent") {
     const renderId = segment.id;
@@ -758,44 +975,45 @@ function segmentSearchUnits(
       segment,
       renderId,
       parentChain,
-      ownKey: deriveSubagentCollapsibleKey(tileInstanceId, renderId),
-      tileInstanceId,
+      ownKey: deriveSubagentCollapsibleKey(reading.tileInstanceId, renderId),
+      reading,
     });
   }
   if (segment.kind === "tool" && segment.agentMessageSend !== null) {
     return compactUnits([
       chatFindUnit({
         unitId: chatFindA2ASendBodyUnitId(segment.id),
-        text: markdownToChatSearchText(segment.agentMessageSend.message),
+        text: reading.markdownText(segment.agentMessageSend.message),
         // A message to the person is plain text, with no card to open.
         owningChain:
           personMessageOf(segment) !== null
             ? parentChain
             : [
                 ...parentChain,
-                deriveA2ASendCollapsibleKey(tileInstanceId, segment.id),
+                deriveA2ASendCollapsibleKey(reading.tileInstanceId, segment.id),
               ],
       }),
+      nextStepsSearchUnit(segment, parentChain),
     ]);
   }
-  const question = segment.kind === "tool" ? segment.request : undefined;
-  if (question !== undefined && question.input !== null) {
-    const { requestId, input, settlement } = question;
-    return foldingCardUnits(
-      tileInstanceId,
-      parentChain,
-      requestId,
-      questionCardTexts(requestId, input, settlement),
-    );
-  }
+  const card = requestCard(segment, reading);
+  if (card !== null) return foldingCardUnits(card, reading, parentChain);
   if (
     segment.kind === "provider_notice" &&
     isUncheckedCommandNotice(segment.id)
   ) {
     const unitId = chatFindSegmentUnitId(segment.id);
-    return foldingCardUnits(tileInstanceId, parentChain, unitId, [
-      { unitId, text: uncheckedCommandOf(segment.message ?? null) },
-    ]);
+    const text = uncheckedCommandOf(segment.message ?? null);
+    const notice = { cardId: unitId, texts: [{ unitId, text }] };
+    return foldingCardUnits(notice, reading, parentChain);
+  }
+  if (segment.kind === "approval") {
+    return decidedApprovalUnits(
+      segment,
+      chatFindSegmentUnitId(segment.id),
+      parentChain,
+      reading,
+    );
   }
   if (segment.kind === "tool") {
     return compactUnits([
@@ -811,8 +1029,34 @@ function segmentSearchUnits(
   return compactUnits([
     chatFindUnit({
       unitId: chatFindSegmentUnitId(segment.id),
-      text: segmentSearchText(segment).join("\n"),
+      text: segmentSearchText(segment, reading).join("\n"),
       owningChain: parentChain,
+    }),
+    segment.kind === "text" ? nextStepsSearchUnit(segment, parentChain) : null,
+  ]);
+}
+
+/** A decided approval's line, and the reason under it, which a match opens. */
+function decidedApprovalUnits(
+  segment: ApprovalSegment,
+  lineUnitId: string,
+  parentChain: ReadonlyArray<ChatCollapsibleKey>,
+  reading: ChatFindUnitReading,
+): ReadonlyArray<ChatFindUnit> {
+  const reasonUnitId = approvalReasonFindUnitId(lineUnitId);
+  return compactUnits([
+    chatFindUnit({
+      unitId: lineUnitId,
+      text: decidedApprovalCall(segment),
+      owningChain: parentChain,
+    }),
+    chatFindUnit({
+      unitId: reasonUnitId,
+      text: segment.decision?.reason ?? "",
+      owningChain: [
+        ...parentChain,
+        deriveInterviewCollapsibleKey(reading.tileInstanceId, reasonUnitId),
+      ],
     }),
   ]);
 }
@@ -855,7 +1099,7 @@ function toolImageGallerySearchUnit(
 
 function interviewSearchUnits(
   segment: InterviewSegment,
-  tileInstanceId: string,
+  reading: ChatFindUnitReading,
 ): ReadonlyArray<ChatFindUnit> {
   if (segment.status === "streaming") return [];
   const model = deriveInterviewReviewModel({
@@ -874,7 +1118,7 @@ function interviewSearchUnits(
   // therefore owns the same force-open chain as the rendered card, including
   // the summary (which remains mounted both before and after expansion).
   const owningChain = [
-    deriveInterviewCollapsibleKey(tileInstanceId, segment.id),
+    deriveInterviewCollapsibleKey(reading.tileInstanceId, segment.id),
   ];
   return model.searchableFields.map((field) => ({
     unitId: field.unitId,
@@ -885,10 +1129,13 @@ function interviewSearchUnits(
 
 // The branch count mirrors the persisted chat segment taxonomy.
 // eslint-disable-next-line complexity
-function segmentSearchText(segment: MessageSegment): ReadonlyArray<string> {
+function segmentSearchText(
+  segment: MessageSegment,
+  reading: ChatFindUnitReading,
+): ReadonlyArray<string> {
   switch (segment.kind) {
     case "text":
-      return textSegmentSearchText(segment.markdown, segment.isStreaming);
+      return textSegmentSearchText(segment, reading);
     case "reasoning":
       return reasoningSegmentSearchText(segment);
     case "tool":
@@ -902,7 +1149,8 @@ function segmentSearchText(segment: MessageSegment): ReadonlyArray<string> {
     case "subagent":
       return subagentBodySearchText(segment);
     case "approval":
-      return approvalLineSearchText(segment);
+      // Drawn as units of their own (`decidedApprovalUnits`).
+      return [];
     case "artifact_operation":
       return [
         normalizeSearchableText(
@@ -918,14 +1166,7 @@ function segmentSearchText(segment: MessageSegment): ReadonlyArray<string> {
     case "todo":
       return todoSegmentSearchText(segment);
     case "error":
-      return [
-        normalizeSearchableText(
-          [
-            visibleErrorMessage(segment.code, segment.message),
-            segment.code,
-          ].join(" "),
-        ),
-      ];
+      return [transcriptErrorText(segment)];
     case "compaction":
       if (segment.status === "errored" && segment.notApplied) {
         return [
@@ -1021,8 +1262,8 @@ function activityGroupChildHeaderSearchText(
     case "file_change":
       return fileChangeSegmentSearchText(segment);
     case "approval":
-      return approvalLineSearchText(segment);
     case "subagent":
+      // Each has units of its own.
       return [];
     case "reasoning":
       return reasoningSegmentSearchText(segment);
@@ -1034,36 +1275,17 @@ function activityGroupChildHeaderSearchText(
   }
 }
 
-function approvalLineSearchText(
-  segment: ApprovalSegment,
-): ReadonlyArray<string> {
-  // Mirror the outcome line's row: its verdict and what it was about
-  // (`DecidedApprovalLine`). The opened details are unanchored, so indexing
-  // them would count matches that cannot paint. A permission card is
-  // `data-find-skip`: it folds.
-  if (segment.request !== undefined) return [];
-  const { toolName, inputSummary, inputDetail } = segment;
-  return [
-    segment.decision?.approved === true ? "Allowed once" : "Denied",
-    toolHeaderLine(toolName, inputSummary, inputDetail) ??
-      toolName ??
-      segment.description ??
-      "Approval",
-  ];
-}
-
 function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
   // A stamped setup card paints live setup state and is `data-find-skip`.
   if (segment.sandboxSetupProposal !== undefined) return [];
-  // The proposal card paints the catalogue name and is `data-find-skip`.
+  // A proposal's card and a request's have units of their own.
   if (
     segment.connectorProposal !== undefined ||
     segment.deferredTriggerProposal !== undefined ||
-    segment.triggerProposal !== undefined
+    segment.triggerProposal !== undefined ||
+    segment.request !== undefined
   )
     return [];
-  // So does a secret request's card. A question's has units of its own.
-  if (segment.request !== undefined) return [];
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
   if (segment.artifact !== null) return [];
@@ -1189,13 +1411,13 @@ interface SubagentSegmentSearchUnitsArgs {
   readonly renderId: string;
   readonly parentChain: ReadonlyArray<ChatCollapsibleKey>;
   readonly ownKey: ChatCollapsibleKey;
-  readonly tileInstanceId: string;
+  readonly reading: ChatFindUnitReading;
 }
 
 function subagentSegmentSearchUnits(
   args: SubagentSegmentSearchUnitsArgs,
 ): ReadonlyArray<ChatFindUnit> {
-  const { ownKey, parentChain, renderId, segment, tileInstanceId } = args;
+  const { ownKey, parentChain, renderId, segment, reading } = args;
   const bodyChain = [...parentChain, ownKey];
   // Mirrors `SubagentResultSection`: no panel once the card has child text.
   const shownResult = subagentHasChildText(segment.children)
@@ -1214,13 +1436,13 @@ function subagentSegmentSearchUnits(
         owningChain: bodyChain,
       }),
     ]),
-    ...subagentConversationSearchUnits(segment, bodyChain, tileInstanceId),
+    ...subagentConversationSearchUnits(segment, bodyChain, reading),
     ...compactUnits([
       shownResult === null
         ? null
         : chatFindUnit({
             unitId: chatFindSubagentResultUnitId(renderId),
-            text: markdownToChatSearchText(shownResult),
+            text: reading.markdownText(shownResult),
             owningChain: bodyChain,
           }),
       toolImageGallerySearchUnit(
@@ -1242,7 +1464,7 @@ const NO_PROMOTED_TOOL_BLOCK_IDS: ReadonlySet<string> = new Set();
 function subagentConversationSearchUnits(
   segment: SubagentSegment,
   bodyChain: ReadonlyArray<ChatCollapsibleKey>,
-  tileInstanceId: string,
+  reading: ChatFindUnitReading,
 ): ReadonlyArray<ChatFindUnit> {
   if (segment.children.length === 0) return [];
   return buildChatActivityTimeline(segment.children, {
@@ -1253,7 +1475,7 @@ function subagentConversationSearchUnits(
     hideReasoning: !isThinkingShown(),
   }).flatMap((item) => {
     if (item.kind === "activity_group") {
-      return activityGroupSearchUnits(item.group, tileInstanceId, bodyChain);
+      return activityGroupSearchUnits(item.group, reading, bodyChain);
     }
     if (item.kind === "sandbox_group") return [];
     if (item.kind === "promoted_subagent") {
@@ -1261,11 +1483,14 @@ function subagentConversationSearchUnits(
         segment: item.segment,
         renderId: item.segment.id,
         parentChain: bodyChain,
-        ownKey: deriveSubagentCollapsibleKey(tileInstanceId, item.segment.id),
-        tileInstanceId,
+        ownKey: deriveSubagentCollapsibleKey(
+          reading.tileInstanceId,
+          item.segment.id,
+        ),
+        reading,
       });
     }
-    return segmentSearchUnits(item.segment, tileInstanceId, bodyChain);
+    return segmentSearchUnits(item.segment, reading, bodyChain);
   });
 }
 
@@ -1351,68 +1576,6 @@ function todoSegmentSearchText(
     `${done} of ${segment.items.length} Done`,
     ...segment.items.map((item) => segmentStepLabel(item)),
   ];
-}
-
-function tokensToText(tokens: ReadonlyArray<Token>): string {
-  return tokens
-    .flatMap((token) => {
-      const text = tokenToText(token);
-      return text.length > 0 ? [text] : [];
-    })
-    .join("\n");
-}
-
-// The branch count follows marked's token union.
-// eslint-disable-next-line complexity
-function tokenToText(token: Token): string {
-  if (!isBuiltInMarkedToken(token)) return "";
-
-  switch (token.type) {
-    case "space":
-    case "hr":
-    case "def":
-    case "html":
-    case "br":
-      return "";
-    case "code":
-    case "codespan":
-    case "escape":
-    case "text":
-      return token.text;
-    case "image":
-      return token.text;
-    case "blockquote":
-    case "del":
-    case "em":
-    case "heading":
-    case "link":
-    case "paragraph":
-    case "strong":
-      return tokensToText(token.tokens);
-    case "list":
-      return token.items.map(tokenToText).join("\n");
-    case "list_item":
-      return tokensToText(token.tokens);
-    case "checkbox":
-      return token.checked ? "checked" : "unchecked";
-    case "table":
-      return tableToText(token);
-    default:
-      return "";
-  }
-}
-
-function tableToText(token: Tokens.Table): string {
-  return [
-    ...token.header.map((cell) => tokensToText(cell.tokens)),
-    ...token.rows.flatMap((row) =>
-      row.map((cell) => tokensToText(cell.tokens)),
-    ),
-  ].join("\n");
-}
-
-function isBuiltInMarkedToken(token: Token): token is MarkedToken {
-  return BUILT_IN_MARKED_TOKEN_TYPES.some((type) => type === token.type);
 }
 
 function fileChangeVerb(operation: string): string {

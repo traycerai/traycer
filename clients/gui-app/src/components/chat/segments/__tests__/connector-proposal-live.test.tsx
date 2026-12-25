@@ -1,3 +1,4 @@
+import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   installLiveHarness,
   EPIC_ID,
@@ -259,7 +260,9 @@ describe("ConnectorProposalLive", () => {
       await waitFor(() =>
         expect(harness.servicesCalls).toEqual([ENVIRONMENT_ID]),
       );
-      expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+      expect(
+        await screen.findByText(markedLine("Connect Slack to Personal")),
+      ).toBeTruthy();
       expect.soft(screen.queryByText(name)).toBeNull();
 
       await act(async () => {
@@ -294,7 +297,9 @@ describe("ConnectorProposalLive", () => {
     await waitFor(() => {
       expect(screen.getByText("Connected")).toBeTruthy();
     });
-    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+    expect(
+      await screen.findByText(markedLine("Connect Slack to Personal")),
+    ).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
     expect(connect).not.toHaveBeenCalled();
@@ -358,7 +363,9 @@ describe("ConnectorProposalLive", () => {
     }
     const request = within(card);
     expect(await request.findByText("Needs you")).toBeTruthy();
-    expect(await request.findByText("Connect Slack to Personal")).toBeTruthy();
+    expect(
+      await request.findByText(markedLine("Connect Slack to Personal")),
+    ).toBeTruthy();
     await waitFor(() =>
       expect(request.getByRole("button", { name: "Connect" })).toHaveProperty(
         "disabled",
@@ -422,7 +429,9 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+    expect(
+      await screen.findByText(markedLine("Connect Slack to Personal")),
+    ).toBeTruthy();
     const button = await screen.findByRole("button", { name: "Connect" });
     expect(connect).not.toHaveBeenCalled();
     fireEvent.click(button);
@@ -443,7 +452,9 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    expect(await screen.findByText("Reconnect Slack to Personal")).toBeTruthy();
+    expect(
+      await screen.findByText(markedLine("Reconnect Slack to Personal")),
+    ).toBeTruthy();
     expect(
       await screen.findByRole("button", { name: "Reconnect" }),
     ).toBeTruthy();
@@ -458,7 +469,9 @@ describe("ConnectorProposalLive", () => {
       catalogueId: CATALOGUE_ID,
       directory: proposalDirectory,
     });
-    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+    expect(
+      await screen.findByText(markedLine("Connect Slack to Personal")),
+    ).toBeTruthy();
     connectors = [];
 
     await withHeldConnectorNotifications(async () => {
@@ -525,7 +538,9 @@ describe("ConnectorProposalLive", () => {
     });
     expect(harness.servicesCalls).toEqual([ENVIRONMENT_ID]);
     expect(screen.queryByText("Connected")).toBeNull();
-    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+    expect(
+      await screen.findByText(markedLine("Connect Slack to Personal")),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
     expectNoUrlOrReason();
   });
@@ -567,7 +582,9 @@ describe("ConnectorProposalLive", () => {
       expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     });
     expect(harness.servicesCalls).toHaveLength(readsAtRefusal);
-    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+    expect(
+      await screen.findByText(markedLine("Connect Slack to Personal")),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
     expectNoUrlOrReason();
   });
@@ -712,7 +729,9 @@ describe("ConnectorProposalLive", () => {
     });
     expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
-    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+    expect(
+      await screen.findByText(markedLine("Connect Slack to Personal")),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
 
     await act(async () => {
@@ -746,7 +765,9 @@ describe("ConnectorProposalLive", () => {
       expect(harness.servicesCalls).toEqual([ENVIRONMENT_ID]);
       expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     });
-    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+    expect(
+      await screen.findByText(markedLine("Connect Slack to Personal")),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
 
     await act(async () => {
@@ -784,7 +805,9 @@ describe("ConnectorProposalLive", () => {
       catalogueId: CATALOGUE_ID,
       directory: proposalDirectory,
     });
-    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+    expect(
+      await screen.findByText(markedLine("Connect Slack to Personal")),
+    ).toBeTruthy();
     updatedAt = "2026-12-12T09:05:00.000Z";
 
     await withHeldConnectorNotifications(async () => {
@@ -1509,7 +1532,9 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+    expect(
+      await screen.findByText(markedLine("Connect Slack to Personal")),
+    ).toBeTruthy();
     const connect = await screen.findByRole("button", { name: /^Connect/ });
     await waitFor(() => expect(connect).toHaveProperty("disabled", false));
     fireEvent.click(connect);
@@ -1527,7 +1552,9 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+    expect(
+      await screen.findByText(markedLine("Connect Slack to Personal")),
+    ).toBeTruthy();
     const connect = await screen.findByRole("button", { name: "Connect" });
     await waitFor(() => expect(connect).toHaveProperty("disabled", false));
     fireEvent.click(connect);

@@ -86,8 +86,8 @@ import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-sto
 import { chatTimelineGetItemType } from "@/components/chat/chat-messages-scroll-helpers";
 import { registerPanelResizeParticipant } from "@/lib/layout/panel-resizing-class";
 import {
-  captureChatTimelineVisibleRows,
-  clearChatTimelineVisibleRows,
+  holdOffscreenRowWidths,
+  releaseRowWidths,
 } from "@/components/chat/chat-timeline-panel-resize-snapshot";
 import {
   computeStableTranscriptListRows,
@@ -439,7 +439,6 @@ export const ChatTimeline = memo(function ChatTimeline({
               const style = getComputedStyle(rendered);
               return (
                 style.visibility !== "hidden" &&
-                style.contentVisibility !== "hidden" &&
                 style.display !== "none" &&
                 rendered.getAttribute("data-follow-unavailable") ===
                   renderedRowStamp(row)
@@ -451,7 +450,6 @@ export const ChatTimeline = memo(function ChatTimeline({
             const style = getComputedStyle(rendered);
             return (
               style.visibility !== "hidden" &&
-              style.contentVisibility !== "hidden" &&
               rendered.getAttribute("data-row-key") === row.key &&
               rendered.getAttribute("data-follow-stamp") ===
                 renderedRowStamp(row.model)
@@ -908,8 +906,8 @@ export const ChatTimeline = memo(function ChatTimeline({
 
   // Registers this mounted timeline as a panel-resize
   // participant so a divider drag's capture pass (see
-  // `lib/layout/panel-resizing-class.ts`) can mark ITS OWN currently visible
-  // rows right before the freeze class lands - see `ChatTimelineRow`'s own
+  // `lib/layout/panel-resizing-class.ts`) can hold ITS OWN rows out of view at
+  // their width right before the drag begins - see `ChatTimelineRow`'s own
   // doc comment for the freeze mechanism. `useLayoutEffect`, not `useEffect`:
   // registration must be live before the browser can paint a state where a
   // drag could start. Cleared defensively on unmount (in addition to
@@ -919,11 +917,11 @@ export const ChatTimeline = memo(function ChatTimeline({
   useLayoutEffect(() => {
     const capture = (): void => {
       const node = listRef.current?.getScrollableNode();
-      if (node) captureChatTimelineVisibleRows(node);
+      if (node) holdOffscreenRowWidths(node);
     };
     const clear = (): void => {
       const node = listRef.current?.getScrollableNode();
-      if (node) clearChatTimelineVisibleRows(node);
+      if (node) releaseRowWidths(node);
     };
     const unregister = registerPanelResizeParticipant({ capture, clear });
     return () => {
@@ -1198,18 +1196,6 @@ function chatTimelineRowBottomPaddingClassName(
   return "pb-6 [--chat-row-pad-bottom:1.5rem]";
 }
 
-/** The assistant estimate (14rem) is tuned for
- *  multi-paragraph turns; a synthesized `role: "system"` row (the fork
- *  marker, the collapsed setup card) is a single hairline-ruled line, so
- *  reusing that estimate overshoots badly for the pre-measurement paint. */
-function chatTimelineRowSizeHintClassName(
-  role: ChatMessageModel["role"],
-): string {
-  if (role === "user") return "[contain-intrinsic-size:auto_8rem]";
-  if (role === "system") return "[contain-intrinsic-size:auto_4rem]";
-  return "[contain-intrinsic-size:auto_14rem]";
-}
-
 // A discarded render can only offer candidates. Each reuse checks the
 // current input and the state holds no reference to earlier generations.
 const stableRows = new WeakMap<object, StableTranscriptListRowsState>();
@@ -1238,19 +1224,12 @@ function useCommittedKeySequenceChanged(
  * frames over 1.5x budget, 50-75ms long tasks); a count-only ResizeObserver
  * pass recorded substantial multi-row churn per pointermove (~22 entries in
  * a typical callback - not literally every mounted row on every event).
- * During a panel-resize drag (`traycer-panel-resizing` on `<html>`),
- * `ChatTimeline`'s capture pass (wired through
- * `registerPanelResizeParticipant`) marks each row that was on-screen at
- * drag START with `data-panel-resize-visible`; only UNMARKED rows flip to
- * `content-visibility: hidden` below - marked rows stay live and can still
- * re-render/remeasure normally. The `auto` keyword in the per-role
- * `contain-intrinsic-size` hints below means a row that was already laid out
- * before the drag keeps its own last-remembered size once hidden; the
- * accompanying role length (8rem/4rem/14rem) is only the fallback for a row
- * that mounts already-frozen, i.e. has no remembered size to fall back on
- * (CSS Sizing Level 4's "last remembered size" - `auto` prefers it when one
- * exists, the length is the no-memory fallback, not the other way around).
- * So LegendList's measured heights survive the freeze untouched and one
+ * For the length of a panel-resize drag, `ChatTimeline`'s capture pass (wired
+ * through `registerPanelResizeParticipant`) holds each row that was out of
+ * view at drag START at the width it had; the rows on screen stay live and
+ * re-render/remeasure normally. Layout containment keeps a held row's layout
+ * its own, so with an unchanged width the engine reuses it at every pointer
+ * move, LegendList's measured heights survive the drag untouched and one
  * reflow on release restores content at the final width.
  */
 const ChatTimelineRow = memo(function ChatTimelineRow({
@@ -1315,7 +1294,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
         // The message box's column, as a bot's row has it
         // (`chat-transcript-column.ts`).
         CHAT_TRANSCRIPT_COLUMN_CLASS,
-        "rounded-lg [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
+        "rounded-lg [contain:layout_paint_style]",
         // The gap BELOW a row, which a split turn's inner boundaries must not
         // have: each part's own `py-1` meets its neighbour's for exactly the
         // `gap-2` the turn has between items when it is drawn whole.
@@ -1325,7 +1304,6 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
         ),
         readingWidth.className,
         highlightRow && CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME,
-        chatTimelineRowSizeHintClassName(message.role),
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
@@ -1444,11 +1422,10 @@ function CourierTimelineRow({
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
         CHAT_TRANSCRIPT_COLUMN_CLASS,
-        "flex flex-col rounded-lg [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
+        "flex flex-col rounded-lg [contain:layout_paint_style]",
         courierRowPaddingClassName(marks.afterRunEnd.has(rowKey), phone),
         readingWidth.className,
         highlightRow && COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME,
-        chatTimelineRowSizeHintClassName(message.role),
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >

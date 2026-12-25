@@ -29,6 +29,8 @@ import {
   CanvasCommentsControl,
 } from "./canvas-comments";
 import { CanvasNoteOutline } from "./canvas-outlines";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import { getActiveTileOwner } from "@/stores/active-tile-owner";
 import type { CanvasSelection } from "./canvas-selection-store";
 import {
   useCallback,
@@ -74,13 +76,26 @@ import {
 } from "./canvas-annotation-action";
 
 /**
- * The selection owners whose pane has focus. Every one of them hears each
- * Escape, and the one that made the window's selection is the one to clear it.
- * Each owner is in it only while its Escape listener is attached with its pane
- * focused: the listener's effect removes it when the pane loses focus and when
- * the provider unmounts.
+ * The selection owners whose pane has focus, each with the tile it is in. Every
+ * one of them hears each Escape, and of those it is for, the one that made the
+ * window's selection is the one to clear it. Each owner is in it only while its
+ * Escape listener is attached with its pane focused: the listener's effect
+ * removes it when the pane loses focus and when the provider unmounts.
  */
-const focusedSelectionOwners = new Set<symbol>();
+const focusedSelectionOwners = new Map<symbol, string | null>();
+
+/**
+ * Whether an Escape is for the views in that tile. The views in every pane of a
+ * split task hear the key.
+ */
+function takesEscape(tileInstanceId: string | null): boolean {
+  const active = getActiveTileOwner();
+  return (
+    tileInstanceId === null ||
+    active === null ||
+    active.tileInstanceId === tileInstanceId
+  );
+}
 
 /**
  * Copies the text selected in a board. The selection is painted over the
@@ -128,6 +143,8 @@ export function CanvasSelectionProvider(
     [props.draftOwner, props.commentCardId],
   );
   const parent = useContext(CanvasFrameEventsContext);
+  /** The tile this view is in. A split task shows several at once. */
+  const tileInstanceId = useContext(TileFindContext)?.tileInstanceId ?? null;
   const [registry] = useState(() => new CanvasFrameRegistry());
   // Comments belong to the task session. This layer also mounts inside a chat
   // tile (an HTML artifact row), whose tab host is the chat's computer for
@@ -340,19 +357,26 @@ export function CanvasSelectionProvider(
     state.retire(selectionOwner, null);
     if (state.selection?.artifactId === artifactId) state.clear();
   }, [artifactId, selectionOwner]);
-  const escapeSelection = useCallback((): void => {
-    registry.view?.setCommenting(false);
-    requestSequence.current += 1;
-    // Another view of the same artifact (a tile beside a chat card) keeps the
-    // selection it made; a selection nobody owns, such as a revealed comment's
-    // element, is this view's to clear.
+  /**
+   * Whether a board element is picked, or being picked, that is this view's to
+   * let go. Another view of the same artifact (a tile beside a chat card) keeps
+   * the selection it made; a selection nobody owns, such as a revealed
+   * comment's element, is this view's.
+   */
+  const holdsElement = useCallback((): boolean => {
     const state = useCanvasSelectionStore.getState();
-    const hadElement =
+    return (
       (state.selection?.artifactId === artifactId &&
         (state.selectionOwner === selectionOwner ||
           state.selectionOwner === null)) ||
-      state.pendingPick?.owner === selectionOwner;
-    state.retire(selectionOwner, null);
+      state.pendingPick?.owner === selectionOwner
+    );
+  }, [artifactId, selectionOwner]);
+  const escapeSelection = useCallback((): void => {
+    registry.view?.setCommenting(false);
+    requestSequence.current += 1;
+    const hadElement = holdsElement();
+    useCanvasSelectionStore.getState().retire(selectionOwner, null);
     const left = useCanvasSelectionStore.getState();
     if (
       left.selection?.artifactId === artifactId &&
@@ -364,7 +388,7 @@ export function CanvasSelectionProvider(
       parent?.onBoardSelect?.(null);
     }
     setErrorAttachment(null);
-  }, [artifactId, selectionOwner, registry, parent]);
+  }, [artifactId, selectionOwner, holdsElement, registry, parent]);
   // Leaving comment mode settles this view's unsent comment the way Escape
   // does: typed text is asked about, and kept along with the mode if the
   // person says so; an empty box just closes.
@@ -410,26 +434,21 @@ export function CanvasSelectionProvider(
         parent?.onCanvasView?.(gated);
       },
       onLeaveCommentMode: leaveCommentMode,
+      holdsElement,
       onPaneComment: (point) => {
         if (!commentsEnabled) return;
         const { byEpicId, setDraft } = useAnchoredDraftStore.getState();
         const current = byEpicId[epicId];
-        // The same item clicked again keeps its comment, which moves to the
-        // click with its box.
-        const isOpenHere =
-          ownsAnchoredDraft(current, owner) &&
-          current.artifactId === artifactId;
+        // The same item clicked again, in whichever pane, keeps its comment,
+        // which moves to the click with its box.
         const kept =
-          isOpenHere &&
           point.on !== null &&
+          current?.artifactId === artifactId &&
           current.anchor.kind === "canvas-point" &&
           current.anchor.noteId === point.on.noteId
             ? current
             : null;
-        if (!yieldOpenDraft(epicId, kept !== null)) {
-          if (isOpenHere) focusOpenDraft(epicId);
-          return;
-        }
+        if (!yieldOpenDraft(epicId, kept !== null)) return;
         // The comment is on this spot now, so no element stays picked for it.
         dropElement();
         useCommentThreadsStore.getState().setActiveThread(epicId, null);
@@ -448,7 +467,7 @@ export function CanvasSelectionProvider(
         if (kept !== null) {
           // A send with no answer yet is repeated as it was, from its own
           // `submission`, or the comment could be saved twice.
-          setDraft(epicId, { ...kept, ...target, rect });
+          setDraft(epicId, { ...kept, ...owner, ...target, rect });
           focusOpenDraft(epicId);
           return;
         }
@@ -744,6 +763,7 @@ export function CanvasSelectionProvider(
       retire,
       dropElement,
       escapeSelection,
+      holdsElement,
       leaveCommentMode,
       scope,
       selectionOwner,
@@ -808,6 +828,7 @@ export function CanvasSelectionProvider(
     const escape = (event: KeyboardEvent): void => {
       if (event.key !== "Escape" || event.defaultPrevented || !paneFocused)
         return;
+      if (!takesEscape(tileInstanceId)) return;
       if (
         ownsAnchoredDraft(
           useAnchoredDraftStore.getState().byEpicId[epicId],
@@ -822,17 +843,14 @@ export function CanvasSelectionProvider(
       // A view that keeps another's selection must not take the key from the
       // view that made it, when both hear it from one pane.
       const holder = useCanvasSelectionStore.getState().selectionOwner;
-      if (
-        raised === null &&
-        holder !== null &&
-        holder !== selectionOwner &&
-        focusedSelectionOwners.has(holder)
-      )
-        return;
+      if (raised === null && holder !== null && holder !== selectionOwner) {
+        const holderTile = focusedSelectionOwners.get(holder);
+        if (holderTile !== undefined && takesEscape(holderTile)) return;
+      }
       escapeSelection();
       event.preventDefault();
     };
-    if (paneFocused) focusedSelectionOwners.add(selectionOwner);
+    if (paneFocused) focusedSelectionOwners.set(selectionOwner, tileInstanceId);
     window.addEventListener("keydown", escape);
     return () => {
       focusedSelectionOwners.delete(selectionOwner);
@@ -840,7 +858,14 @@ export function CanvasSelectionProvider(
       window.removeEventListener("keydown", escape);
       useCanvasSelectionStore.getState().retire(selectionOwner, null);
     };
-  }, [selectionOwner, paneFocused, escapeSelection, epicId, owner]);
+  }, [
+    selectionOwner,
+    paneFocused,
+    escapeSelection,
+    epicId,
+    owner,
+    tileInstanceId,
+  ]);
   return (
     <CanvasFrameEventsContext value={events}>
       <div

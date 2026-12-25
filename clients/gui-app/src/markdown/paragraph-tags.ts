@@ -1,9 +1,9 @@
 /**
- * Elements that start and end a spoken paragraph, shared by both read-aloud
- * paths (the rendered DOM and the stopped-boundary projection) so they split
- * the same reply into the same paragraphs.
+ * Elements that start and end a paragraph of a drawn reply. Read aloud and
+ * find both split a reply by them, so that neither runs two paragraphs, cells
+ * or list items together.
  */
-export const SPOKEN_BLOCK_TAGS: ReadonlyArray<string> = [
+export const PARAGRAPH_TAGS: ReadonlyArray<string> = [
   "address",
   "article",
   "aside",

@@ -60,6 +60,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import type { HostRpcRegistry } from "@/lib/host";
 import { displayTitle } from "@/lib/display-title";
 import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
+import { showsTask } from "@/stores/epics/open-epic/task-reload";
 import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
 import { managedCommandTitle } from "@/lib/managed-commands/managed-command-copy";
 import { useManagedCommandOnHost } from "@/stores/managed-commands/managed-commands-for-chat";
@@ -669,6 +670,7 @@ function selectEpicSyncPillState(
     artifactSync: s.artifactSync ?? undefined,
     outboundSyncBlocked: s.outboundSyncBlocked,
     hasRefusedChanges: s.refusedChanges.length > 0,
+    reloading: s.reloading,
   });
 }
 
@@ -961,8 +963,17 @@ export function useEpicPermissionRole(): PermissionRole | null {
   return useMaybeEpicStore(actingPermissionRole, null);
 }
 
+/** Whether the task's records are current. What is drawn asks {@link useEpicShown}. */
 export function useEpicSnapshotLoaded(): boolean {
   return useMaybeEpicStore((s) => s.snapshotLoaded, false);
+}
+
+/**
+ * Whether the task's content belongs on screen, also while a task already
+ * shown loads again.
+ */
+export function useEpicShown(): boolean {
+  return useMaybeEpicStore(showsTask, false);
 }
 
 export function useEpicChatRecordListAuthoritative(): boolean {

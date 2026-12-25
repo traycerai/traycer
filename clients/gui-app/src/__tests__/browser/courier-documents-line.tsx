@@ -267,9 +267,26 @@ function hiddenRead(): ToolSegment {
   };
 }
 
+/** Changes to three skills, which the chat draws as one line that counts them. */
+function skillChanges(): ReadonlyArray<ToolSegment> {
+  return ["notes", "drafts", "guide"].map((skillId) => ({
+    ...hiddenRead(),
+    id: `skill-${skillId}`,
+    skillChange: {
+      operation: "update",
+      environmentId: "documents-line-environment",
+      skillId,
+      version: `${skillId}-v2`,
+      name: skillId,
+      waiting: false,
+    },
+  }));
+}
+
 function changes(): ReadonlyArray<MessageSegment> {
   const operations = DOCUMENT_SEEDS.map(operation);
   const bubble = sendBubble();
+  if (CASE === "skills") return [...skillChanges(), bubble];
   if (CASE !== "scene") return [bubble, ...operations];
   return [
     bubble,

@@ -2,6 +2,7 @@ import { usePublishedChatSetAside } from "@/lib/bots-in-tasks/use-chat-powers";
 import { ChatTileSetAside } from "./chat-tile-runtime-gate";
 import {
   boxSandboxOf,
+  UNREACHABLE_SANDBOX_COPY_NOTICE,
   footerReplacesBox,
   resolveChatSandbox,
   type ChatSandboxState,
@@ -384,6 +385,7 @@ function copyOwnerLabel(
     case "destroyed":
       return state.ended.name;
     case "moving":
+    case "connecting":
     case "failed":
     case "released":
     case "resting":
@@ -418,7 +420,7 @@ function copyReadOnlyNotice(
   if (boxSandboxOf(owner.sandbox) !== undefined) return null;
   if (line?.place === "slot") return line.text;
   if (line?.state.kind === "unreachable")
-    return "This conversation stays readable while its sandbox reconnects.";
+    return UNREACHABLE_SANDBOX_COPY_NOTICE;
   return copyNotice;
 }
 

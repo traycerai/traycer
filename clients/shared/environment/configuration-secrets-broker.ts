@@ -173,8 +173,8 @@ function checked<T>(schema: z.ZodType<T>, request: T): T {
 
 /**
  * `null` on `404` / `501`: this server takes no environment keys. Asks for
- * `environmentSecretsEnabled` and `bulkRemove`, which an older server leaves
- * out.
+ * `environmentSecretsEnabled`, `bulkRemove` and
+ * `environmentSecretsReachComputers`, which an older server leaves out.
  */
 export async function readSecretsCapabilities(
   cloud: EnvironmentCloud,
@@ -183,7 +183,7 @@ export async function readSecretsCapabilities(
   const answer = await get(
     cloud,
     environmentId,
-    "/capabilities?include=enabled,bulk_remove",
+    "/capabilities?include=enabled,bulk_remove,computers",
   );
   if (answer.status === 404 || answer.status === 501) return null;
   return accept(answer, secretsCapabilitiesSchema);
@@ -200,6 +200,44 @@ export async function listSecrets(
     "?include=access&omit=holders,removed",
   );
   return accept(answer, sandboxSecretsAccessListSchema);
+}
+
+/**
+ * One live secret as a request for a name reads it: the variables it gives
+ * programs, the sandboxes that hold it and the sites it may go to. An older
+ * server leaves the variables or the access fields out.
+ */
+const secretHoldingSchema = lazySchema(() =>
+  z.object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    kind: z.string().min(1),
+    protocol: z.string().min(1),
+    hosts: z.array(z.string()),
+    variables: z.array(z.object({ name: z.string().min(1) })).default([]),
+    currentVersionId: z.string().min(1),
+    heldBy: z.array(z.object({ hostId: z.string().min(1) })),
+    accessMode: z.string().optional(),
+    destinationPatterns: z.array(z.string()).optional(),
+  }),
+);
+export type SecretHolding = z.infer<typeof secretHoldingSchema>;
+
+const secretHoldingsSchema = lazySchema(() =>
+  z.object({ secrets: z.array(secretHoldingSchema) }),
+);
+
+/** Every live secret with who holds it and where it may go. */
+export async function listSecretHoldings(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<readonly SecretHolding[]> {
+  const answer = await get(
+    cloud,
+    environmentId,
+    "?include=access&omit=removed",
+  );
+  return accept(answer, secretHoldingsSchema).secrets;
 }
 
 export async function createSecretValue(

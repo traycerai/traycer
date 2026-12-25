@@ -103,6 +103,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicLiveArtifactTitleGenerating: () => false,
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => epicSession.value.snapshotLoaded,
+  useEpicShown: () => epicSession.value.snapshotLoaded,
   useEpicHostTransportStatus: () => epicSession.value.transportStatus,
 }));
 

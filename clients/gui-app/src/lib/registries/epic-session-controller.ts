@@ -221,6 +221,7 @@ import {
   subscribeEpicParking,
 } from "@/lib/epics/epic-parking";
 import { servesOnlyTheRoom } from "@/stores/epics/open-epic/runtime/judge-successor-body";
+import { showsTask } from "@/stores/epics/open-epic/task-reload";
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 import {
   createSessionRebuildBackoff,
@@ -3084,7 +3085,7 @@ function createEpicSessionController(): EpicSessionController {
       migration.status !== "idle" &&
       poolTaskStatus === null &&
       !isEpicSessionHandleDead(candidate) &&
-      outgoing?.handle.store.getState().snapshotLoaded !== true
+      (outgoing === null || !showsTask(outgoing.handle.store.getState()))
     );
   }
 

@@ -253,6 +253,7 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicChatRecordListFailed: () => false,
   useEpicLastFocusedArtifactId: () => null,
   useEpicSnapshotLoaded: () => snapshotState.loaded,
+  useEpicShown: () => snapshotState.loaded,
 }));
 
 const LIVE_ENTRY = entryOf(CHAT_ID, { kind: "spec" });

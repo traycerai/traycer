@@ -48,6 +48,7 @@ import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   callEnvironmentCloud,
   environmentCloudHostError,
+  type AwaitedEnvironmentHandOver,
   type EnvironmentCloudFollowedSend,
   type EnvironmentCloudMethod,
   type EnvironmentCloudResponse,
@@ -183,11 +184,25 @@ export function beginEnvironmentCloudRead<T>(
 /**
  * Where a write the app made is handed over: the host this surface is scoped
  * to and, when it is another computer, the app's active one, the computer a
- * person launches on next. Each answers once a read it began after the call
- * is applied, at once when it serves another environment, and a host that is
- * older, unreachable or out of time leaves the write as today.
+ * person launches on next. Nothing here waits for either.
  */
 export function useEnvironmentHandOver(): EnvironmentHandOver {
+  const handOver = useAwaitedEnvironmentHandOver();
+  return useCallback(
+    (environmentId) => {
+      void handOver(environmentId);
+    },
+    [handOver],
+  );
+}
+
+/**
+ * {@link useEnvironmentHandOver} for a save whose next step reads the computer
+ * or is refused by one that has not read it. Each computer answers once a read
+ * it began after the call is applied, at once when it serves another
+ * environment; one that is older, unreachable or out of time ends the wait.
+ */
+export function useAwaitedEnvironmentHandOver(): AwaitedEnvironmentHandOver {
   const binding = useHostBinding();
   const activeHostId = useEffectiveHostId();
   return useCallback(
@@ -214,8 +229,8 @@ export type ClientHandOver = (
 ) => Promise<boolean>;
 
 /**
- * {@link useEnvironmentHandOver} for a write that belongs to the list one
- * computer draws, made through that computer's `client`: it is handed to that
+ * {@link useAwaitedEnvironmentHandOver} for a write that belongs to the list
+ * one computer draws, made through that computer's `client`: it is handed to that
  * computer and, when the app's active one is another computer, to that one
  * too.
  */
@@ -284,7 +299,7 @@ async function handOverToHost(
 /** Call it once at the operation's start and send every request of the operation through its answer. */
 export function beginEnvironmentCloudOperation(
   source: EnvironmentCloudSource | null,
-  handOver: EnvironmentHandOver,
+  handOver: EnvironmentHandOver | AwaitedEnvironmentHandOver,
 ): EnvironmentCloudSend {
   const send = beginFollowedEnvironmentCloudOperation(source, handOver);
   return (method, request) => send(method, request, () => undefined);
@@ -293,7 +308,7 @@ export function beginEnvironmentCloudOperation(
 /** {@link beginEnvironmentCloudOperation}, telling each send's answer as authn gives it. */
 export function beginFollowedEnvironmentCloudOperation(
   source: EnvironmentCloudSource | null,
-  handOver: EnvironmentHandOver,
+  handOver: EnvironmentHandOver | AwaitedEnvironmentHandOver,
 ): EnvironmentCloudFollowedSend {
   const cloud = source === null ? null : source();
   return (method, request, onAnswer) =>
@@ -310,11 +325,12 @@ export type EnvironmentItemWriteForHost = (
 
 /**
  * {@link beginEnvironmentCloudOperation}'s item write, naming the computer
- * whose placement chose its environment. It is handed over as any write is.
+ * whose placement chose its environment. It waits for that computer: its page
+ * is drawn from the computer's own answers.
  */
 export function beginEnvironmentItemWriteForHost(
   source: EnvironmentCloudSource | null,
-  handOver: EnvironmentHandOver,
+  handOver: AwaitedEnvironmentHandOver,
 ): EnvironmentItemWriteForHost {
   const cloud = source === null ? null : source();
   return (write, hostId) =>
