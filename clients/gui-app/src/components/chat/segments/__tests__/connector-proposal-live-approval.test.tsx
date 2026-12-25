@@ -23,6 +23,7 @@ import {
   mountTeamCard,
   sentryRead,
   sentryWaiting,
+  type TeamCardWorld,
   type TeamRole,
 } from "./connector-proposal-live-approval-test-support";
 
@@ -59,6 +60,23 @@ function leaveAndReturn(): void {
     focused = true;
     window.dispatchEvent(new Event("focus"));
   });
+}
+
+/** Reads the environments again, and with them the person's right. */
+async function rereadRight(card: TeamCardWorld): Promise<string | undefined> {
+  const { queryClient } = card.live;
+  const lists = {
+    queryKey: settingsEnvironmentListKey(
+      VIEWER_ID,
+      useAuthStore.getState().shareableTeams,
+    ),
+  };
+  await act(async () => {
+    await queryClient.refetchQueries(lists);
+    // Runs behind what the read told the card.
+    await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+  });
+  return queryClient.getQueryCache().find(lists)?.state.status;
 }
 
 /** The admin's wait as a person finds it, by who is looking. */
@@ -273,6 +291,86 @@ describe("ConnectorProposalLive while a Sentry admin has to approve", () => {
   });
 });
 
+describe("ConnectorProposalLive while an admin is waited for, by the right that was read", () => {
+  const LINE = "Waiting for a Sentry admin · Acme";
+  const first = () =>
+    sentryRead(
+      sentryWaiting(
+        "sentry_admin_requested",
+        approvalFor("sentry_admin_requested", true),
+      ),
+    );
+
+  it("shows the line alone until the right is read, and the buttons then", async () => {
+    const right = Promise.withResolvers<void>();
+    mountTeamCard({
+      catalogueId: "sentry",
+      role: "editor",
+      untilRight: right.promise,
+      first: first(),
+      cancel: CANCELLED,
+    });
+
+    await cardShows(LINE);
+    expect(buttonNames()).toEqual([]);
+
+    right.resolve();
+
+    await waitFor(() =>
+      expect(buttonNames()).toEqual(["Copy message", "Cancel"]),
+    );
+    expect(screen.getByText(LINE)).toBeTruthy();
+  });
+
+  it("offers a viewer nothing while their right can't be read, nor once it is", async () => {
+    const right = Promise.withResolvers<void>();
+    const card = mountTeamCard({
+      catalogueId: "sentry",
+      role: "viewer",
+      untilRight: right.promise,
+      first: first(),
+      cancel: CANCELLED,
+    });
+    card.failEnvironments();
+    right.resolve();
+    await cardShows(
+      "Connecting is temporarily unavailable. Try again in a few minutes.",
+    );
+    expect(screen.getByText(LINE)).toBeTruthy();
+    expect(buttonNames()).toEqual([]);
+
+    card.serveEnvironments();
+    expect(await rereadRight(card)).toBe("success");
+
+    expect(
+      screen.getByText(markedLine(`Connect Sentry to ${TEAM_LABEL}`)),
+    ).toBeTruthy();
+    expect(screen.getByText(LINE)).toBeTruthy();
+    expect(buttonNames()).toEqual([]);
+  });
+
+  it("keeps an editor's buttons, and the environment's name, when a refresh of the right fails", async () => {
+    const card = mountTeamCard({
+      catalogueId: "sentry",
+      role: "editor",
+      first: first(),
+      cancel: CANCELLED,
+    });
+    await waitFor(() =>
+      expect(buttonNames()).toEqual(["Copy message", "Cancel"]),
+    );
+
+    card.failEnvironments();
+    expect(await rereadRight(card)).toBe("error");
+
+    expect(buttonNames()).toEqual(["Copy message", "Cancel"]);
+    expect(
+      screen.getByText(markedLine(`Connect Sentry to ${TEAM_LABEL}`)),
+    ).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
 describe("ConnectorProposalLive when a later read of the connectors fails", () => {
   it.each([
     {
@@ -429,21 +527,7 @@ describe("ConnectorProposalLive in a team bot's chat", () => {
     const press = card.connect.mock.calls[0][0];
 
     card.failEnvironments();
-    const lists = {
-      queryKey: settingsEnvironmentListKey(
-        VIEWER_ID,
-        useAuthStore.getState().shareableTeams,
-      ),
-    };
-    await act(async () => {
-      await card.live.queryClient.refetchQueries(lists);
-      // Runs behind what the failed read told the card.
-      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
-    });
-
-    expect(
-      card.live.queryClient.getQueryCache().find(lists)?.state.status,
-    ).toBe("error");
+    expect(await rereadRight(card)).toBe("error");
     expect(
       screen.getByText(markedLine(`Connect Sentry to ${TEAM_LABEL}`)),
     ).toBeTruthy();

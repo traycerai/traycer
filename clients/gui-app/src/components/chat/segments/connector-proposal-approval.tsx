@@ -31,6 +31,7 @@ export function ConnectorProposalApproval(props: {
   readonly environmentId: string;
   readonly catalogueId: string;
   readonly wait: ConnectorApprovalWait;
+  /** False until the person's right was read. */
   readonly mayChange: boolean;
   readonly connectDisabled: boolean;
   readonly onConnect: () => void;

@@ -381,11 +381,19 @@ function proposalAccess(readOnly: boolean, mayChange: boolean): ProposalAccess {
   return mayChange ? "full" : "viewer";
 }
 
+/** The card shows what the service waits for: its admin, or Linear's first team. */
+function waitsOnService(view: ProposalCardView): boolean {
+  return (
+    view.kind === "linear" ||
+    (view.kind === "connect" && view.approval !== null)
+  );
+}
+
 /**
  * The environment as the list has it, undefined until that is read. A refresh
  * that fails takes the card away from no teammate: it stands on the last list, and
- * so does what Linear waits for. Otherwise the owner's card says that connecting
- * is unavailable instead.
+ * so does a card that waits for the service. Otherwise the owner's card says that
+ * connecting is unavailable instead.
  */
 function proposalEnvironment(
   environmentId: string | null,
@@ -393,7 +401,7 @@ function proposalEnvironment(
   view: ProposalCardView,
   read: UseQueryResult<EnvironmentListResponseV11, HostRpcError>,
 ) {
-  if (!read.isSuccess && reader !== "write" && view.kind !== "linear")
+  if (!read.isSuccess && reader !== "write" && !waitsOnService(view))
     return undefined;
   return read.data?.environments.find(
     (item) => item.environmentId === environmentId,
@@ -628,7 +636,7 @@ function ProposalStanding(
           environmentId={environmentId}
           catalogueId={props.catalogueId}
           wait={view.approval}
-          mayChange={access === "full"}
+          mayChange={access === "full" && personal !== null}
           connectDisabled={props.connectDisabled}
           onConnect={props.onConnect}
         />

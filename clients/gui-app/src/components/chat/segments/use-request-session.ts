@@ -3,13 +3,17 @@ import { create, useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { OpenContentBlock } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
-import type { ExternalMessagePlace } from "@traycer/protocol/persistence/epic/outside-conversation";
+import type {
+  ExternalMessageNote,
+  ExternalMessagePlace,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import type {
   ChatRequestInput,
   ChatRequestSettlement,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import {
   answeredCallSubject,
   listeningAsk,
@@ -139,15 +143,33 @@ type ExternalMessage = Extract<
   { readonly kind: "external" }
 >;
 
+/** The notes about a place that ask the bot for nothing, as the host reads them. */
+const ASKS_NOTHING: ReadonlySet<ExternalMessageNote["kind"]> = new Set([
+  "deleted",
+  "reaction",
+  "level",
+  "paused",
+]);
+
+/** Not a person's reaction, nor a note that only tells of something. */
+function asksForSomething(
+  message: Extract<OpenMessage, { role: "user" }>["message"],
+): boolean {
+  if (personReactionOfContent(message.content) !== null) return false;
+  const note = message.kind === "external" ? message.note : undefined;
+  return note === undefined || !ASKS_NOTHING.has(note.kind);
+}
+
 /**
  * The message a waiting approval answers, for the card that holds the turn: it
- * has no stamp of its own. The message the running turn started on, while the
- * turn has been given no other, as the host marks what a turn writes.
+ * has no stamp of its own. The one message that asks for something among those
+ * the running turn had when the approval went up, its first and any steered in
+ * before, as the host reads it for a request's card.
  *
- * `null` unless the host recorded the approval under the running turn (a
- * helper's goes under the turn that launched it), and while a sub-agent of an
- * earlier turn still runs, which can ask inside this one. A judged call has no
- * record until the judge hands it to the person.
+ * `null` where there are more. Also `null` unless the host recorded the
+ * approval under the running turn (a helper's goes under the turn that launched
+ * it), and while a sub-agent of an earlier turn still runs, which can ask inside
+ * this one. A judged call has no record until the judge hands it to the person.
  */
 export function useRunningTurnMessage(approvalId: string): string | null {
   const store = useCardSession();
@@ -160,21 +182,30 @@ function runningTurnMessageOf(
 ): string | null {
   const turn = state.activeTurn;
   if (turn === null || turn.userMessageId === null) return null;
-  const askedByTurn = state.events.some(
+  const asked = state.events.find(
     (event) =>
       event.type === "approval.requested" &&
       event.approvalId === approvalId &&
       event.turnId === turn.turnId,
   );
-  if (!askedByTurn) return null;
+  if (asked === undefined) return null;
   const at = state.messages.findLastIndex(
     (message) =>
       message.role === "user" && message.messageId === turn.userMessageId,
   );
   if (at === -1) return null;
-  const since = state.messages.slice(at + 1);
-  if (since.some((message) => message.role === "user")) return null;
-  return earlierHelperRuns(state, at) ? null : turn.userMessageId;
+  // A steered message's row is stamped when it reaches the turn.
+  const asking = state.messages
+    .slice(at)
+    .flatMap((message) =>
+      message.role === "user" &&
+      message.timestamp <= asked.timestamp &&
+      asksForSomething(message.message)
+        ? [message.messageId]
+        : [],
+    );
+  if (asking.length !== 1 || earlierHelperRuns(state, at)) return null;
+  return asking[0];
 }
 
 /** Whether a sub-agent or workflow from before row `at` is still running. */
