@@ -71,6 +71,11 @@ import type {
   TriggerProposalStamp,
   DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type {
+  AnswersEvent,
+  ConnectorLine,
+  ConnectorPostStamp,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import type { ParsedTaskTodo } from "@traycer/protocol/host/agent/gui/task-todo-tools";
 
 export type {
@@ -258,8 +263,16 @@ export interface ToolSegment {
   readonly deferredTriggerProposal?: DeferredTriggerProposalStamp;
   // A webhook the bot added, showed or asked for. Absent for every other call.
   readonly webhook?: WebhookStamp;
+  // A message the call posted into a service: drawn as the message, with what
+  // became of it under it.
+  readonly connectorPost?: ConnectorPostStamp;
+  // The one quiet line the call leaves in the conversation.
+  readonly connectorLine?: ConnectorLine;
+  // The outside message this call answers, which it folds with.
+  readonly answersEvent?: AnswersEvent;
   // The question or secret request this call raised for a person
-  // (`chat.subscribe@1.54`); its `input` or its `secret` is never null here.
+  // (`chat.subscribe@1.54`), or its request to hear more in a place: one of
+  // `input`, `secret` and `listening` is always there.
   // Absent for every other call and from an older host.
   readonly request?: ChatRequestStamp;
   // A sandbox the agent created, on the block the host writes for it beside
@@ -543,6 +556,10 @@ export type MessageSegment =
       kind: "text";
       markdown: string;
       externalReply?: ExternalReplyStamp;
+      /** Set on a message the bot posted into a service, drawn from its call. */
+      connectorPost?: ConnectorPostStamp;
+      /** The outside message it is about, which it folds with. */
+      answersEvent?: AnswersEvent;
       /**
        * The messages the person can send back with one click, on a bot's
        * message to the person the Focused view draws from its send. Absent
@@ -730,6 +747,8 @@ export interface InterviewSegment {
    * "Answered 0 of N" summary.
    */
   forkedWithoutAnswer: boolean;
+  /** The outside message it is asked for, which it folds with. */
+  answersEvent?: AnswersEvent;
 }
 
 /**
@@ -928,7 +947,15 @@ export interface ChatMessage {
   /** Attributed vendor sender, present only on an external message. */
   externalMessage?: Pick<
     ExternalUserMessage,
-    "sender" | "replyable" | "late" | "occurredAt" | "webhook"
+    | "sender"
+    | "replyable"
+    | "late"
+    | "occurredAt"
+    | "place"
+    | "note"
+    | "event"
+    | "ended"
+    | "webhook"
   >;
   /**
    * The announcement this assistant row is, on a bot channel (Tracy Bots):

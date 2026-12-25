@@ -13,6 +13,11 @@ import type { ConfirmDestructiveDialogProps } from "@/components/ui/confirm-dest
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  setGivenPlaces,
+  useListeningAgentsStore,
+} from "@/stores/task-bots/listening-agents-store";
+import { givenPlace } from "@/stores/task-bots/__tests__/given-place-fixture";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -210,6 +215,7 @@ describe("AgentDeleteConfirmDialog", () => {
   afterEach(() => {
     cleanup();
     signOut();
+    useListeningAgentsStore.setState({ given: new Map() });
   });
 
   beforeEach(() => {
@@ -250,6 +256,53 @@ describe("AgentDeleteConfirmDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     expect(props.onConfirm).toHaveBeenCalledOnce();
     expect(dialogRuntime.deleteSubtree).not.toHaveBeenCalled();
+  });
+
+  it.each<{
+    readonly place: Parameters<typeof givenPlace>[1];
+    readonly said: string;
+  }>([
+    {
+      place: {
+        name: "#sentry-alerts",
+        level: "everything",
+        posts: { count: 214, more: false },
+      },
+      said: "On-call gets everything in #sentry-alerts, 214 posts in 24 h.",
+    },
+    {
+      place: { name: "#eng", level: "mentions", posts: null },
+      said: "On-call gets mentions in #eng.",
+    },
+  ])("says first what the bot takes back: $said", ({ place, said }) => {
+    setGivenPlaces("bot", "slack", [givenPlace("agent-root", place)]);
+    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+
+    expect(
+      screen.getByText(`${said} This action cannot be undone.`),
+    ).not.toBeNull();
+  });
+
+  it("adds what a nested agent hears only once nested agents are deleted too", () => {
+    setGivenPlaces("bot", "slack", [
+      givenPlace("nested-chat", {
+        name: "#eng",
+        level: "mentions",
+        posts: null,
+      }),
+    ]);
+    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+    expect(screen.getByText("This action cannot be undone.")).not.toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Also delete all 2 nested agents" }),
+    );
+
+    expect(
+      screen.getByText(
+        "On-call gets mentions in #eng. This will delete 1 agent and 2 nested agents. This action cannot be undone.",
+      ),
+    ).not.toBeNull();
   });
 
   it("uses the confirmed subtree snapshot only when the checkbox is checked", async () => {
@@ -378,6 +431,21 @@ describe("AgentDeleteConfirmDialog", () => {
     render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
     await expectDescription(
       `${ALONE} Its webhook Alerts goes back to On-call.`,
+    );
+  });
+
+  it("says what the bot hears again before it, and where its webhook goes after", async () => {
+    setGivenPlaces("bot", "slack", [
+      givenPlace("agent-root", {
+        name: "#eng",
+        level: "mentions",
+        posts: null,
+      }),
+    ]);
+    server.bindings = [receivedBinding("r1", "agent-root")];
+    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+    await expectDescription(
+      `On-call gets mentions in #eng. ${ALONE} Its webhook Alerts goes back to On-call.`,
     );
   });
 

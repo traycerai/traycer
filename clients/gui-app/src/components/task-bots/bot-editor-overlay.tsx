@@ -5,6 +5,8 @@ import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 
 export function BotEditorOverlay(props: {
+  /** A control before the title that is not part of the window's name. */
+  readonly leading?: ReactNode;
   readonly title: ReactNode;
   readonly children: ReactNode;
   readonly onClose: () => void;
@@ -19,7 +21,8 @@ export function BotEditorOverlay(props: {
   };
   const content = (
     <>
-      <div className="min-w-0 pe-8">
+      <div className="flex min-w-0 items-center gap-1 pe-8">
+        {props.leading}
         <DialogTitle>{props.title}</DialogTitle>
       </div>
       {props.children}
