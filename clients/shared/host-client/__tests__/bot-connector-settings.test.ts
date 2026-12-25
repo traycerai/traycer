@@ -2026,6 +2026,27 @@ describe("botConnectorSettingsViaHttp the Sentry redesign's routes", () => {
     });
   });
 
+  it("reads an environment's bots in Telegram, dropping a key it doesn't know", async () => {
+    const telegram = {
+      connected: 1,
+      waiting: [{ bot: BOT, botName: "Build bot", setupId: TELEGRAM_ID }],
+      taken: [BOT],
+    };
+
+    expect(
+      await sendOne(json(200, { ...telegram, addedLater: true }), {
+        op: "bots.telegram",
+        environmentId: "env-1",
+      }),
+    ).toStrictEqual({
+      result: { kind: "ok", answer: { op: "bots.telegram", telegram } },
+      method: "GET",
+      path: "/api/connector-bindings/telegram/bots",
+      query: [["environmentId", "env-1"]],
+      body: null,
+    });
+  });
+
   it("asks for counts with one scopeKey each and answers in the order asked", async () => {
     const counted = (scopeKey: string, week: number) => ({
       scopeKey,

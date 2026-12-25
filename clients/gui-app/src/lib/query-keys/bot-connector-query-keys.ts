@@ -50,6 +50,7 @@ function botParts(bot: ConnectorBotKey): readonly string[] {
 
 const bindingsPrefix = ["bot-connector-settings", "bindings"] as const;
 const usagePrefix = ["bot-connector-settings", "usage"] as const;
+const telegramBotsPrefix = ["bot-connector-settings", "telegram-bots"] as const;
 
 /**
  * Keys for a bot's connector settings on traycer-server. Every read is keyed
@@ -69,6 +70,15 @@ export const botConnectorQueryKeys = {
   ): readonly unknown[] => [
     "bot-connector-settings",
     "editable-bots",
+    ...scopeParts(scope),
+    environmentId,
+  ],
+  /** Which bots of an environment are in Telegram, or on their way there. */
+  telegramBots: (
+    scope: BotConnectorReadScope,
+    environmentId: string | null,
+  ): readonly unknown[] => [
+    ...telegramBotsPrefix,
     ...scopeParts(scope),
     environmentId,
   ],
@@ -262,7 +272,7 @@ export function isBotConnectorRead(
   bot: ConnectorBotKey,
 ): boolean {
   const owner =
-    queryKey[1] === usagePrefix[1]
+    queryKey[1] === usagePrefix[1] || queryKey[1] === telegramBotsPrefix[1]
       ? scopeParts(scope)
       : [...scopeParts(scope), ...botParts(bot)];
   return (

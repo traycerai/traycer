@@ -36,7 +36,11 @@ export function TelegramSetup(props: {
         <span className="min-w-0 wrap-anywhere">{text}</span>
       </span>
       <span className="flex items-center gap-2">
-        <TelegramSetupActions telegram={props.telegram} press={props.press} />
+        <TelegramSetupActions
+          telegram={props.telegram}
+          press={props.press}
+          locked={false}
+        />
       </span>
     </div>
   );
