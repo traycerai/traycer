@@ -38,6 +38,7 @@ import {
   personalPoolSource,
   poolSource,
   registerBorrowableRemoteSession,
+  setTeamPageHostDirectoryAvailability,
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   resetTeamPageHarness,
@@ -1054,6 +1055,8 @@ describe("Provider settings for an environment", () => {
       );
       negotiateMethodsOn(studioHost.hostId, negotiated);
       registerBorrowableRemoteSession(studioHost.hostId);
+      // This window has no route to the first computer: it is offline here.
+      setTeamPageHostDirectoryAvailability(primaryHost.hostId, false);
       seedLegacyProviderRecords(harness, source);
       render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
