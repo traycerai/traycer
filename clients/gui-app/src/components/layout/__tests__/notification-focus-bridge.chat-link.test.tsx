@@ -16,6 +16,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type { GetChatTitleResponse } from "@traycer/protocol/host/epic/cloud-chat";
 import { NotificationFocusBridge } from "@/components/layout/bridges/notification-focus-bridge";
+import { takeChatLinkRequest } from "@/lib/chat-link-requests";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
@@ -34,7 +35,12 @@ import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 interface Navigation {
   readonly replace: boolean;
   readonly params: { readonly epicId: string } | undefined;
-  readonly search: { readonly focusArtifactId: string | undefined } | undefined;
+  readonly search:
+    | {
+        readonly focusArtifactId: string | undefined;
+        readonly focusedAt: number | undefined;
+      }
+    | undefined;
 }
 
 const seams = vi.hoisted(() => ({
@@ -125,6 +131,14 @@ function titleRequest(chatId: string): unknown {
 
 const OPENED_CHAT = `${EPIC_ID} on ${CHAT_ID}`;
 
+/** Whether the task, opened on `chatId`, knows a link asked for it. */
+function openedAsLink(chatId: string): boolean {
+  const focusedAt = seams.navigate.mock.calls
+    .map(([options]) => options.search)
+    .find((search) => search?.focusArtifactId === chatId)?.focusedAt;
+  return takeChatLinkRequest({ epicId: EPIC_ID, chatId, focusedAt });
+}
+
 describe("opening the chat of a link", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -197,6 +211,7 @@ describe("opening the chat of a link", () => {
       await elapse(WAIT_MS);
 
       expect(opened()).toEqual([`${EPIC_ID} on ${chatId}`]);
+      expect(openedAsLink(chatId)).toBe(true);
       expect(requests()).toEqual(read.map(titleRequest));
     },
   );
