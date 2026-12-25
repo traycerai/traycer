@@ -158,6 +158,8 @@ export const connectorWebhookCreateSchema = lazySchema(() => {
     bindingId,
     name: connectorWebhookNameSchema.nullable(),
     instruction: connectorWebhookInstructionSchema.nullable(),
+    /** The worker or thread that gets the requests; null is the bot itself. */
+    receiverChatId: identifier.nullable(),
   });
   return z.discriminatedUnion("keyKind", [
     added.extend({
@@ -350,6 +352,12 @@ const heldWebhookSchema = lazySchema(() =>
   }),
 );
 export type ConnectorHeldWebhook = z.infer<typeof heldWebhookSchema>;
+const heldWebhookReaderSchema = lazySchema(() =>
+  z.object({
+    ...heldWebhookSchema.shape,
+    receiver: z.union([z.literal("bot"), z.object({ chatId: identifier })]),
+  }),
+);
 
 /** Every answer lists the bot's webhooks as they are after the call. */
 export const connectorWebhookSetResponseSchema = lazySchema(() => {
@@ -370,6 +378,20 @@ export const connectorWebhookSetResponseSchema = lazySchema(() => {
 export type ConnectorWebhookSetResponse = z.infer<
   typeof connectorWebhookSetResponseSchema
 >;
+export const connectorWebhookSetResponseReaderSchema = lazySchema(() => {
+  const webhooks = z.array(heldWebhookReaderSchema).max(1_000);
+  return z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("listed"), webhooks }),
+    z.object({ kind: z.literal("set"), bindingId, webhooks }),
+    z.object({ kind: z.literal("needs_person"), webhooks }),
+    z.object({
+      kind: z.literal("refused"),
+      message: z.string().min(1).max(300),
+      webhooks,
+    }),
+    z.object({ kind: z.literal("unavailable"), webhooks }),
+  ]);
+});
 
 /**
  * A request as a chat draws it. The bot reads the message's own text; nothing

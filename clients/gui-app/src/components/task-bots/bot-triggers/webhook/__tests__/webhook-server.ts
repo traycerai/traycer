@@ -153,6 +153,7 @@ function createWebhook(
     instruction:
       request.write.instruction ??
       "Read each request and tell me what matters.",
+    receiverChatId: request.write.receiverChatId,
     keyKind,
     origin: "manual",
   };
