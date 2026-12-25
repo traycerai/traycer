@@ -28,6 +28,7 @@ import {
   createServer,
   opsOf,
   type Server,
+  UNCONNECTED_GITHUB,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   closeBotSettings,
@@ -693,6 +694,40 @@ describe("opened at a webhook", () => {
       openBotWebhook(EPIC_ID, BOT_ID, opening, null);
     });
   }
+
+  it.each([
+    { canEditMentions: false, creates: 0 },
+    { canEditMentions: true, creates: 1 },
+  ])(
+    "waits for the connector right before adding: canEdit $canEditMentions adds $creates",
+    async ({ canEditMentions, creates }) => {
+      const gate = deferred();
+      const server = createServer({
+        channels: [],
+        webhooks: webhookServer([]),
+        descriptors: [UNCONNECTED_GITHUB],
+        descriptorsGate: gate.promise,
+        canEditMentions,
+      });
+
+      openAt(server, { kind: "add" });
+      await waitFor(() => {
+        expect(opsOf(server, "webhooks.list")).not.toHaveLength(0);
+      });
+      await screen.findByRole("button", { name: "Add by hand" });
+      expect(opsOf(server, "webhooks.create")).toHaveLength(0);
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
+      await waitFor(() => {
+        expect(opsOf(server, "mentions.list")).not.toHaveLength(0);
+      });
+      await settled();
+
+      expect(opsOf(server, "webhooks.create")).toHaveLength(creates);
+    },
+  );
 
   it("adds one, and only one", async () => {
     const server = serverWith([]);

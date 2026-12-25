@@ -195,7 +195,7 @@ describe("the triggers in GitHub's panel", () => {
     world.openTask();
     const server = triggerServer([ACME], {
       canEditMentions: false,
-      bindings: [PULLS_IN_WEB],
+      bindings: [{ ...PULLS_IN_WEB, scopeName: "acme/web" }],
     });
     const panel = await openPanel(
       world,
@@ -208,6 +208,8 @@ describe("the triggers in GitHub's panel", () => {
       "New pull requestsReviewer · acme/web",
     ]);
     expect(running(row)).toHaveProperty("disabled", true);
+    // The server refuses them the list of repositories.
+    expect(opsOf(server, "options.list")).toEqual([]);
   });
 
   it.each([
@@ -370,6 +372,25 @@ describe("pausing a trigger", () => {
       { ...BOT, bindingId: "b1", paused: true, updatedAt: STAMP },
       { ...BOT, bindingId: "b1", paused: false, updatedAt: LATER },
     ]);
+  });
+
+  it("saves nothing for a letter typed on the closed choice", async () => {
+    const server = triggerServer([ACME], { bindings: [PULLS_IN_WEB] });
+    const user = userEvent.setup();
+    const panel = await openPanel(
+      world,
+      user,
+      server,
+      `${ADDRESS} · 1 trigger`,
+    );
+    const [row] = rowsIn(panel);
+
+    running(row).focus();
+    await user.keyboard("p");
+    await world.settled();
+
+    expect(running(row).textContent).toBe("On");
+    expect(writes(server)).toEqual([]);
   });
 
   it("says under its row alone that it failed, takes the choice back, and drops the line on the next press", async () => {

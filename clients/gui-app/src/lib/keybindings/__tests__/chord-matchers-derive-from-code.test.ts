@@ -272,6 +272,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Enter repeats are ignored in the open form and Escape dismisses it;
   // both are named non-printable keys, not registered shortcut identity.
   "gui-app/src/components/settings/secrets/use-secret-value-draft.ts": 2,
+  // A closed list that saves what is picked swallows a typed letter: any
+  // printable key and Space, not registered shortcut identity.
+  "gui-app/src/components/task-bots/ignore-typed-letter.ts": 2,
   // Escape closes an open dialog while its dismiss layer is still arming: a
   // named key, not a registered chord.
   "gui-app/src/components/ui/dialog.tsx": 1,

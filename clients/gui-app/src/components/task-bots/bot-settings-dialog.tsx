@@ -697,6 +697,8 @@ function ConnectorSections(props: {
             hostId={props.hostId}
             bot={channels.bot}
             sandboxRemoved={sandboxRemoved}
+            noRight={!mentions.canEdit}
+            rightUnread={mentions.canEditUnread}
             shown={tab === "triggers"}
             projectOff={(binding) =>
               mentions.services.some(
@@ -776,14 +778,15 @@ function BotSettingsFormWithConnectors(
     services: [],
     now: () => new Date().toISOString(),
     newId: () => crypto.randomUUID(),
-    canEdit,
+    canEdit: canEdit && mentions.canEdit,
     removalsOnly: sandboxRemoved,
   });
   const choosing = useLiveFlag(triggers.adding === "choose");
   const webhooks = useBotWebhooksForm({
     bot,
     hostId: props.hostId,
-    canEdit,
+    canEdit: canEdit && mentions.canEdit,
+    canEditUnread: mentions.canEditUnread,
     removalsOnly: sandboxRemoved,
     opening: webhook,
     // The services to add stand in for the list it is in. A trigger's form

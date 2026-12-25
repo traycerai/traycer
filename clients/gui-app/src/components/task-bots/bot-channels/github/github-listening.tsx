@@ -3,7 +3,6 @@ import { ChevronLeft } from "lucide-react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { GITHUB_BOT_COPY as COPY } from "@traycer/protocol/environment/connector-github-bot";
 import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
-import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
 import { BotKnownPeople } from "@/components/task-bots/bot-people/bot-known-people";
 import { BotServiceAudience } from "@/components/task-bots/bot-people/bot-service-audience";
 import { Button } from "@/components/ui/button";
@@ -99,7 +98,7 @@ export function GithubListening(
     // Without its first part the panel starts under the header's own line.
     <div
       className={cn(
-        "flex min-w-0 flex-col has-[>:first-child>:last-child:empty]:*:nth-2:border-t-0",
+        "flex min-w-0 flex-col has-[>:first-child:empty]:*:nth-2:border-t-0",
         phone ? null : "-m-3",
       )}
     >
@@ -187,20 +186,12 @@ export function GithubListening(
   );
 }
 
-/**
- * Both parts draw nothing for someone who may not read them, and the title
- * goes with them.
- */
+/** Both parts draw nothing for someone who may not read them. */
 function WhoCanMessage({ bot }: { readonly bot: ConnectorBotKey }): ReactNode {
   return (
-    <div className="flex min-w-0 flex-col has-[>:last-child:empty]:hidden">
-      <h3 className="px-3.5 pt-2.5 pb-1 text-ui-xs font-semibold text-muted-foreground">
-        {BOT_CONNECTION_COPY.audience}
-      </h3>
-      <div className="flex min-w-0 flex-col">
-        <BotServiceAudience bot={bot} provider="github" />
-        <BotKnownPeople bot={bot} provider="github" />
-      </div>
+    <div className="flex min-w-0 flex-col px-3.5 empty:hidden">
+      <BotServiceAudience bot={bot} provider="github" />
+      <BotKnownPeople bot={bot} provider="github" />
     </div>
   );
 }

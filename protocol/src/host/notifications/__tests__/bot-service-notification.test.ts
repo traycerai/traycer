@@ -41,12 +41,12 @@ describe("bot.service presentation", () => {
     {
       name: "a signed-out account",
       payload: { ...PAYLOAD, cause: "sign_in", account: "Work" },
-      status: "Sign-in to Work ran out",
+      status: "Work can’t be used right now",
     },
     {
       name: "a sign-in with no account name",
       payload: { ...PAYLOAD, cause: "sign_in" },
-      status: "Its sign-in ran out",
+      status: "Its AI account can’t be used right now",
     },
   ])("says why the bot can't answer: $name", ({ payload, status }) => {
     expect(presentationOf(payload, null)).toEqual({

@@ -281,6 +281,8 @@ export function githubTriggerCounts(
 export function useGithubBotReach(
   bot: ConnectorBotKey,
   service: MentionService | null,
+  /** Whether they may read the lists: a person without the right is refused. */
+  readable: boolean,
 ): GithubBotReach {
   const viewer = useBotConnectorViewer();
   const choice = service?.choice ?? null;
@@ -295,7 +297,7 @@ export function useGithubBotReach(
         provider: "github",
         installKey,
         scopeKind: githubScopeKind(service),
-        enabled: true,
+        enabled: readable,
       }),
     ),
   });

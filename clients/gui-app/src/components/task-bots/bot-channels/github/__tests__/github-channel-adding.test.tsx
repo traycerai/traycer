@@ -424,13 +424,7 @@ describe("a bot's owner who may not change what it is connected to", () => {
       conversation,
     ])
       expect(control).toHaveProperty("disabled", true);
-    // Only an empty box after the title hides it.
-    const audience = within(panel).getByRole("heading", {
-      name: "Who can message",
-    });
-    await waitFor(() =>
-      expect(audience.nextElementSibling?.childNodes).toHaveLength(0),
-    );
+    expect(within(panel).queryByText("Who can message")).toBeNull();
 
     await user.click(
       within(panel).getByRole("button", { name: "1 conversation" }),

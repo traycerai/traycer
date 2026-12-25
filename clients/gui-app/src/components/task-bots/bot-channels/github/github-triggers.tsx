@@ -11,6 +11,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { ignoreTypedLetter } from "@/components/task-bots/ignore-typed-letter";
 import {
   ALL_SCOPE,
   canPauseBinding,
@@ -97,7 +98,7 @@ function GithubTriggerRow(props: {
       ),
     )
     .join(", ");
-  const { place, gone } = useTriggerPlace(bot, binding, account, props.alone);
+  const { place, gone } = useTriggerPlace(bot, binding, account, props);
   return (
     <li className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-2.5">
       <div className="min-w-0 flex-1">
@@ -140,25 +141,27 @@ function useTriggerPlace(
   bot: ConnectorBotKey,
   binding: ConnectorBindingDetails,
   account: BotTriggerServiceAdvertisement,
-  alone: boolean,
+  row: { readonly alone: boolean; readonly locked: boolean },
 ): { readonly place: string; readonly gone: boolean } {
   const { installKey, scopeKey } = binding;
   const everywhere = scopeKey === ALL_SCOPE;
+  // The list is refused to someone who may not change the trigger.
+  const read = !everywhere && !row.locked;
   const list = useBotTriggerScopeOptions({
     bot,
     provider: "github",
     installKey,
     scopeKind: placeKind(account.descriptor),
-    enabled: !everywhere,
+    enabled: read,
   });
   const listed = list.options.find(({ key }) => key === scopeKey);
   const stored = shownLabel(binding.scopeName ?? "", "");
-  useNextPages(list, !everywhere && listed === undefined);
+  useNextPages(list, read && listed === undefined);
   if (everywhere) {
     const name = serviceLabels(account).account;
     return {
       place:
-        alone || name === ""
+        row.alone || name === ""
           ? allPlacesLabel(account.descriptor)
           : COPY.allIn(name),
       gone: false,
@@ -208,6 +211,7 @@ function RunningSelect(props: {
         aria-label={props.name}
         // Not `disabled`, which would drop the focus of whoever just picked.
         aria-disabled={saving}
+        onKeyDown={ignoreTypedLetter}
         className="shrink-0 pointer-coarse:min-h-11"
       >
         <SelectValue />

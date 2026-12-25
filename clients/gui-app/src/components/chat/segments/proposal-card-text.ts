@@ -1,12 +1,19 @@
 import { readSentryRule } from "@traycer/protocol/environment/connector-bot-settings";
-import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
+import {
+  connectorCatalogueName,
+  connectorCatalogueProvider,
+} from "@traycer/protocol/environment/connector-catalogue";
 import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
 import type {
   ConnectorProposalStamp,
   DeferredTriggerProposalStamp,
   TriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
-import { triggerParameterLabel } from "@/hooks/bot-triggers/bot-trigger-model";
+import {
+  ALL_SCOPE,
+  triggerParameterLabel,
+  unnamedPlace,
+} from "@/hooks/bot-triggers/bot-trigger-model";
 import type { ReadWebhookCardWords } from "@/components/chat/segments/webhook/use-webhook-card-words";
 import type { ToolSegment } from "@/stores/composer/chat-store";
 import { proposedEventLabel, resumesTrigger } from "./trigger-proposal-policy";
@@ -21,6 +28,22 @@ export function proposedRepositoryTitle(
   repository: NonNullable<ConnectorProposalStamp["repository"]>,
 ): string {
   return GITHUB_ACCOUNT_COPY.cardTitle(repository.name, repository.owner);
+}
+
+/** A machine id: digits or capitals with a digit, a UUID, or a Teams thread. */
+const MACHINE_ID =
+  /^[A-Z0-9]*[0-9][A-Z0-9]*$|^[0-9a-f]{8}-[0-9a-f]{4}-|@thread/u;
+
+/**
+ * A waiting card has only the scope key. A name the bot wrote, as in
+ * `project:checkout-web`, is read; an id, as in `repo:123`, is not.
+ */
+function deferredScope(proposal: DeferredTriggerProposalStamp): string {
+  const { catalogueId, scopeKey } = proposal;
+  const name = scopeKey.slice(scopeKey.indexOf(":") + 1);
+  return scopeKey === ALL_SCOPE || MACHINE_ID.test(name)
+    ? unnamedPlace(connectorCatalogueProvider(catalogueId) ?? "", scopeKey)
+    : name;
 }
 
 /** What a Sentry trigger with no filter listens to, as its row says it. */
@@ -76,7 +99,7 @@ export function triggerProposalText(
 } {
   return {
     name: connectorCatalogueName(proposal.catalogueId) ?? proposal.catalogueId,
-    scope: "state" in proposal ? proposal.scopeKey : proposal.scopeLabel,
+    scope: "state" in proposal ? deferredScope(proposal) : proposal.scopeLabel,
     filters: filterTexts(proposal),
   };
 }

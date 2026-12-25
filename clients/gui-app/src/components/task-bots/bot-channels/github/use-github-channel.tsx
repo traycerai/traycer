@@ -106,7 +106,7 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
     botId,
     reread,
   );
-  const stored = useGithubBotReach(bot, service);
+  const stored = useGithubBotReach(bot, service, canEdit);
   useEffect(() => {
     // On GitHub after all: kept, the failed Add would come back with a Remove.
     if (add.failed && service !== null && stored.kind !== "removed")

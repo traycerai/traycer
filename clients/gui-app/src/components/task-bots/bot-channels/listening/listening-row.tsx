@@ -8,14 +8,26 @@ import {
   rowTitle,
   threadPlace,
 } from "@/components/task-bots/bot-channels/listening/listening-names";
-import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import {
+  ResolvedTaskChatMarkIcon,
+  TaskChatMark,
+} from "@/components/task-bots/task-chat-mark-icon";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
+import { useOpenCloudTaskChat } from "@/components/task-bots/task-panel/use-open-cloud-task-chat";
+import { useTaskCloudChats } from "@/components/task-bots/task-panel/use-teammate-task-bots";
+import type { ResolvedTaskChatMark } from "@/components/task-bots/use-task-chat-mark";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import {
+  statedChatTitleKind,
+  type ChatTitleKind,
+} from "@/lib/bots-in-tasks/chat-title-kind";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 
 /** How a thread says where it is: "in #eng", or "acme/web #42". */
 type ThreadForm = "in-place" | "place-and-number";
+
+const TRAYCER_THREAD = "A Traycer thread";
 
 /** What `row` shows after its receiver: what came in, or where a thread is. */
 function besideReceiver(
@@ -41,7 +53,6 @@ export function ReceiverLine(props: {
   readonly cut: boolean;
 }): ReactNode {
   const { bot, beside, cut } = props;
-  const leaveSettings = use(LeaveBotSettingsContext);
   const chatId = props.receiverChatId ?? bot.botChatId;
   const role = useMaybeEpicStore((state) => taskChatRole(state, chatId), null);
   const title = useMaybeEpicStore(
@@ -50,31 +61,25 @@ export function ReceiverLine(props: {
   );
   return (
     <div className="mt-0.5 flex min-w-0 items-center text-ui-xs text-muted-foreground">
-      <TaskChatMark
-        chat={{ chatId, ownerUserId: null, hostId: null }}
-        className="size-3.5"
-        fallback={null}
-        mascotSize={14}
-      />
       {role === null ? (
-        <span className="shrink-0">Another chat</span>
+        <SharedReceiver bot={bot} chatId={chatId} cut={cut} />
       ) : (
-        <button
-          type="button"
-          className={cn(
-            "ml-1.5 min-w-0 truncate text-foreground underline decoration-foreground/35 underline-offset-3 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:py-1",
-            // What may be cut is cut before the receiver, which leaves room
-            // for its mark alone.
-            cut && "max-w-[calc(100%-1.25rem)] shrink-0",
-          )}
-          onClick={() =>
-            leaveSettings(() => openTaskChat(bot.taskId, chatId, null))
-          }
-        >
-          {role === "thread"
-            ? "A Traycer thread"
-            : displayTitle(title, role === "bot" ? "bot" : "agent")}
-        </button>
+        <>
+          <TaskChatMark
+            chat={{ chatId, ownerUserId: null, hostId: null }}
+            className="size-3.5"
+            fallback={null}
+            mascotSize={14}
+          />
+          <ReceiverLink
+            cut={cut}
+            onOpen={() => openTaskChat(bot.taskId, chatId, null)}
+          >
+            {role === "thread"
+              ? TRAYCER_THREAD
+              : displayTitle(title, role === "bot" ? "bot" : "agent")}
+          </ReceiverLink>
+        </>
       )}
       {beside === null ? null : (
         <span
@@ -87,6 +92,74 @@ export function ReceiverLine(props: {
         </span>
       )}
     </div>
+  );
+}
+
+/**
+ * A receiver the viewer didn't start, by the name the task's shared chats
+ * have. A worker the bot made for an outside message is nobody's own chat.
+ */
+function SharedReceiver(props: {
+  readonly bot: ConnectorBotKey;
+  readonly chatId: string;
+  readonly cut: boolean;
+}): ReactNode {
+  const { bot, chatId, cut } = props;
+  const open = useOpenCloudTaskChat(bot.taskId, null);
+  const chat = useTaskCloudChats(bot.taskId)?.find(
+    ({ identity }) =>
+      identity.chatId === chatId && identity.ownerUserId === bot.botOwnerKey,
+  );
+  if (chat === undefined) return <span className="shrink-0">Another chat</span>;
+  const kind = statedChatTitleKind(chat);
+  const name = displayTitle(chat.title ?? "", kind);
+  return (
+    <>
+      <ResolvedTaskChatMarkIcon
+        mark={sharedMark(kind, chatId)}
+        className="size-3.5"
+        fallback={null}
+        mascotSize={14}
+      />
+      <ReceiverLink
+        cut={cut}
+        onOpen={() => open(chat, name, kind === "bot" ? "bots" : "side")}
+      >
+        {kind === "thread" ? TRAYCER_THREAD : name}
+      </ReceiverLink>
+    </>
+  );
+}
+
+/** The shared chats don't say how a bot looks. */
+function sharedMark(
+  kind: ChatTitleKind,
+  chatId: string,
+): ResolvedTaskChatMark | null {
+  if (kind === "chat") return null;
+  return kind === "bot" ? { kind, chatId, appearance: null } : { kind };
+}
+
+function ReceiverLink(props: {
+  /** What stands beside it may be cut. */
+  readonly cut: boolean;
+  readonly onOpen: () => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  const leaveSettings = use(LeaveBotSettingsContext);
+  return (
+    <button
+      type="button"
+      className={cn(
+        "ml-1.5 min-w-0 truncate text-foreground underline decoration-foreground/35 underline-offset-3 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:py-1",
+        // What may be cut is cut before the receiver, which leaves room for
+        // its mark alone.
+        props.cut && "max-w-[calc(100%-1.25rem)] shrink-0",
+      )}
+      onClick={() => leaveSettings(props.onOpen)}
+    >
+      {props.children}
+    </button>
   );
 }
 
