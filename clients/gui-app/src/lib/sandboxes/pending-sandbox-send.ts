@@ -158,6 +158,7 @@ import {
 import {
   emptyLandingDraftWorkspaceSnapshot,
   flushLandingDraftProjection,
+  type LandingDraftWorkspaceSnapshot,
   landingDraftsUseDesktopProjection,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -3417,7 +3418,11 @@ async function stashPendingMessage(
       : boundMessageHostId(send),
   );
   const outcome = await buildUnrecordedPromptHandoff({
-    recovery: { draftId: recoveryId, settings: send.settings },
+    recovery: {
+      draftId: recoveryId,
+      settings: send.settings,
+      workspace: null,
+    },
     ...prompt,
     // `boundMessageReturnReason` is the app's own sentence.
     reasonIsRemovedProfile: false,
@@ -4098,48 +4103,80 @@ function displacedFromTaskDraft(
   );
 }
 
-/**
- * `slot`: the desktop's main process put the draft back as it was at Send. That
- * draft has neither the cards, nor settings the person left as they were, nor
- * the sandbox, and it replaces what this window holds once the window hears of
- * it. The message goes in here at once all the same: the first key in a box
- * without it would take its place.
- */
 function restorePendingModal(
   send: PendingSandboxSend,
   request: ChatReturnRequest,
   destination: ReturnedSandbox | null,
   back: PreparedSandboxDraftReturn,
 ): void {
-  const { epicId, userId } = send;
-  const modal = useNewConversationModalStore.getState();
-  // Drafts lists the draft by the computer that keeps it, also while the box
-  // is closed.
-  const keeper = send.draftDeliveries?.[0]?.target.hostId ?? null;
-  const addChoices = (): void => {
-    addMessageChoices(send, destination);
-    const draft =
-      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
-    if ((draft?.ownerHostId ?? null) === null && keeper !== null)
-      modal.setNewChatOwnerHostId(epicId, keeper);
+  const message = {
+    ...send,
+    content: send.restoreContent ?? send.content,
+    browserAnnotations: request.browserAnnotations ?? [],
+    workspace: null,
   };
-  if (back.outcome !== "slot") {
-    addChoices();
-    return;
-  }
-  const placed = send.restoreContent ?? send.content;
-  modal.setContent(epicId, placed);
-  if (userId !== null && request.browserAnnotations?.length)
-    setNewConversationAnnotations(epicId, userId, request.browserAnnotations);
-  addChoices();
-  if (back.draftId === undefined) return;
-  onceMainPutBack(epicId, back.draftId, (replaced) => {
+  if (back.outcome === "slot")
+    showReturnedNewBotMessage(message, destination, back.draftId);
+  else addReturnedChoices(message, destination);
+}
+
+/** A message that goes back into its task's New bot box, as it was sent. */
+export type ReturnedNewBotMessage = Pick<
+  PendingSandboxSend,
+  "epicId" | "userId" | "createdAt" | "settings" | "content" | "draftDeliveries"
+> & {
+  readonly browserAnnotations: readonly BrowserAnnotationRecord[];
+  /** The box's own folders at Send, `null` where it showed its host's. */
+  readonly workspace: LandingDraftWorkspaceSnapshot | null;
+};
+
+/**
+ * The desktop's main process put the draft back as it was at Send. That draft
+ * has neither the cards, nor settings the person left as they were, nor the
+ * sandbox, and it replaces what this window holds once the window hears of it.
+ * The message goes in here at once all the same: the first key in a box without
+ * it would take its place.
+ */
+export function showReturnedNewBotMessage(
+  message: ReturnedNewBotMessage,
+  destination: ReturnedSandbox | null,
+  draftId: string | undefined,
+): void {
+  const { epicId, userId, content, browserAnnotations } = message;
+  useNewConversationModalStore.getState().setContent(epicId, content);
+  if (userId !== null && browserAnnotations.length > 0)
+    setNewConversationAnnotations(epicId, userId, browserAnnotations);
+  addReturnedChoices(message, destination);
+  if (draftId === undefined) return;
+  onceMainPutBack(epicId, draftId, (replaced) => {
     // What was typed here since is on its way back from main, with the choices.
     // An edit of this copy, which does not have it yet, would take its place.
-    if (!jsonValuesEqual(replaced?.content, placed)) return;
-    addChoices();
+    if (!jsonValuesEqual(replaced?.content, content)) return;
+    addReturnedChoices(message, destination);
     recordNewChatAuthoredEdit(epicId);
   });
+}
+
+/** Drafts lists the draft by the computer that keeps it, also while the box is closed. */
+function addReturnedChoices(
+  message: ReturnedNewBotMessage,
+  destination: ReturnedSandbox | null,
+): void {
+  addMessageChoices(message, destination);
+  const { epicId, draftDeliveries, workspace } = message;
+  const keeper = draftDeliveries?.[0]?.target.hostId ?? null;
+  const { draftPatchesByEpicId, setNewChatOwnerHostId, setWorkspace } =
+    useNewConversationModalStore.getState();
+  if (
+    workspace !== null &&
+    (draftPatchesByEpicId[epicId]?.workspace ?? null) === null
+  )
+    setWorkspace(epicId, workspace);
+  if (
+    (draftPatchesByEpicId[epicId]?.ownerHostId ?? null) === null &&
+    keeper !== null
+  )
+    setNewChatOwnerHostId(epicId, keeper);
 }
 
 /**

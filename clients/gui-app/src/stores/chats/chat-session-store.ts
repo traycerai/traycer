@@ -13041,6 +13041,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         const recovery = {
           draftId: chatRecoveryDraftId(source.clientActionId),
           settings: null,
+          workspace: null,
           ...(source.mainDisplaced !== true || chatDraftScope === null
             ? {}
             : {

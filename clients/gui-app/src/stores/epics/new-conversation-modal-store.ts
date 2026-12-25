@@ -232,12 +232,11 @@ interface NewConversationModalStore {
     seedWorkspace: LandingDraftWorkspaceSnapshot,
     folderPath: string,
   ) => void;
-  /**
-   * Drops the modal's own workspace, so the draft reads its host's seed
-   * again: a sandbox handoff, whose new host has none of the folders picked
-   * on the old one.
-   */
-  readonly clearWorkspace: (epicId: string) => void;
+  /** `null` drops the modal's own workspace: the draft reads its host's seed again. */
+  readonly setWorkspace: (
+    epicId: string,
+    workspace: LandingDraftWorkspaceSnapshot | null,
+  ) => void;
   readonly clearDraft: (epicId: string, press: WritePress | null) => void;
   /**
    * Records, under the signed-in account, or drops the draft's returned
@@ -518,11 +517,11 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
           applyNewChatLocalPatch(epicId, { workspace }, false),
         );
       },
-      clearWorkspace: (epicId) => {
+      setWorkspace: (epicId, workspace) => {
         const current = get().draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
-        if (current.workspace === null) return;
+        if (current.workspace === workspace) return;
         notifyDraftLocalEdit(
-          applyNewChatLocalPatch(epicId, { workspace: null }, false),
+          applyNewChatLocalPatch(epicId, { workspace }, false),
         );
       },
       clearDraft: (epicId, press) => {

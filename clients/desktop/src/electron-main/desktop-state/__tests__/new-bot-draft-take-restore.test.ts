@@ -15,6 +15,8 @@ import {
   DesktopStateService,
   nodeDesktopStateFs,
 } from "../desktop-state-service";
+import { LandingSendStore } from "../landing-send-store";
+import { nodeUndeliveredSendsFs } from "../undelivered-sends-store";
 import { FakeClock } from "./desktop-state-test-support";
 
 const address: DraftTakeAddress = {
@@ -59,6 +61,9 @@ const take: DraftTake = {
 /** The id of the window's own that a pick made in the box is saved under. */
 const PICKED_HERE = "picked-here";
 
+/** What the Send left: a free id for the next text typed in the box. */
+const LEFT_BY_SEND = { draftId: take.freshId, used: false };
+
 /** The New bot row left behind the Send, with what the person did there since. */
 function boxRow(
   draftId: string,
@@ -94,7 +99,10 @@ describe("putting a taken message back into a New bot box", () => {
     await rm(directory, { recursive: true, force: true });
   });
 
-  async function saveBox(row: string): Promise<void> {
+  async function saveBox(
+    row: string,
+    lease: { readonly draftId: string; readonly used: boolean },
+  ): Promise<void> {
     writes += 1;
     await service.setItem({
       requestId: `box-${writes}`,
@@ -104,7 +112,7 @@ describe("putting a taken message back into a New bot box", () => {
         state: {
           draftPatchesByEpicId: { [address.key]: row },
           draftSlotsByAddress: {
-            [address.key]: { draftId: take.freshId, used: false },
+            [address.key]: lease,
           },
         },
       },
@@ -112,15 +120,22 @@ describe("putting a taken message back into a New bot box", () => {
     await service.flush();
   }
 
-  async function savedBox(): Promise<unknown> {
+  async function savedState(): Promise<Record<string, unknown>> {
     await service.flush();
     const file: unknown = JSON.parse(
       await readFile(join(directory, "new-conversation-drafts.json"), "utf8"),
     );
     const body = isFieldRecord(file) ? file.body : null;
     const state = isFieldRecord(body) ? body.state : null;
-    const rows = isFieldRecord(state) ? state.draftPatchesByEpicId : null;
-    const row = isFieldRecord(rows) ? rows[address.key] : null;
+    if (!isFieldRecord(state)) throw new Error("expected a saved state");
+    return state;
+  }
+
+  /** The box's saved row, or `null` while it holds none. */
+  async function savedBox(): Promise<unknown> {
+    const rows = (await savedState()).draftPatchesByEpicId;
+    const row = isFieldRecord(rows) ? rows[address.key] : undefined;
+    if (row === undefined) return null;
     if (typeof row !== "string") throw new Error("expected a saved row");
     return JSON.parse(row);
   }
@@ -161,7 +176,7 @@ describe("putting a taken message back into a New bot box", () => {
     },
   ])("brings the message beside $since picked there", async (box) => {
     const { draftId, row, kept } = box;
-    await saveBox(boxRow(draftId, row));
+    await saveBox(boxRow(draftId, row), LEFT_BY_SEND);
 
     expect(service.canRestoreChatDraftTake(take, false)).toBe(true);
     expect(service.restoreChatDraftTake(take, false)).toBe(true);
@@ -178,7 +193,7 @@ describe("putting a taken message back into a New bot box", () => {
     { holding: "captures", row: { captures: { userId: "acct-a" } } },
   ])("leaves a box that holds $holding as it is", async ({ row }) => {
     const before = boxRow(PICKED_HERE, { ...pickedChoices, ...row });
-    await saveBox(before);
+    await saveBox(before, LEFT_BY_SEND);
 
     expect(service.canRestoreChatDraftTake(take, false)).toBe(false);
     expect(service.restoreChatDraftTake(take, false)).toBe(false);
@@ -186,12 +201,142 @@ describe("putting a taken message back into a New bot box", () => {
     expect(await savedBox()).toEqual(JSON.parse(before));
   });
 
+  /** The box's message sent as a new bot's first one, and the create's end. */
+  async function sendAndRefuse(end: {
+    readonly clientActionId: string | undefined;
+    readonly fromChat: boolean;
+    readonly typedSince: JsonContent | null;
+  }) {
+    const sent = boxRow("sent-draft", {
+      ...sentChoices,
+      content: typed("the sent message"),
+    });
+    await saveBox(sent, { draftId: "sent-draft", used: true });
+    const store = new LandingSendStore({
+      directory,
+      fs: nodeUndeliveredSendsFs,
+      clock: new FakeClock(10_000),
+      logger: quiet,
+      ledger: service,
+    });
+    store.load();
+    store.attachWindows(() => ["w1"]);
+    const scope = {
+      hostId: "host",
+      accountId: "acct-a",
+      epicId: "epic-1",
+      chatId: "chat-1",
+    };
+    const target = { hostId: scope.hostId, accountId: scope.accountId };
+    const tracked = store.call(
+      {
+        kind: "track-chat-draft-send",
+        send: {
+          ...scope,
+          messageId: "message-1",
+          clientActionId: end.clientActionId,
+          drafts: [
+            {
+              draftId: "sent-draft",
+              target,
+              source: {
+                address,
+                draftId: "sent-draft",
+                row: sent,
+                clearRevision: 0,
+                observedEditId: "edit-1",
+              },
+            },
+          ],
+        },
+      },
+      "w1",
+      {},
+    );
+    expect(tracked.response.kind).toBe("chat-draft-send-tracked");
+    expect(await savedBox()).toBeNull();
+    if (end.typedSince !== null) {
+      const slots = (await savedState()).draftSlotsByAddress;
+      const slot = isFieldRecord(slots) ? slots[address.key] : null;
+      const draftId = isFieldRecord(slot) ? slot.draftId : null;
+      if (typeof draftId !== "string") throw new Error("expected a free id");
+      await saveBox(boxRow(draftId, { content: end.typedSince }), {
+        draftId,
+        used: true,
+      });
+    }
+    const answer = store.call(
+      {
+        kind: "refuse-chat-draft-send",
+        messageId: "message-1",
+        scope,
+        ...(end.clientActionId === undefined
+          ? {}
+          : { clientActionId: end.clientActionId }),
+        ...(end.fromChat ? { fromChat: true } : {}),
+      },
+      "w1",
+      {},
+    ).response;
+    const box = await savedBox();
+    store.dispose();
+    return { answer, box };
+  }
+
+  it.each([
+    {
+      ended: "its sender says the create made no chat",
+      clientActionId: "action-1",
+      fromChat: false,
+      returned: "slot",
+      holds: { content: typed("the sent message"), ...sentChoices },
+    },
+    {
+      ended: "the chat can exist after all",
+      clientActionId: "action-1",
+      fromChat: true,
+      returned: "displaced",
+      holds: null,
+    },
+    {
+      ended: "no create is named",
+      clientActionId: undefined,
+      fromChat: false,
+      returned: "displaced",
+      holds: null,
+    },
+  ])(
+    "answers $returned to a refused new bot's first message when $ended",
+    async ({ clientActionId, fromChat, returned, holds }) => {
+      const { answer, box } = await sendAndRefuse({
+        clientActionId,
+        fromChat,
+        typedSince: null,
+      });
+
+      expect(answer).toMatchObject({ returned });
+      if (holds === null) expect(box).toBeNull();
+      else expect(box).toMatchObject(holds);
+    },
+  );
+
+  it("leaves other text in the box when a refused new bot's message comes back", async () => {
+    const { answer, box } = await sendAndRefuse({
+      clientActionId: "action-1",
+      fromChat: false,
+      typedSince: typed("another draft"),
+    });
+
+    expect(answer).toMatchObject({ returned: "displaced" });
+    expect(box).toMatchObject({ content: typed("another draft") });
+  });
+
   it("does not put a message back again after its text was deleted", async () => {
-    await saveBox(boxRow(PICKED_HERE, pickedChoices));
+    await saveBox(boxRow(PICKED_HERE, pickedChoices), LEFT_BY_SEND);
     expect(service.restoreChatDraftTake(take, false)).toBe(true);
     await service.flush();
     const emptied = boxRow(PICKED_HERE, pickedChoices);
-    await saveBox(emptied);
+    await saveBox(emptied, LEFT_BY_SEND);
 
     expect(service.restoreChatDraftTake(take, false)).toBe(false);
 

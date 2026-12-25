@@ -2242,6 +2242,8 @@ export class LandingSendStore {
                     normalizedTake,
                     cleared,
                     canRestore,
+                    request.clientActionId !== undefined &&
+                      request.fromChat !== true,
                   )))
             : draftSend.returned;
       const saved = this.recordChatDraftReturn(draftSend, returned);
@@ -2298,16 +2300,20 @@ export class LandingSendStore {
     return unchanged({ kind: "chat-draft-send-settled" });
   }
 
+  /**
+   * `createEnded`: the sender of the create says that it made no chat. Any
+   * other return of a new chat's first message leaves the New bot box alone:
+   * the chat can be there, and takes the message back itself.
+   */
   private chatDraftReturnDestination(
     take: DraftTake,
     cleared: boolean,
     accountAvailable: boolean,
+    createEnded: boolean,
   ): "awaiting-account" | "slot" | "displaced" {
     if (cleared) return "displaced";
     if (!accountAvailable) return "awaiting-account";
-    // Submitting an opening closes the modal and removes its mirror route.
-    // The saved-draft path can finish the hand-back without that editor.
-    if (take.address.kind === "new-chat") return "displaced";
+    if (take.address.kind === "new-chat" && !createEnded) return "displaced";
     return this.options.ledger.canRestoreChatDraftTake?.(take, false) === true
       ? "slot"
       : "displaced";
@@ -2329,6 +2335,7 @@ export class LandingSendStore {
         normalizedTake,
         false,
         this.isCurrentDraftAccount(send.accountId),
+        false,
       );
       return returned === "displaced" ? "chat-displaced" : returned;
     }
@@ -2768,6 +2775,7 @@ export class LandingSendStore {
                 normalizedTake,
                 false,
                 true,
+                false,
               );
               this.recordChatDraftReturn(send, returned);
               changed = true;
