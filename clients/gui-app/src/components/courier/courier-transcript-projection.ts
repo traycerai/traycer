@@ -432,8 +432,17 @@ function joinedExchangeRows(
     // of nothing but sends) stood between runs; the line keeps it there.
     next: withOpeningExchange(next, exchange, taken, kept === null),
   };
+  lineSources.set(rows.next, [...rowsNamedOn(previous), previous]);
   exchangeJoins.set(next, { previous, rows });
   return rows;
+}
+
+/** By a row whose first line took in others: the rows those stood in. */
+const lineSources = new WeakMap<ChatMessage, ReadonlyArray<ChatMessage>>();
+
+/** The earlier rows that `row` draws names of, on the line it opens with. */
+export function rowsNamedOn(row: ChatMessage): ReadonlyArray<ChatMessage> {
+  return lineSources.get(row) ?? [];
 }
 
 /** The rows a join drew, held while the row before it is the same. */

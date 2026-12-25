@@ -53,7 +53,10 @@ import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/sys
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import { markCourierExchange } from "@/components/courier/courier-bot-exchanges";
 import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
-import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import {
+  joinCourierLinesAcrossRows,
+  projectCourierTranscript,
+} from "@/components/courier/courier-transcript-projection";
 import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import {
@@ -351,6 +354,35 @@ describe("chat find projection", () => {
     ).toContain("interview:interview-multiple:question:1:question-text");
     expect(rowSearchText(row)).toContain("Where should this deploy?");
     expect(rowSearchText(row)).toContain("Which region?");
+  });
+
+  it.each([
+    { run: "a pair", ids: ["first", "second"] },
+    { run: "a chain of three", ids: ["first", "second", "third"] },
+  ])("holds every message's id on the joined line of $run", ({ ids }) => {
+    const sends = ids.map((id, index): ChatMessageModel => {
+      const line = markCourierExchange(sendTool(`send-${id}`, "Check"), {
+        direction: "sent",
+        peers: [`peer-${id}`],
+        messages: 1,
+        failed: 0,
+        failedPeers: [],
+        messageId: null,
+      });
+      return { ...makeMessage(index, "assistant"), id, segments: [line] };
+    });
+
+    const rows = buildChatFindRows(
+      joinCourierLinesAcrossRows(sends, () => true),
+      TILE_INSTANCE_ID,
+      new Set(),
+      { ...PLAIN_FIND_RENDERING, isBotConversationRow: () => true },
+    );
+
+    // The line stands on the newest row, which a hit on an earlier one is at.
+    expect(
+      rows.map((row) => [row.messageId, row.recordIds.toSorted()]),
+    ).toEqual([[ids.at(-1), ids.toSorted()]]);
   });
 
   it("projects the names on a line in a bot's conversation", () => {

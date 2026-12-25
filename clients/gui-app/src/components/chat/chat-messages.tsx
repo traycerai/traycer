@@ -9706,6 +9706,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                     ? "conversation"
                     : "transcript"
                 }
+                drawsNames={projectBotRows}
                 demandSource={chatFindIndexDemand}
                 hasUnhydratedRows={chatFindIndexHasUnhydratedRows}
                 onAnswer={setChatFindIndexAnswer}

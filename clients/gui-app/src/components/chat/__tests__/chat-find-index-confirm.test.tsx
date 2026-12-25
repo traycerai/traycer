@@ -486,6 +486,7 @@ function renderFind(input: {
       epicId: EPIC_ID,
       chatId: CHAT_ID,
       corpus: "transcript",
+      drawsNames: false,
       demandSource: find.indexDemand,
       hasUnhydratedRows: unhydratedRowCount(transcript.window) > 0,
       onAnswer: find.setIndexAnswer,

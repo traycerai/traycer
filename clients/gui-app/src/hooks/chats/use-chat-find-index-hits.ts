@@ -133,10 +133,11 @@ export function useChatFindIndexHits(args: {
   readonly epicId: string;
   readonly chatId: string;
   readonly corpus: ChatFindCorpus;
+  readonly drawsNames: boolean;
   /** `null` while there is nothing to ask: no query, or nothing unhydrated. */
   readonly demand: ChatFindIndexDemand | null;
 }): ChatFindIndexAnswer {
-  const { chatId, client, corpus, demand, epicId, hostId } = args;
+  const { chatId, client, corpus, demand, drawsNames, epicId, hostId } = args;
   const served = useHostMethodSupport(hostId, "chat.find") === true;
   const { canExecute } = useReactiveHostReadiness(client);
   const search = demand === null ? null : demand.search;
@@ -150,10 +151,9 @@ export function useChatFindIndexHits(args: {
             chatId,
             corpus,
             ...search,
-            // The full transcript draws no name where it has only an id.
-            ids: corpus === "conversation" ? readNames().idsNamed(search) : [],
+            ids: drawsNames ? readNames().idsNamed(search) : [],
           },
-    [canExecute, chatId, corpus, epicId, readNames, search, served],
+    [canExecute, chatId, corpus, drawsNames, epicId, readNames, search, served],
   );
 
   // The host is part of the walk's identity: a cursor is the answering host's.

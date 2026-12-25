@@ -114,12 +114,10 @@ describe("idsNamed", () => {
     ]);
   });
 
-  it("sends nothing for under 3 characters besides spaces", () => {
-    const idsNamed = idsNamedIn([bot("qa", "Go to QA now", {})]);
+  it("finds a chat by a name of two letters", () => {
+    const idsNamed = idsNamedIn([thread("qa", "QA", {})]);
 
-    expect(idsNamed("QA", false)).toEqual([]);
-    expect(idsNamed(" QA ", false)).toEqual([]);
-    expect(idsNamed("to QA", false)).toEqual(["qa"]);
+    expect(idsNamed("QA", false)).toEqual(["qa"]);
   });
 
   it("sends the chats last written in first, up to the request's cap", () => {
@@ -136,5 +134,26 @@ describe("idsNamed", () => {
         .slice(0, CHAT_FIND_MAX_IDS)
         .map((chat) => chat.id),
     );
+  });
+
+  it("sends a bot before the newer threads lines call by its name", () => {
+    const threads = Array.from({ length: CHAT_FIND_MAX_IDS + 1 }, (_, index) =>
+      thread(`side-${index}`, `Side ${index}`, {
+        threadOf: "release-bot",
+        updatedAt: index + 1,
+      }),
+    );
+    const idsNamed = idsNamedIn([
+      bot("release-bot", "Release helper", { updatedAt: 0 }),
+      ...threads,
+    ]);
+
+    expect(idsNamed("release", false)).toEqual([
+      "release-bot",
+      ...threads
+        .toReversed()
+        .slice(0, CHAT_FIND_MAX_IDS - 1)
+        .map((chat) => chat.id),
+    ]);
   });
 });

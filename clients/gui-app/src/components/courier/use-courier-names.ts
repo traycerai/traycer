@@ -45,9 +45,6 @@ export interface CourierNames {
   readonly idsNamed: (search: ChatFindSearch) => string[];
 }
 
-/** A letter or two would be in most names. */
-const NAME_SEARCH_MIN_CHARS = 3;
-
 /**
  * Reads them from what the window holds at the call: the caller does not draw
  * again when a title changes.
@@ -73,20 +70,19 @@ export function useCourierNames(): () => CourierNames {
           courierDocumentDisplayInput(document),
         ),
       idsNamed: ({ query, matchCase }) => {
-        if (
-          task === null ||
-          scope === null ||
-          query.trim().length < NAME_SEARCH_MIN_CHARS
-        )
-          return [];
+        if (task === null || scope === null) return [];
         const peersIn = exchangePeersSelector(scope.chatId, scope.botChatId);
         const peers = peersIn(task);
         const isFound = (name: string): boolean =>
           findTextMatches(searchableLine(name), query, matchCase).length > 0;
-        const newestFirst = Object.values(task.chats.byId).toSorted(
-          (left, right) => right.updatedAt - left.updatedAt,
+        // A bot before its threads, which lines call by the bot's name too.
+        const hasOwnName = (id: string): number => Number(peers.get(id) === id);
+        const chats = Object.values(task.chats.byId).toSorted(
+          (left, right) =>
+            hasOwnName(right.id) - hasOwnName(left.id) ||
+            right.updatedAt - left.updatedAt,
         );
-        const ids = newestFirst.flatMap(({ id, anchorMessageId = "" }) => {
+        const ids = chats.flatMap(({ id, anchorMessageId = "" }) => {
           const named = peers.get(id);
           const chips = threadsFrom(anchorMessageId);
           return [

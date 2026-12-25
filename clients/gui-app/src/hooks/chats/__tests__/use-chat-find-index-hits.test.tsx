@@ -13,7 +13,6 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   CHAT_FIND_MAX_PAGE_SIZE,
-  type ChatFindCorpus,
   type ChatFindRequest,
   type ChatFindResponse,
 } from "@traycer/protocol/host/chat-find/schemas";
@@ -61,6 +60,13 @@ const SCOPE: CourierChatScope = {
   canCreateThread: true,
 };
 
+type View = Pick<
+  Parameters<typeof useChatFindIndexHits>[0],
+  "corpus" | "drawsNames"
+>;
+
+const FOCUSED: View = { corpus: "conversation", drawsNames: true };
+
 /** The task the chat is in, with one other bot for a search to name. */
 function openTask() {
   warmEpic("epic-1", [
@@ -75,7 +81,7 @@ function openTask() {
 function renderFindHits(
   host: (request: ChatFindRequest) => ChatFindResponse,
   initialDemand: ChatFindIndexDemand,
-  corpus: ChatFindCorpus,
+  view: View,
 ) {
   const task = openTask();
   const queryClient = new QueryClient();
@@ -100,14 +106,14 @@ function renderFindHits(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
   const client = hostClient.createRequester(mockLocalHostEntry);
-  const view = renderHook(
+  const rendered = renderHook(
     ({ demand }: { readonly demand: ChatFindIndexDemand }) =>
       useChatFindIndexHits({
         client,
         hostId: mockLocalHostEntry.hostId,
         epicId: "epic-1",
         chatId: "chat-1",
-        corpus,
+        ...view,
         demand,
       }),
     {
@@ -123,7 +129,7 @@ function renderFindHits(
       ),
     },
   );
-  return { ...view, requests };
+  return { ...rendered, requests };
 }
 
 /** Lets answers, and the follow-ups they ask for, happen. */
@@ -153,7 +159,7 @@ describe("useChatFindIndexHits", () => {
         return { hits: [HIT], nextCursor: "c3" };
       },
       demandOf("needle", 1),
-      "conversation",
+      FOCUSED,
     );
     await advance();
 
@@ -180,7 +186,7 @@ describe("useChatFindIndexHits", () => {
         return { hits: [], nextCursor: `c${served}` };
       },
       demandOf("needle", 1),
-      "conversation",
+      FOCUSED,
     );
     await advance();
 
@@ -201,7 +207,7 @@ describe("useChatFindIndexHits", () => {
         nextCursor: request.cursor === null ? "c1" : null,
       }),
       demandOf("needle", 1),
-      "conversation",
+      FOCUSED,
     );
     await advance();
     expect(requests).toHaveLength(1);
@@ -213,18 +219,19 @@ describe("useChatFindIndexHits", () => {
   });
 
   it.each<{
-    readonly corpus: ChatFindCorpus;
+    readonly drawsNames: boolean;
     readonly ids: ReadonlyArray<string>;
   }>([
-    { corpus: "conversation", ids: ["peer-1"] },
-    { corpus: "transcript", ids: [] },
+    { drawsNames: true, ids: ["peer-1"] },
+    { drawsNames: false, ids: [] },
   ])(
-    "sends the query as typed, its case setting and the ids a $corpus draws as names",
-    async ({ corpus, ids }) => {
+    "sends the query as typed, its case setting and, by whether names are drawn ($drawsNames), ids",
+    async ({ drawsNames, ids }) => {
+      // A folded old chat draws names, though it asks for the transcript.
       const { requests } = renderFindHits(
         () => ({ hits: [], nextCursor: null }),
         { search: { query: " Needle ", matchCase: true }, pages: 1 },
-        corpus,
+        { corpus: "transcript", drawsNames },
       );
       await advance();
 
@@ -232,7 +239,7 @@ describe("useChatFindIndexHits", () => {
         {
           epicId: "epic-1",
           chatId: "chat-1",
-          corpus,
+          corpus: "transcript",
           query: " Needle ",
           matchCase: true,
           ids,
@@ -247,7 +254,7 @@ describe("useChatFindIndexHits", () => {
     const { result, rerender, requests } = renderFindHits(
       () => ({ hits: [], nextCursor: null }),
       demandOf("  a  ", 1),
-      "conversation",
+      FOCUSED,
     );
     await advance();
     expect(requests).toEqual([]);
@@ -263,7 +270,7 @@ describe("useChatFindIndexHits", () => {
     const { result, requests } = renderFindHits(
       () => ({ hits: [HIT], nextCursor: null }),
       demandOf("needle", 1),
-      "conversation",
+      FOCUSED,
     );
     await advance();
 
