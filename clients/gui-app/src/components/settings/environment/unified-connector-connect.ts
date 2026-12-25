@@ -92,7 +92,13 @@ function connectTarget(
   const trip = githubConnectTrip(row);
   return trip === null
     ? null
-    : { kind: "github", row, trip, askers: githubAskers(input) };
+    : {
+        kind: "github",
+        row,
+        trip,
+        askers: githubAskers(input),
+        fromList: false,
+      };
 }
 
 function githubAskers({ githubConnected }: UnifiedConnectorConnectInput) {

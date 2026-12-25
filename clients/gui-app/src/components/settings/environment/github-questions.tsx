@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import {
   GITHUB_ACCOUNT_COPY as COPY,
   type GithubConnectorAccount,
@@ -9,7 +9,9 @@ import {
   githubAccountName,
   githubLossLines,
 } from "@traycer/protocol/environment/github-account-view";
+import { OPEN_OVERLAY_SELECTOR } from "@/components/onboarding/guide-overlays";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
+import { useRereadOnReturn } from "@/hooks/environment/use-reread-after-add-to-team";
 import { useGithubView } from "@/stores/settings/github-accounts-store";
 import {
   useCanEditConfiguration,
@@ -162,6 +164,7 @@ export function GithubConnectWindows(props: {
   const inFront = useGithubView(mayAsk ? source.environmentId : null);
   const state = attempt?.state;
   const ranOut = useRanOutAsking(attempt);
+  const way = useWayBackToList(connection, inFront);
   if (!inFront || row === undefined || scope === null) return null;
   if (attempt !== null && state?.kind === "github-switch")
     return attempt.cancelling ? null : (
@@ -174,9 +177,74 @@ export function GithubConnectWindows(props: {
         onClose={() => dismissFailedReturn(attempt)}
       />
     );
-  return connection.listOpen ? (
-    <GithubAccountListDialog connection={connection} row={row} scope={scope} />
-  ) : null;
+  if (connection.listOpen)
+    return (
+      <GithubAccountListDialog
+        connection={connection}
+        row={row}
+        scope={scope}
+      />
+    );
+  return way;
+}
+
+/**
+ * Opens the list again when the person comes back from its "Use a different
+ * account". What it returns marks this view, for what else is open over it.
+ */
+function useWayBackToList(
+  connection: GithubConnection,
+  inFront: boolean,
+): ReactNode {
+  const { attempt, backToList } = connection;
+  const place = useRef<HTMLSpanElement>(null);
+  const away = attempt?.state.kind === "waiting" && !attempt.busy;
+  useRereadOnReturn(inFront && away, () => {
+    // Read now: a renewed sign-in draws the view again while the trip is read.
+    const behind = windowsBehind(place.current);
+    return backToList(() => busyElsewhere(behind));
+  });
+  return away ? <span ref={place} hidden /> : null;
+}
+
+function openWindows(): Element[] {
+  return [
+    ...document.querySelectorAll(
+      `${OPEN_OVERLAY_SELECTOR}, :is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], dialog)[data-state="open"]`,
+    ),
+  ];
+}
+
+/**
+ * The windows that the view holding `place` was opened from. A window opened
+ * later stands later in the document.
+ */
+function windowsBehind(place: Element | null): ReadonlySet<Element> {
+  return new Set(
+    openWindows().filter(
+      (open) =>
+        place !== null &&
+        (place.compareDocumentPosition(open) &
+          Node.DOCUMENT_POSITION_FOLLOWING) ===
+          0,
+    ),
+  );
+}
+
+/**
+ * Whether a window other than those `behind` the view is open, or the person
+ * is in the middle of a form.
+ */
+function busyElsewhere(behind: ReadonlySet<Element>): boolean {
+  if (openWindows().some((open) => !behind.has(open))) return true;
+  const field = document.activeElement;
+  if (field instanceof HTMLElement && field.isContentEditable)
+    return field.textContent !== "";
+  return (
+    (field instanceof HTMLInputElement ||
+      field instanceof HTMLTextAreaElement) &&
+    (field.value !== "" || field.form !== null)
+  );
 }
 
 /** Whether the time ran out over the question about another user. */

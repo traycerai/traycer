@@ -3070,6 +3070,7 @@ describe("GitHub through the unified return broker", () => {
         row: OWN_ROW,
         trip: { trip: "connect" },
         askers: [connected],
+        fromList: false,
       },
     };
   }
@@ -3433,7 +3434,13 @@ describe("GitHub through the unified return broker", () => {
     await beginConnector(
       {
         ...githubPress(test, vi.fn()),
-        target: { kind: "github", row: OWN_ROW, trip, askers: [] },
+        target: {
+          kind: "github",
+          row: OWN_ROW,
+          trip,
+          askers: [],
+          fromList: false,
+        },
       },
       test.runtime,
     );
@@ -3459,6 +3466,7 @@ describe("GitHub through the unified return broker", () => {
           row: OWN_ROW,
           trip: { trip: "connect" },
           askers: waiting,
+          fromList: false,
         },
       },
       test.runtime,
@@ -3479,6 +3487,7 @@ describe("GitHub through the unified return broker", () => {
           row: OWN_ROW,
           trip: { trip: "connect" },
           askers: waiting,
+          fromList: false,
         },
         lifetime: () => lives,
       },

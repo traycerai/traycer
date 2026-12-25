@@ -29,6 +29,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import {
+  closeAnsweredGithubLists,
   githubInView,
   openGithubAccountList,
   retireGithubAccounts,
@@ -40,12 +41,15 @@ import {
 } from "./unified-connector-connect";
 import { useWantedGithubPage } from "./use-wanted-github-page";
 import {
+  connectorKey,
   restoreConnectorReturns,
+  returnView,
   deliverConnectorReturn,
   ownedAttempts,
   refreshConnectorReturns,
   retireSignedOutConnections,
   subscribeReturns,
+  waitsForGithub,
   type ConnectorRuntime,
 } from "./connector-return-broker";
 
@@ -143,6 +147,11 @@ export function UnifiedConnectorConnectMount(): null {
   return null;
 }
 
+function githubTripWaits(environmentId: string): boolean {
+  const trip = returnView(connectorKey(environmentId, "github", null));
+  return trip !== null && waitsForGithub(trip);
+}
+
 function subscribeConnectorWindow(
   runner: IRunnerHost,
   auth: AuthService | null,
@@ -225,7 +234,10 @@ function subscribeConnectorWindow(
     });
   };
   hydrate();
-  const stop = subscribeReturns(sync);
+  const stop = subscribeReturns(() => {
+    sync();
+    closeAnsweredGithubLists(githubTripWaits);
+  });
   const unsubscribe = auth ? subscribeSignInLifetime(auth, hydrate) : null;
   window.addEventListener("focus", refreshConnectorReturns);
   const resumed = runner.onSystemResumed((event) => {

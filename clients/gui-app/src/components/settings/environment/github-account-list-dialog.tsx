@@ -25,6 +25,7 @@ import {
   useGithubRepositoryNamesQuery,
 } from "@/hooks/environment/use-github-accounts";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
+import { useRereadOnReturn } from "@/hooks/environment/use-reread-after-add-to-team";
 import { environmentQueryKeys } from "@/lib/query-keys";
 import { CopyMessageButton } from "./connector-attempt";
 import { ConnectorLine, type ConnectorTone } from "./connector-list-row";
@@ -52,11 +53,13 @@ export function GithubAccountListDialog(props: {
   const { connection, scope } = props;
   const { client, environmentId, viewerId } = scope;
   const list = useGithubAccountListQuery(environmentId);
-  const openPage = useGithubAccountPage(connection, () =>
+  const reread = () =>
     client.invalidateQueries({
       queryKey: environmentQueryKeys.githubAccounts(environmentId, viewerId),
-    }),
-  );
+    });
+  const openPage = useGithubAccountPage(connection, reread);
+  // Over a trip, the person can go back to GitHub and finish there.
+  useRereadOnReturn(connection.waiting, reread);
   const { data } = list;
   if (data === undefined)
     return (
@@ -80,7 +83,7 @@ export function GithubAccountListDialog(props: {
               type="button"
               variant="outline"
               size="default-touch"
-              onClick={() => connection.start({ trip: "install" })}
+              onClick={connection.leaveList}
             >
               {COPY.differentAccount}
               <OnGithub />

@@ -32,7 +32,8 @@ async function open(page: Page, address: string): Promise<void> {
 
 /**
  * Nothing scrolls sideways, an open menu or dialog is inside the window, and a
- * menu keeps 8px from its sides.
+ * menu keeps 8px from its sides. One that is closing fades out, and can be gone
+ * before it is measured.
  */
 async function expectFits(page: Page): Promise<void> {
   const overflowing = await page.evaluate(() =>
@@ -55,7 +56,9 @@ async function expectFits(page: Page): Promise<void> {
   const width = page.viewportSize()?.width ?? 0;
   const height = page.viewportSize()?.height ?? 0;
   for (const overlay of await page
-    .locator('[role="menu"], [role="dialog"], [role="alertdialog"]')
+    .locator(
+      ':is([role="menu"], [role="dialog"], [role="alertdialog"]):not([data-state="closed"])',
+    )
     .all()) {
     const margin = (await overlay.getAttribute("role")) === "menu" ? 8 : 0;
     await expect
@@ -111,7 +114,9 @@ for (const size of SIZES) {
     }) => {
       await open(page, "all");
       const places: number[] = [];
-      for (const id of ["github", "slack", "sentry", "webhook"]) {
+      // GitHub's stands beside "Add account", which no other row has.
+      await expect(bots(page, "github")).toBeVisible();
+      for (const id of ["slack", "sentry", "webhook"]) {
         await expect(bots(page, id)).toBeVisible();
         const box = await bots(page, id).boundingBox();
         if (box === null) throw new Error(`${id} has no button of bots`);
@@ -120,7 +125,7 @@ for (const size of SIZES) {
       expect(new Set(places).size).toBe(1);
       await expectFits(page);
       await picture(page, `rows-${size.name}`);
-      for (const id of ["slack", "sentry", "webhook"])
+      for (const id of ["github", "slack", "sentry", "webhook"])
         await bots(page, id).click();
       await expectFits(page);
       await page.screenshot({
@@ -128,17 +133,6 @@ for (const size of SIZES) {
         animations: "disabled",
         fullPage: true,
       });
-    });
-
-    test("GitHub's row counts its bots in its line too", async ({ page }) => {
-      await open(page, "bots");
-      const github = page.locator('li[data-connector="github"]');
-      await expect(
-        github.locator('[data-connector-status="GitHub"]').locator(".."),
-      ).toHaveText("Connected · 3 bots");
-      await github.getByRole("button", { name: "3 bots", exact: true }).click();
-      await expect(page.getByRole("menuitem")).toHaveCount(3);
-      await expectFits(page);
     });
 
     test("conn-menu: what Slack's ⋯ holds", async ({ page }) => {

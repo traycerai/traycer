@@ -34,6 +34,8 @@ interface GithubEnvironment {
   /** The sign-in it belongs to. Nothing here outlives it. */
   readonly cloud: EnvironmentCloud;
   readonly listOpen: boolean;
+  /** The open list stands over a trip to GitHub, whose answer closes it. */
+  readonly overTrip: boolean;
   /** Who waits for the list's account, until it closes without a Connect. */
   readonly askers: readonly GithubListAsker[];
   readonly connects: readonly GithubDirectConnect[];
@@ -52,6 +54,7 @@ interface GithubAccountsState {
 
 const NOTHING: Omit<GithubEnvironment, "cloud"> = {
   listOpen: false,
+  overTrip: false,
   askers: [],
   connects: [],
 };
@@ -86,14 +89,45 @@ export function openGithubAccountList(
   cloud: EnvironmentCloud,
   askers: readonly GithubListAsker[],
 ): void {
-  change(environmentId, cloud, () => ({ listOpen: true, askers }));
+  change(environmentId, cloud, () => ({
+    listOpen: true,
+    overTrip: false,
+    askers,
+  }));
+}
+
+/** The same over a trip that goes on, for whoever waits for its account. */
+export function openGithubAccountListOverTrip(
+  environmentId: string,
+  cloud: EnvironmentCloud,
+  askers: readonly GithubListAsker[],
+): void {
+  change(environmentId, cloud, () => ({
+    listOpen: true,
+    overTrip: true,
+    askers,
+  }));
 }
 
 export function closeGithubAccountList(
   environmentId: string,
   cloud: EnvironmentCloud,
 ): void {
-  change(environmentId, cloud, () => ({ listOpen: false, askers: [] }));
+  change(environmentId, cloud, () => ({
+    listOpen: false,
+    overTrip: false,
+    askers: [],
+  }));
+}
+
+/** Closes each list whose trip `waits` no longer finds waiting for GitHub. */
+export function closeAnsweredGithubLists(
+  waits: (environmentId: string) => boolean,
+): void {
+  const { environments } = useGithubAccountsStore.getState();
+  for (const [environmentId, { cloud, overTrip }] of environments)
+    if (overTrip && !waits(environmentId))
+      closeGithubAccountList(environmentId, cloud);
 }
 
 /** Who waits for the account that is chosen in the open list. */
@@ -177,6 +211,7 @@ function closeUnseenList(environmentId: string): void {
       environments: new Map(environments).set(environmentId, {
         ...kept,
         listOpen: false,
+        overTrip: false,
         askers: [],
       }),
     };

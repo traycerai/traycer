@@ -14,6 +14,7 @@ import {
 import type { GithubAccountAction } from "@traycer/protocol/environment/github-account-view";
 import {
   dismissFailedReturn,
+  returnActions,
   type ReturnView,
 } from "@/components/settings/environment/connector-return-broker";
 import { runConnectorOperation } from "@/components/settings/environment/connector-return-operation";
@@ -37,7 +38,9 @@ import {
   dropGithubConnect,
   githubConnectAskers,
   githubConnecting,
+  githubInView,
   githubListAskers,
+  openGithubAccountListOverTrip,
   useGithubEnvironment,
   type GithubAccountToConnect,
   type GithubDirectConnect,
@@ -124,6 +127,13 @@ export interface GithubConnection extends GithubStarts {
   /** What it begins is waited for by `asker` too, also once this view is gone. */
   readonly startsFor: (asker: GithubListAsker) => GithubStarts;
   readonly dismissConnect: (installationId: string) => void;
+  /**
+   * Leaves the list for an account it doesn't have. It opens again once, when
+   * the person is back and GitHub has no answer yet.
+   */
+  readonly leaveList: () => void;
+  /** The person is back in the app. `blocked`: something else is in their way. */
+  readonly backToList: (blocked: () => boolean) => Promise<void>;
   readonly closeList: () => void;
   /** Settles once what came of it is shown. */
   readonly disconnect: (account: GithubConnectorAccount) => Promise<void>;
@@ -262,13 +272,16 @@ export function useGithubConnect(
     setNotice({ line, askers: [] });
   }
 
-  /** What a press here may act on, when nothing else is under way. */
+  /**
+   * What a press here may act on, when nothing else is under way. A press in
+   * the list may, over the trip whose place it takes.
+   */
   function pressed(): {
     readonly row: GithubConnectorSummary;
     readonly read: ConnectorServicesRenderedContinuation;
   } | null {
     if (
-      waiting ||
+      (waiting && !listOpen) ||
       held.current !== null ||
       mounted.current !== identity ||
       !row ||
@@ -283,12 +296,24 @@ export function useGithubConnect(
   }
 
   /**
+   * Starts at once, or in place of the trip that the list stands over, when
+   * that has ended without an account.
+   */
+  function takeOver(start: () => Promise<void>): Promise<void> {
+    if (!waiting) return start();
+    return returnActions(attempt)
+      .giveWay()
+      .then((free) => (free ? start() : undefined));
+  }
+
+  /**
    * False when nothing may start now. `others` wait for the account already and
    * are told with this view.
    */
   function begin(
     trip: GithubConnectTrip,
     others: readonly GithubListAsker[],
+    fromList: boolean,
   ): boolean {
     const press = pressed();
     if (press === null) return false;
@@ -302,25 +327,28 @@ export function useGithubConnect(
     const action = {};
     held.current = action;
     setOpener(document.activeElement);
-    void connectFromSettings({
-      cloud,
-      environmentId: read.environmentId,
-      read,
-      name: "GitHub",
-      current: () =>
-        held.current === action && shownStill() && read.accessCurrent(),
-      lifetime: shownStill,
-      target: {
-        kind: "github",
-        row: press.row,
-        trip,
-        askers,
-      },
-      refused: (code, _serverId, failed) => {
-        if (!failed && shownStill())
-          setNotice({ line: githubRefusalLine(code, {}, null), askers });
-      },
-    }).finally(() => {
+    void takeOver(() =>
+      connectFromSettings({
+        cloud,
+        environmentId: read.environmentId,
+        read,
+        name: "GitHub",
+        current: () =>
+          held.current === action && shownStill() && read.accessCurrent(),
+        lifetime: shownStill,
+        target: {
+          kind: "github",
+          row: press.row,
+          trip,
+          askers,
+          fromList,
+        },
+        refused: (code, _serverId, failed) => {
+          if (!failed && shownStill())
+            setNotice({ line: githubRefusalLine(code, {}, null), askers });
+        },
+      }),
+    ).finally(() => {
       if (held.current === action) held.current = null;
     });
     return true;
@@ -330,7 +358,7 @@ export function useGithubConnect(
     trip: GithubConnectTrip | null,
     others: readonly GithubListAsker[],
   ): boolean {
-    if (trip !== null) return begin(trip, others);
+    if (trip !== null) return begin(trip, others, false);
     const press = pressed();
     if (press === null) return false;
     const { cloud, environmentId } = press.read;
@@ -350,10 +378,25 @@ export function useGithubConnect(
   ): void {
     const press = pressed();
     if (press === null) return;
-    void connectGithubAccountDirectly(press.read, account, version, [
-      ...others,
-      asker,
-    ]);
+    const { read } = press;
+    const { cloud, environmentId } = read;
+    const askers = [...githubListAskers(environmentId), ...others, asker];
+    closeGithubAccountList(environmentId, cloud);
+    const action = {};
+    held.current = action;
+    void takeOver(() =>
+      connectGithubAccountDirectly(read, account, version, askers),
+    ).finally(() => {
+      if (held.current === action) held.current = null;
+    });
+  }
+
+  async function backToList(blocked: () => boolean): Promise<void> {
+    if (ownId === null || !rendered || attempt === null) return;
+    const trip = await returnActions(attempt).backToList();
+    // Without a view that could show it, it would open by itself later.
+    if (trip !== null && githubInView(ownId) && !blocked())
+      openGithubAccountListOverTrip(ownId, rendered.cloud, trip.askers);
   }
 
   function chooseAny(others: readonly GithubListAsker[]): boolean {
@@ -385,7 +428,7 @@ export function useGithubConnect(
     }
     const started =
       kind === "install"
-        ? begin(githubInstallTrip(accountLogin, null), askers)
+        ? begin(githubInstallTrip(accountLogin, null), askers, false)
         : chooseAny(askers);
     if (started) dismissConnect(installationId);
   }
@@ -465,7 +508,7 @@ export function useGithubConnect(
         chooseAny(others);
       },
       start: (trip) => {
-        begin(trip, others);
+        begin(trip, others, false);
       },
       connectAccount: (account, version) =>
         connectAccount(account, version, others),
@@ -499,9 +542,15 @@ export function useGithubConnect(
     connects,
     disconnecting,
     dismissConnect,
+    leaveList: () => {
+      begin({ trip: "install" }, [], true);
+    },
+    backToList,
     closeList: () => {
-      if (ownId !== null && rendered)
-        cancelGithubAccountList(rendered, row?.github.signIn);
+      if (ownId === null || !rendered) return;
+      // The trip under it still needs the sign-in.
+      if (waiting) closeGithubAccountList(ownId, rendered.cloud);
+      else cancelGithubAccountList(rendered, row?.github.signIn);
     },
     disconnect,
     say,

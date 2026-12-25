@@ -116,6 +116,8 @@ interface GithubTarget {
   readonly row: GithubConnectorSummary;
   readonly trip: GithubConnectTrip;
   readonly askers: readonly GithubListAsker[];
+  /** It leaves from the list for an account the list doesn't have. */
+  readonly fromList: boolean;
 }
 
 /** How an attempt ended that no line explains. */
@@ -162,12 +164,13 @@ type Origin =
   | {
       readonly kind: "github";
       readonly trip: GithubConnectTrip;
+      readonly fromList: boolean;
     };
 
 function pressedOrigin(target: ConnectorPress["target"]): Origin {
   switch (target.kind) {
     case "github":
-      return { kind: "github", trip: target.trip };
+      return { kind: "github", trip: target.trip, fromList: target.fromList };
     case "custom":
       return { kind: "custom", serverId: target.serverId };
     case "service":
@@ -417,7 +420,7 @@ async function restoreRecord(
 function savedOrigin(selection: Attempt["selection"]): Origin {
   const { catalogueId, part, serverId, offer } = selection;
   if (catalogueId === "github")
-    return { kind: "github", trip: { trip: "connect" } };
+    return { kind: "github", trip: { trip: "connect" }, fromList: false };
   return catalogueId === null
     ? { kind: "custom", serverId: serverId ?? "" }
     : {
@@ -463,6 +466,16 @@ export function canCancelReturn(view: ReturnView): boolean {
     kind === "sites" ||
     kind === "github-switch" ||
     kind === "cancel-retry"
+  );
+}
+
+/** Whether GitHub still owes this trip its answer. */
+export function waitsForGithub(view: ReturnView): boolean {
+  const { state, doing, cancelling } = view;
+  return (
+    !cancelling &&
+    doing !== "connecting" &&
+    (state.kind === "waiting" || state.kind === "pending")
   );
 }
 
@@ -718,11 +731,11 @@ async function freshTarget(input: {
   }
   if (!("github" in row))
     throw new SetupRefusal("connector_return_unavailable", null);
-  const { trip } = origin;
+  const { trip, fromList } = origin;
   const done = row.github.accounts.some(
     (item) => item.linkId === trip.linkId && item.status === "connected",
   );
-  return done ? null : { kind: "github", row, trip, askers };
+  return done ? null : { kind: "github", row, trip, askers, fromList };
 }
 
 function matchesCommittedInstall(
@@ -887,6 +900,8 @@ class Connection {
   private queuedReceipt: string | null = null;
   private claimingReceipt: string | null = null;
   private checking: number | null = null;
+  /** The status read a refresh began, until it has settled. */
+  private statusRead: Promise<void> | null = null;
   private restored = false;
   private previewing: number | null = null;
   private launched = false;
@@ -912,6 +927,14 @@ class Connection {
   private second = false;
   private approvedPlace: string | null = null;
   private cancellingRun: Promise<boolean> | null = null;
+  /** Another press takes this trip's place, for whoever waits for its account. */
+  private givesWay = false;
+  /** GitHub's answer connected the account of this trip. */
+  private accountConnected = false;
+  /** The list opens again when the person is back from GitHub. */
+  private listReturns: boolean;
+  /** Settles once this trip has left its row. */
+  private readonly gone = Promise.withResolvers<void>();
   /** Presses made elsewhere while this attempt was already open. */
   private readonly followers: Follower[] = [];
   private readonly cloud: EnvironmentCloud;
@@ -928,6 +951,8 @@ class Connection {
     const { key, github } = subject;
     this.key = key;
     this.github = github;
+    this.listReturns =
+      subject.origin.kind === "github" && subject.origin.fromList;
     this.cloud = press.cloud;
     this.environmentId = press.environmentId;
     this.view = {
@@ -1194,6 +1219,7 @@ class Connection {
     this.firstAttemptId = null;
     this.queuedReceipt = null;
     owners.delete(this.key);
+    this.gone.resolve();
     publish();
   }
   private fail(
@@ -1582,7 +1608,9 @@ class Connection {
     }
     await this.app.refresh(this.environmentId, true, true, false);
     if (!current()) return;
-    const askers = this.cancelling ? [] : (this.github?.askers ?? []);
+    const told = !this.cancelling || this.givesWay;
+    const askers = told ? (this.github?.askers ?? []) : [];
+    this.accountConnected = true;
     this.remove();
     for (const tell of askers) tell(choice);
   }
@@ -1976,17 +2004,51 @@ class Connection {
     )
       return;
     const epoch = this.epoch;
-    void runConnectorOperation(this.app.client, async () => {
+    const read = runConnectorOperation(this.app.client, async () => {
       if (epoch === this.epoch && this.attempt === attempt)
         await this.reconcile(attempt);
+    }).finally(() => {
+      if (this.statusRead === read) this.statusRead = null;
     });
+    this.statusRead = read;
+  }
+
+  /**
+   * The person is back from GitHub. This trip where the list opens over it:
+   * the first time, and while a read of it still has no answer of GitHub's.
+   */
+  async backToList(): Promise<ReturnView | null> {
+    if (!this.listReturns) return null;
+    this.listReturns = false;
+    if (this.statusRead === null) this.refresh();
+    await this.statusRead;
+    const { state, busy } = this.view;
+    return this.live() && state.kind === "waiting" && !busy ? this.view : null;
+  }
+
+  /**
+   * Ends this trip for a press that takes its place. False when GitHub was
+   * faster and connected its account, or when the trip couldn't be ended.
+   */
+  async giveWay(): Promise<boolean> {
+    this.givesWay = true;
+    // The press doesn't wait for what is read again once the trip is over.
+    await Promise.race([this.cancelAttempt(), this.gone.promise]);
+    if (this.view.state.kind === "failed") this.remove();
+    return owners.get(this.key) !== this && !this.accountConnected;
   }
 
   cancel(): void {
     void this.cancelAndWait();
   }
 
+  /** The person's own cancel: nobody waits for the account any more. */
   cancelAndWait(): Promise<boolean> {
+    this.givesWay = false;
+    return this.cancelAttempt();
+  }
+
+  private cancelAttempt(): Promise<boolean> {
     if (!this.live() || this.view.state.kind === "rereading")
       return Promise.resolve(false);
     if (this.cancelling)
@@ -2049,6 +2111,8 @@ class Connection {
     if (receipt !== null) this.deliver(receipt);
   }
   deliver(receipt: string): void {
+    // GitHub's answer brings the person back too, also when its claim is lost.
+    this.listReturns = false;
     if (
       this.cancelling ||
       this.claimingReceipt === receipt ||
@@ -2393,6 +2457,10 @@ export function returnActions(view: ReturnView) {
         ? Promise.resolve(returnView(view.key) === null)
         : owner.cancelAndWait();
     },
+    backToList: (): Promise<ReturnView | null> =>
+      current()?.backToList() ?? Promise.resolve(null),
+    giveWay: (): Promise<boolean> =>
+      current()?.giveWay() ?? Promise.resolve(returnView(view.key) === null),
     restart: () => current()?.restart(),
     /** Starts the same connector again once this attempt has failed. */
     again: () => current()?.again(),

@@ -520,24 +520,34 @@ export function listAnswer(
   return json(200, { login: "octocat", version: LIST_VERSION, accounts });
 }
 
-/** The page of a person whose GitHub user needs no browser. */
-export async function mountList(input: {
+interface ListPage {
   readonly status: GithubSignIn["status"];
   readonly list: () => EnvironmentTransportAnswer;
-}) {
+}
+
+/** The page of a person whose GitHub user needs no browser. */
+export function mountList(input: ListPage) {
+  return mountListOver(input, {});
+}
+
+/** The same, over a connect-return wire that answers as `overrides` says. */
+export async function mountListOver(
+  input: ListPage,
+  overrides: Partial<ConnectorReturnWireOptions>,
+) {
   const world = newWorld([]);
   world.signIn = signedInAs(input.status, "octocat", false);
   const { harness, wire, runtime } = await mountGithubReturns(
     world,
     "editor",
-    {},
+    overrides,
   );
   harness.cloudResponses.set(`GET ${GITHUB_ACCOUNT_PATHS.list}`, input.list);
   const signIn = controlTeamSignIn(harness);
   renderPage(harness);
   await githubItem();
   await settled(harness);
-  return { harness, wire, runtime, signIn };
+  return { harness, wire, runtime, signIn, world };
 }
 
 export async function openList(): Promise<HTMLElement> {
