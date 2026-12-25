@@ -2,7 +2,7 @@
  * Docs: see ../SETTINGS.md (Agents → Avatar sheets).
  * Update that file whenever this settings surface changes.
  */
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   SPRITE_ICON_COLORS,
@@ -66,7 +66,16 @@ export function EnvironmentAvatarSheets(): ReactNode {
     environmentId,
   });
   const list = useSpriteSheetsListQuery(client, environmentId, listed, false);
-  const readHosts = useSpriteSheetReadHosts(null, environmentId);
+  const otherHosts = useSpriteSheetReadHosts(null, environmentId);
+  // Previews ask the computer the list came from first: it may be the only
+  // one that holds this team's sheets.
+  const readHosts = useMemo(
+    () =>
+      client === null
+        ? otherHosts
+        : [client, ...otherHosts.filter((other) => other !== client)],
+    [client, otherHosts],
+  );
   const remove = useSpriteSheetRemove(client);
   const [removing, setRemoving] = useState<string | null>(null);
   const sheets =

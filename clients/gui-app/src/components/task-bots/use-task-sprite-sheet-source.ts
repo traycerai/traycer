@@ -256,10 +256,10 @@ function useSpriteSheetOn(
     !read.isFetching;
   const displaced = outdated ? `${listedAs}\n${heldSha256 ?? ""}` : null;
   const readAgain = read.refetch;
-  const readAgainFor = useRef<string | null>(null);
+  const readAgainFor = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (displaced === null || readAgainFor.current === displaced) return;
-    readAgainFor.current = displaced;
+    if (displaced === null || readAgainFor.current.has(displaced)) return;
+    readAgainFor.current.add(displaced);
     void readAgain({ cancelRefetch: false });
   }, [displaced, readAgain]);
   if (!asked || listedAs === null) return "waiting";

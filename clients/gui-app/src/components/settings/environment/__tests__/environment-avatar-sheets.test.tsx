@@ -71,12 +71,15 @@ const bound = vi.hoisted(
     viewing: HostClient<HostRpcRegistry> | null;
     images: Map<string, LoadedSpriteSheet>;
     readHosts: readonly HostClient<HostRpcRegistry>[];
+    /** The computers each sheet's preview was last told to ask. */
+    previewHosts: Map<string, readonly HostClient<HostRpcRegistry>[]>;
   } => ({
     binding: null,
     source: null,
     viewing: null,
     images: new Map(),
     readHosts: [],
+    previewHosts: new Map(),
   }),
 );
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
@@ -90,8 +93,14 @@ vi.mock("@/hooks/environment/team/use-team-viewing-host", () => ({
 }));
 vi.mock("@/components/task-bots/use-task-sprite-sheet-source", () => ({
   useTaskSpriteSheetSource: () => bound.source,
-  useEnvironmentSpriteSheet: (_environmentId: string, fileName: string) =>
-    bound.images.get(fileName) ?? null,
+  useEnvironmentSpriteSheet: (
+    _environmentId: string,
+    fileName: string,
+    hosts: readonly HostClient<HostRpcRegistry>[],
+  ) => {
+    bound.previewHosts.set(fileName, hosts);
+    return bound.images.get(fileName) ?? null;
+  },
 }));
 vi.mock("@/hooks/environment/use-sprite-sheet-read-hosts", () => ({
   useSpriteSheetReadHosts: () => bound.readHosts,
@@ -196,7 +205,7 @@ async function renderSection(options: {
     options.sheets,
     options.answer,
   );
-  bound.readHosts = [computer.client];
+  bound.readHosts = [computer.client, ...bound.readHosts];
   bound.source = {
     client: computer.client,
     hostId: mockRemoteHostEntry.hostId,
@@ -271,6 +280,7 @@ afterEach(() => {
   bound.viewing = null;
   bound.images.clear();
   bound.readHosts = [];
+  bound.previewHosts.clear();
   clearSpriteSheetImages();
   installTranscriptImageBytesBackend(null);
   useAuthStore.getState().setSignedOut();
@@ -391,6 +401,40 @@ describe("an environment's avatar sheets in settings", () => {
       ]),
     );
     expect(mounted.removed).toEqual([]);
+  });
+
+  it("draws previews from the team computer Settings is showing first, then each other read computer once", async () => {
+    const team = computerHolding(
+      mockLocalHostEntry,
+      [{ fileName: DOGS, columns: 2, rows: 2 }],
+      { outcome: "removed" },
+    );
+    bound.viewing = team.client;
+    // The team computer is also among the read computers, behind the app's.
+    bound.readHosts = [team.client];
+    mounted = await renderSection({
+      role: "editor",
+      sheets: TWO_SHEETS,
+      answer: { outcome: "removed" },
+    });
+    const app = bound.readHosts[0];
+
+    const asked = bound.previewHosts.get(DOGS);
+    expect(asked).toHaveLength(2);
+    expect(asked?.[0]).toBe(team.client);
+    expect(asked?.[1]).toBe(app);
+  });
+
+  it("asks the app's computer once for a preview when no team computer is picked", async () => {
+    mounted = await renderSection({
+      role: "editor",
+      sheets: TWO_SHEETS,
+      answer: { outcome: "removed" },
+    });
+
+    const asked = bound.previewHosts.get(ROBOTS);
+    expect(asked).toHaveLength(1);
+    expect(asked?.[0]).toBe(bound.readHosts[0]);
   });
 
   it("does not reopen a confirmation when a list that went away comes back", async () => {

@@ -46,6 +46,7 @@ const LIST_POLL_MS = 5_000;
 const UNLISTED_READ_POLL_MS = 5 * 60_000;
 const FIRST = "a".repeat(64);
 const SECOND = "b".repeat(64);
+const THIRD = "c".repeat(64);
 
 type ReadRequest = RequestOfMethod<HostRpcRegistry, typeof READ>;
 type ReadAnswer = ResponseOfMethod<HostRpcRegistry, typeof READ>;
@@ -438,6 +439,35 @@ describe("two computers that hold different copies of one sheet", () => {
 
     expect(reads()).toBe(settled);
     expect(settled).toBeLessThanOrEqual(4);
+  });
+});
+
+describe("three computers that hold different copies of one sheet", () => {
+  it("read again at most once for each other copy that displaced theirs", async () => {
+    const one = computer("one", true, sheetOf("first", FIRST));
+    const two = computer("two", true, sheetOf("second", SECOND));
+    const three = computer("three", true, sheetOf("third", THIRD));
+    one.readTakesMs = 100;
+    two.readTakesMs = 100;
+    three.readTakesMs = 100;
+    const reads = (): number =>
+      one.imagesRead.length + two.imagesRead.length + three.imagesRead.length;
+
+    render(
+      marks([
+        ["one", [one]],
+        ["two", [two]],
+        ["three", [three]],
+      ]),
+    );
+    await vi.waitFor(() => expect(reads()).toBeGreaterThanOrEqual(3));
+    await wait(LIST_POLL_MS);
+    const settled = reads();
+    await wait(LIST_POLL_MS * 3);
+
+    expect(reads()).toBe(settled);
+    // Each computer's first read, and one for each of the two other copies.
+    expect(settled).toBeLessThanOrEqual(9);
   });
 });
 
