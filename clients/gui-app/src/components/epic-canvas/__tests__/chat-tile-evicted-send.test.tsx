@@ -47,6 +47,7 @@ import {
   answerHydrate,
   armReconnectBetweenGrantingRenderAndEffects,
   clickSend,
+  closeForGood,
   draftOf,
   expectRetainedDraftToast,
   failHydrate,
@@ -194,27 +195,6 @@ async function holdUntilTheHostsSessionOpens(
     expect(streams).toHaveLength(2);
   });
   return mounted;
-}
-
-function closeForGood(code: "CHAT_OPEN_FAILED" | "FORBIDDEN"): void {
-  act(() => {
-    streams[1].callbacks.onConnectionStatus(
-      "closed",
-      {
-        kind: "fatalError",
-        details: {
-          code,
-          reason: "host refused to open this chat",
-          incompatibleMethods: null,
-          upgradeGuidance: null,
-          retryable: false,
-        },
-        signInVerdict: null,
-      },
-      null,
-      null,
-    );
-  });
 }
 
 /** The host's list catches up: it no longer says the chat was dropped. */

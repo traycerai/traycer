@@ -6781,15 +6781,23 @@ function useChatTileSessionViewModel(
   );
   const evictedSend = props.evictedSend ?? null;
   const handBackParked = evictedSend?.handBackParked ?? null;
-  const handBackEvictedSends = useCallback((): void => {
+  const dropArmedEvictedSend = useCallback((): void => {
     const armed = pendingSubmitRef.current;
-    if (armed?.ownerId === node.id && armed.input.send.fromEviction) {
-      pendingSubmitRef.current = null;
-      armed.input.settle(false);
-      setTeardownDialog(null);
-    }
+    if (armed?.ownerId !== node.id || !armed.input.send.fromEviction) return;
+    pendingSubmitRef.current = null;
+    armed.input.settle(false);
+    setTeardownDialog(null);
+  }, [node.id]);
+  const handBackEvictedSends = useCallback((): void => {
+    dropArmedEvictedSend();
     handBackParked?.();
-  }, [handBackParked, node.id]);
+  }, [dropArmedEvictedSend, handBackParked]);
+  // The folder dialog asks about a held message: once that is back in the box,
+  // confirming would send it a second time.
+  const holdsMessage = (evictedSend?.parked.length ?? 0) > 0;
+  useLayoutEffect(() => {
+    if (!holdsMessage) dropArmedEvictedSend();
+  }, [dropArmedEvictedSend, holdsMessage]);
   const isAtRest =
     props.restingSandbox !== undefined || evictedSend?.served === true;
   const cloudChatClient = useOptionalHostClient();

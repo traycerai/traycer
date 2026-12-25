@@ -3,6 +3,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { composerDraftIsEmpty } from "@/hooks/chats/use-initial-chat-handoff-driver";
+import { retryClosedChatSessions } from "@/lib/chats/chat-session-wake-retry";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import type { SentChatMessage } from "@/components/share-on-x/sent-messages";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
@@ -20,6 +22,7 @@ import {
   acceptMessage,
   answerHydrate,
   clickSend,
+  closeForGood,
   draftOf,
   expectRetainedDraftToast,
   mountOnThePool,
@@ -201,6 +204,40 @@ describe("a message sent to a chat the pool serves because its host dropped the 
       useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
         ?.content,
     ).toEqual(draftOf(FIRST_TEXT));
+    expect(retainedToasts()).toHaveLength(1);
+  });
+
+  it("closes the folder dialog when the host's final close hands both messages back, so that a reopened session sends neither", async () => {
+    await armConsentForTwoParkedSends();
+
+    closeForGood("CHAT_OPEN_FAILED");
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("teardown-commit-dialog")).toBeNull(),
+    );
+    expect(pendingRows()).toHaveLength(0);
+    act(() => {
+      retryClosedChatSessions(
+        __getChatSessionRegistryForTests().listHandles(),
+        "wake-resume",
+      );
+    });
+    await waitFor(() => expect(streams).toHaveLength(3));
+    openStream(
+      streams[2],
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      [runningShell()],
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await settleLegendList();
+
+    expect(screen.queryByTestId("teardown-commit-dialog")).toBeNull();
+    expect(streams.flatMap(sendFramesOf)).toEqual([]);
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
+    ).toEqual(draftOf(FIRST_TEXT));
+    expectRetainedDraftToast(SECOND_TEXT);
     expect(retainedToasts()).toHaveLength(1);
   });
 });

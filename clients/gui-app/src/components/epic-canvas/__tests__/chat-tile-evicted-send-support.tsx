@@ -815,6 +815,28 @@ export function clickSend(): void {
   fireEvent.click(button);
 }
 
+/** The chat's host closes the session it opened after the hydrate, for good. */
+export function closeForGood(code: "CHAT_OPEN_FAILED" | "FORBIDDEN"): void {
+  act(() => {
+    streams[1].callbacks.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        details: {
+          code,
+          reason: "host refused to open this chat",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: false,
+        },
+        signInVerdict: null,
+      },
+      null,
+      null,
+    );
+  });
+}
+
 export async function answerHydrate(index: number): Promise<void> {
   await waitFor(() => {
     expect(hydrates.length).toBeGreaterThan(index);
