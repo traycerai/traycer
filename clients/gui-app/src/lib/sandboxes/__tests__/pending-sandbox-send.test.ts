@@ -1159,10 +1159,9 @@ describe("returnPendingSandboxSend", () => {
     const locks = installFakeWebLocks();
     try {
       signInAsPendingSendOwner();
-      // An existing settings-only pick is an occupied modal, even without text.
       useNewConversationModalStore
         .getState()
-        .setSettings("epic-1", PICKED_SETTINGS);
+        .setContent("epic-1", contentWith("another draft"));
       usePendingSandboxSendStore.getState().add(
         pendingSend({
           id: "send-a",

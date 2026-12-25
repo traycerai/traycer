@@ -155,8 +155,9 @@ export interface NewConversationModalDraftPatch {
 }
 
 /**
- * A give-back must preserve text and any intervening settings or workspace choice.
- * A remembered caret alone can come from autofocus and does not occupy the draft.
+ * Whether another draft has the box, so that a message can't go back into it.
+ * Only text, an attachment or a card makes a draft: settings and folders are
+ * kept beside a returned message, and a caret can come from autofocus.
  */
 export function isNewConversationDraftOccupied(
   draft: NewConversationModalDraftPatch | undefined,
@@ -165,8 +166,6 @@ export function isNewConversationDraftOccupied(
   return (
     draft !== undefined &&
     ((draft.content !== null && !isEmptyLandingDraftContent(draft.content)) ||
-      draft.settings !== null ||
-      draft.workspace !== null ||
       annotationsFor(draft, userId).length > 0)
   );
 }

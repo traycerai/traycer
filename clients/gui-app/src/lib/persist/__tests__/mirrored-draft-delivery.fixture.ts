@@ -46,14 +46,17 @@ import {
 } from "./undelivered-sends-test-main";
 import {
   MESSAGE_CONTENT,
+  pendingSend,
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import type { ReturnedPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 import { createStubBrowserAnnotationPayloadFor } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
 import {
   address,
   base,
   createMirroredDraftDeliveryHarness,
   dispatchCaptured,
+  holdComposerProjections,
   identity,
   target,
   type Renderer,
@@ -1753,6 +1756,94 @@ function registerSuccessorDeliveries(
   );
 }
 
+/**
+ * A desktop message that waits for its sandbox, with its task's New bot box
+ * emptied by the handoff, ready to be returned. `record` is the line's writer.
+ * The box is closed until a test binds it to a computer.
+ */
+async function waitingSandboxSend() {
+  const { main, ledger } = await start();
+  const sends = await UndeliveredSendsTestMain.attach({
+    service: main.service,
+    folder: main.directory,
+    clock: ledger.clock,
+    fs: new FaultyLandingSendsFs(),
+  });
+  cleanup.push(() => void sends.close());
+  // Wraps the window's bridge, so it goes in before the window opens.
+  const notices = holdComposerProjections(main, "returned-line");
+  cleanup.push(() => notices.release());
+  const renderer = await openRendererBeforeSnapshot(
+    main,
+    ledger,
+    "returned-line",
+    sends,
+  );
+  const draft = await seedMirroredModalDraft(renderer, "sandbox-modal");
+  await main.flush();
+  const sendId = crypto.randomUUID();
+  const draftDeliveries = [{ ...draft, sandboxSendId: sendId }];
+  expect(
+    renderer.port.reserveDesktopSandboxDraft(
+      sendId,
+      address.epicId,
+      target.accountId,
+      draftDeliveries,
+    ),
+  ).toBe(true);
+  const { usePendingSandboxSendStore } =
+    await import("@/stores/sandboxes/pending-sandbox-send-store");
+  usePendingSandboxSendStore.getState().add(
+    pendingSend({
+      id: sendId,
+      userId: target.accountId,
+      epicId: address.epicId,
+      request: { kind: "chat", parentId: null, placement: null },
+      draftDeliveries,
+    }),
+  );
+  const modal = await import("@/stores/epics/new-conversation-modal-store");
+  const newBot = modal.useNewConversationModalStore;
+  newBot.getState().clearDraft(address.epicId, null);
+  await main.flush();
+  const { window } = await openRecoveryDrafts(ledger, "returned-line");
+  renderer.port.installDesktopLandingSends(window.landingSends);
+  cleanup.push(installFifoTakeLocks().restore);
+  const { holdPendingSandboxSendOwnership } =
+    await import("@/lib/sandboxes/pending-sandbox-send-ownership");
+  const owner = holdPendingSandboxSendOwnership(sendId);
+  cleanup.push(owner.release);
+  await owner.ready;
+
+  const lines: Array<{
+    readonly returned: ReturnedPendingSandboxSend;
+    readonly stillPending: boolean;
+  }> = [];
+  const firstLine = Promise.withResolvers<void>();
+  const record = (returned: ReturnedPendingSandboxSend): void => {
+    lines.push({
+      returned,
+      stillPending: Object.hasOwn(
+        usePendingSandboxSendStore.getState().sends,
+        sendId,
+      ),
+    });
+    firstLine.resolve();
+  };
+  return {
+    main,
+    ledger,
+    renderer,
+    notices,
+    sendId,
+    newBot,
+    record,
+    lines,
+    firstLine: firstLine.promise,
+    returns: await import("@/lib/sandboxes/pending-sandbox-send"),
+  };
+}
+
 export {
   harness,
   alignRendererLaunchTime,
@@ -1769,6 +1860,7 @@ export {
   mirroredDraft,
   seedMirroredModalDraft,
   openRecoveryDrafts,
+  waitingSandboxSend,
   dispatchSandboxFallback,
   dispatchTaskChatForReturn,
   windowedProofSnapshot,

@@ -78,8 +78,11 @@ import {
   useStoppedSandboxSendReceiptStore,
 } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 
-/** The draft that holds a returned message: "neither" once it was sent, deleted or moved away. */
-type MessagePlace = "new-bot" | "start-page" | "neither";
+/**
+ * The draft that holds a returned message: "neither" once it was sent, deleted
+ * or moved away, "unknown" while main has not said that the New bot draft does.
+ */
+type MessagePlace = "new-bot" | "start-page" | "neither" | "unknown";
 
 /** The draft that took what was typed, or "refused" while none can. */
 type TypedPlace = "new-bot" | "start-page" | "refused";
@@ -188,12 +191,19 @@ async function messagePlace(
   send: PendingSandboxSend,
   current: () => boolean,
 ): Promise<MessagePlace> {
-  const { id: sendId, epicId, userId, settings } = send;
+  const { id: sendId, epicId, userId, settings, createdAt } = send;
   const viaStartPage =
     Object.hasOwn(send, "landingSource") ||
     readReturnedStartPageDraft(sendId) !== null;
   if (userId === null || !viaStartPage) return placeInTask(send);
-  const message = { sendId, userId, epicId, settings, ...newBotPlace(send) };
+  const message = {
+    sendId,
+    userId,
+    epicId,
+    settings,
+    createdAt,
+    ...newBotPlace(send),
+  };
   const move = await onceReturned(chatId, sendId, current, async () => {
     const taken = await takeReturnedDraft(message);
     return taken === "absent" ? null : taken;
@@ -243,7 +253,7 @@ function returnedDraftGone(chatId: string, sendId: string): boolean {
 async function placeInTask(send: PendingSandboxSend): Promise<MessagePlace> {
   const { id: sendId, epicId, userId } = send;
   if (desktopLandingSends())
-    return (await newBotTextArrives(epicId, userId)) ? "new-bot" : "neither";
+    return (await newBotTextArrives(epicId, userId)) ? "new-bot" : "unknown";
   const isMessage = (): boolean =>
     useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
       ?.draftId === returnedNewChatDraftId(sendId);
@@ -253,10 +263,9 @@ async function placeInTask(send: PendingSandboxSend): Promise<MessagePlace> {
 }
 
 /**
- * Whether the task's New bot draft has a message in this window. Main puts one
- * back in its own copy and tells the windows after it has answered. Until then
- * the draft here can hold the message's settings alone, and any edit of it
- * would replace the message.
+ * Whether the task's New bot draft has a message in this window. When another
+ * window gave it back, this one hears of it from main later, and until then any
+ * edit of the draft here would replace the message.
  */
 function newBotTextArrives(
   epicId: string,
@@ -265,13 +274,7 @@ function newBotTextArrives(
   const arrived = (): boolean => {
     const draft =
       useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
-    return (
-      draft !== undefined &&
-      isNewConversationDraftOccupied(
-        { ...draft, settings: null, workspace: null },
-        userId,
-      )
-    );
+    return isNewConversationDraftOccupied(draft, userId);
   };
   if (arrived()) return Promise.resolve(true);
   return new Promise((resolve) => {
@@ -314,7 +317,10 @@ function typedBlocks(opening: OpeningSend): ReadonlyArray<JsonContent> {
   return typed !== null && contentHasInput(typed) ? (typed.content ?? []) : [];
 }
 
-/** With the message, or in the New bot box alone where that box holds no other text. */
+/**
+ * With the message, or in the New bot box alone where that box holds no other
+ * text. Never there while the message can still arrive: the edit would replace it.
+ */
 function keepTyped(
   opening: OpeningSend,
   userId: string | null,
@@ -412,6 +418,7 @@ function showNewBot(
 ): void {
   const { place, typedPlace } = returned;
   const { epicId } = opening;
+  const placed = place === "new-bot" || place === "start-page";
   // A box without the message is not the one the button was about.
   const choice = place === "new-bot" ? pressedChoice(opening) : null;
   askForChoice(newConversationSurfaceKey(epicId), choice);
@@ -423,15 +430,13 @@ function showNewBot(
   const tile = openingTilePlace(opening);
   const open = openNewBotDialog(epicId);
   const dialogTab =
-    place === "neither" && typedPlace === null
-      ? null
-      : tabWithoutTile(opening, open, tile);
+    !placed && typedPlace === null ? null : tabWithoutTile(opening, open, tile);
   // One box opens the models, not each that draws the draft.
   const models =
     choice?.kind === "model" ? { modelPickerHarnessId: choice.harnessId } : {};
   if (tile === null) dropOpeningSend(chatId);
   else {
-    if (place !== "neither") sayWhereMessageIs(send, place);
+    if (placed) sayWhereMessageIs(send, place);
     showOpeningNewBot(chatId, {
       ...request,
       ...(dialogTab === null ? models : {}),
@@ -511,7 +516,7 @@ export function goOnAsNewChat(chatId: string, sent: NewBotSent): void {
 /** Not every ending has a line of its own; one that has writes it over this. */
 function sayWhereMessageIs(
   send: PendingSandboxSend,
-  place: Exclude<MessagePlace, "neither">,
+  place: "new-bot" | "start-page",
 ): void {
   const { id, epicId } = send;
   const { receipts } = useStoppedSandboxSendReceiptStore.getState();

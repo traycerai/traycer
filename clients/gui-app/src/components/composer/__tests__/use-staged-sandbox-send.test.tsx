@@ -36,6 +36,7 @@ import { useEffect } from "react";
 import {
   QueryClient,
   QueryClientProvider,
+  notifyManager,
   useMutation,
 } from "@tanstack/react-query";
 import {
@@ -123,7 +124,21 @@ import {
   userSubscription,
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
-import { notEnoughCreditsLine } from "@/lib/sandboxes/sandbox-strings";
+import {
+  notEnoughCreditsLine,
+  stoppedSandboxLine,
+} from "@/lib/sandboxes/sandbox-strings";
+import { composerDoc } from "@/lib/persist/__tests__/mirrored-draft-delivery-test-support";
+import { sendStartPage } from "@/lib/sandboxes/__tests__/start-page-send.fixture";
+import { followStartPageOpenings } from "@/lib/sandboxes/start-page-opening";
+import {
+  resetLandingDraftsForTests,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import {
+  clearOpeningSends,
+  readStartPageOpening,
+} from "@/stores/sandboxes/opening-send-store";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import {
@@ -2450,7 +2465,7 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
 });
 
 describe("useStagedSandboxSend when its sandbox rested on its own", () => {
-  function listCreated(state: "suspended" | "awake"): void {
+  function listCreated(state: "suspended" | "awake" | "stopped"): void {
     mocks.sandboxes = [
       sandboxSummaryFixture({ id: "sbx-1", hostId: NEW_HOST, state }),
     ];
@@ -2491,6 +2506,69 @@ describe("useStagedSandboxSend when its sandbox rested on its own", () => {
     mount(vi.fn());
 
     expect(readStagedSandbox(SURFACE)?.phase).toBe("creating");
+  });
+
+  // The other page's effect runs first, and the list shows the rest before the
+  // Stop is answered.
+  it("says which sandbox was stopped when the Start page without the press ends the stage", async () => {
+    const draftId = "draft-a";
+    const previousAuth = useAuthStore.getState();
+    onTestFinished(() => useAuthStore.setState(previousAuth, true));
+    // The opening keeps its drafts only for a signed-in owner.
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: "user-1", userName: "user-1", email: "" },
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+    useLandingDraftStore.getState().createDraftWithId(draftId, null);
+    const stopFollowing = followStartPageOpenings();
+    onTestFinished(() => {
+      stopFollowing();
+      clearOpeningSends();
+      resetLandingDraftsForTests();
+    });
+    stageCreated("applying", null);
+    useStagedSandboxStore
+      .getState()
+      .report(SURFACE, { ownerId: draftId, sendTaken: true });
+    sendStartPage(draftId, composerDoc("fix the login bug"));
+    listCreated("awake");
+    const stopAnswer = Promise.withResolvers<SandboxVerbOutcome>();
+    mocks.runVerb.mockReturnValueOnce(stopAnswer.promise);
+    const client = new QueryClient();
+    const pages = () => (
+      <QueryClientProvider client={client}>
+        <div data-testid="page-without-press">
+          <Harness surfaceKey={SURFACE} openTerminal={vi.fn()} />
+        </div>
+        <div data-testid="page-pressed">
+          <Harness surfaceKey={SURFACE} openTerminal={vi.fn()} />
+        </div>
+      </QueryClientProvider>
+    );
+    const view = render(pages());
+
+    fireEvent.click(
+      within(screen.getByTestId("page-pressed")).getByTestId(
+        "sandbox-setup-stop",
+      ),
+    );
+    // Stop stays drawn while it is pending: wait for the pages to hear of it.
+    await act(
+      () => new Promise<void>((done) => notifyManager.schedule(() => done())),
+    );
+    expect(client.isMutating()).toBe(1);
+    listCreated("stopped");
+    view.rerender(pages());
+
+    expect(readStartPageOpening(draftId)?.phase).toEqual({
+      kind: "ended",
+      line: stoppedSandboxLine("api-refactor", false),
+    });
+    await act(async () => {
+      stopAnswer.resolve({ kind: "settled", state: "stopped" });
+      await stopAnswer.promise;
+    });
   });
 });
 

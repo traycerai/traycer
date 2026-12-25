@@ -592,12 +592,7 @@ export function useStagedSandboxSend(input: {
     )
       runner(surfaceKey, false, { taskId, resume: true });
   }, [facts?.setupHeld, ownerId, runner, stage, surfaceKey, taskId]);
-  useCancelRestedStage(
-    surfaceKey,
-    stage,
-    facts?.sandboxResting ?? false,
-    verb.isPending && verb.variables === "stop",
-  );
+  useCancelRestedStage(surfaceKey, stage, facts?.sandboxResting ?? false);
 
   const stop = useCallback((): void => {
     if (surfaceKey === null || stage === null) return;
@@ -670,14 +665,17 @@ export function useStagedSandboxSend(input: {
 /**
  * A sandbox that rested on its own ends the wait with the draft kept, as
  * Cancel and keep the draft does: the next send wakes it. The list can also
- * show a Stop's rest before the Stop is answered.
+ * show a Stop's rest before the Stop is answered, also to another Start page of
+ * this window that shows the same stage, so the Stop is read from the window's
+ * own record of it.
  */
 function useCancelRestedStage(
   surfaceKey: string | null,
   stage: StagedSandbox | null,
   resting: boolean,
-  stopping: boolean,
 ): void {
+  const operation = useSandboxOperation(stage?.createdSandboxId ?? "");
+  const stopping = operation?.kind === "pending" && operation.verb === "stop";
   const rested = stage !== null && stagedSandboxRested(stage, resting);
   const ownerId = stage?.ownerId ?? null;
   const stopped = stopping ? (stage?.target.name ?? null) : null;

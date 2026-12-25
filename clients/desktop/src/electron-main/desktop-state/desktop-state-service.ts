@@ -599,6 +599,8 @@ export class DesktopStateService {
   // the pre-update slot. The winning write must still retire that raw ID.
   private readonly pendingDraftSlots = new Map<string, string | null>();
   private readonly takenDraftAddresses = new Map<string, DraftTakeAddress>();
+  /** Takes put back already: text deleted from one since stays deleted. */
+  private readonly returnedTakeIds = new Set<string>();
   /**
    * By slot key, the draft id a host delete took off that address's row in a
    * window's renderer. The row in the record can still carry it until that
@@ -1955,6 +1957,7 @@ export class DesktopStateService {
     this.draftTakeSlots.clear();
     this.pendingDraftSlots.clear();
     this.takenDraftAddresses.clear();
+    this.returnedTakeIds.clear();
     this.releasedDraftIds.clear();
     this.admittedDraftEdits.clear();
     this.ledger.blocked = false;
@@ -4592,20 +4595,33 @@ export class DesktopStateService {
     const slot =
       this.draftTakeSlot(take.address) ??
       this.unstampedPreClaimSlot(take.address);
-    return slot === null
-      ? newAddress
-      : slot.draftId === take.freshId && !slot.used;
+    if (slot === null) return newAddress;
+    if (slot.draftId !== take.freshId) return false;
+    return (
+      !slot.used ||
+      (take.address.kind === "new-chat" &&
+        !this.returnedTakeIds.has(take.freshId) &&
+        holdsChoicesOnly(slot.row))
+    );
   }
 
   restoreChatDraftTake(take: DraftTake, newAddress: boolean): boolean {
     if (!this.canRestoreChatDraftTake(take, newAddress)) return false;
     const submitted = parseMirroredDraftRow(take.submitted);
     if (submitted === null) return false;
+    const picked = parseMirroredDraftRow(
+      this.draftTakeSlot(take.address)?.row ?? null,
+    );
+    this.returnedTakeIds.add(take.freshId);
     this.installDraftTakeSlot(
       take.address,
       {
         draftId: take.freshId,
-        row: moveDraftPayload(submitted, take.freshId, take.address.kind),
+        row: moveDraftPayload(
+          picked === null ? submitted : withPickedChoices(submitted, picked),
+          take.freshId,
+          take.address.kind,
+        ),
         editId: null,
         leased: true,
         used: true,
@@ -5372,6 +5388,38 @@ function neverTypedComposerRow(row: SerializedMirroredDraftRow): boolean {
     (row.supersedes ?? null) === null &&
     (row.ownerHostId ?? null) === null
   );
+}
+
+/**
+ * A New bot row with settings or folders the person picked, but no message: a
+ * returned message goes beside them. Anything not known to be empty is a
+ * message of its own.
+ */
+function holdsChoicesOnly(serialized: string | null): boolean {
+  const row = parseMirroredDraftRow(serialized);
+  if (row === null) return false;
+  const captures = row.captures ?? null;
+  return (
+    captures === null &&
+    ((row.content ?? null) === null || isEmptyComposerDocument(row.content))
+  );
+}
+
+/** The submitted row with each choice of `picked` that it holds. */
+function withPickedChoices(
+  submitted: Readonly<Record<string, unknown>>,
+  picked: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const { accountFollowsDefault, ...message } = submitted;
+  const settings = picked.settings ?? null;
+  const follows =
+    settings === null ? accountFollowsDefault : picked.accountFollowsDefault;
+  return {
+    ...message,
+    settings: settings ?? message.settings,
+    workspace: picked.workspace ?? message.workspace,
+    ...(follows === undefined ? {} : { accountFollowsDefault: follows }),
+  };
 }
 
 /** Exactly the document an empty composer holds: one empty paragraph. */
