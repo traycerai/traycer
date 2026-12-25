@@ -12,6 +12,7 @@ import {
   renderPage,
   githubItem,
   accountItem,
+  pressConnect,
 } from "./environment-connectors-github-test-support";
 import {
   act,
@@ -267,11 +268,7 @@ describe("the GitHub account picker over the return wire", () => {
     const returns = await mountGithubReturns(world, "editor", options);
     renderPage(returns.harness);
     const github = await githubItem();
-    fireEvent.click(
-      within(github).getByRole("button", {
-        name: /^Connect( another account)?$/u,
-      }),
-    );
+    pressConnect(github);
     await waitFor(() =>
       expect(returns.runtime.opened).toEqual([WIRE_LAUNCH_NONCE]),
     );
@@ -281,7 +278,8 @@ describe("the GitHub account picker over the return wire", () => {
     act(() => {
       deliverConnectorReturn({ attemptId, receipt: RECEIPT });
     });
-    return { ...returns, github, attemptId };
+    // A tile gives way to a row, a new element, once connecting starts.
+    return { ...returns, github: await githubItem(), attemptId };
   }
 
   function chooseCalls(wire: ConnectorReturnWire) {
@@ -429,9 +427,9 @@ describe("the GitHub account picker over the return wire", () => {
     ).toHaveProperty("disabled", false);
 
     held.resolve();
-    await waitFor(() =>
-      expect(picker.querySelectorAll(SPINNER)).toHaveLength(0),
-    );
+    // The picker goes with its progress once the choice is answered.
+    await waitFor(() => expect(picker.isConnected).toBe(false));
+    expect(await within(github).findByText(WAITING_LINE)).toBeTruthy();
     expect(chooseCalls(wire)).toHaveLength(1);
   });
 

@@ -63,7 +63,7 @@ export class ConnectorReturnInbox {
     this.prune();
     const key = createHash("sha256")
       .update(delivery.attemptId)
-      .update(delivery.receipt)
+      .update(delivery.receipt ?? "retry")
       .digest("hex");
     if (this.seen.has(key)) {
       this.wake?.(this.pending.has(key) ? null : delivery.attemptId);
