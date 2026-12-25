@@ -21,7 +21,7 @@ const DRIVER: VoiceSessionDriver = {
 };
 const ENGINE: VoiceEngine = {
   connect: () => Promise.resolve(),
-  appendCommentary: () => undefined,
+  appendCommentary: () => "append-1",
   appendThinking: () => undefined,
   close: () => Promise.resolve(),
 };

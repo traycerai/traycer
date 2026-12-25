@@ -592,10 +592,7 @@ describe("a spoken send", () => {
     },
   );
 
-  it("does not send words kept while the chat was away once the person deleted them", () => {
-    act(() =>
-      harness.callbacks().onConnectionStatus("reconnecting", null, null, null),
-    );
+  function keepSpoken(): void {
     harness.handle.store.getState().keepSpokenMessage({
       content: sendable(WIRE),
       sender: { type: "user", userId: "user-1" },
@@ -605,6 +602,43 @@ describe("a spoken send", () => {
       restore: null,
       spoken: true,
     });
+  }
+
+  it("sends words kept while a held connection was down when it goes on, with no new snapshot", () => {
+    act(() =>
+      harness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, "held"),
+    );
+    keepSpoken();
+    expect(sends()).toEqual([]);
+
+    act(() =>
+      harness.callbacks().onConnectionStatus("open", null, null, "continued"),
+    );
+
+    expect(sends()).toMatchObject([{ spoken: true }]);
+  });
+
+  it("sends words kept while the chat was away once more when the new connection drops before the answer", () => {
+    act(() =>
+      harness.callbacks().onConnectionStatus("reconnecting", null, null, null),
+    );
+    keepSpoken();
+    snapshot({ status: "idle", items: [] });
+    const [first] = sends();
+
+    reconnect();
+
+    expect(sends()).toEqual([first, first]);
+    expect(mountUnsent(true).result.current.ids).toEqual([]);
+  });
+
+  it("does not send words kept while the chat was away once the person deleted them", () => {
+    act(() =>
+      harness.callbacks().onConnectionStatus("reconnecting", null, null, null),
+    );
+    keepSpoken();
     const [messageId] = Object.keys(useUnsentMessageStore.getState().messages);
     const hook = mountUnsent(false);
 

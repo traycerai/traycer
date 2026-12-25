@@ -7400,9 +7400,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       return { clientActionId: sentClientActionId, messageId };
     };
 
-    const retryUnsent = (
+    const sendUnsent = (
       messageId: string,
       content: SendableContent,
+      resent: boolean,
     ): boolean => {
       const message = readUnsentMessage(messageId);
       if (
@@ -7435,7 +7436,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         accountContext: message.accountContext,
         sentFromHostId: message.sentFromHostId,
         worktreeIntent: unsentFolders(message, options.hostId),
-        resent: true,
+        resent,
       });
       return sent !== null;
     };
@@ -7459,7 +7460,7 @@ export function createChatSessionStoreWithNotificationDependencies(
 
     /**
      * What was said while the chat was away, by message id: until the
-     * connection it now has delivers its snapshot.
+     * connection it now has delivers its snapshot, or a held one goes on.
      */
     const spokenWhileAway = new Map<string, SendableContent>();
     const keepSpokenMessage = (input: SendChatSessionMessageInput): void => {
@@ -7486,9 +7487,20 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
     const sendSpokenWhileAway = (): void => {
       for (const [messageId, content] of spokenWhileAway) {
-        retryUnsent(messageId, content);
+        sendUnsent(messageId, content, false);
       }
       spokenWhileAway.clear();
+    };
+
+    /** A held connection that goes on shows no snapshot for them to follow. */
+    const resumeSpoken = ({ status, continuity }: ChatStreamStatus): void => {
+      if (
+        status === "open" &&
+        continuity === "continued" &&
+        get().transcriptBaselineEpoch === connectionEpoch
+      ) {
+        sendSpokenWhileAway();
+      }
     };
 
     const keepUnsentSend = (
@@ -17051,6 +17063,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           advanceDeferredSnapshotAux(() => ({ retirementHold: null }));
         }
         noteAttentionConnection(event, get);
+        resumeSpoken(event);
         if (
           isUnauthorizedClose(status, reason) &&
           options.onAuthError !== null
@@ -17887,7 +17900,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       },
 
       keepSpokenMessage,
-      retryUnsentMessage: retryUnsent,
+      retryUnsentMessage: (messageId, content) =>
+        sendUnsent(messageId, content, true),
       setCurrentComposerSettings: (settings) => {
         set((state) => {
           if (

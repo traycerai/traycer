@@ -52,7 +52,10 @@ import {
 } from "./call-controller-harness";
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { VoiceSessionMintFetchResult } from "@traycer-clients/shared/host-client/voice-sessions";
+import type {
+  VoiceAvailabilityFetchResult,
+  VoiceSessionMintFetchResult,
+} from "@traycer-clients/shared/host-client/voice-sessions";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { RuntimeEvent } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { installChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
@@ -70,6 +73,10 @@ import {
   callFailureLine,
   callUnreachableLine,
 } from "@/lib/voice/call";
+import {
+  CONFIRM_WINDOW_MS,
+  MAX_DELIVERY_ATTEMPTS,
+} from "@/lib/voice/scheduler";
 import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityPlaneAnsweringForTests,
@@ -208,6 +215,20 @@ describe("the chat under a call", () => {
     expect(session()).toBe(other);
   });
 
+  it("ends as the person's own end when End is pressed on the unreachable line's last attempt", async () => {
+    await dialLive(CALL);
+    closeForGood(chat(CALL.chatId));
+    await advance(CONFIRM_WINDOW_MS * (MAX_DELIVERY_ATTEMPTS - 1));
+    expect(appendedTexts()).toEqual(
+      Array.from({ length: MAX_DELIVERY_ATTEMPTS }, () => UNREACHABLE),
+    );
+
+    await endCall();
+
+    expect(phase()).toBe("idle");
+    expect(useVoiceSessionStore.getState().endReason).toBeNull();
+  });
+
   it.each([
     { how: "its stream closes for good", take: closeForGood },
     {
@@ -234,6 +255,58 @@ describe("the chat under a call", () => {
       expect(order).toContain("end-route");
     },
   );
+});
+
+describe("a mint that answers that there is no voice", () => {
+  function offered(): string {
+    return useVoiceSessionStore.getState().availability;
+  }
+
+  it("hides Call, and offers it again once the availability read is in", async () => {
+    const mint = Promise.withResolvers<VoiceSessionMintFetchResult>();
+    const reread = Promise.withResolvers<VoiceAvailabilityFetchResult>();
+    world().mint.mockImplementationOnce(() => mint.promise);
+    await dial(CALL);
+    // A later read than the dial's own, which said the same.
+    await advance(1);
+    world().availability.mockImplementationOnce(() => reread.promise);
+
+    await act(async () => {
+      mint.resolve({ kind: "dormant" });
+      await mint.promise;
+    });
+    await settle();
+    expect(offered()).toBe("dormant");
+
+    await act(async () => {
+      reread.resolve({ kind: "ok", available: true, voiceSelection: null });
+      await reread.promise;
+    });
+    await settle();
+
+    expect(offered()).toBe("live");
+  });
+
+  it("leaves Call offered when the dial it answers was already over", async () => {
+    const mint = Promise.withResolvers<VoiceSessionMintFetchResult>();
+    world().mint.mockImplementationOnce(() => mint.promise);
+    await dial(CALL);
+    await endCall();
+    await dialLive(CALL);
+    // A read made now would not answer, so a hidden Call would stay hidden.
+    world().availability.mockImplementation(
+      () => Promise.withResolvers<VoiceAvailabilityFetchResult>().promise,
+    );
+
+    await act(async () => {
+      mint.resolve({ kind: "dormant" });
+      await mint.promise;
+    });
+    await settle();
+
+    expect(offered()).toBe("live");
+    expect(phase()).toBe("live");
+  });
 });
 
 describe("parking the task of a call", () => {

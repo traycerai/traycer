@@ -85,7 +85,7 @@ export const LINES: ReadonlyArray<string> = ["Okay.", "One moment.", "Got it."];
 export interface FakeEngine {
   events: VoiceEngineEvents | null;
   onRemoteAudio: ((remote: object) => void) | null;
-  readonly appendCommentary: Mock<(text: string, id: string | null) => void>;
+  readonly appendCommentary: Mock<(text: string, id: string | null) => string>;
   readonly connect: Mock<(input: ConnectInput) => Promise<void>>;
   readonly close: Mock<() => Promise<void>>;
 }
@@ -163,7 +163,9 @@ vi.mock("@/lib/voice/gpt-live-engine", () => ({
     const engine: FakeEngine = {
       events: null,
       onRemoteAudio: null,
-      appendCommentary: vi.fn<(text: string, id: string | null) => void>(),
+      appendCommentary: vi.fn<(text: string, id: string | null) => string>(
+        () => `append-${engine.appendCommentary.mock.calls.length}`,
+      ),
       connect: vi.fn<(input: ConnectInput) => Promise<void>>(async (input) => {
         engine.events = input.events;
         engine.onRemoteAudio = input.onRemoteAudio;
@@ -897,6 +899,14 @@ export async function say(...deltas: ReadonlyArray<string>): Promise<void> {
 /** Every line the current engine was given to say. */
 export function appendedTexts(): ReadonlyArray<string> {
   return engine().appendCommentary.mock.calls.map(([text]) => text);
+}
+
+/** The vendor refuses the line the current engine was given last. */
+export function refuseLastLine(): void {
+  const last = engine().appendCommentary.mock.results.at(-1);
+  if (last?.type !== "return") throw new Error("no line was handed over");
+  const appendId = last.value;
+  act(() => events().onAppendRefused(appendId));
 }
 
 /**

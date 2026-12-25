@@ -1,3 +1,5 @@
+import { spokenLetters } from "./call";
+
 /**
  * The speech scheduler: the one owner of every utterance the app asks the
  * voice to make. The model's own speech (its acknowledgements, its small
@@ -14,7 +16,9 @@
  *    automatic acknowledgement has not yet been spoken through.
  *
  * An item is appended only when all three are clear (probe: an append
- * while the person speaks is backchannelled and never spoken). Delivery is
+ * while the person speaks is backchannelled and never spoken) and the text
+ * handed over last has been read to its end (probe: one handed over during a
+ * reading cuts it short at the next clause). Delivery is
  * confirmed by CONTENT: the output transcript after the append must contain
  * a word of the item's own (the bot's name, the thread's title, a key noun);
  * a bare "Mm-hmm" is not delivery. An unconfirmed item is retried at the next
@@ -38,7 +42,7 @@ const PRIORITY_ORDER: ReadonlyArray<SpeechPriority> = [
 export interface SpeechItem {
   readonly id: string;
   readonly priority: SpeechPriority;
-  /** What the voice is given to say; prose it paraphrases. */
+  /** What the voice is given to say, word for word. */
   readonly text: string;
   /** The request this answers, or `null` for an interjection. */
   readonly delegationId: string | null;
@@ -69,7 +73,8 @@ export interface SpeechActivity {
 }
 
 export interface SpeechSchedulerDeps {
-  readonly append: (text: string, delegationId: string | null) => void;
+  /** Hands the voice one text; its id, or `null` for one that did not go. */
+  readonly append: (text: string, delegationId: string | null) => string | null;
   readonly now: () => number;
   readonly setTimer: (fn: () => void, ms: number) => unknown;
   readonly clearTimer: (handle: unknown) => void;
@@ -95,6 +100,12 @@ export interface SpeechScheduler {
   relabel(itemId: string, delegationId: string | null): void;
   noteInputTranscript(): void;
   noteOutputTranscript(text: string): void;
+  /**
+   * The vendor refused an append: nothing of it is said. Its item is handed
+   * over again in smaller texts, from the first one refused, while it has
+   * attempts left. A no-op for an append of no item in flight.
+   */
+  noteAppendRefused(appendId: string): void;
   /** The remote track's sound level crossed the speaking threshold, or fell under it. */
   noteOutputLevel(playing: boolean): void;
   /**
@@ -129,7 +140,7 @@ export interface SpeechScheduler {
    */
   handoff(): void;
   activity(): SpeechActivity;
-  /** Whether nothing holds an append back right now. */
+  /** Whether the voice can be handed a text right now. */
   isClear(): boolean;
   /** Items waiting or in flight. */
   pendingCount(): number;
@@ -180,10 +191,24 @@ export const ACK_TIMEOUT_MS = 4_000;
 export const CONFIRM_WINDOW_MS = 8_000;
 export const MAX_DELIVERY_ATTEMPTS = 3;
 /**
- * Appends are chunked at about 500 tokens (the probe found one chunk of that
- * size listenable); four characters a token is the usual estimate.
+ * How long the voice may pause inside a reading. Until the end of the text
+ * handed over last is in the output transcript, only a transcript quiet for
+ * this long says the voice is done with it. The probe's longest pause that was
+ * silent as well was 2.0 s, between two texts of one reply.
+ */
+export const READING_PAUSE_MS = 3_000;
+/** How many of a text's last letters and digits tell that its end was read. */
+const READING_END_LETTERS = 8;
+/**
+ * The most one append carries, in characters of English. The vendor takes 500
+ * tokens: the probe had 2,300 such characters accepted and 2,800 refused.
  */
 export const CHUNK_MAX_CHARS = 2_000;
+/**
+ * What a character beyond basic Latin counts for: the probe had 600 of
+ * Japanese accepted and 900 refused, so 500 make a full text.
+ */
+const DENSE_CHAR_WEIGHT = 4;
 
 interface QueuedItem {
   /** Re-labelled at a handoff: the delegation id belongs to one session. */
@@ -193,8 +218,16 @@ interface QueuedItem {
   appended: boolean;
 }
 
+/** One text of an item, as it was handed over. */
+interface HandedText {
+  readonly appendId: string | null;
+  readonly text: string;
+  refused: boolean;
+}
+
 interface InFlight {
   readonly queued: QueuedItem;
+  readonly handed: ReadonlyArray<HandedText>;
   transcript: string;
   timer: unknown;
   /**
@@ -234,6 +267,13 @@ export function createSpeechScheduler(
    */
   let floorUntil: number | null = null;
   let floorTimer: unknown = null;
+  /**
+   * The text handed over last, until its end is heard: its last letters, and
+   * the last ones the voice has said since. Independent of delivery, which its
+   * first content word confirms.
+   */
+  let reading: { readonly end: string; heard: string } | null = null;
+  let readingTimer: unknown = null;
 
   const outputHangoverMs = (): number =>
     levelDetection ? OUTPUT_HANGOVER_MS : OUTPUT_HANGOVER_WITHOUT_LEVEL_MS;
@@ -252,12 +292,18 @@ export function createSpeechScheduler(
     ackPending,
   });
 
+  const isReading = (): boolean =>
+    reading !== null &&
+    lastOutputTranscriptAt !== null &&
+    lastOutputTranscriptAt + READING_PAUSE_MS > deps.now();
+
   const isClear = (): boolean => {
     const current = activity();
     return (
       current.inputActiveUntil === null &&
       !current.outputPlaying &&
-      !current.ackPending
+      !current.ackPending &&
+      !isReading()
     );
   };
 
@@ -306,6 +352,24 @@ export function createSpeechScheduler(
     );
   }
 
+  /** Hears `text` against the end of the text being read. */
+  function followReading(text: string): void {
+    if (readingTimer !== null) deps.clearTimer(readingTimer);
+    readingTimer = null;
+    if (reading === null) return;
+    reading.heard = (reading.heard + spokenLetters(text)).slice(
+      -READING_END_LETTERS,
+    );
+    if (reading.heard.endsWith(reading.end)) {
+      reading = null;
+      return;
+    }
+    readingTimer = deps.setTimer(() => {
+      readingTimer = null;
+      onFactsChanged();
+    }, READING_PAUSE_MS);
+  }
+
   /** The transcript has been quiet for the hangover in force. */
   function onOutputQuiet(): void {
     outputTimer = null;
@@ -347,9 +411,26 @@ export function createSpeechScheduler(
     inFlight = null;
     if (current.timer !== null) deps.clearTimer(current.timer);
     if (current.withdrawn) return;
-    if (delivered) {
+    const refusedFrom = current.handed.findIndex((part) => part.refused);
+    if (delivered && refusedFrom === -1) {
       current.queued.item.onDelivered?.();
       return;
+    }
+    if (delivered) {
+      // What was said before the first refused text is not said again.
+      const text = current.handed
+        .slice(refusedFrom)
+        .map((part) => part.text)
+        .join(" ");
+      current.queued.item = {
+        ...current.queued.item,
+        text,
+        confirmWords: confirmationWords({
+          botTitle: null,
+          threadTitle: null,
+          text,
+        }),
+      };
     }
     if (
       current.queued.item.retry &&
@@ -365,15 +446,28 @@ export function createSpeechScheduler(
     if (disposed || !ready || inFlight !== null || !isClear()) return;
     const next = takeNext();
     if (next === null) return;
-    for (const chunk of chunkText(next.item.text, CHUNK_MAX_CHARS)) {
-      deps.append(chunk, next.item.delegationId);
-    }
+    // The texts of one item go together: the voice reads those in order. Each
+    // attempt cuts them half as long as the one before, in case the vendor
+    // found them too long.
+    const handed = chunkText(
+      next.item.text,
+      CHUNK_MAX_CHARS / 2 ** next.attempts,
+    ).map((text) => ({
+      appendId: deps.append(text, next.item.delegationId),
+      text,
+      refused: false,
+    }));
+    reading = {
+      end: spokenLetters(next.item.text).slice(-READING_END_LETTERS),
+      heard: "",
+    };
     // Every append spends one of the item's attempts, whatever becomes of it.
     next.attempts += 1;
     next.appended = true;
     const holdMs = estimateSpeechMs(next.item.text);
     inFlight = {
       queued: next,
+      handed,
       transcript: "",
       withdrawn: false,
       timer: deps.setTimer(
@@ -460,8 +554,20 @@ export function createSpeechScheduler(
       }
       if (ackPending) ackHeardSpeech = true;
       lastOutputTranscriptAt = deps.now();
+      followReading(text);
       armOutputQuiet();
       notify();
+    },
+    noteAppendRefused(appendId) {
+      const part = inFlight?.handed.find((sent) => sent.appendId === appendId);
+      if (part === undefined) return;
+      part.refused = true;
+      // The rest of its item is being read; what was refused follows that.
+      if (inFlight?.handed.some((sent) => !sent.refused)) return;
+      reading = null;
+      floorUntil = null;
+      settleInFlight(false);
+      onFactsChanged();
     },
     noteOutputLevel(playing) {
       if (outputLevelPlaying === playing) return;
@@ -509,7 +615,7 @@ export function createSpeechScheduler(
       notify();
     },
     handoff() {
-      const carried = retireFacts();
+      const carried = retireFacts(true);
       ready = false;
       for (const entry of carried) {
         entry.item = { ...entry.item, delegationId: null };
@@ -545,7 +651,7 @@ export function createSpeechScheduler(
   };
 
   function reset(): void {
-    retireFacts();
+    retireFacts(false);
     queue.length = 0;
     ready = false;
     notify();
@@ -555,9 +661,11 @@ export function createSpeechScheduler(
    * Forgets every fact and timer of the engine that produced them. An item
    * whose append was in flight goes back to the front of its queue with its
    * attempts unchanged if retries remain; spent filler is retired instead.
-   * Returns the queue's entries for the caller to re-label.
+   * `givesUp` tells an item with none left that it was given up on, which the
+   * end of a session never does. Returns the queue's entries for the caller to
+   * re-label.
    */
-  function retireFacts(): QueuedItem[] {
+  function retireFacts(givesUp: boolean): QueuedItem[] {
     if (inFlight !== null) {
       if (inFlight.timer !== null) deps.clearTimer(inFlight.timer);
       // Its append was spent on the engine that is going; the item keeps
@@ -569,20 +677,28 @@ export function createSpeechScheduler(
           inFlight.queued.attempts < MAX_DELIVERY_ATTEMPTS
         ) {
           queue.unshift(inFlight.queued);
-        } else if (!disposed) {
+        } else if (givesUp) {
           inFlight.queued.item.onGivenUp?.();
         }
       }
       inFlight = null;
     }
-    for (const timer of [inputTimer, outputTimer, ackTimer, floorTimer]) {
+    for (const timer of [
+      inputTimer,
+      outputTimer,
+      ackTimer,
+      floorTimer,
+      readingTimer,
+    ]) {
       if (timer !== null) deps.clearTimer(timer);
     }
     inputTimer = null;
     outputTimer = null;
     ackTimer = null;
     floorTimer = null;
+    readingTimer = null;
     floorUntil = null;
+    reading = null;
     inputActiveUntil = null;
     outputTranscriptUntil = null;
     completionPending = false;
@@ -603,8 +719,8 @@ function wordsOf(text: string): string[] {
 }
 
 /**
- * Words too common to prove anything was said: a paraphrase that mentions
- * none of an item's content still uses these.
+ * Words too common to prove anything was said: the voice uses them in what it
+ * says of its own.
  */
 const STOP_WORDS: ReadonlySet<string> = new Set([
   "about",
@@ -760,8 +876,7 @@ function isContentWord(word: string): boolean {
  * What proves an item was spoken, each entry a phrase the output transcript
  * must hold whole: the bot's name and the thread's title, and the item's own
  * content words of four letters or more, none of them filler or
- * acknowledgement vocabulary. Numbers count: a paraphrase keeps a version or
- * a count. An answer whose content has no such word (a short one: "42",
+ * acknowledgement vocabulary. An answer whose content has no such word (a short one: "42",
  * "-5", "3.5") is proven by its complete value instead: the numeral as
  * written, sign and decimal kept, and its spoken forms ("forty-two" or
  * "forty two", "minus five" or "negative five", "three point five"), never a
@@ -854,6 +969,9 @@ const MAGNITUDE_SYMBOL_RE = /[%‰°]/gu;
 function spokenOf(said: string): string {
   return said.replace(MAGNITUDE_SYMBOL_RE, " percent ");
 }
+
+/** A sign the transcriber wrote as a word before digits: "minus 5" is -5, never 5. */
+const WORDED_SIGN_RE = /\b(?:minus|negative)\s+(?=\d)/gu;
 
 /**
  * The numbers written in `text`, sign and decimal kept, as they stand: a
@@ -1082,7 +1200,9 @@ const REPEAT_SPLIT_RE = /[.!?;:]+(?=\s|$)|,(?=\s)/u;
 function holdsPhrase(said: string, phrase: string): boolean {
   const expected = phrase.toLowerCase();
   if (NUMERAL_RE.test(expected)) {
-    return numeralsOf(said).some((numeral) => sameNumeral(numeral, expected));
+    return numeralsOf(said.replace(WORDED_SIGN_RE, "-")).some((numeral) =>
+      sameNumeral(numeral, expected),
+    );
   }
   const needle = wordsOf(expected);
   if (needle.length === 0) return false;
@@ -1130,52 +1250,81 @@ function continuesNumber(word: string | undefined): boolean {
   return word.split("-").every((part) => NUMBER_WORDS.has(part));
 }
 
+/** How much of an append's limit `text` takes, in characters of English. */
+function weightOf(text: string): number {
+  let weight = 0;
+  for (const char of text) {
+    weight += char.charCodeAt(0) < 0x80 ? 1 : DENSE_CHAR_WEIGHT;
+  }
+  return weight;
+}
+
 /**
- * Splits a long item at sentence ends into chunks of at most `maxChars`,
- * each appended on its own; a single sentence longer than that is split at a
- * word boundary.
+ * Where a sentence ends: a full-width mark needs no space after it, as the
+ * scripts that use it put none.
+ */
+const SENTENCE_BREAK_RE = /(?<=[.!?])\s+|(?<=[。！？])\s*/u;
+
+/**
+ * Splits a long item at sentence ends into chunks that weigh at most
+ * `maxWeight` ({@link weightOf}), each appended on its own; a single sentence
+ * longer than that is split at a word boundary, and a word longer than that
+ * wherever the limit falls.
  */
 export function chunkText(
   text: string,
-  maxChars: number,
+  maxWeight: number,
 ): ReadonlyArray<string> {
   const trimmed = text.trim();
-  if (trimmed.length <= maxChars) return trimmed.length === 0 ? [] : [trimmed];
-  const chunks: string[] = [];
-  let current = "";
-  for (const sentence of trimmed.split(/(?<=[.!?])\s+/)) {
-    for (const piece of splitLongSentence(sentence, maxChars)) {
-      if (current.length === 0) {
-        current = piece;
-      } else if (current.length + 1 + piece.length <= maxChars) {
-        current = `${current} ${piece}`;
-      } else {
-        chunks.push(current);
-        current = piece;
-      }
-    }
-  }
-  if (current.length > 0) chunks.push(current);
-  return chunks;
+  if (trimmed.length === 0) return [];
+  if (weightOf(trimmed) <= maxWeight) return [trimmed];
+  return joinWithin(
+    trimmed.split(SENTENCE_BREAK_RE).flatMap((sentence) =>
+      weightOf(sentence) <= maxWeight
+        ? [sentence]
+        : joinWithin(
+            sentence.split(/\s+/).flatMap((word) => cutWithin(word, maxWeight)),
+            maxWeight,
+          ),
+    ),
+    maxWeight,
+  );
 }
 
-function splitLongSentence(
-  sentence: string,
-  maxChars: number,
+/** Joins neighbouring pieces, a space between them, while they weigh at most `maxWeight`. */
+function joinWithin(
+  pieces: ReadonlyArray<string>,
+  maxWeight: number,
 ): ReadonlyArray<string> {
-  if (sentence.length <= maxChars) return [sentence];
-  const pieces: string[] = [];
+  const joined: string[] = [];
   let current = "";
-  for (const word of sentence.split(/\s+/)) {
-    if (current.length === 0) {
-      current = word;
-    } else if (current.length + 1 + word.length <= maxChars) {
-      current = `${current} ${word}`;
-    } else {
-      pieces.push(current);
-      current = word;
+  for (const piece of pieces) {
+    const longer = current.length === 0 ? piece : `${current} ${piece}`;
+    if (weightOf(longer) <= maxWeight) {
+      current = longer;
+      continue;
     }
+    if (current.length > 0) joined.push(current);
+    current = piece;
   }
-  if (current.length > 0) pieces.push(current);
-  return pieces;
+  if (current.length > 0) joined.push(current);
+  return joined;
+}
+
+/** Cuts a word into parts that weigh at most `maxWeight`, never inside a character. */
+function cutWithin(word: string, maxWeight: number): ReadonlyArray<string> {
+  const parts: string[] = [];
+  let current = "";
+  let weight = 0;
+  for (const char of word) {
+    if (current.length > 0 && weight + weightOf(char) > maxWeight) {
+      parts.push(current);
+      current = "";
+      weight = 0;
+    }
+    current += char;
+    weight += weightOf(char);
+  }
+  if (current.length > 0) parts.push(current);
+  return parts;
 }

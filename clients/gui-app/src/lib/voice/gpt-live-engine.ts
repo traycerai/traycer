@@ -39,6 +39,13 @@ const CLOSE_CONFIRM_TIMEOUT_MS = 2_000;
 export const SESSION_STARTED_TIMEOUT_MS = 10_000;
 
 /**
+ * What tells the voice to say a text as it stands: without it a text is
+ * paraphrased. It is never said itself (probe: 99 of 100 texts read in full,
+ * under the persona the mint gives).
+ */
+const READ_ALOUD_PREFIX = "Read aloud, word for word: ";
+
+/**
  * The slice of a data channel the engine drives, so a test can hand it a
  * fake without a browser; `RTCDataChannel` satisfies it.
  */
@@ -46,6 +53,7 @@ export interface GptLiveDataChannel {
   readonly readyState: RTCDataChannelState;
   send(data: string): void;
   onmessage: ((message: MessageEvent<unknown>) => void) | null;
+  onclose: ((event: Event) => void) | null;
 }
 
 /** The slice of a peer connection the engine drives; `RTCPeerConnection` satisfies it. */
@@ -134,6 +142,7 @@ export function createGptLiveEngine(deps: GptLiveEngineDeps): VoiceEngine {
   let closed = false;
   let closeTimer: number | null = null;
   let startTimer: number | null = null;
+  let appendSerial = 0;
   /** Rejects a `connect` still waiting for `session.started`. */
   let rejectStart: (() => void) | null = null;
   // Read through a call: `closed` is written by `finish` from event handlers,
@@ -213,11 +222,14 @@ export function createGptLiveEngine(deps: GptLiveEngineDeps): VoiceEngine {
         // session itself; `closeTimer` is set only in the first case.
         finish(closeTimer !== null ? "app" : "vendor");
         return;
-      case "error":
+      case "error": {
         appLogger.warn("[voice] vendor error event", {
           code: stringAt(event, "error", "code") ?? "unknown",
         });
+        const refused = stringAt(event, "error", "client_event_id");
+        if (refused !== null) events.onAppendRefused(refused);
         return;
+      }
       default:
         return;
     }
@@ -241,19 +253,24 @@ export function createGptLiveEngine(deps: GptLiveEngineDeps): VoiceEngine {
         const stream = event.streams[0] ?? new MediaStream([event.track]);
         input.onRemoteAudio(stream);
       };
-      // A `disconnected` state is left alone: one that recovers is nothing
-      // the app needs to know, and one that does not ends in `failed`.
       // While the app's own close is waiting for the vendor's confirmation,
-      // a peer failure is that close finishing, not a connection lost.
-      activePeer.onconnectionstatechange = () => {
-        const state = activePeer.connectionState;
-        if (state !== "failed" && state !== "closed") return;
+      // a transport that goes is that close finishing, not a connection lost.
+      const onTransportGone = (): void => {
         if (closeTimer !== null) {
           finish("app");
         } else {
           finish(started ? "connection" : "failed");
         }
       };
+      // A `disconnected` state is left alone: one that recovers is nothing
+      // the app needs to know, and one that does not ends in `failed`.
+      activePeer.onconnectionstatechange = () => {
+        const state = activePeer.connectionState;
+        if (state === "failed" || state === "closed") onTransportGone();
+      };
+      // The channel can close under a peer that stays up, and nothing can be
+      // said or heard without it.
+      activeChannel.onclose = onTransportGone;
 
       const startedPromise = new Promise<void>((resolve, reject) => {
         // A close before the session starts rejects `connect`; the consumer
@@ -327,12 +344,16 @@ export function createGptLiveEngine(deps: GptLiveEngineDeps): VoiceEngine {
       if (isClosed()) throw closedBeforeStart();
     },
 
-    appendCommentary(text: string, delegationId: string | null): void {
+    appendCommentary(text: string, delegationId: string | null): string {
+      appendSerial += 1;
+      const appendId = `append_${appendSerial}`;
       send({
         type: "session.commentary.append",
+        event_id: appendId,
         delegation_id: delegationId,
-        content: text,
+        content: `${READ_ALOUD_PREFIX}${text}`,
       });
+      return appendId;
     },
 
     appendThinking(text: string, delegationId: string): void {

@@ -26,6 +26,11 @@ export interface VoiceEngineEvents {
    * appends about that request name.
    */
   readonly onDelegationCreated: (delegationId: string) => void;
+  /**
+   * The vendor refused what `appendCommentary` handed over under this id:
+   * nothing of it is said.
+   */
+  readonly onAppendRefused: (appendId: string) => void;
   /** The vendor's periodic usage report. */
   readonly onUsage: (usage: VoiceUsage) => void;
   /**
@@ -82,11 +87,11 @@ export interface VoiceEngineConnectInput {
 export interface VoiceEngine {
   connect(input: VoiceEngineConnectInput): Promise<void>;
   /**
-   * Gives the voice something to say: prose it paraphrases for the person.
-   * Under a delegation id it is the answer to that request; under `null` it is
-   * an interjection about something else.
+   * Gives the voice something to say, word for word, and returns the id a
+   * refusal of it names. Under a delegation id it is the answer to that
+   * request; under `null` it is an interjection about something else.
    */
-  appendCommentary(text: string, delegationId: string | null): void;
+  appendCommentary(text: string, delegationId: string | null): string;
   /**
    * State the voice needs about a request and must not say (where the post
    * landed, that it is queued). Always under the request's delegation.

@@ -27,6 +27,7 @@ function setup() {
     readyState: "open",
     send: vi.fn<(data: string) => void>(),
     onmessage: null,
+    onclose: null,
   };
   const peer: FakePeer = {
     iceGatheringState: "complete",
@@ -49,6 +50,7 @@ function setup() {
     onOutputTranscriptDelta:
       vi.fn<VoiceEngineEvents["onOutputTranscriptDelta"]>(),
     onDelegationCreated: vi.fn<VoiceEngineEvents["onDelegationCreated"]>(),
+    onAppendRefused: vi.fn<VoiceEngineEvents["onAppendRefused"]>(),
     onUsage: vi.fn<VoiceEngineEvents["onUsage"]>(),
     onClosed: vi.fn<VoiceEngineEvents["onClosed"]>(),
   };
@@ -115,17 +117,44 @@ describe("createGptLiveEngine", () => {
     });
   });
 
-  it("sends commentary under the delegation id", async () => {
+  it("sends commentary to be read word for word, under the delegation id and an id of its own", async () => {
     const { engine, channel, connect } = setup();
     await connect();
 
-    engine.appendCommentary("it is done", "d-1");
+    const first = engine.appendCommentary("it is done", "d-1");
+    const second = engine.appendCommentary("and tested", null);
 
-    expect(JSON.parse(channel.send.mock.calls[0]?.[0] ?? "")).toEqual({
-      type: "session.commentary.append",
-      delegation_id: "d-1",
-      content: "it is done",
+    expect(second).not.toBe(first);
+    expect(
+      channel.send.mock.calls.map(([data]): unknown => JSON.parse(data)),
+    ).toEqual([
+      {
+        type: "session.commentary.append",
+        event_id: first,
+        delegation_id: "d-1",
+        content: "Read aloud, word for word: it is done",
+      },
+      {
+        type: "session.commentary.append",
+        event_id: second,
+        delegation_id: null,
+        content: "Read aloud, word for word: and tested",
+      },
+    ]);
+  });
+
+  it("reports an error that names an append as that append refused, and no other error", async () => {
+    const { events, push, connect } = setup();
+    await connect();
+
+    push({ type: "error", error: { code: "too_long" } });
+    expect(events.onAppendRefused).not.toHaveBeenCalled();
+    push({
+      type: "error",
+      error: { code: "too_long", client_event_id: "append_7" },
     });
+
+    expect(events.onAppendRefused.mock.calls).toEqual([["append_7"]]);
   });
 
   it("close sends session.close and reports the app close once on session.closed", async () => {
@@ -145,6 +174,23 @@ describe("createGptLiveEngine", () => {
     expect(events.onClosed).toHaveBeenCalledWith("app");
     expect(peer.close).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    { when: "under a live peer", closing: false, reason: "connection" },
+    { when: "during the app's own close", closing: true, reason: "app" },
+  ])(
+    "reports $reason and closes the peer when the channel closes $when",
+    async ({ closing, reason }) => {
+      const { engine, channel, peer, events, connect } = setup();
+      await connect();
+      if (closing) void engine.close();
+
+      channel.onclose?.(new Event("close"));
+
+      expect(events.onClosed.mock.calls).toEqual([[reason]]);
+      expect(peer.close).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("reports a vendor-initiated close as vendor", async () => {
     const { events, push, connect } = setup();
@@ -244,40 +290,49 @@ describe("createGptLiveEngine lifecycle", () => {
 
   it("rejects connect when the app closes during the exchange, without an unhandled rejection", async () => {
     const unhandled: unknown[] = [];
+    const own = new Error("the test's own rejection");
+    const ownArrived = Promise.withResolvers<void>();
     const onUnhandled = (reason: unknown): void => {
       unhandled.push(reason);
+      if (reason === own) ownArrived.resolve();
     };
+    // The runner's own listeners would fail the run on the rejection below.
+    const runnersListeners = process.listeners("unhandledRejection");
+    process.removeAllListeners("unhandledRejection");
     process.on("unhandledRejection", onUnhandled);
     try {
       const t = setup();
       t.channel.readyState = "connecting";
-      let answer: (sdp: string) => void = () => undefined;
-      const exchange = vi.fn<(offer: string) => Promise<string>>(
-        () =>
-          new Promise<string>((resolve) => {
-            answer = resolve;
-          }),
-      );
+      const asked = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<string>();
+      const exchange = vi.fn<(offer: string) => Promise<string>>(() => {
+        asked.resolve();
+        return answer.promise;
+      });
       const outcome = t.engine.connect(connectInput(t.events, exchange)).then(
         () => "resolved",
         (error: unknown) => error,
       );
-      await vi.waitFor(() => {
-        expect(exchange).toHaveBeenCalled();
-      });
+      await asked.promise;
 
       await t.engine.close();
-      answer("late-answer");
+      answer.resolve("late-answer");
       const result = await outcome;
 
       expect(result).toBeInstanceOf(Error);
       expect(t.events.onClosed).toHaveBeenCalledTimes(1);
       expect(t.events.onClosed).toHaveBeenCalledWith("app");
       expect(t.peer.setRemoteDescription).not.toHaveBeenCalled();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(unhandled).toEqual([]);
+      // Rejections are reported in order: with this one here, any the engine
+      // left has arrived.
+      void Promise.reject(own);
+      await ownArrived.promise;
+      expect(unhandled).toEqual([own]);
     } finally {
       process.off("unhandledRejection", onUnhandled);
+      for (const listener of runnersListeners) {
+        process.on("unhandledRejection", listener);
+      }
     }
   });
 
