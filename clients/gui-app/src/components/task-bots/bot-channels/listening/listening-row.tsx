@@ -1,6 +1,7 @@
 import { use, type ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
+import type { PlacesProvider } from "@/hooks/bot-connectors/use-bot-places";
 import { postsIn24h } from "@/components/chat/external-sender-label";
 import { LeaveBotSettingsContext } from "@/components/task-bots/bot-settings-leave";
 import { chatRow, taskChatRole } from "@/components/task-bots/chat-rows";
@@ -9,6 +10,7 @@ import {
   rowTitle,
   threadPlace,
 } from "@/components/task-bots/bot-channels/listening/listening-names";
+import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
 import {
   ResolvedTaskChatMarkIcon,
   TaskChatMark,
@@ -25,34 +27,57 @@ import {
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 
-const TRAYCER_THREAD = "A Traycer thread";
-
-/** What `row` shows after its receiver: what came in, or where a thread is. */
-function besideReceiver(row: ConnectorPlaceRow): string | null {
+/**
+ * What `row` shows after its receiver: what came in, or where a thread is when
+ * its title doesn't say. Telegram names who set the level there instead, and
+ * one line has no room for a count as well.
+ */
+function besideReceiver(
+  row: ConnectorPlaceRow,
+  provider: PlacesProvider,
+): string | null {
   const { posts } = row;
   const inPlace = threadPlace(row);
-  if (inPlace !== null) return `in ${inPlace}`;
-  return posts === null ? null : postsIn24h(posts);
+  if (inPlace !== null)
+    return listeningWords(provider).threadOf === null ? `in ${inPlace}` : null;
+  return posts === null || provider === "telegram" ? null : postsIn24h(posts);
+}
+
+/** Who set `row`'s level: "Set by Mia Chen". */
+function setterOf({ setBy }: ConnectorPlaceRow, names: boolean): string | null {
+  if (setBy === null) return null;
+  const who = names && setBy.you === true ? "you" : setBy.name;
+  return `${setBy.how === "set" ? "Set by" : "Asked by"} ${who}`;
 }
 
 /** Who gets the messages, by the name the task's own chat list has. */
 function Receiver(props: {
   readonly bot: ConnectorBotKey;
+  readonly provider: PlacesProvider;
   readonly row: ConnectorPlaceRow;
+  /** Who set the level, where the service says it on this line. */
+  readonly setter: string | null;
 }): ReactNode {
-  const { bot, row } = props;
+  const { bot, provider, row, setter } = props;
   const chatId = row.receiverChatId ?? bot.botChatId;
   const role = useMaybeEpicStore((state) => taskChatRole(state, chatId), null);
   const title = useMaybeEpicStore(
     (state) => chatRow(state.chats.byId, chatId)?.title ?? "",
     "",
   );
-  const beside = besideReceiver(row);
+  const beside = [besideReceiver(row, provider), setter]
+    .filter((part) => part !== null)
+    .join(" · ");
   const thread = row.thread !== null;
   return (
     <div className="mt-0.5 flex min-w-0 items-center text-ui-xs text-muted-foreground">
       {role === null ? (
-        <SharedReceiver bot={bot} chatId={chatId} thread={thread} />
+        <SharedReceiver
+          bot={bot}
+          provider={provider}
+          chatId={chatId}
+          thread={thread}
+        />
       ) : (
         <>
           <TaskChatMark
@@ -66,16 +91,16 @@ function Receiver(props: {
             onOpen={() => openTaskChat(bot.taskId, chatId, null)}
           >
             {role === "thread"
-              ? TRAYCER_THREAD
+              ? listeningWords(provider).receiverThread
               : displayTitle(title, role === "bot" ? "bot" : "agent")}
           </ReceiverLink>
         </>
       )}
-      {beside === null ? null : (
+      {beside === "" ? null : (
         <span
           className={cn(
             "whitespace-pre",
-            thread ? "min-w-0 truncate" : "shrink-0",
+            thread || setter !== null ? "min-w-0 truncate" : "shrink-0",
           )}
         >
           {` · ${beside}`}
@@ -91,20 +116,18 @@ function Receiver(props: {
  */
 function Title(props: {
   readonly row: ConnectorPlaceRow;
+  readonly provider: PlacesProvider;
   readonly group: string | null;
 }): ReactNode {
   const { row, group } = props;
+  const title = rowTitle(row, props.provider);
   if (group === null)
-    return (
-      <div className="truncate text-ui-sm text-foreground">{rowTitle(row)}</div>
-    );
+    return <div className="truncate text-ui-sm text-foreground">{title}</div>;
   return (
     <div className="flex min-w-0 text-ui-sm text-foreground">
       <span className="min-w-0 truncate">{group}</span>
       <span className="shrink-0 whitespace-pre"> › </span>
-      <span className="max-w-[calc(100%-4rem)] shrink-0 truncate">
-        {rowTitle(row)}
-      </span>
+      <span className="max-w-[calc(100%-4rem)] shrink-0 truncate">{title}</span>
     </div>
   );
 }
@@ -115,10 +138,11 @@ function Title(props: {
  */
 function SharedReceiver(props: {
   readonly bot: ConnectorBotKey;
+  readonly provider: PlacesProvider;
   readonly chatId: string;
   readonly thread: boolean;
 }): ReactNode {
-  const { bot, chatId, thread } = props;
+  const { bot, provider, chatId, thread } = props;
   const open = useOpenCloudTaskChat(bot.taskId, null);
   const chat = useTaskCloudChats(bot.taskId)?.find(
     ({ identity }) =>
@@ -140,7 +164,7 @@ function SharedReceiver(props: {
         thread={thread}
         onOpen={() => open(chat, name, kind === "bot" ? "bots" : "side")}
       >
-        {kind === "thread" ? TRAYCER_THREAD : name}
+        {kind === "thread" ? listeningWords(provider).receiverThread : name}
       </ReceiverLink>
     </>
   );
@@ -166,7 +190,7 @@ function ReceiverLink(props: {
       type="button"
       className={cn(
         "ml-1.5 min-w-0 truncate text-foreground underline decoration-foreground/35 underline-offset-3 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:py-1",
-        // A count is never cut, and a thread's place is cut before its
+        // A count alone is never cut, and a thread's place is cut before its
         // receiver, which leaves room for its mark alone.
         props.thread && "max-w-[calc(100%-1.25rem)] shrink-0",
       )}
@@ -184,12 +208,15 @@ function ReceiverLink(props: {
  */
 export function ListeningRow(props: {
   readonly bot: ConnectorBotKey;
+  readonly provider: PlacesProvider;
   readonly row: ConnectorPlaceRow;
   /** Closer to its neighbours, in a long list under its group's heading. */
   readonly dense: boolean;
   readonly children: ReactNode;
 }): ReactNode {
-  const { bot, row } = props;
+  const { bot, provider, row } = props;
+  const oneLine = provider === "telegram";
+  const setter = setterOf(row, oneLine);
   const untouched =
     row.thread === null &&
     row.receiverChatId === null &&
@@ -203,11 +230,22 @@ export function ListeningRow(props: {
       )}
     >
       <div className="min-w-0 flex-1">
-        <Title row={row} group={props.dense ? null : placeGroup(row)} />
-        {untouched ? null : <Receiver bot={bot} row={row} />}
-        {row.setBy === null ? null : (
+        <Title
+          row={row}
+          provider={provider}
+          group={props.dense ? null : placeGroup(row)}
+        />
+        {untouched ? null : (
+          <Receiver
+            bot={bot}
+            provider={provider}
+            row={row}
+            setter={oneLine ? setter : null}
+          />
+        )}
+        {setter === null || oneLine ? null : (
           <div className="mt-0.5 truncate text-ui-xs text-muted-foreground">
-            {`${row.setBy.how === "set" ? "Set by" : "Asked by"} ${row.setBy.name}`}
+            {setter}
           </div>
         )}
       </div>

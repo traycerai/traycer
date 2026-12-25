@@ -4,16 +4,18 @@
  */
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   TEAMS_PAGE_CHOICES,
   TEAMS_PAGE_STATES,
 } from "@/__tests__/browser/bot-teams-app-states";
 import {
   DISABLED_SLACK,
+  ENABLED_TELEGRAM,
   createServer,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { resetPersonLinkCloud } from "@/components/task-bots/bot-channels/__tests__/person-link-cloud-mock";
 import {
   placeRow,
   placesPage,
@@ -43,14 +45,28 @@ vi.mock(
   }),
 );
 
+vi.mock(
+  "@/hooks/environment/use-environment-cloud",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-environment-cloud")
+    >()),
+    useEnvironmentCloud: (
+      await import("@/components/task-bots/bot-channels/__tests__/person-link-cloud-mock")
+    ).useEnvironmentCloud,
+  }),
+);
+
 setupDialogChannelsHooks();
+
+beforeEach(resetPersonLinkCloud);
 
 const PANEL = "Listening in Slack";
 const QUESTION = "Save changes to Triage Bot?";
 
 function listeningServer(): Server {
   return createServer({
-    channels: [DISABLED_SLACK],
+    channels: [DISABLED_SLACK, ENABLED_TELEGRAM],
     slackApp: {
       state: "connected",
       installKey: "22222222-2222-4222-8222-222222222222",
@@ -79,27 +95,20 @@ function showTab(name: string): void {
 
 describe("opening a bot's listening", () => {
   it.each([
-    {
-      provider: "slack" as const,
-      panel: PANEL,
-      other: "Listening in Teams",
-      row: "Slack settings",
-    },
-    {
-      provider: "teams" as const,
-      panel: "Listening in Teams",
-      other: PANEL,
-      row: "Teams settings",
-    },
-  ])(
-    "opens Channels with $panel, once",
-    async ({ provider, panel, other, row }) => {
+    ["Slack", "slack", PANEL],
+    ["Teams", "teams", "Listening in Teams"],
+    ["Telegram", "telegram", "Telegram"],
+  ] as const)(
+    "opens Channels with %s's panel alone, once",
+    async (name, provider, panel) => {
       const user = userEvent.setup();
       openWindowWith(listeningServer(), "user-1", () => {
         openBotListening(EPIC_ID, BOT_ID, provider, document.body);
       });
       await screen.findByRole("dialog", { name: panel });
-      expect(screen.queryByRole("dialog", { name: other })).toBeNull();
+      for (const other of [PANEL, "Listening in Teams", "Telegram"])
+        if (other !== panel)
+          expect(screen.queryByRole("dialog", { name: other })).toBeNull();
       expect(
         screen
           .getByRole("tab", { name: "Channels", hidden: true })
@@ -110,10 +119,29 @@ describe("opening a bot's listening", () => {
       showTab("Profile");
       showTab("Channels");
 
-      await screen.findByRole("button", { name: row });
+      await screen.findByRole("button", { name: `${name} settings` });
       expect(screen.queryByRole("dialog", { name: panel })).toBeNull();
     },
   );
+
+  it("gives way to Telegram's code to scan, and that to it", async () => {
+    const scan = { name: "Scan to open it on your phone" };
+    // The code's own panel has the same name.
+    const places = { name: "What it hears" };
+    const user = userEvent.setup();
+    openWindowWith(listeningServer(), "user-1", () => {
+      openBotListening(EPIC_ID, BOT_ID, "telegram", document.body);
+    });
+    await screen.findByRole("list", places);
+
+    await user.click(screen.getByRole("button", { name: "Open in Telegram" }));
+    await screen.findByRole("img", scan);
+    expect(screen.queryByRole("list", places)).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Telegram settings" }));
+    await screen.findByRole("list", places);
+    expect(screen.queryByRole("img", scan)).toBeNull();
+  });
 
   it("does nothing while the bot's settings are already open", () => {
     openWindowWith(listeningServer(), "user-1", () => {

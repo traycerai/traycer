@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   type ClientSentryEvent,
+  type ClientSentrySpan,
+  type ClientSentryTransaction,
   scrubSentryBreadcrumbInPlace,
   scrubSentryEventInPlace,
+  scrubSentrySpanInPlace,
+  scrubSentryTransactionInPlace,
 } from "../sentry-scrub";
 
 describe("shared client Sentry scrub", () => {
@@ -120,6 +124,112 @@ describe("shared client Sentry scrub", () => {
     expect(breadcrumb.data.url).toBe(
       "https://authn.test/api/v3/auth/link/status",
     );
+  });
+
+  describe("Telegram attach ticket paths", () => {
+    const ticket = "ticket_0123456789-abcdef";
+    const apiUrl = `https://api.traycer.test/api/connector-bindings/telegram/ticket/${ticket}?attempt=1`;
+    const redactedApiUrl =
+      "https://api.traycer.test/api/connector-bindings/telegram/ticket/<redacted>";
+    const targetPath = `/api/connector-bindings/telegram/ticket/${ticket}?attempt=1`;
+    const redactedTargetPath =
+      "/api/connector-bindings/telegram/ticket/<redacted>";
+
+    it("strips /telegram/ticket/<ticket> from a breadcrumb's data.url and message", () => {
+      const breadcrumb = {
+        message: `GET ${apiUrl} failed`,
+        data: { url: apiUrl },
+      };
+
+      scrubSentryBreadcrumbInPlace(breadcrumb);
+
+      expect(breadcrumb.data.url).toBe(redactedApiUrl);
+      expect(breadcrumb.message).toBe(`GET ${redactedApiUrl}?attempt=1 failed`);
+      expect(JSON.stringify(breadcrumb)).not.toContain(ticket);
+    });
+
+    it("strips /telegram/ticket/<ticket> from an event's request.url and breadcrumbs", () => {
+      const event: ClientSentryEvent = {
+        request: { url: apiUrl },
+        breadcrumbs: [
+          {
+            message: `fetch ${targetPath}`,
+            data: { url: apiUrl },
+          },
+        ],
+      };
+
+      scrubSentryEventInPlace(event);
+
+      expect(event.request?.url).toBe(redactedApiUrl);
+      expect(event.breadcrumbs?.[0]).toEqual({
+        message: `fetch ${redactedTargetPath}?attempt=1`,
+        data: { url: redactedApiUrl },
+      });
+      expect(JSON.stringify(event)).not.toContain(ticket);
+    });
+
+    it("strips /telegram/ticket/<ticket> from transaction and span URL attributes and descriptions", () => {
+      const childSpan: ClientSentrySpan = {
+        description: `GET ${apiUrl}`,
+        data: {
+          "url.full": apiUrl,
+          "http.url": apiUrl,
+          "http.target": targetPath,
+        },
+      };
+      const standaloneSpan: ClientSentrySpan = {
+        description: `GET ${targetPath}`,
+        data: {
+          "url.full": apiUrl,
+          "http.url": apiUrl,
+          "http.target": targetPath,
+        },
+      };
+      const transaction: ClientSentryTransaction = {
+        transaction: `GET ${targetPath}`,
+        contexts: {
+          trace: {
+            data: {
+              "url.full": apiUrl,
+              "http.url": apiUrl,
+              "http.target": targetPath,
+            },
+          },
+        },
+        spans: [childSpan],
+      };
+
+      scrubSentryTransactionInPlace(transaction);
+      scrubSentrySpanInPlace(standaloneSpan);
+
+      expect(transaction.transaction).toBe(
+        `GET ${redactedTargetPath}?attempt=1`,
+      );
+      expect(transaction.contexts?.["trace"]).toEqual({
+        data: {
+          "url.full": redactedApiUrl,
+          "http.url": redactedApiUrl,
+          "http.target": redactedTargetPath,
+        },
+      });
+      expect(childSpan).toEqual({
+        description: `GET ${redactedApiUrl}?attempt=1`,
+        data: {
+          "url.full": redactedApiUrl,
+          "http.url": redactedApiUrl,
+          "http.target": redactedTargetPath,
+        },
+      });
+      expect(standaloneSpan).toEqual({
+        description: `GET ${redactedTargetPath}?attempt=1`,
+        data: {
+          "url.full": redactedApiUrl,
+          "http.url": redactedApiUrl,
+          "http.target": redactedTargetPath,
+        },
+      });
+    });
   });
 
   describe("home-folder names", () => {

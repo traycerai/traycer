@@ -889,6 +889,7 @@ export function addToBotTitle(catalogueId: string | null): string | null {
 const NEW_BOT_MESSAGES: ReadonlyMap<string | null, string> = new Map([
   ["sentry", "Look into every new Sentry issue"],
   ["teams", "Answer questions in Microsoft Teams"],
+  ["telegram", "Add yourself to Telegram"],
 ]);
 
 /** The first message written for the person when making a bot for a connector. */

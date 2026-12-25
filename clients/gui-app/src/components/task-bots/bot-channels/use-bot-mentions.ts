@@ -1,4 +1,9 @@
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
@@ -13,6 +18,7 @@ import {
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
+import { useReadOnReturn } from "@/hooks/bot-connectors/use-read-on-return";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
@@ -145,7 +151,7 @@ function connectorRight(
  * reads it, for a surface that offers nothing until that has answered.
  */
 export function useBotConnectorRight(bot: ConnectorBotKey): BotConnectorRight {
-  return useMentionReads(bot).right;
+  return useMentionReads(bot, false).right;
 }
 
 /** The mentions read follows the services', so both are waited for. */
@@ -156,7 +162,22 @@ function rightUnread(
   return services.isPending || (services.isSuccess && mentions.isPending);
 }
 
-function useMentionReads(bot: ConnectorBotKey) {
+/** Not found offers no Retry, so coming back is what makes the read again. */
+function useNotFoundOnReturn(
+  { refetch, error }: Pick<UseQueryResult, "refetch" | "error">,
+  readsAgain: boolean,
+): void {
+  useReadOnReturn(
+    refetch,
+    readsAgain && botConnectorRefusal(error) === "not_found",
+  );
+}
+
+function useMentionReads(
+  bot: ConnectorBotKey,
+  /** Whether a read that was not found is made again on return to the window. */
+  readsAgain: boolean,
+) {
   const viewer = useBotConnectorViewer();
   const client = useQueryClient();
   const descriptors = useBotTriggerDescriptorsQuery(bot, true);
@@ -176,11 +197,13 @@ function useMentionReads(bot: ConnectorBotKey) {
   const mentions = useQuery(
     botMentionsQueryOptions(viewer, bot, descriptors.isSuccess),
   );
+  useNotFoundOnReturn(descriptors, readsAgain);
+  useNotFoundOnReturn(mentions, readsAgain);
   const rows =
     descriptors.isSuccess && supported && mentions.isSuccess
       ? mentionServices(descriptors.data.providers, mentions.data)
       : [];
-  const unread = rightUnread(descriptors, mentions);
+  const canEditUnread = rightUnread(descriptors, mentions);
   const rename = useRecentBotRename(bot.taskId, bot.botChatId);
   const live = rows ?? [];
   const failed =
@@ -195,8 +218,8 @@ function useMentionReads(bot: ConnectorBotKey) {
     queryKey,
     stamp,
     failed,
-    right: connectorRight(unread, mentions.data),
-    facts: { ...factsOf(mentions.data), canEditUnread: unread },
+    right: connectorRight(canEditUnread, mentions.data),
+    facts: { ...factsOf(mentions.data), canEditUnread },
     refusal: botConnectorRefusal(descriptors.error ?? mentions.error),
     pending,
     live:
@@ -277,7 +300,7 @@ export function useBotMentions(
     refusal,
     pending,
     live,
-  } = useMentionReads(bot);
+  } = useMentionReads(bot, canEdit);
   const editable = canEdit && viewer.ready && !failed && !pending;
   const ready = useLiveFlag(editable);
   const { draft, update, valid, services, installed, active } = useMentionDraft(

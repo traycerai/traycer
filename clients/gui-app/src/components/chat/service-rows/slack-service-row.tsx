@@ -35,7 +35,7 @@ export function SlackRowInChat(props: ServiceRowProps): ReactNode {
   const { bot, locked, look, children } = props;
   const { key, name, saved } = bot;
   const viewer = useBotConnectorViewer();
-  const channels = useBotChannelsQuery(key, false);
+  const channels = useBotChannelsQuery(key);
   const mayChange = useMayChangeBotChannels(key);
   const canEdit = props.canEdit && mayChange;
   const slackApp = useBotSlackApp({

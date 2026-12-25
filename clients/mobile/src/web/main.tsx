@@ -50,6 +50,7 @@ import {
 import { installNativeHttpToken } from "./native-http-token";
 import { installManualRedirectFetch } from "../manual-redirect-fetch";
 import { AuthSession, MobileAuthSheet } from "../auth-sheet";
+import { MobileAppLinks } from "../app-links";
 import { MobileConnectorLinks } from "../connector-links";
 import { MobileConnectorReturns } from "../connector-returns";
 import { readPackagedIapKey } from "../iap-key";
@@ -59,7 +60,6 @@ import { attachBuildAndPhoneDetails, sentryInitOptions } from "../sentry";
 import { MobileDeviceDescriber } from "../device-describer";
 import { MobileFileSave, supportsDirectDownload } from "../file-save";
 import { MobileLinkCodeScanner } from "../link-code-scanner";
-import { MobileChatLinks } from "../chat-links";
 import { MobileLinkLoginDeepLinks } from "../link-login-deep-links";
 import { MobileWebhookLinks } from "../webhook-links";
 import { MobileHaptics, TouchFeedback } from "../haptics";
@@ -337,17 +337,17 @@ function bootstrap(): void {
   const webhookLinks = Capacitor.isNativePlatform()
     ? new MobileWebhookLinks(config.returnScheme)
     : null;
+  const appLinks = Capacitor.isNativePlatform()
+    ? new MobileAppLinks(config.returnScheme, (link) =>
+        pushRegistration?.emitClick(link),
+      )
+    : null;
   const connectorLinks = Capacitor.isNativePlatform()
     ? new MobileConnectorLinks(config.returnScheme)
     : null;
-  const chatLinks =
-    pushRegistration === null
-      ? null
-      : new MobileChatLinks(config.returnScheme, (link) =>
-          pushRegistration.emitClick(link),
-        );
   linkLoginDeepLinks?.start(
-    [connectorReturns, webhookLinks, connectorLinks, chatLinks].filter(
+    // A place with a listener of its own is asked before any connector's page.
+    [webhookLinks, appLinks, connectorReturns, connectorLinks].filter(
       (taker) => taker !== null,
     ),
   );
@@ -359,6 +359,7 @@ function bootstrap(): void {
     linkLoginDeepLinks,
     connectorReturns,
     webhookLinks,
+    appLinks,
     connectorLinks,
   });
 }
@@ -378,6 +379,7 @@ async function mount(input: {
   readonly linkLoginDeepLinks: MobileLinkLoginDeepLinks | null;
   readonly webhookLinks: MobileWebhookLinks | null;
   readonly connectorReturns: MobileConnectorReturns | null;
+  readonly appLinks: MobileAppLinks | null;
   readonly connectorLinks: MobileConnectorLinks | null;
 }): Promise<void> {
   const { pushRegistration, linkLoginDeepLinks } = input;
@@ -449,6 +451,7 @@ async function mount(input: {
     linkLoginDeepLinks,
     webhookLinks: input.webhookLinks,
     connectorReturns: input.connectorReturns,
+    connectorAppLinks: input.appLinks,
     connectorLinks: input.connectorLinks,
     // Native-only, like the two above: the share sheet is the OS surface a
     // phone user saves through, and neither plugin has a web implementation

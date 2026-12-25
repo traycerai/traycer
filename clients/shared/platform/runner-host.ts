@@ -35,6 +35,7 @@ import type {
   NotificationSenderMark,
 } from "../notifications/feed-delivery";
 import type { ConnectorLink } from "./connector-link";
+import type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
 import type {
   ConnectorReturnDelivery,
   ConnectorReturnStore,
@@ -766,8 +767,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * is by scheme only: it never matches an application name or bundle path, so a
    * renamed or relocated install is still detected as long as it still registers
    * its scheme. Used to hide "Open in <editor>" options that would fail to
-   * launch. Shells with no native scheme registry (mobile, web, tests) resolve
-   * an empty list; callers treat that as "offer nothing native".
+   * launch. A phone answers only for `tg`, the one scheme its app declares.
+   * Shells with no native scheme registry (web, tests) resolve an empty list;
+   * callers treat that as "offer nothing native".
    */
   getRegisteredUrlSchemes(
     schemes: readonly string[],
@@ -844,6 +846,12 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * last one until somebody subscribes, so subscribe once Settings can open.
    */
   onConnectorLink(handler: (link: ConnectorLink) => void): Disposable;
+
+  /**
+   * The places in the app that the website opened. One that arrived while
+   * nobody listened, as at launch, is handed over on subscribe.
+   */
+  onConnectorAppLink(handler: (link: ConnectorAppLink) => void): Disposable;
 
   /**
    * OAuth 2.0 Device Authorization Grant (RFC 8628) controller, owned by the

@@ -3,8 +3,9 @@
  * a faked `@capacitor/app` slice, the far side the opener `main.tsx` passes.
  */
 import { afterEach, describe, expect, it } from "vitest";
+import type { WindowLink } from "@traycer-clients/shared/platform/app-link";
 import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
-import { MobileChatLinks } from "../src/chat-links";
+import { MobileAppLinks } from "../src/app-links";
 import { MobileConnectorLinks } from "../src/connector-links";
 import {
   MobileLinkLoginDeepLinks,
@@ -36,13 +37,13 @@ async function loadPage(launchUrl: string | undefined) {
       return Promise.resolve({ remove: () => Promise.resolve() });
     },
   };
-  const opened: ChatLink[] = [];
+  const opened: WindowLink[] = [];
   const signInCodes: string[] = [];
   const deepLinks = new MobileLinkLoginDeepLinks(plugin);
   deepLinks.onLinkLoginCode((delivery) => signInCodes.push(delivery.code));
   deepLinks.start([
+    new MobileAppLinks("traycer", (link) => opened.push(link)),
     new MobileConnectorLinks("traycer"),
-    new MobileChatLinks("traycer", (link) => opened.push(link)),
   ]);
   await launchRead;
   return {
@@ -58,7 +59,7 @@ afterEach(() => {
   window.sessionStorage.clear();
 });
 
-describe("MobileChatLinks", () => {
+describe("MobileAppLinks, a place in the app", () => {
   it("opens the chat of the link that started the app", async () => {
     const page = await loadPage(URL);
 
@@ -102,6 +103,21 @@ describe("MobileChatLinks", () => {
 
     expect(page.opened).toEqual([LINK, LINK]);
     expect(reloaded.opened).toEqual([LINK]);
+  });
+
+  it("opens the Connectors page a link names", async () => {
+    const page = await loadPage(
+      "traycer://connector/open?environment=env_01M58F897MYSJ077J7VCBWSRW2&service=sentry",
+    );
+
+    expect(page.opened).toEqual([
+      {
+        kind: "connectorLink",
+        environmentId: "env_01M58F897MYSJ077J7VCBWSRW2",
+        catalogueId: "sentry",
+      },
+    ]);
+    expect(page.signInCodes).toEqual([]);
   });
 
   it("leaves a sign-in payload to the sign-in handler", async () => {

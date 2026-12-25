@@ -204,6 +204,7 @@ function host(options: {
     linkLoginDeepLinks: null,
     webhookLinks: null,
     connectorReturns: null,
+    connectorAppLinks: null,
     connectorLinks: null,
     fileSave: null,
     canCopyImages: true,

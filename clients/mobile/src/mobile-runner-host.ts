@@ -202,6 +202,7 @@ import type {
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
+import type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
 import type {
   ConnectorReturnDelivery,
   ConnectorReturnStore,
@@ -277,6 +278,7 @@ import type {
   SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
 import type { MobileAuthSheet } from "./auth-sheet";
+import type { MobileAppLinks } from "./app-links";
 import type { MobileConnectorLinks } from "./connector-links";
 import type { MobileConnectorReturns } from "./connector-returns";
 import { MobileConnectorReturnStore } from "./connector-return-store";
@@ -445,6 +447,7 @@ export interface MobileRunnerHostOptions {
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
   readonly webhookLinks: IWebhookLinkSource | null;
   readonly connectorReturns: MobileConnectorReturns | null;
+  readonly connectorAppLinks: MobileAppLinks | null;
   readonly connectorLinks: MobileConnectorLinks | null;
   /**
    * Native save route for everything the GUI exports (artifact markdown, the
@@ -512,6 +515,9 @@ export interface MobileRunnerHostOptions {
 }
 
 const STEP_UP_EXPIRY_SKEW_MS = 5_000;
+
+/** The one scheme this app declares that it asks the OS about. */
+const TELEGRAM_SCHEME = "tg";
 
 interface RetainedStepUpCredential {
   readonly accessToken: string;
@@ -583,6 +589,7 @@ export class MobileRunnerHost implements IRunnerHost {
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
   readonly webhookLinks: IWebhookLinkSource | null;
   private readonly connectorReturns: MobileConnectorReturns | null;
+  private readonly connectorAppLinks: MobileAppLinks | null;
   private readonly connectorLinks: MobileConnectorLinks | null;
   readonly connectorReturnStore: ConnectorReturnStore;
   readonly deviceFlow: MobileDeviceFlowHost;
@@ -672,6 +679,7 @@ export class MobileRunnerHost implements IRunnerHost {
     this.linkLoginDeepLinks = options.linkLoginDeepLinks;
     this.webhookLinks = options.webhookLinks;
     this.connectorReturns = options.connectorReturns;
+    this.connectorAppLinks = options.connectorAppLinks;
     this.connectorLinks = options.connectorLinks;
     this.fileSave = options.fileSave;
     this.canCopyImages = options.canCopyImages;
@@ -1851,8 +1859,11 @@ export class MobileRunnerHost implements IRunnerHost {
   async getRegisteredUrlSchemes(
     schemes: readonly string[],
   ): Promise<readonly string[]> {
-    void schemes;
-    return [];
+    if (!schemes.includes(TELEGRAM_SCHEME)) return [];
+    const { value } = await AppLauncher.canOpenUrl({
+      url: `${TELEGRAM_SCHEME}://resolve`,
+    });
+    return value ? [TELEGRAM_SCHEME] : [];
   }
 
   async requestMicrophoneAccess(): Promise<MicrophoneAccessStatus> {
@@ -1881,6 +1892,10 @@ export class MobileRunnerHost implements IRunnerHost {
 
   onConnectorLink(handler: (link: ConnectorLink) => void): Disposable {
     return this.connectorLinks?.onConnectorLink(handler) ?? disposable();
+  }
+
+  onConnectorAppLink(handler: (link: ConnectorAppLink) => void): Disposable {
+    return this.connectorAppLinks?.onConnectorAppLink(handler) ?? disposable();
   }
 
   onAuthCallback(handler: () => void): Disposable {

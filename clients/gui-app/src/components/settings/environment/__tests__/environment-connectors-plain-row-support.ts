@@ -358,6 +358,29 @@ export async function settled(harness: TeamPageHarness): Promise<void> {
   });
 }
 
+/**
+ * The page is drawn and has read everything. Not `findBy`: it gives up after
+ * 1 s of real time, which a cold first draw of this page can pass on a slow
+ * machine. The case's own limit still ends the wait.
+ */
+export function searchDrawn(harness: TeamPageHarness): Promise<void> {
+  return new Promise((resolve) => {
+    const look = (): void => {
+      const box = document.body.querySelector(
+        '[aria-label="Search connectors"]',
+      );
+      if (box === null || harness.queryClient.isFetching() !== 0) return;
+      observer.disconnect();
+      unsubscribe();
+      resolve();
+    };
+    const observer = new MutationObserver(look);
+    const unsubscribe = harness.queryClient.getQueryCache().subscribe(look);
+    observer.observe(document.body, { childList: true, subtree: true });
+    look();
+  });
+}
+
 /** Does `action` on the connector named `name` once it is offered and free. */
 export async function press(name: string, action: string): Promise<void> {
   await waitForOffer(() => {

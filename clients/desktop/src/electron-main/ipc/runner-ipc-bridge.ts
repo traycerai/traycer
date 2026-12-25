@@ -8,6 +8,7 @@ import {
 } from "@traycer-clients/shared/platform/desktop-state-fault";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
+import type { WindowLink } from "@traycer-clients/shared/platform/app-link";
 import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
 import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
@@ -30,7 +31,6 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { canRecordSoundtrack, config } from "../../config";
 import { describeLogError, log } from "../app/logger";
-import type { AppLink } from "../auth/deep-link";
 import { resolveIapKeyFilePath } from "../auth/iap-proxy-token";
 import type { DesktopTrayController } from "../tray/tray";
 import {
@@ -899,7 +899,7 @@ export class RunnerIpcBridge {
   // flag - the signal is a payload-free nudge, so repeated arrivals collapse.
   pendingAuthReturnSignal = false;
   /** The newest link still waiting for a window that can hear it. */
-  private pendingAppLink: AppLink | null = null;
+  private pendingAppLink: WindowLink | null = null;
   /** Windows whose GUI has subscribed to notification presses. */
   private readonly notificationClickWindowIds = new Set<string>();
   readonly appLifecycleReadyWindowIds = new Set<string>();
@@ -1304,7 +1304,7 @@ export class RunnerIpcBridge {
    * link goes to the window a press on that chat's notification would go to,
    * any other to the window used last.
    */
-  deliverAppLink(link: AppLink): void {
+  deliverAppLink(link: WindowLink): void {
     this.pendingAppLink = link;
     this.flushPendingAppLink();
   }
