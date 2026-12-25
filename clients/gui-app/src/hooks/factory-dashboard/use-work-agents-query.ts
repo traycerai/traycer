@@ -45,7 +45,9 @@ export function useWorkAgentsQuery(input: {
 /**
  * Reads the agents again whenever a figure beside them is, so both are as of
  * the same moment: the answer itself never says that its counts lag. `reread`
- * joins a read already on its way, so figures read together ask for one.
+ * joins a read already on its way, so figures read together ask for one. It
+ * waits until every read that starts with the figure's has: a new period's
+ * figures start before the agents have moved to that period.
  */
 export function useAgentsFollowFigures(input: {
   readonly epicId: string;
@@ -58,10 +60,19 @@ export function useAgentsFollowFigures(input: {
   useEffect(() => {
     if (!enabled) return;
     const figures = dashboardFigureReads(epicId);
-    if (queryClient.isFetching(figures) > 0) reread();
-    return queryClient.getQueryCache().subscribe((event) => {
+    let following = true;
+    const follow = (): void =>
+      queueMicrotask(() => {
+        if (following) reread();
+      });
+    if (queryClient.isFetching(figures) > 0) follow();
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
       if (event.type !== "updated" || event.action.type !== "fetch") return;
-      if (figures.predicate(event.query)) reread();
+      if (figures.predicate(event.query)) follow();
     });
+    return () => {
+      following = false;
+      unsubscribe();
+    };
   }, [enabled, epicId, queryClient]);
 }

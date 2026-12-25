@@ -1,4 +1,5 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { FactoryWidgetV2 } from "@traycer/protocol/host/factory-dashboard";
@@ -104,7 +105,10 @@ beforeEach(() => {
   computer.asked.clear();
 });
 
-afterEach(resetTaskDashboard);
+afterEach(() => {
+  resetTaskDashboard();
+  Reflect.deleteProperty(HTMLElement.prototype, "scrollTo");
+});
 
 const widgetOf = (tabId: string, widgetId: string): FactoryWidgetV2 => {
   const found = builtInTab(tabId).effective.find(
@@ -150,10 +154,10 @@ async function tableSays(
 }
 
 /** Opens a tab whose first figures are behind, on a clock the test moves. */
-async function openLagging(initialTabId: string): Promise<void> {
+async function openLagging(initialTabId: string) {
   const { promise, resolve } = Promise.withResolvers<void>();
   computer.answering = promise;
-  await openDashboard({
+  const page = await openDashboard({
     tabs: [...BUILT_IN_TABS, MIXED_TAB],
     surface: { kind: "dialog", initialTabId },
     overrides,
@@ -166,6 +170,7 @@ async function openLagging(initialTabId: string): Promise<void> {
   resolve();
   await cardsSay("13", "3", "$300.00*");
   await tableSays("12", "2", "$200.00");
+  return page;
 }
 
 const beat = () =>
@@ -220,7 +225,7 @@ describe.each(["overview", "mixed"])("counts that lag on %s", (tabId) => {
   });
 
   it("stay on screen when reading them again fails", async () => {
-    await openLagging(tabId);
+    const { settled } = await openLagging(tabId);
     const before = new Map(computer.asked);
     computer.failing = true;
 
@@ -229,9 +234,116 @@ describe.each(["overview", "mixed"])("counts that lag on %s", (tabId) => {
     await waitFor(() =>
       expect(askedSince(before).filter(({ times }) => times === 0)).toEqual([]),
     );
+    await settled();
     await cardsSay("13", "3", "$300.00*");
     await tableSays("12", "2", "$200.00");
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+});
+
+/** The periods the table was read for since `before`, one a read. */
+const tableReadsSince = (before: ReadonlyMap<string, number>) =>
+  askedSince(before).flatMap(({ key, times }) =>
+    key.startsWith("host.work.agents")
+      ? Array.from({ length: times }, () => /"windowDays":(\d+)/.exec(key)?.[1])
+      : [],
+  );
+
+const AGENTS_TAB = ownTab("agents", "Agents", [
+  widgetOf("overview", "byAgent"),
+]);
+
+async function choosePeriod(user: UserEvent, name: string): Promise<void> {
+  await user.click(screen.getByTestId("dashboard-period"));
+  await user.click(await screen.findByRole("menuitemradio", { name }));
+}
+
+describe("the table beside figures that count no lag", () => {
+  beforeEach(() => {
+    computer.lagging = false;
+  });
+
+  it("is read for the new period alone, also where it was read before", async () => {
+    const { settled, user } = await openDashboard({
+      tabs: [...BUILT_IN_TABS, AGENTS_TAB],
+      surface: { kind: "dialog", initialTabId: "agents" },
+      overrides,
+      staleTime: 60_000,
+    });
+    await tableSays("12", "2", "$200.00");
+    await choosePeriod(user, "Last 30 days");
+    await user.click(screen.getByRole("tab", { name: "Overview" }));
+    await within(card("workSummary")).findByText(/ delivered$/);
+    await settled();
+    const before = new Map(computer.asked);
+    computer.behind = false;
+
+    await choosePeriod(user, "Last 7 days");
+
+    await cardsSay("14", "4", "$328.76*");
+    await tableSays("14", "4", "$328.76");
+    expect(tableReadsSince(before)).toEqual(["7"]);
+  });
+
+  it("is not read while a label filter hides it", async () => {
+    const { settled, user } = await openDashboard({
+      overrides,
+      staleTime: 60_000,
+    });
+    await tableSays("12", "2", "$200.00");
+    await user.click(screen.getByTestId("dashboard-menu"));
+    await user.click(screen.getByRole("menuitem", { name: "Filter by label" }));
+    await settled();
+    const before = new Map(computer.asked);
+
+    await user.type(
+      screen.getByRole("textbox", { name: "Filter work by label" }),
+      "area=sandboxes{Enter}",
+    );
+
+    await screen.findAllByText("Not available by label");
+    await settled();
+    expect(
+      askedSince(before).some(
+        ({ key, times }) => key.startsWith("host.factory.metrics") && times > 0,
+      ),
+    ).toBe(true);
+    expect(tableReadsSince(before)).toEqual([]);
+  });
+
+  it("is read once when the list of all work closes", async () => {
+    // jsdom does not scroll, and the list opens at its top.
+    HTMLElement.prototype.scrollTo = vi.fn();
+    const work = builtInTab("work");
+    const { settled, user } = await openDashboard({
+      tabs: BUILT_IN_TABS.map((tab) =>
+        tab.tabId === "work"
+          ? {
+              ...work,
+              effective: [...work.effective, widgetOf("overview", "byAgent")],
+            }
+          : tab,
+      ),
+      surface: { kind: "dialog", initialTabId: "work" },
+      overrides,
+      staleTime: 60_000,
+    });
+    await tableSays("12", "2", "$200.00");
+    await user.click(
+      within(screen.getByTestId("factory-widget-revised")).getByTestId(
+        "factory-stat-open",
+      ),
+    );
+    await screen.findByTestId("dashboard-all-work-table");
+    await settled();
+    const before = new Map(computer.asked);
+    computer.behind = false;
+
+    await user.click(screen.getByRole("button", { name: "Back to Work" }));
+
+    await tableSays("14", "4", "$328.76");
+    await settled();
+    expect(tableReadsSince(before)).toEqual(["7"]);
   });
 });
 
@@ -239,10 +351,7 @@ describe("coming back to a tab", () => {
   it("reads a young table again with the older cards beside it", async () => {
     computer.lagging = false;
     const { user } = await openDashboard({
-      tabs: [
-        ...BUILT_IN_TABS,
-        ownTab("agents", "Agents", [widgetOf("overview", "byAgent")]),
-      ],
+      tabs: [...BUILT_IN_TABS, AGENTS_TAB],
       overrides,
       staleTime: 60_000,
     });

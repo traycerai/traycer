@@ -76,7 +76,7 @@ function useAgentsRead(
   columns: readonly FactoryAgentsWidgetColumn[],
 ): AgentsRead {
   const scope = useDashboardTabScope();
-  const { client, epicId, hostId, open, range } = scope;
+  const { client, epicId, hostId, labelFilter, open, range } = scope;
   const supported = useHostSupportsMethod(hostId, "host.work.agents");
   const agents = useWorkAgentsQuery({
     client,
@@ -86,7 +86,8 @@ function useAgentsRead(
   });
   useAgentsFollowFigures({
     epicId,
-    enabled: open && supported,
+    // A label filter hides the table.
+    enabled: open && supported && labelFilter.length === 0,
     reread: () => void agents.refetch({ cancelRefetch: false }),
   });
   const usage = useDashboardUsageQuery(scope, {
