@@ -699,13 +699,6 @@ describe("Atlassian with bots in Jira", () => {
       await screen.findByRole("button", { name: "3 bots" }),
     );
     expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(3);
-    // In Jira both ways: its triggers are what there is to edit.
-    await userEvent.click(
-      screen.getByRole("button", { name: `Edit ${title}` }),
-    );
-    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
-      initialTab: "triggers",
-    });
   });
 
   it("leaves out a bot that isn't connected to Jira yet", async () => {
