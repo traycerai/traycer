@@ -1,4 +1,5 @@
 import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
+import { approvalSubject } from "./segments/request-card-text";
 import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { drawnPlaceLine } from "@/components/courier/courier-places";
@@ -2101,7 +2102,7 @@ function ApprovalSegmentCard({
   if (segment.request !== undefined) {
     return (
       <RequestPermissionCard
-        subject={{ kind: "tool", segment }}
+        subject={approvalSubject(segment)}
         stamp={segment.request}
         forChild={null}
       />
