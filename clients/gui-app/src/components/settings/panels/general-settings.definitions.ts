@@ -97,6 +97,17 @@ export const GENERAL = defineSettingsSection("general", {
     availableWhen: isVoiceInputRowAvailable,
     keywords: ["dictation", "dictate", "speech", "microphone", "mic", "audio"],
   },
+  callVoice: {
+    kind: "row",
+    group: "chatComposer",
+    // Drawn only while the server offers voices for calls.
+    search: { contributesTo: "chatComposer" },
+    label: "Voice for calls",
+    description:
+      "The voice you hear when you call a bot, on this device. A change applies to your next call.",
+    availableWhen: alwaysAvailable,
+    keywords: ["call", "call voice", "speaker", "spoken", "talk"],
+  },
   quoteReply: {
     kind: "row",
     group: "chatComposer",

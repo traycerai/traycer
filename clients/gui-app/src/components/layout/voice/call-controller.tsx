@@ -72,6 +72,7 @@ import {
 import { spokenReply } from "@/lib/voice/spoken-reply";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { restoreDefaultAudioSession } from "@/lib/audio-session";
 import {
   ownsLastCall,
@@ -125,6 +126,14 @@ type AttemptFailure =
   | "voice-unavailable"
   | "voice-unconfirmed"
   | "session-changed";
+
+/** Says that `voice` speaks this call in place of the `replaced` one, if any. */
+function noteReplacedVoice(replaced: string | null, voice: string): void {
+  if (replaced === null) return;
+  useVoiceSessionStore
+    .getState()
+    .setVoiceNotice({ kind: "replaced", chosen: replaced, voice });
+}
 
 /** How a live call that loses its session on `failure` ends. */
 function endReasonFor(failure: AttemptFailure | null): VoiceEndReason {
@@ -441,13 +450,11 @@ export function CallController(): ReactNode {
   /** What the shell's voice item shows for this window's live call. */
   const reportShellIndicator = useCallback(() => {
     const { muted } = useVoiceSessionStore.getState();
-    void shellIndicatorAsync({ muted, pausedForDictation: false }).catch(
-      (error: unknown) => {
-        appLogger.warn("[voice] shell indicator failed", {
-          error: describeLogError(error),
-        });
-      },
-    );
+    void shellIndicatorAsync({ muted }).catch((error: unknown) => {
+      appLogger.warn("[voice] shell indicator failed", {
+        error: describeLogError(error),
+      });
+    });
   }, [shellIndicatorAsync]);
 
   const setShellVoiceLive = useCallback(
@@ -823,10 +830,9 @@ export function CallController(): ReactNode {
                 }
                 if (confirmation.kind === "confirmed") {
                   // Every renewal asks for exactly this voice from now on.
-                  voicePlanRef.current = {
-                    kind: "frozen",
-                    voice: confirmation.voice,
-                  };
+                  const { voice, replaced } = confirmation;
+                  voicePlanRef.current = { kind: "frozen", voice };
+                  noteReplacedVoice(replaced, voice);
                 }
                 // Without a line a sentence can match, no utterance would ever
                 // close: a session that names none cannot carry a call, and
@@ -1124,10 +1130,11 @@ export function CallController(): ReactNode {
 
   /**
    * Settles what the call asks for its voice from its own availability read:
-   * the default one, or, on a connection that offers no choice, nothing, which
-   * the call says. The answer also refreshes the window's cached one. The
-   * refusal when the dial cannot go on: a read that failed, an account that changed
-   * while it was out, or a deployment that turned voice off (Call hides).
+   * the voice chosen on this device or the default one, or, on a connection
+   * that offers no choice, nothing, which the call says. The answer also
+   * refreshes the window's cached one. The refusal when the dial cannot go on:
+   * a read that failed, an account that changed while it was out, or a
+   * deployment that turned voice off (Call hides).
    */
   const callVoiceRefusal = useCallback(
     (
@@ -1161,9 +1168,13 @@ export function CallController(): ReactNode {
       voicePlanRef.current =
         capability === null
           ? { kind: "legacy" }
-          : { kind: "initial", capability };
+          : {
+              kind: "initial",
+              chosen: useSettingsStore.getState().callVoice,
+              capability,
+            };
       if (capability === null) {
-        useVoiceSessionStore.getState().setVoiceMayChange();
+        useVoiceSessionStore.getState().setVoiceNotice({ kind: "may-change" });
       }
       return null;
     },

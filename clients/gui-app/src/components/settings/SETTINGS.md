@@ -401,7 +401,8 @@ different answers:
   only once a terminal has printed a local URL; the start page's Wallpaper
   effect, Effect strength and Tint rows, which render only once a wallpaper is
   chosen, and Tint only for the effect it adjusts; Layout's per-provider rows,
-  which exist only for providers the watched host has reported) —
+  which exist only for providers the watched host has reported; Voice for
+  calls, which renders only while the server offers voices for calls) —
   `contributesTo: "page"`, or the row that stands in for the set. No shell can
   promise the row, so no shell offers it. "Detected dev origins" shipped as a
   result that navigated to General and lit nothing.
@@ -576,7 +577,8 @@ to join.
 
 - **Voice input** (`voice-settings-section.tsx`) - hidden only where the app
   has no recognizer of its own (`IRunnerHost.deviceDictation`), where the
-  build refuses dictation.
+  build refuses dictation. **Voice for calls** beside it does not follow it: a
+  phone that cannot dictate still takes calls.
 - **Prevent sleep while running** (`prevent-sleep-settings-section.tsx`) - the
   setting's only consumer, `PreventSleepController`, holds an OS power-save
   blocker through the desktop power bridge, and `resolveDesktopPowerBridge`
@@ -2174,16 +2176,20 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   settled the current shape. Groups are ordered by frequency and risk
   (most-touched first, destructive last), not alphabetized; row internals,
   controls, and confirmation flows are unchanged from before either reorg.
-  - **Chat & composer**: Voice input (`voice-settings-section.tsx`), Quote
-    reply on text selection, Steer with Cmd/Ctrl+Enter (toggles the fixed
-    chord's mid-turn-steering semantics - stays out of Keybindings, which is
-    for rebinding). `Pin context usage breakdown` used to sit here and now
+  - **Chat & composer**: Voice input and Voice for calls
+    (`voice-settings-section.tsx`), Quote reply on text selection, Steer with
+    Cmd/Ctrl+Enter (toggles the fixed chord's mid-turn-steering semantics -
+    stays out of Keybindings, which is for rebinding). `Pin context usage breakdown` used to sit here and now
     lives in **Customization › Layout › Conversation** - it places a panel rather than changing what
     the composer does.
     - **Default permission mode** is no longer here: the row moved to
       Permissions ▸ Modes; its search vocabulary moved with it. General keeps
       no alias for it (nothing stores an anchor token, so there is nothing an
       alias would redirect).
+    - **Voice for calls** lists the voices the server offers now, after a
+      choice to follow the server's default (stored as `null`). A chosen voice
+      the server stops offering stays the choice: the row says which voice
+      speaks meanwhile, and so does the call.
   - **Agents** (anchor `general-agents`, `data-testid="settings-general-agents"`):
     Prevent sleep while running, When you quit Traycer, Worktree branch prefix,
     Agent feedback and Archive idle agents automatically. These were four groups of one setting each (Running

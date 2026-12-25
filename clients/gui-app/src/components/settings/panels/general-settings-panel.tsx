@@ -4,7 +4,10 @@ import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { EnumSelect } from "@/components/settings/settings-enum-select";
-import { VoiceSettingsSection } from "@/components/settings/voice-settings-section";
+import {
+  CallVoiceSettingsRow,
+  VoiceSettingsSection,
+} from "@/components/settings/voice-settings-section";
 import { PreventSleepSettingsSection } from "@/components/settings/prevent-sleep-settings-section";
 import { HostLifecycleSettingsRow } from "@/components/settings/host-lifecycle-settings-section";
 import { WorktreeBranchPrefixSection } from "@/components/settings/worktree-branch-prefix-section";
@@ -115,6 +118,7 @@ export function GeneralSettingsPanel() {
             }
           />
           <VoiceSettingsSection />
+          <CallVoiceSettingsRow />
           {availability.mobileApp ? (
             <SettingsRow
               row={GENERAL.definitions.mobileSwipeHistory}

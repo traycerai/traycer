@@ -593,20 +593,25 @@ export function cleanUpQueueEditTileTest(): void {
   closeChangeHost("tab-queue-edit-steer");
 }
 
-export function renderChatTile(): { rerender: () => void } {
+interface RenderedChatTile {
+  readonly rerender: () => void;
+  readonly unmount: () => void;
+}
+
+export function renderChatTile(): RenderedChatTile {
   return renderChatTileForOwner(undefined);
 }
 
-export function renderChatTileForOwner(ownerUserId: string | undefined): {
-  rerender: () => void;
-} {
+export function renderChatTileForOwner(
+  ownerUserId: string | undefined,
+): RenderedChatTile {
   return renderChatTileWithSession(ownerUserId, null);
 }
 
 export function renderChatTileWithSession(
   ownerUserId: string | undefined,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
-): { rerender: () => void } {
+): RenderedChatTile {
   return renderChatTileIn(ownerUserId, session, null);
 }
 
@@ -614,9 +619,7 @@ export function renderChatTileWithSession(
 export function renderChatTileOpening(
   opening: OpeningBot,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
-): {
-  rerender: () => void;
-} {
+): RenderedChatTile {
   return renderChatTileIn(undefined, session, opening);
 }
 
@@ -624,7 +627,7 @@ function renderChatTileIn(
   ownerUserId: string | undefined,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
   opening: OpeningBot | null,
-): { rerender: () => void } {
+): RenderedChatTile {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -677,7 +680,10 @@ function renderChatTileIn(
     </TestRouterProvider>
   );
   const rendered = render(tree());
-  return { rerender: () => rendered.rerender(tree()) };
+  return {
+    rerender: () => rendered.rerender(tree()),
+    unmount: () => rendered.unmount(),
+  };
 }
 
 export async function waitForChatTileLoaded(): Promise<void> {

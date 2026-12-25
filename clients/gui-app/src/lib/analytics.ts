@@ -423,6 +423,7 @@ export type AnalyticsSetting =
   | "diffViewerPreferences"
   | "linkOpen"
   | "browserSearchEngine"
+  | "callVoice"
   | "pinnedContextBreakdownFields"
   // The ORDER of the pinned breakdown rows, which is a complete order over
   // every field and not the selected subset `pinnedContextBreakdownFields`
@@ -1578,6 +1579,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     diffViewerPreferences: true,
     linkOpen: true,
     browserSearchEngine: true,
+    callVoice: true,
     pinnedContextBreakdownFields: true,
     pinnedContextBreakdownOrder: true,
     pointerCursors: true,

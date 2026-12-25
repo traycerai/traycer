@@ -1,22 +1,35 @@
 import type { ReactNode } from "react";
-import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
+import { callVoiceLabel } from "@/lib/voice/call-voice";
+import {
+  useVoiceSessionStore,
+  type CallVoiceNotice as Notice,
+} from "@/stores/voice/voice-session-store";
 
 /**
- * Says that the call in progress may change voice, when nothing keeps it the
- * same. Drawn beside the call's controls while it connects or runs.
+ * Says what the person did not ask for about the voice of the call in
+ * progress. Drawn beside the call's controls while it connects or runs.
  */
 export function CallVoiceNotice(): ReactNode {
-  const mayChange = useVoiceSessionStore(
-    (s) => (s.phase === "connecting" || s.phase === "live") && s.voiceMayChange,
+  const notice = useVoiceSessionStore((s) =>
+    s.phase === "connecting" || s.phase === "live" ? s.voiceNotice : null,
   );
-  if (!mayChange) return null;
+  if (notice === null) return null;
   return (
     <p
       role="status"
       data-testid="call-voice-notice"
       className="px-1 text-ui-xs text-muted-foreground"
     >
-      This connection uses the default voice; it may change when reconnecting.
+      {noticeLine(notice)}
     </p>
   );
+}
+
+function noticeLine(notice: Notice): string {
+  switch (notice.kind) {
+    case "replaced":
+      return `${callVoiceLabel(notice.chosen)} isn't available now. This call uses ${callVoiceLabel(notice.voice)}.`;
+    case "may-change":
+      return "This connection uses the default voice; it may change when reconnecting.";
+  }
 }

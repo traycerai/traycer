@@ -71,6 +71,23 @@ export type VoiceRefusal =
    */
   | "calls-unavailable";
 
+/**
+ * What the call in progress has to say about its voice, which the person did
+ * not ask for.
+ */
+export type CallVoiceNotice =
+  /** The chosen voice is not offered now, so the server's default speaks. */
+  | {
+      readonly kind: "replaced";
+      readonly chosen: string;
+      readonly voice: string;
+    }
+  /**
+   * The connection offers no choice of voice, so nothing keeps the call's
+   * voice the same when its session is renewed.
+   */
+  | { readonly kind: "may-change" };
+
 export type VoiceAvailability =
   /** The server has not said yet: Call waits. */
   | "unknown"
@@ -146,11 +163,8 @@ export interface VoiceSessionState {
   readonly captionLines: ReadonlyArray<CaptionLine>;
   readonly muted: boolean;
   readonly driver: VoiceSessionDriver | null;
-  /**
-   * The connection offers no choice of voice, so nothing keeps the voice of
-   * the call in progress the same when its session is renewed.
-   */
-  readonly voiceMayChange: boolean;
+  /** `null` while the call speaks in the voice asked for. */
+  readonly voiceNotice: CallVoiceNotice | null;
   /**
    * Whether Enter in the message box the call was placed from steers a running
    * turn, or queues, as that box last said.
@@ -171,7 +185,7 @@ export interface VoiceSessionState {
   readonly lastCallSignIn: number;
 
   readonly setAvailability: (availability: VoiceAvailability) => void;
-  readonly setVoiceMayChange: () => void;
+  readonly setVoiceNotice: (notice: CallVoiceNotice) => void;
   readonly setSteersByDefault: (steersByDefault: boolean) => void;
   /** A new call begins with `focus`: a new token and a new engine generation. */
   readonly sessionConnecting: (focus: CallTarget, title: string) => void;
@@ -235,7 +249,7 @@ function idleSession(state: VoiceSessionState): Partial<VoiceSessionState> {
     activity: CLEAR_ACTIVITY,
     captionLines: NO_CAPTIONS,
     muted: false,
-    voiceMayChange: false,
+    voiceNotice: null,
   };
 }
 
@@ -258,13 +272,13 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
   captionLines: NO_CAPTIONS,
   muted: false,
   driver: null,
-  voiceMayChange: false,
+  voiceNotice: null,
   steersByDefault: false,
   signIn: 0,
   lastCallSignIn: 0,
 
   setAvailability: (availability) => set({ availability }),
-  setVoiceMayChange: () => set({ voiceMayChange: true }),
+  setVoiceNotice: (voiceNotice) => set({ voiceNotice }),
   setSteersByDefault: (steersByDefault) => set({ steersByDefault }),
   sessionConnecting: (focus, title) =>
     set({
@@ -280,7 +294,7 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
       openSpanStart: 0,
       sessionToken: get().sessionToken + 1,
       engineGeneration: get().engineGeneration + 1,
-      voiceMayChange: false,
+      voiceNotice: null,
       lastCallSignIn: get().signIn,
     }),
   engineReplacing: () =>

@@ -215,5 +215,5 @@ export function captionSpeaker(
   direction: "input" | "output",
   botTitle: string,
 ): string {
-  return direction === "input" ? "You: " : `${botTitle}: `;
+  return direction === "input" ? "You:" : `${botTitle}:`;
 }
