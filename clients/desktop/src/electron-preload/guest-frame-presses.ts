@@ -89,7 +89,7 @@ export function answerEmbedQuestions(): void {
         const isEmbed =
           (hasNestedEmbed || !isInThisProcess(target)) &&
           isFrameUnder(target, x, y);
-        const frame = isEmbed && isUpright(target) ? target : null;
+        const frame = isEmbed ? target : null;
         const place = placeOf(frame);
         found = { id, frame, place };
         tell(isEmbed, place);
@@ -124,13 +124,17 @@ function isZoomedIn(): boolean {
   return width < document.documentElement.clientWidth - 1;
 }
 
-/** Where the page `frame` holds is. Null for one the window does not list. */
+/**
+ * Where the page `frame` holds is. Null for one the window does not list, and
+ * for one drawn other than upright, which can begin under the finger.
+ */
 function placeOf(frame: Element | null): GuestEmbedPlace | null {
   if (
     !(
       frame instanceof HTMLIFrameElement || frame instanceof HTMLFrameElement
     ) ||
-    frame.contentWindow === null
+    frame.contentWindow === null ||
+    !isUpright(frame)
   )
     return null;
   // Those in shadow roots are left out of the window's list.
@@ -170,7 +174,7 @@ function isUpright(element: Element | null): boolean {
     const { offsetPath, rotate, scale, transform } = getComputedStyle(at);
     if (
       TURNS.test(transform) ||
-      /\d/.test(rotate) ||
+      /[1-9]/.test(rotate) ||
       /-/.test(scale) ||
       /\(/.test(offsetPath)
     )

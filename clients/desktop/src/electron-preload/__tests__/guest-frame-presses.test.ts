@@ -749,19 +749,27 @@ describe("what the preload tells main a finger would land on", () => {
       on: "around",
       transform: "matrix(0, 1, -1, 0, 0, 0)",
     },
-  ])("gives no place for an iframe that is $how", ({ on, transform }) => {
-    const around = document.createElement("div");
-    document.body.replaceChildren(around);
-    const frame = unreadableUnderPoint(around, 1);
-    const turned = on === "around" ? around : frame;
-    turned.style.transform = transform;
+  ])(
+    "gives no place for an iframe that is $how, also from later on",
+    ({ on, transform }) => {
+      const around = document.createElement("div");
+      document.body.replaceChildren(around);
+      const frame = unreadableUnderPoint(around, 1);
+      const turned = on === "around" ? around : frame;
+      expect(answerTo("question-1", null)).toMatchObject({ place: UNSCALED });
 
-    expect(answerTo("question-1", null)).toEqual({
-      id: "question-1",
-      isEmbed: true,
-      place: null,
-    });
-  });
+      turned.style.transform = transform;
+
+      const noPlace = { isEmbed: true, place: null };
+      expect(
+        answerTo("question-2", { id: "question-1", mayHaveScrolled: false }),
+      ).toEqual({ id: "question-2", ...noPlace });
+      expect(answerTo("question-3", null)).toEqual({
+        id: "question-3",
+        ...noPlace,
+      });
+    },
+  );
 
   it("gives no place for an iframe in a shadow root, which the window does not list", () => {
     const host = document.createElement("div");
@@ -778,10 +786,11 @@ describe("what the preload tells main a finger would land on", () => {
     });
   });
 
-  it("gives the place of an iframe that a transform only moves and enlarges", () => {
+  it("gives the place of an iframe that a transform only moves and enlarges, and that is turned by 0 degrees", () => {
     document.body.replaceChildren();
     const frame = unreadableUnderPoint(document.body, 2);
     frame.style.transform = "matrix(2, 0, 0, 2, 40, 10)";
+    frame.style.rotate = "0deg";
 
     expect(answerTo("question-1", null)).toMatchObject({
       place: { left: 30, top: 40, scaleX: 2, scaleY: 2 },
