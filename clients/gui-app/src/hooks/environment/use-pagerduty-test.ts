@@ -27,7 +27,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 
-const ASK_FAILED = "Couldn't ask PagerDuty for its test. Try again.";
+const ASK_FAILED = "Couldn't ask PagerDuty for its test.";
 
 /** What the row says when asking PagerDuty for its test failed, or null when nothing is to be said. */
 export function askPagerDutyTestFailed(error: Error | null): string | null {
