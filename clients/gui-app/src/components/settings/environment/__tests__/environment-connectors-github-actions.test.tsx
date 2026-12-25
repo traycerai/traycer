@@ -1,5 +1,8 @@
 import {
   spinningButtons,
+  spinners,
+  githubMenu,
+  pressConnect,
   MOVED_SELECTION_VERSION,
   type World,
   json,
@@ -7,7 +10,6 @@ import {
   servicesReads,
   environmentARead,
   deniedUnobservedRead,
-  topConnect,
   posts,
   githubServicesAnswer,
   mountGithub,
@@ -17,6 +19,7 @@ import {
   githubItem,
   accountItem,
 } from "./environment-connectors-github-test-support";
+import { choose, waitForOffer } from "./connector-list-test-support";
 import {
   EnvironmentBPerson,
   EnvironmentAViewAllowed,
@@ -48,7 +51,6 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import {
   CONNECTOR_SERVICES_PATH,
-  GITHUB_LINKED_RESULT,
   GITHUB_PATHS,
   GITHUB_SELECTION_VERSION,
   githubAccount,
@@ -63,94 +65,64 @@ import {
   type ConnectorReturnWireOptions,
 } from "./connector-return-runtime-test-support";
 
-describe("the person link and per-account actions", () => {
+describe("GitHub's per-account actions", () => {
   it.each([
     {
       pressed: "Connect on an approved account",
-      asks: false,
       account: githubAccount(1, {
         status: "awaiting_approval",
         statusReason: "github_install_approved",
       }),
       press: (github: HTMLElement) =>
-        within(accountItem(github, "octo-1")).getByRole("button", {
-          name: "Connect",
-        }),
-    },
-    {
-      pressed: "Disconnect",
-      asks: true,
-      account: githubAccount(1, {}),
-      press: (github: HTMLElement) =>
-        within(accountItem(github, "octo-1")).getByRole("button", {
-          name: "Disconnect octo-1",
-        }),
-    },
-    {
-      pressed: "Link my account",
-      asks: false,
-      account: githubAccount(1, {}),
-      press: (github: HTMLElement) =>
-        within(github).getByRole("button", { name: "Link my account" }),
+        choose(accountItem(github, "octo-1"), "Connect"),
     },
   ])(
-    "shows the spinner on $pressed and on no other control while its write is held",
-    async ({ account, asks, press }) => {
+    "shows one spinner on GitHub's line and none on a button while $pressed is held",
+    async ({ account, press }) => {
       const world = newWorld([account]);
       const held = Promise.withResolvers<EnvironmentTransportAnswer>();
       const { harness } = await mountGithubReturns(world, "editor", {
         prepare: () => held.promise,
       });
-      harness.cloudResponses.set(
-        `POST ${GITHUB_PATHS.disconnect(account.linkId)}`,
-        () => held.promise,
-      );
       renderPage(harness);
       const github = await githubItem();
-      const pressed = press(github);
 
-      fireEvent.click(pressed);
-      if (asks) confirmDisconnect();
+      press(github);
 
-      await waitFor(() => expect(spinningButtons(github)).toEqual([pressed]));
+      await waitFor(() => expect(spinners(github)).toHaveLength(1));
+      expect(spinningButtons(github)).toEqual([]);
 
       held.resolve(json(409, { code: "connector_app_update_required" }));
       await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
     },
   );
 
+  it("shows the spinner on the account's menu and on no other control while its Disconnect is held", async () => {
+    const account = githubAccount(1, {});
+    const harness = mountGithub(newWorld([account]), "editor", [], []);
+    const held = Promise.withResolvers<EnvironmentTransportAnswer>();
+    harness.cloudResponses.set(
+      `POST ${GITHUB_PATHS.disconnect(account.linkId)}`,
+      () => held.promise,
+    );
+    renderPage(harness);
+    const github = await githubItem();
+    const menu = within(github).getByRole("button", {
+      name: "More for octo-1",
+    });
+
+    choose(accountItem(github, "octo-1"), "Disconnect");
+    confirmDisconnect();
+
+    await waitFor(() => expect(spinningButtons(github)).toEqual([menu]));
+    expect(spinners(github)).toHaveLength(1);
+
+    held.resolve(json(409, { code: "connector_app_update_required" }));
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+  });
+
   it.each([
     {
-      action: "Link",
-      before: `unlinked ${GITHUB_SELECTION_VERSION}`,
-      after: `linked ${MOVED_SELECTION_VERSION}`,
-      prepare: () => undefined,
-      wire: (world: World): Partial<ConnectorReturnWireOptions> => ({
-        attempt: (call, operation) => {
-          if (operation !== "status") return null;
-          world.personLinked = true;
-          world.selectionVersion = MOVED_SELECTION_VERSION;
-          return wireEnvelope(call, GITHUB_LINKED_RESULT, WIRE_PHASE_ID);
-        },
-      }),
-      press: async (github: HTMLElement, opened: readonly string[]) => {
-        fireEvent.click(
-          within(github).getByRole("button", { name: "Link my account" }),
-        );
-        await waitFor(() => expect(opened).toHaveLength(1));
-        act(() => {
-          refreshConnectorReturns();
-        });
-      },
-      settled: (github: HTMLElement) =>
-        waitFor(() =>
-          expect(
-            within(github).queryByRole("button", { name: "Link my account" }),
-          ).toBeNull(),
-        ),
-    },
-    {
-      action: "Connect",
       before: `linked ${GITHUB_SELECTION_VERSION}`,
       after: `linked ${MOVED_SELECTION_VERSION}`,
       prepare: (world: World) => {
@@ -172,7 +144,7 @@ describe("the person link and per-account actions", () => {
         };
       },
       press: async (github: HTMLElement, opened: readonly string[]) => {
-        fireEvent.click(topConnect(github));
+        pressConnect(github);
         await waitFor(() => expect(opened).toHaveLength(1));
         act(() => {
           refreshConnectorReturns();
@@ -182,7 +154,7 @@ describe("the person link and per-account actions", () => {
         waitFor(() => expect(accountItem(github, "octo-2")).toBeTruthy()),
     },
   ])(
-    "refetches a mounted read of another environment of the same viewer when $action succeeds, and leaves another viewer's cache fresh",
+    "refetches a mounted read of another environment of the same viewer when Connect succeeds, and leaves another viewer's cache fresh",
     async ({ before, after, prepare, wire, press, settled }) => {
       const world = newWorld([githubAccount(1, {})]);
       const { harness, runtime } = await mountGithubReturns(
@@ -258,9 +230,7 @@ describe("the person link and per-account actions", () => {
     expect(environmentB.reads()).toBe(1);
     const reads = servicesReads(harness);
 
-    fireEvent.click(
-      within(github).getByRole("button", { name: "Disconnect octo-1" }),
-    );
+    choose(accountItem(github, "octo-1"), "Disconnect");
     confirmDisconnect();
 
     await waitFor(() => expect(servicesReads(harness)).toBeGreaterThan(reads));
@@ -299,9 +269,7 @@ describe("the person link and per-account actions", () => {
       const view = render(tree(true), { wrapper: harness.Wrapper });
       const github = await githubItem();
       await screen.findByTestId("env-b-person");
-      fireEvent.click(
-        within(github).getByRole("button", { name: "Disconnect octo-1" }),
-      );
+      choose(accountItem(github, "octo-1"), "Disconnect");
       confirmDisconnect();
       await waitFor(() => expect(posts(harness, path)).toHaveLength(1));
       return {
@@ -392,9 +360,7 @@ describe("the person link and per-account actions", () => {
       const github = await githubItem();
       const reads = servicesReads(harness);
 
-      fireEvent.click(
-        within(github).getByRole("button", { name: "Disconnect octo-1" }),
-      );
+      choose(accountItem(github, "octo-1"), "Disconnect");
       confirmDisconnect();
 
       await waitFor(() =>
@@ -415,12 +381,10 @@ describe("the person link and per-account actions", () => {
         expect(within(github).queryByText(/octo-1/u)).toBeNull(),
       );
       expect(accountItem(github, "octo-2")).toBeTruthy();
-      // The removed row's button is gone, so focus lands on the row's Connect another account.
+      // The removed line is gone, so focus lands on GitHub's own "⋯".
       await waitFor(() =>
         expect(document.activeElement).toBe(
-          within(github).getByRole("button", {
-            name: "Connect another account",
-          }),
+          within(github).getByRole("button", { name: "More for GitHub" }),
         ),
       );
     },
@@ -436,15 +400,11 @@ describe("the person link and per-account actions", () => {
     renderPage(harness);
     const github = await githubItem();
 
-    fireEvent.click(
-      within(github).getByRole("button", { name: "Disconnect octo-1" }),
-    );
+    choose(accountItem(github, "octo-1"), "Disconnect");
     confirmDisconnect();
 
     expect(
-      await within(github).findByText(
-        "The GitHub connection changed. Try again.",
-      ),
+      await screen.findByText("The GitHub connection changed. Try again."),
     ).toBeTruthy();
     expect(accountItem(github, "octo-1")).toBeTruthy();
   });
@@ -477,7 +437,7 @@ describe("a GitHub start refused after the page unmounted", () => {
       </>
     );
     const view = render(tree(true), { wrapper: harness.Wrapper });
-    fireEvent.click(topConnect(await githubItem()));
+    pressConnect(await githubItem());
     await waitFor(() => expect(wire.starts()).toHaveLength(1));
     const retained = environmentARead(harness);
     view.rerender(tree(false));
@@ -515,11 +475,13 @@ describe("a GitHub start refused after the page unmounted", () => {
     expect(screen.queryByText(/Couldn't read/u)).toBeNull();
     expect(accountItem(await githubItem(), "octo-1")).toBeTruthy();
     finish();
-    expect(
-      await within(await githubItem()).findByRole("button", {
-        name: "Link my account",
-      }),
-    ).toBeTruthy();
+    // The refused Connect's row stands over GitHub's own until it is dismissed.
+    fireEvent.click(
+      within(await githubItem()).getByRole("button", { name: "Dismiss" }),
+    );
+    await waitForOffer(() =>
+      expect(githubMenu()).toEqual(["Connect another account"]),
+    );
     expect(screen.queryByText(/Couldn't read/u)).toBeNull();
     expect(wire.starts()).toHaveLength(1);
   });
@@ -568,7 +530,7 @@ describe("a GitHub start refused after the page unmounted", () => {
       { wrapper: harness.Wrapper },
     );
     const github = await githubItem();
-    fireEvent.click(topConnect(github));
+    pressConnect(github);
     await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
     await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
     return { github };
@@ -630,9 +592,7 @@ describe("a GitHub start refused after the page unmounted", () => {
       );
       const view = render(tree(true), { wrapper: harness.Wrapper });
       const github = await githubItem();
-      fireEvent.click(
-        within(github).getByRole("button", { name: "Disconnect octo-1" }),
-      );
+      choose(accountItem(github, "octo-1"), "Disconnect");
       confirmDisconnect();
       await waitFor(() => expect(posts(harness, path)).toHaveLength(1));
       const retained = environmentARead(harness);
@@ -703,7 +663,8 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
       world,
       harness,
       path,
-      button: within(github).getByRole("button", { name: "Disconnect octo-1" }),
+      button: within(github).getByRole("button", { name: "More for octo-1" }),
+      press: () => choose(accountItem(github, "octo-1"), "Disconnect"),
       becomes: (source: ConfigurationSource) => view.rerender(page(source)),
     };
   }
@@ -716,9 +677,9 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
   }
 
   it("asks about the pressed account alone, in the team's words, and sends nothing before the answer", async () => {
-    const { harness, path, button } = await renderTwoAccounts();
+    const { harness, path, press } = await renderTwoAccounts();
 
-    fireEvent.click(button);
+    press();
 
     const question = screen.getByRole("dialog", { name: QUESTION });
     expect(
@@ -732,12 +693,12 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
   });
 
   it("speaks of your bots in Personal", async () => {
-    const { button, becomes } = await renderTwoAccounts();
+    const { press, becomes } = await renderTwoAccounts();
     const source = poolSource("owner");
     if (source.kind !== "pool") throw new Error("poolSource reads the pool");
     becomes({ ...source, configuration: "personal" });
 
-    fireEvent.click(button);
+    press();
 
     expect(
       within(screen.getByRole("dialog", { name: QUESTION })).getByText(
@@ -749,8 +710,8 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
   it.each(["Cancel", "Escape"])(
     "sends nothing on %s and returns focus to the button",
     async (answer) => {
-      const { harness, path, button } = await renderTwoAccounts();
-      fireEvent.click(button);
+      const { harness, path, button, press } = await renderTwoAccounts();
+      press();
       const question = screen.getByRole("dialog");
 
       if (answer === "Escape") fireEvent.keyDown(question, { key: "Escape" });
@@ -767,8 +728,8 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
   );
 
   it("sends one request when the question's Disconnect is pressed twice before it redraws", async () => {
-    const { harness, path, button } = await renderTwoAccounts();
-    fireEvent.click(button);
+    const { harness, path, press } = await renderTwoAccounts();
+    press();
     const confirm = within(screen.getByRole("dialog")).getByRole("button", {
       name: "Disconnect",
     });
@@ -786,8 +747,8 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
   });
 
   it("closes without sending when the right to edit is lost, and stays closed when it returns", async () => {
-    const { harness, path, button, becomes } = await renderTwoAccounts();
-    fireEvent.click(button);
+    const { harness, path, press, becomes } = await renderTwoAccounts();
+    press();
     expect(screen.getByRole("dialog")).toBeTruthy();
 
     becomes(poolSource("viewer"));
@@ -800,8 +761,8 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
   });
 
   it("sends the account as it stood at the press, though it changed under the question", async () => {
-    const { world, harness, path, button } = await renderTwoAccounts();
-    fireEvent.click(button);
+    const { world, harness, path, press } = await renderTwoAccounts();
+    press();
     const pressed = world.accounts[0];
     world.accounts = [
       githubAccount(1, { revision: 9, repositoryCount: 8 }),
@@ -831,11 +792,7 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
     const harness = mountGithub(newWorld([account]), "editor", [], []);
     renderPage(harness);
 
-    fireEvent.click(
-      within(await githubItem()).getByRole("button", {
-        name: "Disconnect octo-1",
-      }),
-    );
+    choose(accountItem(await githubItem(), "octo-1"), "Disconnect");
 
     expect(screen.getByRole("dialog", { name: QUESTION }).textContent).toBe(
       `${QUESTION}CancelDisconnect`,
@@ -862,12 +819,10 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
     );
     renderPage(harness);
     const github = within(await githubItem());
-    const button = github.getByRole("button", { name: "Disconnect octo-1" });
-    const behind = github.getByRole("button", {
-      name: "Cancel request for octo-2",
-    });
+    const button = github.getByRole("button", { name: "More for octo-1" });
+    const behind = github.getByRole("button", { name: "Cancel request" });
     await idle(harness);
-    fireEvent.click(button);
+    choose(accountItem(await githubItem(), "octo-1"), "Disconnect");
 
     fireEvent.click(
       within(screen.getByRole("dialog", { name: QUESTION })).getByRole(
@@ -897,11 +852,7 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
     );
     renderPage(harness);
 
-    fireEvent.click(
-      within(await githubItem()).getByRole("button", {
-        name: "Cancel request for octo-1",
-      }),
-    );
+    choose(accountItem(await githubItem(), "octo-1"), "Cancel request");
 
     expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() => expect(posts(harness, path)).toHaveLength(1));

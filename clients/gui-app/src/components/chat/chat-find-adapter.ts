@@ -103,8 +103,16 @@ interface ChatFindAdapterOptions {
    * the step it served no longer owns the viewport.
    */
   readonly getReaderNavigationGeneration: () => number;
-  /** The first message the reader sees any of; `null` at the chat's start. */
+  /**
+   * The first loaded message the reader sees any of, or one that is not loaded
+   * below everything that is; `null` at the chat's start.
+   */
   readonly getTopVisibleMessageId: () => string | null;
+  /**
+   * Whether the chat is on screen. While it is not, its list knows neither
+   * where the reader is nor how to take them anywhere: a search only counts.
+   */
+  readonly isOnScreen: () => boolean;
   /** Where the adapter asks for index pages; see `ChatFindIndexDemandSource`. */
   readonly indexDemand: ChatFindIndexDemandSource;
   /**
@@ -304,6 +312,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   private readonly getQueuePauseReasonSupport: () => boolean | null;
   private readonly getReaderNavigationGeneration: () => number;
   private readonly getTopVisibleMessageId: () => string | null;
+  private readonly isOnScreen: () => boolean;
   private readonly indexDemand: ChatFindIndexDemandSource;
   private readonly jumpToIndexHit: (target: string) => void;
   private readonly readIndexHit: (read: ChatFindIndexRead | null) => void;
@@ -338,7 +347,8 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   // away.
   private activeStopIndex: number | null = null;
   // The match the reader was on before the words changed, or before words that
-  // matched nothing. `null` in a new search, and in one that was only counted.
+  // matched nothing. `null` in a new search, in one that was only counted, and
+  // once the reader let go of the match.
   private matchBefore: ChatFindMatch | null = null;
   private countingOnly = false;
   // The search was only counted, and the reader has not stepped since.
@@ -386,6 +396,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.getQueuePauseReasonSupport = options.getQueuePauseReasonSupport;
     this.getReaderNavigationGeneration = options.getReaderNavigationGeneration;
     this.getTopVisibleMessageId = options.getTopVisibleMessageId;
+    this.isOnScreen = options.isOnScreen;
     this.indexDemand = options.indexDemand;
     this.jumpToIndexHit = options.jumpToIndexHit;
     this.readIndexHit = options.readIndexHit;
@@ -436,12 +447,14 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     // The bar repeats words typed just before the view was drawn.
     const countOnly =
       this.countingOnly ||
+      !this.isOnScreen() ||
       (this.awaitsFirstStep &&
         query === this.snapshot.query &&
         matchCase === this.snapshot.matchCase);
-    this.matchBefore = countOnly
-      ? null
-      : (this.activeClientMatch() ?? this.matchBefore);
+    this.matchBefore =
+      countOnly || this.activeMatchDismissed
+        ? null
+        : (this.activeClientMatch() ?? this.matchBefore);
     this.dropPendingWork();
     // A settled query is what the index is asked about - the bar debounces
     // typing before it calls here, so this is that debounce too.
@@ -449,6 +462,11 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.indexDemand.setSearch(search);
     // Opening or changing the query is the point at which rows must be built.
     this.rows = this.getRows(query);
+    // Its message is gone when a helper's conversation opens over the chat.
+    const kept = this.matchBefore?.messageId;
+    if (!this.rows.some(({ messageId }) => messageId === kept)) {
+      this.matchBefore = null;
+    }
     this.coverage = this.getCoverageMessage();
     this.placement = this.getPlacement();
     this.rowsQueuePauseReasonSupport = this.getQueuePauseReasonSupport();
@@ -486,17 +504,20 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       unitIndex: 0,
       start: 0,
     };
-    const fromRow = this.rows.findIndex(
+    const loadedAt = this.rows.findIndex(
       (row) => row.messageId === from.messageId,
     );
+    const fromRow =
+      loadedAt === -1 && from.messageId !== null ? this.rows.length : loadedAt;
     let first: number | null = null;
     for (const [index, stop] of this.stops.entries()) {
       if (stop.kind !== "client") continue;
       first = index;
-      const { rowIndex, unitIndex, start } = stop.match;
+      const { rowIndex, unitIndex, end } = stop.match;
+      // Its end: a word added in front moves the start of the same match back.
       const ahead =
-        rowIndex - fromRow || unitIndex - from.unitIndex || start - from.start;
-      if (ahead >= 0) break;
+        rowIndex - fromRow || unitIndex - from.unitIndex || end - from.start;
+      if (ahead > 0) break;
     }
     return first;
   }

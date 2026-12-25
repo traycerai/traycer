@@ -192,6 +192,8 @@ function subscribeConnectorWindow(
             deliverConnectorReturn(delivery)
           )
             return;
+          // Any page can ask for a new attempt, so an unknown one says nothing.
+          if (delivery.receipt === null) return;
           toast.info(
             "We couldn't match this return. Open Traycer where you started the connection.",
           );
