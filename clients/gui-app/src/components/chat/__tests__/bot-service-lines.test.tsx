@@ -165,6 +165,12 @@ describe("BotServiceLines", () => {
     expect(mountLines().innerHTML).toBe("");
   });
 
+  it("draws nothing for a post that did not go out", () => {
+    file(BOT, { cause: "post_failed", account: null }, 10);
+
+    expect(mountLines().innerHTML).toBe("");
+  });
+
   it("takes a dismissed line away until the same cause is filed again", () => {
     file(BOT, CREDITS, 10);
     mountLines();
