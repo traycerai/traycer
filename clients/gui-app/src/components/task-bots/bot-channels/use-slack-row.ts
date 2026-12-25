@@ -14,10 +14,7 @@ import {
   useChatServicePress,
 } from "@/hooks/bot-connectors/use-bot-chat-services";
 import type { BotSlackApp } from "@/hooks/bot-connectors/use-bot-slack-app";
-import {
-  useSlackPage,
-  type SlackPageTrip,
-} from "@/hooks/bot-connectors/use-slack-page";
+import { useSlackPage } from "@/hooks/bot-connectors/use-slack-page";
 import { useRereadOnReturn } from "@/hooks/environment/use-reread-after-add-to-team";
 import { useOpenLink } from "@/lib/links/open-link";
 import {
@@ -236,7 +233,7 @@ export function useSlackRow(args: {
 
   const openPage = (
     press: "add" | "finish",
-    trip: Pick<SlackPageTrip, "onlyPerson" | "waitingBot">,
+    onlyPerson: boolean,
     onSignedIn: () => void,
     onEnded: () => void,
   ): void => {
@@ -247,7 +244,7 @@ export function useSlackRow(args: {
     const { open } = latest.current;
     if (open === null || attemptPhase(open) === "failed") goAway();
     page.open({
-      ...trip,
+      onlyPerson,
       onEnd: (end) => {
         if (end === "connected") {
           setAsked(false);
@@ -278,25 +275,19 @@ export function useSlackRow(args: {
     if (attempt.copyLimit) restart();
     else openAgain();
   };
-  /** Slack's page for an Add, whose wait the server has just begun. */
+  /**
+   * Slack's page for an Add. Reads first the wait that the server has just
+   * begun, so ✕ can end it also where the page never opens.
+   */
   const openPageForAdd = async (
     onSignedIn: () => void,
     onEnded: () => void,
   ): Promise<void> => {
     const press = adding.current;
-    const { data } = await services.refetch();
+    await services.refetch();
     // ✕ ended it before the page was open.
     if (press !== adding.current) return;
-    openPage(
-      "add",
-      {
-        onlyPerson: service !== null,
-        waitingBot:
-          slackIn(data)?.waiting?.for === "workspace" ? bot.botChatId : null,
-      },
-      onSignedIn,
-      onEnded,
-    );
+    openPage("add", service !== null, onSignedIn, onEnded);
   };
   /** Clears the line that the last press left, before the next one. */
   const startOver = (): void => {
@@ -331,12 +322,7 @@ export function useSlackRow(args: {
         startOver();
         slackApp.finish({
           signIn: (onSignedIn, onEnded) =>
-            openPage(
-              "finish",
-              { onlyPerson: false, waitingBot: null },
-              onSignedIn,
-              onEnded,
-            ),
+            openPage("finish", false, onSignedIn, onEnded),
           onHandle: args.onHandle,
         });
         return;

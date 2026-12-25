@@ -446,31 +446,6 @@ describe("a Connect that needs Slack's own page", () => {
     expect(opsOf(server, "slack-app.connect")).toHaveLength(2);
   });
 
-  it.each([
-    [
-      "names the bot, which the server says waits",
-      [
-        slackService({
-          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
-        }),
-      ],
-      BOT.botChatId,
-    ],
-    ["names no bot where the server says nothing of a wait", null, null],
-  ] as const)("%s", async (_title, afterConnect, waitingBot) => {
-    const server = createServer({
-      channels: [NOT_CONNECTED_SLACK],
-      slackApp: SIGN_IN,
-      onSlackAppConnect: () => {
-        server.state.chatServices = afterConnect;
-        return SIGN_IN;
-      },
-    });
-    await addUntilTheTrip(server);
-
-    expect(slackPage.trips[0]).toMatchObject({ waitingBot });
-  });
-
   it("offers Slack again once the trip is cancelled, and the next press opens the page", async () => {
     const server = pageFirst(NOT_CONNECTED_SLACK, SIGN_IN);
     await addUntilTheTrip(server);

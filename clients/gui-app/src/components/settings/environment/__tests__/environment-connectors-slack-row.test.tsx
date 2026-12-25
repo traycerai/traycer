@@ -322,7 +322,6 @@ describe("Slack's row while a bot waits for the workspace's admins", () => {
         ([key]) => key !== "attemptId" && key !== "challenge",
       );
     expect(sameEveryTime(finish.body)).toEqual(sameEveryTime(tile.body));
-    expect(finish.body).not.toHaveProperty("botChatId");
   });
 
   it("still says it waits once Slack's page has run out", async () => {
