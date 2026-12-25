@@ -11,7 +11,6 @@ export {
   subagentChatFindRowId,
   chatFindSubagentChatTaskUnitId,
   chatFindSubagentChatResultUnitId,
-  markdownToChatSearchText,
   chatFindMessageContentUnitId,
   chatFindReplyQuoteUnitId,
   chatFindSegmentUnitId,

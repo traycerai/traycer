@@ -158,6 +158,7 @@ import {
 import {
   poolEntry,
   remoteEntry,
+  sandboxFacts,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type { StreamCloseReason } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { fleetHost } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
@@ -196,6 +197,7 @@ const workspaceSelectorTestState = vi.hoisted<{
   failedWorktreePaths: readonly string[];
   isOwnerActive: boolean | null;
   hasActiveTurn: boolean | null;
+  moveToHost: ((hostId: string) => void) | null;
 }>(() => ({
   hostIds: [],
   ownerIds: [],
@@ -203,6 +205,7 @@ const workspaceSelectorTestState = vi.hoisted<{
   failedWorktreePaths: [],
   isOwnerActive: null,
   hasActiveTurn: null,
+  moveToHost: null,
 }));
 const workspaceRpcTestState = vi.hoisted(() => ({
   methods: [] as string[],
@@ -468,6 +471,7 @@ vi.mock(
         readonly failedWorktreePaths: readonly string[];
         readonly isOwnerActive: boolean;
         readonly hasActiveTurn: boolean;
+        readonly onMoveToHost: ((hostId: string) => void) | null;
       };
     }) => {
       workspaceSelectorTestState.hostIds.push(props.surface.hostId);
@@ -478,6 +482,7 @@ vi.mock(
         props.surface.failedWorktreePaths;
       workspaceSelectorTestState.isOwnerActive = props.surface.isOwnerActive;
       workspaceSelectorTestState.hasActiveTurn = props.surface.hasActiveTurn;
+      workspaceSelectorTestState.moveToHost = props.surface.onMoveToHost;
       if (!props.surface.bindingResolved) {
         loadingSurfaceTestState.unresolvedWorkspaceRenderCount += 1;
       }
@@ -902,6 +907,31 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
     refetch: () => Promise.resolve(),
   }),
 }));
+
+// Which environment each host stands in; `null` leaves the real reads, which no
+// host here answers.
+const hostBindingsTestState = vi.hoisted(() => ({
+  byHostId: null as ReadonlyMap<string, EnvironmentHostBinding> | null,
+}));
+vi.mock(
+  "@/hooks/environment/use-host-environment-bindings-query",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/environment/use-host-environment-bindings-query")
+      >();
+    return {
+      ...actual,
+      useHostEnvironmentBindings: (
+        ...args: Parameters<typeof actual.useHostEnvironmentBindings>
+      ) => {
+        const real = actual.useHostEnvironmentBindings(...args);
+        const { byHostId } = hostBindingsTestState;
+        return byHostId === null ? real : { ...real, byHostId };
+      },
+    };
+  },
+);
 
 // ENUMERATES deliberately - do NOT convert to an `importOriginal` spread.
 // `@/lib/host` is a barrel of provider-coupled hooks, so the un-overridden
@@ -1670,8 +1700,17 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { ChangeHostDialogMount } from "@/components/epic-canvas/renderers/change-host-dialog-mount";
-import { openMovedChatTab } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
-import { closeChangeHost } from "@/stores/chats/change-host-dialog-store";
+import {
+  computer,
+  offline,
+  openMovedChatTab,
+  personalBinding,
+} from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
+import {
+  closeChangeHost,
+  useChangeHostDialogStore,
+} from "@/stores/chats/change-host-dialog-store";
+import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import {
   __resetChatOpenExpectationsForTests,
   installChatOpenExpectation,
@@ -5149,6 +5188,7 @@ describe("<ChatTile />", () => {
     taskSandboxTestState.task = null;
     taskSandboxTestState.sandboxes = null;
     taskSandboxTestState.personalEnvironmentId = null;
+    hostBindingsTestState.byHostId = null;
     cloudChatListTestState.creatorUserId = null;
     cloudChatListTestState.ownerUserId = null;
     useInitialChatHandoffStore.getState().resetForTests();
@@ -22424,7 +22464,7 @@ describe("<ChatTile />", () => {
     afterEach(() => {
       resetChatLiveMovesForTests();
       __resetAppLocalNotificationsStoreForTests();
-      closeChangeHost();
+      closeChangeHost(CHAT_TILE_TAB_ID);
       useEpicCanvasStore.getState().discardTabState(CHAT_TILE_TAB_ID);
     });
 
@@ -22639,6 +22679,45 @@ describe("<ChatTile />", () => {
       expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
     });
 
+    it("keeps the carried conversation up while a second try waits, until that try fails", async () => {
+      renderDestinationMidMove();
+      await screen.findByTestId("chat-live-move-status");
+      closeForFailedMove();
+      const retry = vi.fn(() => {
+        beginChatLiveMove({
+          ...move("host-source", HOST_ID),
+          carriedMessages: [CARRIED_MESSAGE],
+          carriedTranscriptWindow: null,
+          retry,
+        });
+      });
+      act(() => {
+        failChatLiveMove({
+          ...move("host-source", HOST_ID),
+          errorMessage: null,
+          retry,
+        });
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await settleLegendList();
+
+      expect(await screen.findByText("Carried across the move")).toBeTruthy();
+
+      act(() => {
+        completeChatLiveMoveRequest({
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          sourceHostId: "host-source",
+          ownerHostId: HOST_ID,
+          targetLabel: null,
+        });
+      });
+
+      expect(screen.queryByText("Carried across the move")).toBeNull();
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    });
+
     it.each([
       { tracked: "no tracked move", targetHostId: null },
       { tracked: "a move to another host", targetHostId: "host-other" },
@@ -22673,6 +22752,10 @@ describe("<ChatTile />", () => {
     );
 
     it("shows a failed move with Retry and Change host, leaving the composer usable", async () => {
+      directoryListTestState.entries = [
+        remoteEntry(HOST_ID, null),
+        remoteEntry("host-target", null),
+      ];
       openThisChatTab();
       renderChatTile();
       await waitForChatTileLoaded();
@@ -22696,6 +22779,76 @@ describe("<ChatTile />", () => {
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(screen.getByText("Couldn't move to Studio.")).toBeTruthy();
+    });
+
+    it.each([
+      {
+        target: "sleeps",
+        listed: [
+          remoteEntry("host-target", {
+            ...sandboxFacts(null),
+            state: "suspended",
+          }),
+        ],
+      },
+      {
+        target: "is offline",
+        listed: [offline(remoteEntry("host-target", null))],
+      },
+      { target: "is not listed", listed: [] },
+    ])(
+      "opens the list from a failed move's Retry, sending nothing, while its host $target",
+      async ({ listed }) => {
+        directoryListTestState.entries = [
+          remoteEntry(HOST_ID, null),
+          ...listed,
+        ];
+        openThisChatTab();
+        renderChatTile();
+        await waitForChatTileLoaded();
+        const retry = vi.fn();
+        act(() => {
+          failChatLiveMove({
+            ...move(HOST_ID, "host-target"),
+            errorMessage: null,
+            retry,
+          });
+        });
+
+        fireEvent.click(screen.getByTestId("chat-live-move-retry"));
+
+        expect(retry).not.toHaveBeenCalled();
+        expect(
+          screen.getByRole("dialog", { name: "Change host" }),
+        ).toBeTruthy();
+      },
+    );
+
+    it("asks to move to the computer picked in the message box's own computer control", async () => {
+      const target = computer("host-target", "Studio");
+      directoryListTestState.entries = [remoteEntry(HOST_ID, null), target];
+      const binding = personalBinding(target.hostId);
+      hostBindingsTestState.byHostId = new Map([
+        [
+          target.hostId,
+          {
+            ...binding,
+            environment: { ...binding.environment, ownerId: "owner-1" },
+          },
+        ],
+      ]);
+      openThisChatTab();
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      act(() => workspaceSelectorTestState.moveToHost?.(target.hostId));
+
+      expect(
+        screen.getByRole("dialog", { name: "Move to Studio?" }),
+      ).toBeTruthy();
+      expect(
+        useChangeHostDialogStore.getState().byTabId[CHAT_TILE_TAB_ID]?.chat,
+      ).toMatchObject({ chatId: CHAT_ARTIFACT.id, sourceHostId: HOST_ID });
     });
 
     it("keeps the Change host dialog open while a new move starts and is refused", async () => {
