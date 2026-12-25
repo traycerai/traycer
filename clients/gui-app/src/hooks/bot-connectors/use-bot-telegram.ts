@@ -50,8 +50,7 @@ import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 
 const WAITING_POLL_MS = 3_000;
 const MINUTE_MS = 60_000;
-const MAX_CODE_LIFE_MS = 10 * MINUTE_MS;
-const MIN_CODE_LIFE_MS = 2 * MINUTE_MS;
+const CODE_LIFE_MS = 10 * MINUTE_MS;
 
 function otherBotReads(
   scope: BotConnectorReadScope,
@@ -347,12 +346,11 @@ function standingOf(
 }
 
 /**
- * When this window gives a code up. Its clock may be wrong, so a code lasts at
- * most the ten minutes Telegram gives it, and long enough to be renewed.
+ * When this window gives a code up: after the ten minutes Telegram gives it,
+ * counted on this computer's clock, which may not agree with the server's.
  */
-function codeExpiresAt({ claimedAt, endsAt }: TelegramCode): number {
-  const latest = Math.min(endsAt, claimedAt + MAX_CODE_LIFE_MS);
-  return Math.max(latest, claimedAt + MIN_CODE_LIFE_MS);
+function codeExpiresAt({ claimedAt }: TelegramCode): number {
+  return claimedAt + CODE_LIFE_MS;
 }
 
 /** The code still belongs to the setup the server waits for. */
@@ -591,12 +589,15 @@ export function useBotTelegram(args: {
     overLimit: boolean,
     meanwhile: ClaimPress["meanwhile"],
   ): Promise<TelegramCode | null> => {
-    const before = claiming.current;
+    const before = claiming.current?.stamp === stamp ? claiming.current : null;
     if (!mayWrite()) return null;
     if (before?.cancelled === false) {
       // A code can end while its renewal is still out: that one is for the
       // press that asks for a new code then.
-      return null;
+      if (meanwhile === null || before.meanwhile !== null) return null;
+      before.meanwhile = meanwhile;
+      hold(meanwhile);
+      return before.code;
     }
     const press: ClaimPress = {
       stamp,

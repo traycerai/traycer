@@ -181,6 +181,18 @@ describe("Telegram attach ticket paths", () => {
     ).toBe("traycer://connect/telegram/<redacted>");
   });
 
+  it("redacts the ticket of a traycer:// address reduced to its null origin", () => {
+    const reduced = "null/telegram/<redacted>";
+    expect(
+      reduceUrlToOriginAndPath(
+        "traycer://connect/telegram/ticket_0123456789-abcdef",
+      ),
+    ).toBe(reduced);
+    expect(
+      redactSensitiveText("GET null/telegram/ticket_0123456789-abcdef failed"),
+    ).toBe(`GET ${reduced} failed`);
+  });
+
   it("leaves segments shorter than 16 characters after /telegram/ticket/ untouched", () => {
     const fifteen = "short_ticket_15";
     expect(fifteen).toHaveLength(15);

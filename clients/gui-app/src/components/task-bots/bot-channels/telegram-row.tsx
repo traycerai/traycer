@@ -345,17 +345,21 @@ function EditorControls(
         setButton={setMoreButton}
       />
       <ConfirmDestructiveDialog
-        open={question === "asked" || telegram.removing}
+        open={
+          question === "asked" ||
+          (question === "confirmed" && telegram.removing)
+        }
         onOpenChange={(open) => setQuestion(open ? "asked" : "closed")}
         title={`Remove Telegram from ${props.botName}?`}
         description={removalText(connected)}
         cascadeSummary={null}
         actionLabel="Remove"
         isPending={telegram.removing}
+        dismissableWhilePending
         blockedReason={null}
         returnFocusTo={moreButton}
         onConfirm={() => {
-          setQuestion("closed");
+          setQuestion("confirmed");
           telegram.remove();
         }}
       />

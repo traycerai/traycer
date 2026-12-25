@@ -296,11 +296,13 @@ function replaceSensitiveAssign(
 /**
  * A Telegram attach ticket carried in a URL path:
  * `/api/connector-bindings/telegram/ticket/<ticket>` and
- * `/connect/telegram/<ticket>`. Redacting the segment keeps single-use tickets
- * out of logs, Sentry HTTP breadcrumbs, requests and traces.
+ * `/connect/telegram/<ticket>`, also as the `null/telegram/<ticket>` that
+ * `reduceUrlToOriginAndPath` makes of its `traycer://` address. Redacting the
+ * segment keeps single-use tickets out of logs, Sentry HTTP breadcrumbs,
+ * requests and traces.
  */
 const TELEGRAM_TICKET_PATH_PATTERN =
-  /(\/(?:telegram\/ticket|connect\/telegram)\/)[A-Za-z0-9_-]{16,64}(?![A-Za-z0-9_-])/g;
+  /((?:\/telegram\/ticket|\/connect\/telegram|\bnull\/telegram)\/)[A-Za-z0-9_-]{16,64}(?![A-Za-z0-9_-])/g;
 
 const REDACTED = "<redacted>";
 
