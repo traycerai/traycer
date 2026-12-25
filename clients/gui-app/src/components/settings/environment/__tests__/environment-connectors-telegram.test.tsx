@@ -1,6 +1,7 @@
 import "../../../../../__tests__/test-browser-apis";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -14,6 +15,7 @@ import {
   BotConnectorSettingsClientContext,
   type BotConnectorSettingsClient,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { historyTask } from "@/components/epics/__tests__/history-item-fixture";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import {
   STAMP,
@@ -99,6 +101,23 @@ afterEach(() => {
     value: INITIAL_WIDTH,
   });
 });
+
+vi.mock("@/hooks/home/use-history-query", () => ({
+  useHistoryQuery: () => ({
+    data: { items: [historyTask("task-new", "Ship the release", {})] },
+    hasNextPage: false,
+    isFetchingNextPage: false,
+    isPending: false,
+    cloudPagePending: false,
+    error: null,
+    fetchNextPage: vi.fn<() => void>(),
+    refetch: () => Promise.resolve(undefined),
+  }),
+}));
+
+vi.mock("../held-task-session", () => ({
+  HeldTaskSession: (props: { readonly children: ReactNode }) => props.children,
+}));
 
 interface TelegramServerState {
   editableBots: readonly ConnectorEditableBot[];
@@ -520,6 +539,25 @@ describe("Telegram in the list of connectors", () => {
     const menu = screen.getByRole("menu", { name: "Add Telegram to a bot" });
     await within(menu).findByRole("menuitem", { name: /Docs bot/u });
     expect(pickNames(menu)).toEqual(["Docs botHandbook", "New bot"]);
+  });
+
+  it("asks a new bot to add itself where every bot is there already", async () => {
+    const server = telegramServer();
+    for (const bot of BOTS)
+      server.states.set(bot.botChatId, telegramConnected({}));
+    await openPage(server, "editor");
+    await userEvent.click(await addButton("3 bots"));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Ship the release" }),
+    );
+
+    expect(
+      (
+        await screen.findByRole<HTMLTextAreaElement>("textbox", {
+          name: "First message",
+        })
+      ).value,
+    ).toBe("Add yourself to Telegram");
   });
 
   it("opens the choice of a bot by itself where a link asks for it", async () => {
