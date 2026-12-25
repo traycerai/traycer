@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/sheet";
 import type { ScreencastDialog } from "@/lib/browser-view/sessions/screencast-controller";
 import { cn } from "@/lib/utils";
+import { useOpenEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 
 /**
  * One dialog body, two containers: a bottom sheet where a finger has to reach
@@ -41,6 +42,7 @@ export function BrowserDialogOverlay(props: {
   const [promptText, setPromptText] = useState(() =>
     bounded(props.dialog.defaultValue),
   );
+  useOpenEpicDraftGuard(promptText !== bounded(props.dialog.defaultValue));
   const isAlert = props.dialog.type === "alert";
   const isPrompt = props.dialog.type === "prompt";
   let title = "Confirm";

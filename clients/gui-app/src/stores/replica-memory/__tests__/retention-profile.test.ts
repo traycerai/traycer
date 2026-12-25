@@ -91,11 +91,30 @@ describe("RetentionProfile", () => {
     );
   });
 
-  it("leaves the live-epic cap a candidate when desktop keeps every draft tab it may", () => {
+  it("adds base window and draft allowance to maxLiveEpics on desktop so any draft in the last maxLiveEpics tabs keeps its screen", () => {
     expect(
       DESKTOP_RETENTION_PROFILE.retainedTopLevelSurfaces +
         DESKTOP_RETENTION_PROFILE.maxDraftRetainedSurfaces,
-    ).toBeLessThan(DESKTOP_RETENTION_PROFILE.maxLiveEpics);
+    ).toBe(DESKTOP_RETENTION_PROFILE.maxLiveEpics);
+
+    const lastMaxLive = Array.from(
+      { length: DESKTOP_RETENTION_PROFILE.maxLiveEpics },
+      (_, index) => `tab-${String(index)}`,
+    );
+    const active = lastMaxLive.slice(-1);
+    const recency = lastMaxLive.slice(0, -1).reverse();
+    const oldestNonBase = lastMaxLive.slice(
+      0,
+      DESKTOP_RETENTION_PROFILE.maxLiveEpics -
+        DESKTOP_RETENTION_PROFILE.retainedTopLevelSurfaces,
+    );
+
+    const retained = retainedTopLevelSurfaceKeys(lastMaxLive, active, recency, {
+      draftKeys: oldestNonBase,
+      mountedKeys: new Set(lastMaxLive),
+    });
+
+    expect(retained).toEqual(lastMaxLive);
   });
 
   it("owns the unknown-activity cap grace in each shell profile", () => {

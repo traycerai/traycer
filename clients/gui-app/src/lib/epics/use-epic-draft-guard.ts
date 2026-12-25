@@ -1,5 +1,6 @@
 import { useEffect, useId } from "react";
 import { setEpicDraftHeld } from "@/lib/epics/epic-draft-guard";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
 /**
  * Declare, for as long as this component is mounted, whether its editor holds
@@ -25,12 +26,22 @@ import { setEpicDraftHeld } from "@/lib/epics/epic-draft-guard";
  * true, so the pair is always register-then-cleanup with no arm that skips
  * the write. Withdrawing a claim that was never made is a no-op.
  */
-export function useEpicDraftGuard(epicId: string, held: boolean): void {
+export function useEpicDraftGuard(epicId: string | null, held: boolean): void {
   const draftId = useId();
   useEffect(() => {
+    if (epicId === null) return;
     setEpicDraftHeld(epicId, draftId, held);
     return () => {
       setEpicDraftHeld(epicId, draftId, false);
     };
   }, [draftId, epicId, held]);
+}
+
+/**
+ * {@link useEpicDraftGuard} for the task this component is drawn in. A form
+ * that is also drawn outside a task (the new-task composer's sign-in banner)
+ * holds nothing there.
+ */
+export function useOpenEpicDraftGuard(held: boolean): void {
+  useEpicDraftGuard(useMaybeOpenEpicHandle()?.epicId ?? null, held);
 }

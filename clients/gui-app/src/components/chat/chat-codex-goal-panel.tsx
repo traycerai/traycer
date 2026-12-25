@@ -31,6 +31,7 @@ import {
 } from "@/hooks/chats/use-chat-codex-goal-mutation";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { cn } from "@/lib/utils";
+import { useOpenEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 
 type GoalWrite = ChatCodexGoalAction["kind"];
 
@@ -220,6 +221,7 @@ function useGoalDraft(
       ? stored
       : null;
   if (stored !== null && live === null) setDraft(null);
+  useOpenEpicDraftGuard(live !== null && live.text !== live.base);
   const trimmedDraft = live === null ? "" : live.text.trim();
   return {
     draft: live,

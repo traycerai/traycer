@@ -35,6 +35,7 @@ import {
   useSimulatorDrawerActionMutation,
 } from "@/hooks/simulator/use-simulator-mutations";
 import type { HostRpcRegistry } from "@/lib/host";
+import { useOpenEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 
 /**
  * The live tile's settings: appearance, text size, accessibility, location,
@@ -437,6 +438,7 @@ function LocationSection(props: {
 }) {
   const [latitude, setLatitude] = useState("");
   const [longitude, setLongitude] = useState("");
+  useOpenEpicDraftGuard(latitude !== "" || longitude !== "");
   const lat = parseCoordinate(latitude, 90);
   const lng = parseCoordinate(longitude, 180);
   return (
@@ -500,6 +502,7 @@ function OpenUrlSection(props: {
   readonly onOpen: (url: string) => void;
 }) {
   const [url, setUrl] = useState("");
+  useOpenEpicDraftGuard(url !== "");
   const trimmed = url.trim();
   const valid = URL_PATTERN.test(trimmed);
   return (

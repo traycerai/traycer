@@ -40,9 +40,9 @@ export interface RetentionProfile {
   /**
    * Extra already-mounted top-level tabs allowed past
    * {@link retainedTopLevelSurfaces} while they hold an unsaved editor draft.
-   * Bounded strictly below `maxLiveEpics - retainedTopLevelSurfaces` so draft
-   * retention can never starve live-epic cap or byte-budget eviction (and 0 on
-   * mobile, where iOS jetsam bounds total mounted surfaces).
+   * With the base window it adds up to `maxLiveEpics` on desktop, so any draft
+   * within the last `maxLiveEpics` tabs keeps its screen; 0 on mobile, where
+   * iOS jetsam bounds total mounted surfaces.
    */
   readonly maxDraftRetainedSurfaces: number;
   /** Lease-free warm chat sessions (`ChatSessionRegistry`). */
@@ -96,7 +96,7 @@ export const DESKTOP_RETENTION_PROFILE: RetentionProfile = Object.freeze({
   maxLiveEpics: EPIC_REPLICAS_MAX_LIVE,
   unknownActivityCapGraceMs: 60_000,
   retainedTopLevelSurfaces: 2,
-  maxDraftRetainedSurfaces: 2,
+  maxDraftRetainedSurfaces: 3,
   maxWarmChatSessions: 6,
   maxLingeringPlainTerminals: 6,
   visibleDraftImagePrefetchBytes: 16 * 1024 * 1024,

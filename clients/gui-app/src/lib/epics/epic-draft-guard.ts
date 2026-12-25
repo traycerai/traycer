@@ -21,7 +21,12 @@
  *    anywhere until Submit fires the host RPC, and the composer remounts with
  *    `initialContent: null`.
  *  - `components/epic-canvas/renderers/chat-tile.tsx` - an inline message
- *    edit, whose `currentContent` lives in `chatTileUiReducer`'s state.
+ *    edit, whose `currentContent` lives in `chatTileUiReducer`'s state, and a
+ *    queued message's edit, which sets the person's own unsent draft aside in
+ *    `use-chat-queue-actions.ts`.
+ *  - every form whose typed text is component state: a denial's note, a secret
+ *    or key being entered, a Codex goal, invitations not sent yet, a note to
+ *    an agent. A new one declares itself with `useOpenEpicDraftGuard`.
  *
  * None of those touch the epic store, so `canPark`'s data-loss gate reads a
  * perfectly clean epic and the park destroys the text.
@@ -50,9 +55,7 @@
  *  - `TopLevelTabHost`'s `retainedTopLevelSurfaces` cap unmounts a hidden
  *    surface. It reads this registry and keeps up to
  *    `maxDraftRetainedSurfaces` already-mounted surfaces that hold a draft
- *    past the cap (`stores/tabs/top-level-surface-retention.ts`), bounded
- *    below `maxLiveEpics` so cap and byte-budget eviction always keep
- *    candidates.
+ *    past the cap (`stores/tabs/top-level-surface-retention.ts`).
  *  - The `maxLiveEpics` prune evicts a warm session; the provider publishes
  *    null, the gate closes, and the subtree goes with it. This one COULD be
  *    vetoed - `eligibilityKeyFor` is one term away - and deliberately is not.

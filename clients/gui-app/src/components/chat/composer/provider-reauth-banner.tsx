@@ -113,6 +113,7 @@ import {
 import { HowTraycerHandlesThis } from "@/components/settings/members/how-traycer-handles-this";
 import { dataHandlingNoticeText } from "@/components/settings/members/data-handling-notice-text";
 import { envNamePlaceholder } from "@/components/settings/panels/provider-env-name-placeholder";
+import { useOpenEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 
 function noop(): void {}
 
@@ -1242,6 +1243,7 @@ function TokenReauthForm({
 }) {
   const inputId = useId();
   const [draft, setDraft] = useState("");
+  useOpenEpicDraftGuard(draft !== "");
   const [pickedVar, setPickedVar] = useState("");
   const [probing, setProbing] = useState(false);
   const [tokenError, setTokenError] = useState<string | null>(null);

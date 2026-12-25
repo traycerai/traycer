@@ -247,6 +247,10 @@ vi.mock("@/lib/chats/chat-sharing-inflight", async (importOriginal) => {
 
 import { SharingPanel } from "../panel";
 import { parseInviteIdentifier, validateInviteInput } from "@/lib/epic-invites";
+import {
+  __resetEpicDraftGuardForTests,
+  epicHoldsUnsavedDraft,
+} from "@/lib/epics/epic-draft-guard";
 
 const DIRECT_USER: EpicCollaboratorView = {
   accessSource: "direct-user",
@@ -436,6 +440,7 @@ describe("<SharingPanel />", () => {
 
   afterEach(() => {
     cleanup();
+    __resetEpicDraftGuardForTests();
     useSelectionAuthorityStore.getState().reset();
     vi.unstubAllGlobals();
     // Zustand stores are module scope, so an auth status staged here outlives
@@ -515,6 +520,47 @@ describe("<SharingPanel />", () => {
           ],
         }),
       );
+    });
+  });
+
+  it("holds the task's draft guard while typing or queuing invites and releases when cleared, removed, or sent", async () => {
+    const invite = {
+      identifier: "sharm@gmail.com",
+      identifierType: "email" as const,
+      role: "editor" as const,
+    };
+    testState.sendInvites.mutateAsync.mockResolvedValue({
+      succeededInviteKeys: new Set(["email:sharm@gmail.com"]),
+      succeededNewInvites: [invite],
+      succeededReInvites: [],
+      failedInvites: [],
+    });
+    renderSharingPanel();
+
+    const input = screen.getByTestId("invite-identifier-input");
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
+
+    fireEvent.change(input, { target: { value: "sharm@gmail.com" } });
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
+
+    fireEvent.change(input, { target: { value: "" } });
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
+
+    fireEvent.change(input, { target: { value: "sharm@gmail.com" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input).toHaveProperty("value", "");
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
+
+    fireEvent.click(screen.getByTestId("invite-queue-remove"));
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
+
+    fireEvent.change(input, { target: { value: "sharm@gmail.com" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
+
+    fireEvent.click(screen.getByTestId("invite-send-button"));
+    await waitFor(() => {
+      expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
     });
   });
 

@@ -6,7 +6,14 @@ import userEvent, {
 } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrowserPromptCard } from "@/components/browser-tile/browser-prompt-card";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
+import {
+  __resetEpicDraftGuardForTests,
+  epicHoldsUnsavedDraft,
+} from "@/lib/epics/epic-draft-guard";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { startPagePrompts } from "@/lib/browser-view/guest/page-prompts";
 import {
   browserGuestOverlay,
@@ -67,6 +74,8 @@ describe("BrowserPromptCard", () => {
 
   afterEach(() => {
     cleanup();
+    __resetEpicDraftGuardForTests();
+    coolAllEpics();
     clearBrowserGuestTilePlacement(TILE, REGISTRATION);
     stop();
   });
@@ -235,5 +244,39 @@ describe("BrowserPromptCard", () => {
     expect(screen.getByText("Name for p2?")).toBeTruthy();
     close("p2");
     expect(screen.queryByLabelText("Prompt response")).toBeNull();
+  });
+
+  it("holds the open task's draft guard only when the prompt text differs from its default, and releases on close", async () => {
+    cleanup();
+    const EPIC_ID = "epic-browser-prompt";
+    const handle = warmTask(EPIC_ID, []);
+    render(
+      <EpicSessionContext.Provider value={handle}>
+        <BrowserPromptCard
+          shown
+          registrationId={REGISTRATION}
+          focusPage={focusPage}
+        />
+      </EpicSessionContext.Provider>,
+    );
+
+    open("p1", REGISTRATION, "Ada");
+    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
+
+    await user.clear(input());
+    await user.type(input(), "Grace");
+    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
+
+    await user.clear(input());
+    await user.type(input(), "Ada");
+    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
+
+    await user.clear(input());
+    await user.type(input(), "Grace");
+    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "OK" }));
+    close("p1");
+    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
   });
 });

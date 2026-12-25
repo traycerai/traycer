@@ -12,6 +12,7 @@ import type {
   FactoryDashboardTab,
 } from "@traycer/protocol/host/factory-dashboard";
 import type { DashboardRowTab } from "@/lib/factory-dashboard/dashboard-preview";
+import { useOpenEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 
 /** What the open form asks an agent to change, or to add. */
 export type DashboardFormAbout =
@@ -113,6 +114,7 @@ export function useDashboardSelection(input: {
   const { open } = input;
   const [form, setForm] = useState<DashboardFormStart | null>(null);
   const [note, setNote] = useState("");
+  useOpenEpicDraftGuard(form !== null && note !== "");
   const tool = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const opener = useRef<Element | null>(null);

@@ -1587,7 +1587,10 @@ import {
   hostRefusesEpicStore,
   resetHostOlderThanDataRefusalsForTests,
 } from "@/lib/chats/host-older-than-data-refusals";
-import { epicHoldsUnsavedDraft } from "@/lib/epics/epic-draft-guard";
+import {
+  __resetEpicDraftGuardForTests,
+  epicHoldsUnsavedDraft,
+} from "@/lib/epics/epic-draft-guard";
 import { TASK_MOVING_MESSAGE } from "@/lib/task-move/task-move-progress";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
@@ -22346,6 +22349,46 @@ describe("<ChatTile />", () => {
       await waitFor(() => {
         expect(screen.queryByTestId("queue-edit-draft-pill")).toBeNull();
       });
+    });
+
+    it("B8 - opening Edit queued message holds the epic draft guard at once, and cancelling or saving releases it", async () => {
+      onTestFinished(__resetEpicDraftGuardForTests);
+      dockChat.forced = true;
+      chatHarness.teardown();
+      chatHarness.install("owner", [D_QUEUE_ITEM]);
+      renderChatTile();
+      await waitForChatTileLoaded();
+      expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Edit queued message" }),
+      );
+      expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Cancel queued message editing" }),
+      );
+      await waitFor(() => {
+        expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
+      });
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Edit queued message" }),
+      );
+      expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
+      await waitFor(() => {
+        expect(screen.getByTestId("composer-editor").textContent).toBe(
+          "Queued prompt",
+        );
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => {
+        expect(
+          chatHarness.sent.some((frame) => frame.kind === "queueEdit"),
+        ).toBe(true);
+      });
+      expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
     });
 
     it("B4 - a deferred first settings edit is dropped once rows arrive while hidden", async () => {

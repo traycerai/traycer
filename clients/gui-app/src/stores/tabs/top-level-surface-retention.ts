@@ -68,8 +68,7 @@ export interface DraftRetention {
  * `maxDraftRetainedSurfaces` additional mounted keys that hold a draft stay
  * past the cap in MRU order without taking a slot from the base window.
  * Checking `mountedKeys` (not `recency`) ensures a draft never mounts or
- * resurrects an already-evicted surface, and the profile bound preserves
- * headroom for `maxLiveEpics` eviction.
+ * resurrects an already-evicted surface.
  */
 export function retainedTopLevelSurfaceKeys(
   availableKeys: ReadonlyArray<string>,

@@ -22,6 +22,13 @@ import type {
 import type { SimulatorPlatform } from "@traycer/protocol/host/simulator/schemas";
 import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { SimulatorSettingsDrawer } from "@/components/simulator-tile/simulator-settings-drawer";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
+import {
+  __resetEpicDraftGuardForTests,
+  epicHoldsUnsavedDraft,
+} from "@/lib/epics/epic-draft-guard";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 
 /**
  * The live tile's settings drawer: every control is one `simulator.action`
@@ -145,6 +152,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  __resetEpicDraftGuardForTests();
+  coolAllEpics();
   vi.clearAllMocks();
 });
 
@@ -285,5 +294,41 @@ describe("SimulatorSettingsDrawer", () => {
         .getByTestId("simulator-toggle-reduceMotion")
         .hasAttribute("disabled"),
     ).toBe(true);
+  });
+
+  it("holds the open task's draft guard while location coordinates or a URL are typed and releases when cleared", () => {
+    const handle = warmTask(EPIC, []);
+    render(
+      <EpicSessionContext.Provider value={handle}>
+        <SimulatorSettingsDrawer
+          client={null}
+          hostId={HOST}
+          epicId={EPIC}
+          simulatorId={UDID}
+          platform="ios"
+          onClose={vi.fn()}
+        />
+      </EpicSessionContext.Provider>,
+    );
+
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
+
+    typeInto("Latitude", "37.33");
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
+
+    typeInto("Longitude", "-122.03");
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
+
+    typeInto("Latitude", "");
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
+
+    typeInto("Longitude", "");
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
+
+    typeInto("URL", "https://example.com");
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
+
+    typeInto("URL", "");
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
   });
 });

@@ -6808,7 +6808,14 @@ function useChatTileSessionViewModel(
   // `dirty` and not merely "an edit is open": opening one seeds
   // `currentContent` from the saved message, so a pristine edit loses nothing
   // and must not hold the epic resident.
-  useEpicDraftGuard(currentEpicId, activeInlineEdit?.dirty ?? false);
+  //
+  // A queue edit holds from the moment it opens: the message box shows the
+  // queued prompt, and the person's own unsent draft is kept only by the
+  // mounted `useChatQueueActions` until the edit ends.
+  useEpicDraftGuard(
+    currentEpicId,
+    (activeInlineEdit?.dirty ?? false) || uiState.editingQueueItemId !== null,
+  );
   // The byte-custody twin of that veto. `landing-image-gc.reconcile` deletes
   // every stored hash outside the live roots, and an inline edit's images are
   // named by nothing else - not a composer-draft row, not a chat session slice -

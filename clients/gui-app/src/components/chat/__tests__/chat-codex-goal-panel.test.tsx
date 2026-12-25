@@ -30,7 +30,14 @@ import { ChatCodexGoalPanel } from "@/components/chat/chat-codex-goal-panel";
 import { ChatDockCompactStripProvider } from "@/components/chat/chat-dock-compact-strip";
 import { codexGoal } from "@/components/chat/__tests__/codex-goal-fixture";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { useChatCodexGoalMutation } from "@/hooks/chats/use-chat-codex-goal-mutation";
+import {
+  __resetEpicDraftGuardForTests,
+  epicHoldsUnsavedDraft,
+} from "@/lib/epics/epic-draft-guard";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 
 interface HeldRequest {
   readonly method: string;
@@ -58,6 +65,8 @@ let queryClient = new QueryClient();
 
 afterEach(() => {
   cleanup();
+  __resetEpicDraftGuardForTests();
+  coolAllEpics();
   resetNegotiatedManifests();
   host.requests = [];
   queryClient = new QueryClient();
@@ -892,5 +901,46 @@ describe("negotiated chat.codexGoal capability gate", () => {
     } finally {
       toastError.mockRestore();
     }
+  });
+
+  it("holds the open task's draft guard only when an edited goal differs from its baseline, and releases on revert, cancel, or save", async () => {
+    const handle = warmTask("epic-1", []);
+    render(
+      <EpicSessionContext.Provider value={handle}>
+        {panelElement(codexGoal({ status: "active" }), true, false)}
+      </EpicSessionContext.Provider>,
+    );
+
+    const panel = openPanel();
+    fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
+    const input = within(panel).getByRole("textbox", { name: "Goal" });
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
+
+    fireEvent.change(input, { target: { value: "Updated notes" } });
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
+
+    fireEvent.change(input, { target: { value: "Ship the release notes" } });
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
+
+    fireEvent.change(input, { target: { value: "Updated notes" } });
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
+    fireEvent.click(within(panel).getByRole("button", { name: "Cancel" }));
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
+    fireEvent.change(within(panel).getByRole("textbox", { name: "Goal" }), {
+      target: { value: "Saved notes" },
+    });
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
+    fireEvent.click(within(panel).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(host.requests).toHaveLength(1));
+    await act(async () => {
+      host.requests[0].answer(APPLIED);
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(within(panel).queryByRole("textbox")).toBeNull();
+    });
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
   });
 });

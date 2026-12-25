@@ -19,7 +19,14 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  __resetEpicDraftGuardForTests,
+  epicHoldsUnsavedDraft,
+} from "@/lib/epics/epic-draft-guard";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   chatTranscriptJumpKey,
@@ -82,6 +89,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  __resetEpicDraftGuardForTests();
+  coolAllEpics();
   resetNegotiatedManifests();
   session.handle.dispose();
   mockSession.handle = null;
@@ -456,6 +465,33 @@ describe("RequestPermissionCard open", () => {
     seatRequests(session, OWNER_ACCESS, [settled, later]);
     render(card(stampOf(later.id, null, null)));
     expect(screen.queryByRole("button", { name: "Show it" })).toBeNull();
+  });
+
+  it("holds the open task's draft guard while typing a denial note and releases it on clear or cancel", () => {
+    const request = permissionRequest("deny-guard", {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    const handle = warmTask(REQUEST_IDS.epicId, []);
+    render(
+      <EpicSessionContext.Provider value={handle}>
+        {card(stampOf(request.id, null, null))}
+      </EpicSessionContext.Provider>,
+    );
+
+    expect(epicHoldsUnsavedDraft(REQUEST_IDS.epicId)).toBe(false);
+    fireEvent.click(press("Deny…"));
+    expect(epicHoldsUnsavedDraft(REQUEST_IDS.epicId)).toBe(false);
+
+    const note = screen.getByLabelText("Tell the agent why (optional)");
+    fireEvent.change(note, { target: { value: "Too risky" } });
+    expect(epicHoldsUnsavedDraft(REQUEST_IDS.epicId)).toBe(true);
+
+    fireEvent.change(note, { target: { value: "" } });
+    expect(epicHoldsUnsavedDraft(REQUEST_IDS.epicId)).toBe(false);
+
+    fireEvent.change(note, { target: { value: "Too risky" } });
+    expect(epicHoldsUnsavedDraft(REQUEST_IDS.epicId)).toBe(true);
+    fireEvent.click(press("Cancel"));
+    expect(epicHoldsUnsavedDraft(REQUEST_IDS.epicId)).toBe(false);
   });
 });
 

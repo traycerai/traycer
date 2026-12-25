@@ -35,6 +35,7 @@ import { Input } from "@/components/ui/input";
 import type { SecretEnvironment } from "@/hooks/environment/team/use-requested-secret";
 import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
 import { cn } from "@/lib/utils";
+import { useOpenEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 
 /**
  * A secret the agent asked the person to save, drawn where its tool call
@@ -207,6 +208,7 @@ function OpenSecretCard(props: {
 }): ReactNode {
   const { requestId, secret, session } = props;
   const [value, setValue] = useState("");
+  useOpenEpicDraftGuard(value !== "");
   const [pressed, setPressed] = useState<"save" | "skip" | null>(null);
   const live = session.live;
   const find = useCardFind(requestId);

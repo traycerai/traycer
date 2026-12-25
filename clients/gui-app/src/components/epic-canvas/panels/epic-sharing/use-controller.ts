@@ -51,6 +51,7 @@ import {
 } from "@/lib/epic-invites";
 import { toast } from "sonner";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -188,6 +189,10 @@ export function useEpicSharingPanelController(
   const [state, dispatch] = useReducer(
     sharingPanelReducer,
     INITIAL_SHARING_PANEL_STATE,
+  );
+  useEpicDraftGuard(
+    epicId,
+    state.inviteInput !== "" || state.queuedInvites.length > 0,
   );
 
   const collaborators = collaboratorsQuery.data;
