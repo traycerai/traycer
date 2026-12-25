@@ -303,6 +303,29 @@ function workerSkillChanges(): ReadonlyArray<ToolSegment> {
   ];
 }
 
+/**
+ * A turn that only settled what waited on a skill, and the person's next
+ * message. This page's store never says how it settled it.
+ */
+function undecidedSkillTurns(): ReadonlyArray<ChatMessage> {
+  return [
+    {
+      ...makeMessageAt(2, "assistant", TODAY + 2 * MINUTE),
+      completedAt: TODAY + 3 * MINUTE,
+      segments: [
+        {
+          ...skillChange("notes", "v2"),
+          toolName: "traycer_reconcile_skill",
+        },
+      ],
+    },
+    {
+      ...makeMessageAt(3, "user", TODAY + 4 * MINUTE),
+      content: "Thanks. Anything else to look at?",
+    },
+  ];
+}
+
 function changes(): ReadonlyArray<MessageSegment> {
   const operations = DOCUMENT_SEEDS.map(operation);
   const bubble = sendBubble();
@@ -327,6 +350,7 @@ const MESSAGES: ReadonlyArray<ChatMessage> = [
     completedAt: TODAY + MINUTE,
     segments: [...changes()],
   },
+  ...(CASE === "undecided-skill" ? undecidedSkillTurns() : []),
 ];
 
 function artifact(seed: DocumentSeed): ArtifactProjection {

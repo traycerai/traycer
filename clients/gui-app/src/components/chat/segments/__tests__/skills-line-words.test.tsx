@@ -1,0 +1,563 @@
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it } from "vitest";
+import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
+import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
+import { expectUnits } from "@/components/chat/__tests__/chat-find-drawn-units";
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
+import { buildChatFindRows } from "@/components/chat/chat-find";
+import {
+  byAgent,
+  byPerson,
+  historyVersion,
+  listedSkill,
+  SkillStoreShell,
+  unmountSkillsPage,
+  waitingChange,
+  type Author,
+  type HistoryVersion,
+  type ListedSkill,
+} from "@/components/settings/skill-store/__tests__/skill-store-test-support";
+import { CourierChatIdContext } from "@/components/courier/courier-thread-context";
+import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
+import {
+  change,
+  mountInChat,
+  OTHER_PERSONS_ENVIRONMENT,
+  PERSONAL_ENVIRONMENT,
+  prepareHarness,
+  region,
+  renderAfterEnvironmentsRead,
+  saidBy,
+  TEAM_ENVIRONMENT,
+  whenHistoryDrawn,
+} from "./skill-change-test-support";
+import {
+  cardOf,
+  drawnTurn,
+  endWait,
+  line,
+  lineOf,
+  proposal,
+  settleInStore,
+  settling,
+} from "./skills-line-test-support";
+
+afterEach(unmountSkillsPage);
+
+const ADMIN = byPerson("Dana");
+
+const saved = (skillId: string): ToolSegment =>
+  cardOf("traycer_save_skill", change({ skillId }));
+
+/** A bot, as History names it for what its own chat did. */
+function botOf(chatId: string, name: string): Author {
+  return byAgent({
+    kind: "bot",
+    chatId,
+    botChatId: chatId,
+    name,
+    botName: name,
+  });
+}
+
+/** The bot whose conversation these lines are in, and one of another environment. */
+const SCRIBE = botOf("chat-scribe", "Scribe");
+const SCOUT = botOf("chat-scout", "Scout");
+
+type Decided = "accepted" | "declined" | null;
+
+/** A change to `notes` that waited, with what the settling that ended its wait decided. */
+function proposed(
+  version: string,
+  by: Author,
+  decided: Decided,
+): HistoryVersion {
+  return historyVersion({ version, by, shared: false, decided });
+}
+
+/** An admin merged what waited: every wait ends undecided. */
+const MERGE = historyVersion({ version: "notes-merged", by: ADMIN });
+
+/** `by` settled what waited by accepting `took`, or by declining it all for `null`. */
+function settledBy(
+  by: Author,
+  took: { readonly request: string; readonly by: Author } | null,
+): HistoryVersion {
+  return historyVersion({
+    version: "notes-settled",
+    by,
+    settled:
+      took === null
+        ? { took: "nothing" }
+        : { took: "request", ...took, reason: "Fine as it is." },
+  });
+}
+
+/** The store of a team in which each of `skillIds` had a proposal that a newer one replaced. */
+function storeWithReplaced(skillIds: readonly string[]): SkillStoreShell {
+  const shell = new SkillStoreShell();
+  shell.skills = skillIds.map((skillId) =>
+    listedSkill({
+      skillId,
+      waiting: [waitingChange({ version: `${skillId}-newer` })],
+    }),
+  );
+  for (const skillId of skillIds) {
+    endWait(shell, skillId, null);
+    shell.histories
+      .get(skillId)
+      ?.push(proposed(`${skillId}-newer`, SCRIBE, null));
+  }
+  return shell;
+}
+
+/** Each skill of the menu the line opens, with what the menu says beside it. */
+async function menuSays(): Promise<readonly string[]> {
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "Show these 2 skills" }));
+  return screen
+    .getAllByRole("menuitem")
+    .map((item) =>
+      Array.from(item.children, (part) => part.textContent)
+        .filter((part) => part !== "")
+        .join(" "),
+    )
+    .toSorted();
+}
+
+describe("a proposal whose wait ended undecided", () => {
+  it.each<readonly [string, readonly HistoryVersion[], string]>([
+    [
+      "a newer one took its place",
+      [proposed("notes-newer", SCOUT, null)],
+      "Proposed a change to notes · replaced",
+    ],
+    ["a merge ended it", [MERGE], "Proposed a change to notes"],
+    [
+      "a merge ended it and another environment's",
+      [proposed("notes-newer", SCOUT, null), MERGE],
+      "Proposed a change to notes",
+    ],
+    [
+      "the bot had revised it before a merge",
+      [proposed("notes-newer", SCRIBE, null), MERGE],
+      "Proposed a change to notes · replaced",
+    ],
+    [
+      "a merge ended it and the bot proposed again",
+      [MERGE, proposed("notes-newer", SCRIBE, null)],
+      "Proposed a change to notes",
+    ],
+    [
+      "the one after it was accepted",
+      [
+        proposed("notes-newer", SCOUT, "accepted"),
+        settledBy(ADMIN, { request: "notes-newer", by: SCOUT }),
+      ],
+      "Proposed a change to notes · replaced",
+    ],
+    [
+      "the one after it was declined",
+      [proposed("notes-newer", SCOUT, "declined"), settledBy(ADMIN, null)],
+      "Proposed a change to notes · replaced",
+    ],
+  ])("where %s", async (_what, later, words) => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      listedSkill({
+        skillId: "notes",
+        waiting: [waitingChange({ version: "notes-newer" })],
+      }),
+    ];
+    shell.histories.set("notes", [
+      proposed("notes-proposed", SCRIBE, null),
+      ...later,
+    ]);
+    const harness = mountInChat(shell, line("line", [proposal("notes")]));
+
+    await whenHistoryDrawn(shell, harness);
+    expect(saidBy(region("line"))).toBe(words);
+  });
+
+  it("is not said to be declined after a merge, though the next one was", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [listedSkill({ skillId: "notes" })];
+    shell.histories.set("notes", [
+      proposed("notes-proposed", SCRIBE, null),
+      MERGE,
+      proposed("notes-proposed-2", SCRIBE, "declined"),
+      settledBy(ADMIN, null),
+    ]);
+    const harness = mountInChat(
+      shell,
+      <>
+        {line("first", [proposal("notes")])}
+        {line("second", [
+          { ...proposal("notes"), version: "notes-proposed-2" },
+        ])}
+      </>,
+    );
+
+    await whenHistoryDrawn(shell, harness);
+    expect(saidBy(region("first"))).toBe("Proposed a change to notes");
+    expect(saidBy(region("second"))).toBe(
+      "Proposed a change to notes · declined by an admin",
+    );
+  });
+
+  it("is only said to be proposed until History answers", async () => {
+    const shell = storeWithReplaced(["notes"]);
+    const release = shell.hold("history");
+    mountInChat(shell, line("line", [proposal("notes")]));
+    await waitFor(() => expect(shell.callsTo("history")).toHaveLength(1));
+    expect(saidBy(region("line"))).toBe("Proposed a change to notes");
+
+    release();
+
+    await waitFor(() =>
+      expect(saidBy(region("line"))).toBe(
+        "Proposed a change to notes · replaced",
+      ),
+    );
+  });
+
+  it("is not told beside what the bot did to the same skill", async () => {
+    const shell = storeWithReplaced(["notes"]);
+    const harness = mountInChat(
+      shell,
+      line("line", [change({ skillId: "notes" }), proposal("notes")]),
+    );
+
+    await whenHistoryDrawn(shell, harness);
+    expect(saidBy(region("line"))).toBe("Updated notes");
+  });
+
+  it.each<readonly [string, readonly ToolCallSkillChange[], readonly string[]]>(
+    [
+      [
+        "Proposed changes to 2 skills · replaced",
+        ["drafts", "notes"].map(proposal),
+        ["drafts Replaced", "notes Replaced"],
+      ],
+      [
+        "Updated 1 skill",
+        [change({ skillId: "guide" }), proposal("notes")],
+        ["guide Updated", "notes Replaced"],
+      ],
+    ],
+  )("is in the menu of a line of several: %s", async (words, made, menu) => {
+    const shell = storeWithReplaced(["drafts", "notes"]);
+    const harness = mountInChat(shell, line("line", made));
+
+    await whenHistoryDrawn(shell, harness);
+    expect(saidBy(region("line"))).toBe(words);
+    expect(await menuSays()).toEqual(menu);
+  });
+});
+
+describe("who declined a proposal", () => {
+  interface Declined {
+    /** Whose the skill is; `null` once it is gone, or never was. */
+    readonly owner: ListedSkill["owner"] | null;
+    readonly made: Partial<ToolCallSkillChange>;
+    readonly later: readonly HistoryVersion[];
+    readonly by: string;
+  }
+
+  const TEAMS: ListedSkill["owner"] = { kind: "team", name: "Acme" };
+  const OWN: ListedSkill["owner"] = { kind: "user", name: null };
+  const IN_PERSONAL = { environmentId: PERSONAL_ENVIRONMENT };
+  const BY_A_PERSON = [settledBy(ADMIN, null)];
+
+  it.each<readonly [string, Declined]>([
+    [
+      "an admin, for a team's skill",
+      { owner: TEAMS, made: {}, later: BY_A_PERSON, by: " by an admin" },
+    ],
+    [
+      "the person, for their own",
+      { owner: OWN, made: IN_PERSONAL, later: BY_A_PERSON, by: " by you" },
+    ],
+    [
+      "an admin, for a team's skill proposed from a Personal",
+      {
+        owner: TEAMS,
+        made: IN_PERSONAL,
+        later: BY_A_PERSON,
+        by: " by an admin",
+      },
+    ],
+    [
+      "an admin, for a new skill of a team",
+      {
+        owner: null,
+        made: { operation: "create" },
+        later: BY_A_PERSON,
+        by: " by an admin",
+      },
+    ],
+    [
+      "the person, for a new skill of their own",
+      {
+        owner: null,
+        made: { ...IN_PERSONAL, operation: "create" },
+        later: BY_A_PERSON,
+        by: " by you",
+      },
+    ],
+    [
+      "nobody certain, for a skill that is gone since",
+      { owner: null, made: {}, later: BY_A_PERSON, by: "" },
+    ],
+    [
+      "an admin who accepted another change instead",
+      {
+        owner: TEAMS,
+        made: {},
+        later: [settledBy(ADMIN, { request: "notes-other", by: SCOUT })],
+        by: " by an admin",
+      },
+    ],
+    [
+      "a bot, with a change that never waited in between",
+      {
+        owner: TEAMS,
+        made: {},
+        later: [
+          historyVersion({ version: "notes-live", by: ADMIN }),
+          settledBy(SCOUT, null),
+        ],
+        by: " by Scout",
+      },
+    ],
+    [
+      "an admin, before a bot settled the next one",
+      {
+        owner: TEAMS,
+        made: {},
+        later: [
+          settledBy(ADMIN, null),
+          proposed("notes-newer", SCRIBE, "declined"),
+          { ...settledBy(SCOUT, null), version: "notes-settled-2" },
+        ],
+        by: " by an admin",
+      },
+    ],
+  ])("is %s", async (_who, { owner, made, later, by }) => {
+    const shell = new SkillStoreShell();
+    shell.skills =
+      owner === null ? [] : [listedSkill({ skillId: "notes", owner })];
+    shell.histories.set("notes", [
+      proposed("notes-proposed", SCRIBE, "declined"),
+      ...later,
+    ]);
+    const harness = mountInChat(
+      shell,
+      line("line", [{ ...proposal("notes"), ...made }]),
+    );
+
+    await whenHistoryDrawn(shell, harness);
+    expect(saidBy(region("line"))).toBe(
+      `Proposed a change to notes · declined${by}`,
+    );
+  });
+
+  /** The team's `notes`, whose proposal an admin declined. */
+  function storeWithDeclined(): SkillStoreShell {
+    const shell = new SkillStoreShell();
+    shell.skills = [listedSkill({ skillId: "notes" })];
+    shell.histories.set("notes", [
+      proposed("notes-proposed", SCRIBE, "declined"),
+      settledBy(ADMIN, null),
+    ]);
+    return shell;
+  }
+
+  it("is told beside what the bot did to the same skill", async () => {
+    mountInChat(
+      storeWithDeclined(),
+      line("line", [change({ skillId: "notes" }), proposal("notes")]),
+    );
+
+    await waitFor(() =>
+      expect(saidBy(region("line"))).toBe(
+        "Updated notes, proposed another change · declined by an admin",
+      ),
+    );
+  });
+
+  it("is left out where a line counts several skills", async () => {
+    const shell = storeWithDeclined();
+    const harness = mountInChat(
+      shell,
+      line("line", [change({ skillId: "guide" }), proposal("notes")]),
+    );
+
+    await whenHistoryDrawn(shell, harness);
+    expect(saidBy(region("line"))).toBe("Updated 1 skill, 1 declined");
+    expect(await menuSays()).toEqual(["guide Updated", "notes Declined"]);
+  });
+
+  it("stays untold to a person whose list never places the change", async () => {
+    const shell = storeWithDeclined();
+    shell.skills = [listedSkill({ skillId: "notes", reviewer: false })];
+    const harness = prepareHarness(shell);
+    renderAfterEnvironmentsRead(
+      harness,
+      line("line", [
+        { ...proposal("notes"), environmentId: OTHER_PERSONS_ENVIRONMENT },
+      ]),
+      { [TEAM_ENVIRONMENT]: shell.skills },
+    );
+
+    // It opens the skill once the person's list has been read.
+    await screen.findByRole("button", { name: "Open notes" });
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    expect(saidBy(region("line"))).toBe("Proposed a change to notes");
+  });
+});
+
+describe("a decision that History does not tell", () => {
+  const REFUSED: SkillsRequestResult = {
+    kind: "answered",
+    status: 403,
+    text: null,
+  };
+
+  it.each<readonly [string, SkillsRequestResult]>([
+    ["was refused", REFUSED],
+    ["failed", { kind: "no_response" }],
+  ])("is claimed no further where the read %s", async (_how, answer) => {
+    const shell = new SkillStoreShell();
+    shell.failing.set("history", answer);
+    const harness = mountInChat(
+      shell,
+      <>
+        {lineOf("one", drawnTurn([settling("notes")]))}
+        {lineOf("two", drawnTurn([settling("notes"), settling("drafts")]))}
+        {lineOf(
+          "beside another change",
+          drawnTurn([settling("notes"), settling("drafts"), saved("guide")]),
+        )}
+      </>,
+    );
+
+    await whenHistoryDrawn(shell, harness);
+    expect(
+      ["one", "two", "beside another change"].map((label) =>
+        saidBy(region(label)),
+      ),
+    ).toEqual([
+      "Decided on a change to notes",
+      "Decided on changes to 2 skills",
+      "Updated 1 skill, decided on changes to 2",
+    ]);
+    expect(await menuSays()).toEqual(["drafts Decided", "notes Decided"]);
+  });
+
+  it("is told only once a second answer lacks it too", async () => {
+    const shell = new SkillStoreShell();
+    shell.histories.set("notes", [historyVersion({ version: "notes-v1" })]);
+    const releaseFirst = shell.hold("history");
+    const harness = mountInChat(
+      shell,
+      lineOf("line", drawnTurn([settling("notes")])),
+    );
+    await waitFor(() => expect(shell.callsTo("history")).toHaveLength(1));
+    releaseFirst();
+    const releaseSecond = shell.hold("history");
+    await waitFor(() => expect(shell.callsTo("history")).toHaveLength(2));
+    expect(region("line").childElementCount).toBe(0);
+
+    releaseSecond();
+
+    await whenHistoryDrawn(shell, harness);
+    expect(saidBy(region("line"))).toBe("Decided on a change to notes");
+  });
+
+  it("is told as it was once a later read answers", async () => {
+    const shell = new SkillStoreShell();
+    settleInStore(shell, "notes", "declined");
+    shell.failing.set("history", REFUSED);
+    mountInChat(shell, lineOf("line", drawnTurn([settling("notes")])));
+    await waitFor(() =>
+      expect(saidBy(region("line"))).toBe("Decided on a change to notes"),
+    );
+
+    shell.failing.delete("history");
+    fireEvent.focus(window);
+
+    await waitFor(() =>
+      expect(saidBy(region("line"))).toBe("Declined a change to notes"),
+    );
+  });
+});
+
+describe("the bot's accept of its own proposal, made in an earlier turn", () => {
+  /** The line of `turn` in the bot's own chat, once History has told of the accept. */
+  async function drawAccept(turn: ReadonlyArray<ChatMessage>): Promise<void> {
+    const shell = new SkillStoreShell();
+    shell.histories.set("notes", [
+      proposed("notes-proposed", SCRIBE, "accepted"),
+      settledBy(SCRIBE, { request: "notes-proposed", by: SCRIBE }),
+    ]);
+    const harness = mountInChat(
+      shell,
+      <CourierChatIdContext value="chat-scribe">
+        {lineOf("line", turn)}
+      </CourierChatIdContext>,
+    );
+    await whenHistoryDrawn(shell, harness);
+  }
+
+  it("leaves the line to another change it was made beside", async () => {
+    await drawAccept(drawnTurn([settling("notes"), saved("guide")]));
+
+    expect(saidBy(region("line"))).toBe("Updated guide");
+  });
+
+  it("has no name for find to count", async () => {
+    const turn = drawnTurn([settling("notes")]);
+    await drawAccept(turn);
+
+    expect(region("line").childElementCount).toBe(0);
+    expect(namesCounted(turn)).toEqual([]);
+  });
+});
+
+/** What find counts in `turn`, drawn or not. */
+function unitsOf(turn: ReadonlyArray<ChatMessage>) {
+  return buildChatFindRows(turn, "tile", new Set(), {
+    ...PLAIN_FIND_RENDERING,
+    isBotConversationRow: () => true,
+  }).flatMap(({ units }) => units);
+}
+
+function namesCounted(turn: ReadonlyArray<ChatMessage>): readonly string[] {
+  return unitsOf(turn)
+    .map(({ text }) => text)
+    .filter((text) => text !== "");
+}
+
+describe("find on a decision", () => {
+  it("counts the skill's name once the line is drawn, and none before", async () => {
+    const shell = new SkillStoreShell();
+    settleInStore(shell, "notes", "declined");
+    const release = shell.hold("history");
+    const turn = drawnTurn([settling("notes")]);
+    expect(namesCounted(turn)).toEqual([]);
+    mountInChat(shell, lineOf("line", turn));
+    await waitFor(() => expect(shell.callsTo("history")).toHaveLength(1));
+    expect(namesCounted(turn)).toEqual([]);
+
+    release();
+
+    await waitFor(() =>
+      expect(saidBy(region("line"))).toBe("Declined a change to notes"),
+    );
+    const [unit] = unitsOf(turn);
+    expectUnits(unitsOf(turn), { [unit.unitId]: "notes" }, ["Declined"]);
+  });
+});
