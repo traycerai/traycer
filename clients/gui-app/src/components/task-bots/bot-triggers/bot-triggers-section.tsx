@@ -38,6 +38,8 @@ interface SectionProps {
   readonly hostId: string;
   readonly bot: ConnectorBotKey | null;
   readonly sandboxRemoved?: boolean;
+  /** Whether the section is on the screen. */
+  readonly shown: boolean;
   /** Whether a trigger's GitLab project is off the Connectors list. */
   readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
   readonly onConnectors: (provider: ConnectorProviderId) => void;
@@ -65,6 +67,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
   const section = useRef<HTMLDivElement>(null);
   const formRoot = useRef<HTMLDivElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
   useFormFocus({
     section,
     formRoot,
@@ -83,6 +86,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
   const choosing = adding === "choose" && controller.canEdit && !sandboxRemoved;
+  useChoosingFocus({ choosing, backButton, addButton });
   const listHidden = form !== null || choosing;
   const addButtons =
     choosing || sandboxRemoved ? null : (
@@ -109,6 +113,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
         </h2>
         {choosing ? (
           <Button
+            ref={backButton}
             type="button"
             size="sm"
             variant="ghost"
@@ -144,6 +149,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
           hostId={props.hostId}
           controller={controller}
           triggers={triggers}
+          shown={props.shown}
           sandboxRemoved={sandboxRemoved}
           projectOff={props.projectOff}
           stacked={phone}
@@ -210,7 +216,7 @@ function useFormFocus(input: {
     if (closed === formKey) return;
     seen.current = formKey;
     const { activeElement } = document;
-    const lost = activeElement === null || activeElement === document.body;
+    const lost = focusLost();
     if (formKey !== null) {
       const here = section.current?.contains(activeElement) === true;
       if (lost || here) formRoot.current?.focus();
@@ -225,6 +231,27 @@ function useFormFocus(input: {
     ].find((button) => button.dataset.triggerEdit === closed);
     (edit?.disabled === false ? edit : addButton.current)?.focus();
   }, [formKey, section, formRoot, addButton]);
+}
+
+/** Add by hand and Back take each other's place, and the focus with it. */
+function useChoosingFocus(input: {
+  readonly choosing: boolean;
+  readonly backButton: RefObject<HTMLElement | null>;
+  readonly addButton: RefObject<HTMLElement | null>;
+}): void {
+  const { choosing, backButton, addButton } = input;
+  const seen = useRef(choosing);
+  useLayoutEffect(() => {
+    if (seen.current === choosing) return;
+    seen.current = choosing;
+    if (focusLost()) (choosing ? backButton : addButton).current?.focus();
+  }, [choosing, backButton, addButton]);
+}
+
+/** Whether what had the focus is gone from the page. */
+function focusLost(): boolean {
+  const { activeElement } = document;
+  return activeElement === null || activeElement === document.body;
 }
 
 function cardKey({ provider, installKey }: PickedTriggerService): string {

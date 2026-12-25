@@ -18,6 +18,7 @@ export interface ListedTrigger {
   readonly failed: boolean;
 }
 
+/** One removed here, also after Undo. */
 interface RemovedTrigger {
   readonly binding: ConnectorBindingDetails;
   /** Its place in the list as it was drawn at the press. */
@@ -74,11 +75,16 @@ function withRemoved(
   bindings: readonly ConnectorBindingDetails[],
   kept: readonly RemovedTrigger[],
 ): readonly Pick<ListedTrigger, "binding" | "removed">[] {
-  const drawn = bindings.map((binding) => ({ binding, removed: false }));
-  const gone = kept
-    .filter(({ binding }) => bindings.every(({ id }) => id !== binding.id))
-    .toSorted((left, right) => left.at - right.at);
-  for (const { binding, at } of gone)
-    drawn.splice(at, 0, { binding, removed: true });
+  const drawn = bindings
+    .filter(({ id }) => kept.every(({ binding }) => binding.id !== id))
+    .map((binding) => ({ binding, removed: false }));
+  for (const { binding, at } of kept.toSorted((a, b) => a.at - b.at)) {
+    // One brought back stands last in the list until that is read again.
+    const back = bindings.find(({ id }) => id === binding.id);
+    drawn.splice(at, 0, {
+      binding: back ?? binding,
+      removed: back === undefined,
+    });
+  }
   return drawn;
 }
