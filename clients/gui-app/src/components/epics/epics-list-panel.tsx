@@ -38,6 +38,7 @@ import { MobileHistory } from "@/components/epics/mobile/mobile-history";
 import { MobileHistoryDeleteSheet } from "@/components/epics/mobile/mobile-history-delete-sheet";
 import { useHistoryOpenItem } from "@/components/epics/use-history-open-item";
 import { useOnScreenHistoryRefresh } from "@/hooks/home/use-on-screen-history-refresh";
+import { usePickerListRefresh } from "@/hooks/home/use-on-screen-list-refresh";
 import { useOptimisticActivityHistoryItems } from "@/hooks/home/use-optimistic-activity-history-items";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useOnScreen } from "@/hooks/ui/use-on-screen";
@@ -342,7 +343,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     userId: currentUserId,
     hostId,
     enabled: variant !== "picker" && !hasActiveFilters && sort === "recent",
-    refreshEnabled: sort === "recent" && onScreen,
+    refreshEnabled: variant !== "picker" && sort === "recent" && onScreen,
     refreshScope: activityRefreshScope,
     refetch: refetchTasks,
   });
@@ -401,7 +402,14 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     deletePeerId,
     history,
   });
-  useOnScreenHistoryRefresh({ onScreen, ticks: !selectionMode, history });
+  // The split destination picker reads once, on open, for all it shows.
+  const [opening] = useState(() => (variant === "picker" ? {} : null));
+  usePickerListRefresh({ opening, showsTasks: onScreen, list: history });
+  useOnScreenHistoryRefresh({
+    onScreen: variant !== "picker" && onScreen,
+    ticks: !selectionMode,
+    history,
+  });
   const refreshHistory = useCallback(() => {
     abortSelectAll();
     return refetchRef.current();

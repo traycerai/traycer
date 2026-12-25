@@ -241,14 +241,17 @@ function isAnswerRunning(input: {
   readonly isHydratingSearchMatches: boolean;
   readonly tasksQuery: Pick<
     CloudEpicTasksFirstPageQuery,
-    "data" | "isFetching" | "isPlaceholderData"
+    "isLoading" | "isPlaceholderData"
   >;
 }): boolean {
-  const { data, isFetching, isPlaceholderData } = input.tasksQuery;
+  const { tasksQuery } = input;
+  // Another request's page stands in only while this one's first read runs.
+  // Not `isFetching`: read once, it wakes this list for every later re-read.
   return (
     input.isQueryDebouncing ||
     input.isHydratingSearchMatches ||
-    (isFetching && (data === undefined || isPlaceholderData))
+    tasksQuery.isPlaceholderData ||
+    tasksQuery.isLoading
   );
 }
 

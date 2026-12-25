@@ -36,7 +36,8 @@ import { usePaletteLiveQuery } from "@/lib/commands/palette-query-context";
 import { parseScopePrefix } from "@/lib/commands/scopes";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useHistoryQuery } from "@/hooks/home/use-history-query";
-import { useOnScreenListRefresh } from "@/hooks/home/use-on-screen-list-refresh";
+import { usePickerListRefresh } from "@/hooks/home/use-on-screen-list-refresh";
+import { useOnScreen } from "@/hooks/ui/use-on-screen";
 import { usePendingDeleteEpicIds } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import type {
   CommandContext,
@@ -56,7 +57,13 @@ export function taskSearchQuery(paletteQuery: string): string {
   return parsed.scope === "epics" ? parsed.restQuery.trim() : "";
 }
 
-function useEpicsItems(_ctx: CommandContext): ReadonlyArray<CommandItem> {
+/** Whether the palette shows the Tasks group for this text. */
+function showsTasksGroup(paletteQuery: string): boolean {
+  const parsed = parseScopePrefix(paletteQuery);
+  return parsed === null || parsed.scope === "epics";
+}
+
+function useEpicsItems(ctx: CommandContext): ReadonlyArray<CommandItem> {
   const openTabs = useEpicCanvasStore(
     useShallow((state) =>
       state.openTabOrder.flatMap((tabId) => {
@@ -65,7 +72,8 @@ function useEpicsItems(_ctx: CommandContext): ReadonlyArray<CommandItem> {
       }),
     ),
   );
-  const query = taskSearchQuery(usePaletteLiveQuery());
+  const paletteQuery = usePaletteLiveQuery();
+  const query = taskSearchQuery(paletteQuery);
   // `useHistoryQuery` owns the debounce; this only has to hand it the text.
   const search = useMemo<HistorySearchState>(
     () =>
@@ -79,8 +87,14 @@ function useEpicsItems(_ctx: CommandContext): ReadonlyArray<CommandItem> {
     nowMs: null,
     filterOptions: false,
   });
-  // The sources are mounted only while the palette is open.
-  useOnScreenListRefresh({ onScreen: true, ticks: false, list: history });
+  // The context is built anew for each opening, and outlives a sub-page, which
+  // unmounts the sources.
+  const onScreen = useOnScreen();
+  usePickerListRefresh({
+    opening: ctx,
+    showsTasks: onScreen && showsTasksGroup(paletteQuery),
+    list: history,
+  });
 
   const historyItems = history.data?.items;
   // A task whose delete is in flight is still in both lists until the host

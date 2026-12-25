@@ -46,6 +46,7 @@ import {
   cloudEpicTasksPageIdentity,
   cloudEpicTasksPageGeneration,
   endCloudEpicTasksKeptPagesRead,
+  hasCloudEpicTasksCursorPages,
   hasInFlightCloudEpicTasksNextPage,
   keepCloudEpicTasksRowsLeavingFirstPage,
   readCloudEpicTasksFirstPageKeepingPages,
@@ -83,6 +84,10 @@ import {
 } from "@/lib/cloud-epic-tasks-query/activity-page-read";
 import { subscribeDocumentVisibility } from "@/lib/dom/document-visibility";
 import { historyReadCrossedDelete } from "@/lib/cloud-epic-tasks-query/history-read-fence";
+import {
+  readFirstPageUnasked,
+  type UnaskedReader,
+} from "@/lib/cloud-epic-tasks-query/unasked-first-page-read";
 import { queryKeys, uiQueryKeys } from "@/lib/query-keys";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import {
@@ -195,9 +200,14 @@ export interface CloudEpicTasksQueryResult {
   /**
    * `query.error`, while there is nothing to show in its place: neither the
    * cached page, nor rows that only a read the list made itself failed to
-   * replace. A failed {@link refetch} is always stated.
+   * replace.
    */
   readonly firstPageError: Error | null;
+  /**
+   * Why the last {@link refetch} of this page left it as it was, a cached page
+   * included.
+   */
+  readonly refreshError: Error | null;
   readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
   readonly fetchNextPage: () => void;
   /**
@@ -227,16 +237,18 @@ export interface CloudEpicTasksQueryResult {
   /**
    * The activity reconciliation's refresh, under the same refusals as
    * `refetch`. On the Recent order it keeps the pages loaded with "Show more"
-   * and the rows the new first page displaces; on any other it is `refetch`.
+   * and the rows the new first page displaces; on any other it drops them. The
+   * page it finds stays unless the whole answer arrives to replace it.
    * A hidden window may take the page another window read since `notBefore`;
    * see `readPageForActivity`.
    */
   readonly refetchKeepingPages: (notBefore: number) => Promise<unknown>;
   /**
-   * The read a list on screen makes of itself, through
-   * `refetchKeepingPages`. It replaces a page that is held and at least
-   * `minAgeMs` old, and nothing else: a first load and its retry are not its
-   * to send, and a read already in flight answers for it.
+   * The read a list on screen makes of itself, which keeps what
+   * `refetchKeepingPages` keeps. It replaces a page that is held and that
+   * nothing has read, or tried to, for `minAgeMs`: a first load and its retry
+   * are not its to send, and a read already in flight answers for it. It gives
+   * way to a "Show more" and to {@link fetchAllPages}, which continue the page.
    *
    * It also leaves alone an order that cannot keep the pages loaded with
    * "Show more" while there are any. The list then goes stale until something
@@ -364,47 +376,71 @@ function resolveInitialLegAdmission(input: {
   };
 }
 
+/** The refreshes a person asked of one page. */
 interface AskedRefresh {
-  readonly identity: string;
-  /** Once it failed, when the page it left in place was read. */
-  readonly failedOver: number | null;
+  readonly running: boolean;
+  /** The last one to end, where it failed. It stands while a retry runs. */
+  readonly failure: {
+    readonly error: Error;
+    /** When the page it left in place was read. */
+    readonly overPageFrom: number;
+  } | null;
 }
+
+const NO_ASKED_REFRESHES: ReadonlyMap<string, AskedRefresh> = new Map();
 
 /**
  * Follows the refreshes a person asks of this list, so that they are shown
- * running and failing while the list's own re-reads are not.
+ * running and failing while the list's own re-reads are not. Each belongs to
+ * the page it was asked for, whichever page the list shows when it ends.
  */
 function useAskedRefresh(
   identity: string,
   query: CloudEpicTasksFirstPageQuery,
 ): {
   readonly isRefreshing: boolean;
-  /** The page still held is the one the last refresh failed to replace. */
-  readonly refreshFailed: boolean;
+  /** Why the page still held was not replaced by the last refresh of it. */
+  readonly refreshError: Error | null;
+  /** Follows `read`, the refresh of the page cached under `queryKey`. */
   readonly follow: (
-    read: Promise<CloudEpicTasksFirstPageQuery>,
-  ) => Promise<CloudEpicTasksFirstPageQuery>;
+    queryKey: readonly unknown[],
+    read: Promise<unknown>,
+  ) => Promise<unknown>;
 } {
-  const [latest, setLatest] = useState<AskedRefresh | null>(null);
-  const asked = latest?.identity === identity ? latest : null;
+  const queryClient = useQueryClient();
+  const [refreshes, setRefreshes] = useState(NO_ASKED_REFRESHES);
+  const asked = refreshes.get(identity);
+  const failure = asked?.failure ?? null;
   const follow = useCallback(
-    async (read: Promise<CloudEpicTasksFirstPageQuery>) => {
-      const refresh: AskedRefresh = { identity, failedOver: null };
-      setLatest(refresh);
+    async (queryKey: readonly unknown[], read: Promise<unknown>) => {
+      setRefreshes((current) =>
+        new Map(current).set(identity, {
+          running: true,
+          failure: current.get(identity)?.failure ?? null,
+        }),
+      );
       const result = await read;
-      setLatest((current) => {
-        if (current !== refresh) return current;
-        return result.isError
-          ? { identity, failedOver: result.dataUpdatedAt }
+      const page = queryClient.getQueryState<ListTasksResponse>(queryKey);
+      const failure =
+        page?.status === "error" && page.error !== null
+          ? { error: page.error, overPageFrom: page.dataUpdatedAt }
           : null;
-      });
+      setRefreshes((current) =>
+        new Map(current).set(identity, { running: false, failure }),
+      );
       return result;
     },
-    [identity],
+    [identity, queryClient],
   );
+  // `query` is read only where a refresh stands failed. Reading it subscribes
+  // this list to every later re-read, and one that changes no row must not
+  // wake it.
   return {
-    isRefreshing: asked?.failedOver === null && query.isFetching,
-    refreshFailed: asked?.failedOver === query.dataUpdatedAt,
+    isRefreshing: asked?.running === true,
+    refreshError:
+      failure !== null && failure.overPageFrom === query.dataUpdatedAt
+        ? failure.error
+        : null,
     follow,
   };
 }
@@ -1007,6 +1043,7 @@ export function useCloudEpicTasksQueryForClient(
       }
       registerCloudEpicTasksPageIdentity(identity);
       const generation = cloudEpicTasksPageGeneration(identity);
+      const releaseWalk = beginCloudEpicTasksNextPageRead(identity);
       const paging = new AbortController();
       const abortPaging = () => paging.abort();
       const verifyPeer = () => {
@@ -1046,6 +1083,7 @@ export function useCloudEpicTasksQueryForClient(
       } catch {
         return null;
       } finally {
+        releaseWalk();
         stopWatchingPeer();
         stopWatchingManifest();
         signal.removeEventListener("abort", abortPaging);
@@ -1105,7 +1143,7 @@ export function useCloudEpicTasksQueryForClient(
 
   const {
     isRefreshing,
-    refreshFailed,
+    refreshError,
     follow: followRefresh,
   } = useAskedRefresh(identity, query);
   const refetch = useCallback(() => {
@@ -1127,13 +1165,20 @@ export function useCloudEpicTasksQueryForClient(
       return Promise.resolve(undefined);
     }
     endCloudEpicTasksKeptPagesRead(identity);
-    return followRefresh(queryRefetch());
+    if (hostId === null || userId === null) return queryRefetch();
+    return followRefresh(
+      cloudEpicTasksQueryKey(hostId, userId, effectiveRequest),
+      queryRefetch(),
+    );
   }, [
+    effectiveRequest,
     followRefresh,
+    hostId,
     identity,
     initialLegRefused,
     mayDispatchInitialLegNow,
     queryRefetch,
+    userId,
   ]);
 
   const currentTargetRef = useRef<{
@@ -1182,22 +1227,27 @@ export function useCloudEpicTasksQueryForClient(
   }, [hostId, identity, mayDispatchInitialLegNow, userId]);
 
   const keepsPages = cloudEpicTasksRequestKeepsPages(effectiveRequest);
-  const refetchKeepingPages = useCallback(
-    (notBefore: number) => {
+  const readPageUnasked = useCallback(
+    (reader: UnaskedReader, notBefore: number) => {
       if (
         initialLegRefused ||
         !initialLeg.dispatchable ||
+        hostId === null ||
+        userId === null ||
         !isCurrentDispatchableTarget()
       ) {
         return Promise.resolve(undefined);
       }
-      if (!keepsPages || hostId === null || userId === null) {
+      const queryKey = cloudEpicTasksQueryKey(hostId, userId, effectiveRequest);
+      const readUnasked = () =>
+        readFirstPageUnasked({ queryClient, queryKey }, reader, queryRefetch);
+      if (!keepsPages) {
         endCloudEpicTasksKeptPagesRead(identity);
-        return queryRefetch();
+        return readUnasked();
       }
       return readPageForActivity({
         queryClient,
-        queryKey: cloudEpicTasksQueryKey(hostId, userId, effectiveRequest),
+        queryKey,
         identity,
         notBefore,
         isTargetCurrent: isCurrentDispatchableTarget,
@@ -1206,10 +1256,7 @@ export function useCloudEpicTasksQueryForClient(
           isCurrentDispatchableTarget() &&
           !hasInFlightCloudEpicTasksNextPage(identity) &&
           !cloudEpicTasksHasPendingReopen(identity) &&
-          (
-            useCloudEpicTasksPagesStore.getState().pagesByIdentity[identity] ??
-            EMPTY_PAGES
-          ).length === 0,
+          !hasCloudEpicTasksCursorPages(identity),
         expectedLocalPeerId: () => {
           if (hostId !== POOL_HOST_ID) return null;
           const peer = useSelectionAuthorityStore.getState().servingPeer;
@@ -1234,7 +1281,7 @@ export function useCloudEpicTasksQueryForClient(
           }),
         read: () =>
           isCurrentDispatchableTarget()
-            ? readCloudEpicTasksFirstPageKeepingPages(identity, queryRefetch)
+            ? readCloudEpicTasksFirstPageKeepingPages(identity, readUnasked)
             : Promise.resolve(undefined),
       });
     },
@@ -1251,6 +1298,10 @@ export function useCloudEpicTasksQueryForClient(
       userId,
     ],
   );
+  const refetchKeepingPages = useCallback(
+    (notBefore: number) => readPageUnasked("activity", notBefore),
+    [readPageUnasked],
+  );
   const refetchOnScreen = useCallback(
     (minAgeMs: number) => {
       const held =
@@ -1263,16 +1314,13 @@ export function useCloudEpicTasksQueryForClient(
         held?.data !== undefined &&
         held.fetchStatus === "idle" &&
         !isPendingLocalFirstResponse(held.data) &&
-        Date.now() - held.dataUpdatedAt >= minAgeMs;
+        Date.now() - Math.max(held.dataUpdatedAt, held.errorUpdatedAt) >=
+          minAgeMs;
       const losesPages =
-        !keepsPages &&
-        (hasInFlightCloudEpicTasksNextPage(identity) ||
-          (
-            useCloudEpicTasksPagesStore.getState().pagesByIdentity[identity] ??
-            EMPTY_PAGES
-          ).length > 0);
+        hasInFlightCloudEpicTasksNextPage(identity) ||
+        (!keepsPages && hasCloudEpicTasksCursorPages(identity));
       return isReplaceable && !losesPages
-        ? refetchKeepingPages(Date.now())
+        ? readPageUnasked("list", Date.now())
         : Promise.resolve(undefined);
     },
     [
@@ -1281,7 +1329,7 @@ export function useCloudEpicTasksQueryForClient(
       identity,
       keepsPages,
       queryClient,
-      refetchKeepingPages,
+      readPageUnasked,
       userId,
     ],
   );
@@ -1312,6 +1360,7 @@ export function useCloudEpicTasksQueryForClient(
       presentsCachedPage: false,
       firstPagePending: false,
       firstPageError: null,
+      refreshError: null,
       filterUnsupported,
       fetchNextPage,
       nextCursor: null,
@@ -1341,8 +1390,9 @@ export function useCloudEpicTasksQueryForClient(
     firstPageError: statedFirstPageError(
       query,
       presentsCachedPage,
-      refreshFailed,
+      refreshError,
     ),
+    refreshError,
     filterUnsupported: null,
     fetchNextPage,
     nextCursor: lastNextCursor,
@@ -1526,10 +1576,10 @@ function presentFirstPage(
 function statedFirstPageError(
   query: CloudEpicTasksFirstPageQuery,
   presentsCachedPage: boolean,
-  refreshFailed: boolean,
+  refreshError: Error | null,
 ): Error | null {
   if (presentsCachedPage) return null;
-  return query.data === undefined || refreshFailed ? query.error : null;
+  return query.data === undefined ? query.error : refreshError;
 }
 
 function collectPageTasks(

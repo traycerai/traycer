@@ -922,6 +922,8 @@ export function useOptimisticActivityHistoryItems(
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [subscriberId] = useState(() => Symbol("history-activity-subscriber"));
   const refreshEnabled = input.refreshEnabled ?? input.enabled;
+  // Stamps expire on time for a list that shows them, read or not.
+  const projectsStamps = input.enabled || refreshEnabled;
   const refreshScope = input.refreshScope ?? "";
   const scope = JSON.stringify([input.hostId, input.userId, refreshScope]);
   const workingEpicIds = useOwnTurnEpicIds(input.userId);
@@ -1091,7 +1093,7 @@ export function useOptimisticActivityHistoryItems(
     }
   }, [backfilled, input.enabled, input.items, input.userId, scope]);
   useEffect(() => {
-    if (!refreshEnabled || input.userId === null || stamps.size === 0) return;
+    if (!projectsStamps || input.userId === null || stamps.size === 0) return;
     const earliestExpiry = Math.min(
       ...[...stamps.values()].map((stamp) => stamp.expiresAt),
     );
@@ -1103,7 +1105,7 @@ export function useOptimisticActivityHistoryItems(
       Math.max(0, earliestExpiry - Date.now()),
     );
     return () => window.clearTimeout(timer);
-  }, [activitySnapshot, refreshEnabled, input.userId]);
+  }, [activitySnapshot, projectsStamps, input.userId]);
   if (!input.enabled || input.userId === null) return pageItems;
   if (pageItems.length === 0 && backfilled.length === 0) return EMPTY_ITEMS;
   return projectOptimisticHistoryItems(

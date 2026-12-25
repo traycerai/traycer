@@ -763,6 +763,10 @@ describe("History routes its loader, hook, and retained pages through one answer
       { hostId: POOL_HOST_ID, pinned: true },
       { hostId: POOL_HOST_ID, pinned: false },
     ]);
+    // A row whose change is still being saved ignores the press.
+    await waitFor(() => {
+      expect(pin.getAttribute("aria-disabled")).toBeNull();
+    });
 
     const stalePin = screen.getByTestId("epics-list-row-pin");
     const scopeMatches = vi.spyOn(rowPeer, "historyActionScopeMatches");

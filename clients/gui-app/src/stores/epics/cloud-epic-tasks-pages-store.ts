@@ -790,10 +790,10 @@ export async function readCloudEpicTasksFirstPageKeepingPages<Result>(
 }
 
 /**
- * Tracks a "Show more" cursor fetch in flight across every hook observing
- * `identity`, so a background first-page reader in another hook (such as the
- * tray source) knows not to bypass `keepRowsLeavingFirstPage` while page 2 is
- * still on the wire.
+ * Tracks a "Show more" cursor fetch in flight, or a walk through every cursor
+ * page, across every hook observing `identity`, so a background first-page
+ * reader in another hook (such as the tray source) knows not to bypass
+ * `keepRowsLeavingFirstPage` while a further page is still on the wire.
  */
 export function beginCloudEpicTasksNextPageRead(identity: string): () => void {
   const token = Symbol(identity);
@@ -814,6 +814,12 @@ export function beginCloudEpicTasksNextPageRead(identity: string): () => void {
 
 export function hasInFlightCloudEpicTasksNextPage(identity: string): boolean {
   return (inFlightNextPageReadsByIdentity.get(identity)?.size ?? 0) > 0;
+}
+
+/** Whether pages loaded with "Show more" follow the first page of `identity`. */
+export function hasCloudEpicTasksCursorPages(identity: string): boolean {
+  const { pagesByIdentity } = useCloudEpicTasksPagesStore.getState();
+  return identity in pagesByIdentity && pagesByIdentity[identity].length > 0;
 }
 
 function deleteKeptReopenIntent(identity: string): void {

@@ -171,6 +171,7 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
       firstPagePending:
         testState.queryIsPending && !testState.presentsCachedPage,
       firstPageError: null,
+      refreshError: null,
       filterUnsupported: null,
       query: {
         // Facets ride along even on the query branch: the real server computes
@@ -182,6 +183,7 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
             ? testState.response
             : { tasks, hasMore: false, facets: testState.response.facets },
         isPending: testState.queryIsPending,
+        isLoading: testState.queryIsPending && testState.isFetching,
         isFetching: testState.isFetching,
         isPlaceholderData: testState.isPlaceholderData,
         error: null,

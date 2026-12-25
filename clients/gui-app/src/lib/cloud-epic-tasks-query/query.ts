@@ -49,6 +49,10 @@ import {
   historyReadSequence,
 } from "@/lib/cloud-epic-tasks-query/history-read-fence";
 import { CloudEpicTasksRequestContextTimeoutError } from "@/lib/cloud-epic-tasks-query/request-context-timeout-error";
+import {
+  answerReplacing,
+  unaskedReaderOf,
+} from "@/lib/cloud-epic-tasks-query/unasked-first-page-read";
 import { CloudEpicTasksVerdictWithdrawnError } from "@/lib/cloud-epic-tasks-query/verdict-withdrawn-error";
 import {
   negotiatedListTasksSortsByCreated,
@@ -102,6 +106,8 @@ import {
   cloudEpicTasksPageIdentity,
   cloudEpicTasksPendingReopenSeq,
   completeCloudEpicTasksFirstPageFetch,
+  hasCloudEpicTasksCursorPages,
+  hasInFlightCloudEpicTasksNextPage,
   keepCloudEpicTasksRowsLeavingFirstPage,
   resetCloudEpicTasksPageIdentity,
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
@@ -805,6 +811,7 @@ export function cloudEpicTasksFirstPageQueryOptions(
       const queryKey = cloudEpicTasksQueryKey(hostId, userId, request);
       const identity = cloudEpicTasksPageIdentity(hostId, userId, request);
       const pendingReopenSeq = cloudEpicTasksPendingReopenSeq(identity);
+      const held = client.getQueryData<ListTasksResponse>(queryKey);
       // Query dispatch, not a consumer-owned wrapper, defines this page's
       // replacement boundary. Any active invalidation or raw Query.refetch
       // therefore clears retained cursor pages before either its first page or
@@ -812,7 +819,7 @@ export function cloudEpicTasksFirstPageQueryOptions(
       // the exception, and it needs the page it replaces to say which rows
       // leave it.
       const replacedPage = cloudEpicTasksFirstPageDispatchKeepsPages(identity)
-        ? client.getQueryData<ListTasksResponse>(queryKey)
+        ? held
         : undefined;
       if (replacedPage === undefined) {
         resetCloudEpicTasksPageIdentity(identity);
@@ -831,13 +838,35 @@ export function cloudEpicTasksFirstPageQueryOptions(
               previousFirstPage: replacedPage,
             },
       );
-      const firstPage = fetchCloudEpicTasksFirstPageByHostId(hostId, userId, {
+      // A read nobody asked for waits for the whole answer: the local half
+      // alone is less than the page on screen, and its cloud half can fail.
+      const unaskedReader = unaskedReaderOf(signal);
+      const keptUnlessReplaced =
+        unaskedReader !== null &&
+        held !== undefined &&
+        held.completeness?.cloudPage !== "pending"
+          ? held
+          : null;
+      const answer = fetchCloudEpicTasksFirstPageByHostId(hostId, userId, {
         request,
         abortSignal: signal,
-        localFirstPhase: "initial",
+        localFirstPhase: keptUnlessReplaced === null ? "initial" : "revalidate",
         requestContextPolicy: "wait",
         queryClient: client,
       });
+      const firstPage =
+        keptUnlessReplaced === null
+          ? answer
+          : answerReplacing(keptUnlessReplaced, answer, {
+              signal,
+              isBeingExtended: () =>
+                unaskedReader === "list" &&
+                (hasInFlightCloudEpicTasksNextPage(identity) ||
+                  (replacedPage === undefined &&
+                    hasCloudEpicTasksCursorPages(identity))),
+              isStale: () =>
+                client.getQueryState(queryKey)?.isInvalidated === true,
+            });
       return firstPage.then((page) => {
         // Fresh unaliased wrapper so only this fetch's own `setData` write
         // triggers `applyPendingFirstPageCommit`, never a manual patch or an

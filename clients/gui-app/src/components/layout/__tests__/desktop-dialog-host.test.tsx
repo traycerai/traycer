@@ -91,6 +91,7 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
       refetch: vi.fn(),
     },
     firstPageError: null,
+    refreshError: null,
     refetch: () => Promise.resolve(undefined),
     fetchNextPage: vi.fn(),
     hasNextPage: false,

@@ -63,7 +63,7 @@ describe("useTrayEpicsSource", () => {
     useTrayProjectionStore.getState().reset();
   });
 
-  it("moves a row up for own activity without ever reading the list", async () => {
+  it("lifts a row for own activity for ten minutes, without reading the list", async () => {
     vi.useFakeTimers();
     const refetchTasks = vi.fn(() => Promise.resolve(undefined));
     const items = [
@@ -87,10 +87,16 @@ describe("useTrayEpicsSource", () => {
     });
     expect(trayOrder()).toEqual(["epic-a", "epic-b"]);
 
-    // Past the activity layer's debounce and every retry it has.
+    // Past the activity layer's debounce and every retry it has, and short of
+    // the ten minutes a stamp lasts.
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
     });
+    expect(trayOrder()).toEqual(["epic-a", "epic-b"]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(trayOrder()).toEqual(["epic-b", "epic-a"]);
     expect(refetchTasks).not.toHaveBeenCalled();
   });
 });

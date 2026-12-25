@@ -92,6 +92,7 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
     isCloudPagePending: false,
     isFetchingNextPage: false,
     firstPageError: null,
+    refreshError: null,
     initialLegRefused: false,
     hasNextPage: mocks.hasNextPage,
     fetchNextPage: mocks.fetchNextPage,
