@@ -249,7 +249,7 @@ it("a draft a queue edit has set aside still holds its dashboard request, until 
     contentWithRequests(["request-1"]),
     null,
   );
-  const removed = vi.fn();
+  const removed = vi.fn(() => Promise.resolve(true));
   const stop = watchRemovedRequests("epic-1", removed);
   const { result, unmount } = renderHook(() =>
     useChatQueueActions(
@@ -272,7 +272,7 @@ it("a draft a queue edit has set aside still holds its dashboard request, until 
 
 it("cancelling a queued message takes its dashboard request from the queue", () => {
   vi.useFakeTimers();
-  const removed = vi.fn();
+  const removed = vi.fn(() => Promise.resolve(true));
   const stop = watchRemovedRequests("epic-1", removed);
   const item = queuedPromptItem(
     "next_turn",

@@ -36,7 +36,7 @@ it.each([
       queue: { ...state.queue, items: [item] },
       submitQueueEdit: () => actionId,
     }));
-    const removed = vi.fn();
+    const removed = vi.fn(() => Promise.resolve(true));
     const stop = watchRemovedRequests("epic-1", removed);
     const { result } = renderHook(() => useChatActions(chat));
     const content = contentWithRequests(["request-2"]);

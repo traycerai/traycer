@@ -98,7 +98,7 @@ function subscribeQueues(epicId: string, onChange: () => void): () => void {
  * Cancels a request the person took out of its draft or of the queue. One
  * that left its draft because it was sent is the agent's by now, and stays, as
  * does one a queued message still carries, such as when its host refused the
- * edit.
+ * edit. Tried again later when the host can't be asked or the cancel fails.
  */
 export function useCancelRemovedRequests(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -112,12 +112,14 @@ export function useCancelRemovedRequests(input: {
   });
   const writes = useDashboardChangeWrites({ client, epicId });
   const cancelRemoved = useEffectEvent(
-    async (requestId: string, from: RequestTakenFrom) => {
-      if (client === null) return;
-      const { data } = await refetch();
+    async (requestId: string, from: RequestTakenFrom): Promise<boolean> => {
+      if (client === null) return false;
+      const { data, isSuccess } = await refetch();
       // Put back in a draft while the host was asked.
-      if (isHeldRequest(epicId, requestId)) return;
-      const state = data?.requests.find(
+      if (isHeldRequest(epicId, requestId)) return true;
+      // A failed read still has the last answer, from before a send perhaps.
+      if (!isSuccess) return false;
+      const state = data.requests.find(
         (request) => request.requestId === requestId,
       )?.state;
       const taken =
@@ -125,14 +127,15 @@ export function useCancelRemovedRequests(input: {
         (state === "sent" &&
           from !== "emptiedDraft" &&
           !isQueued(epicId, requestId));
-      if (taken) await writes.answer("cancel", requestId);
+      return !taken || (await writes.answer("cancel", requestId));
     },
   );
   useEffect(() => {
     // One after the other: a message can carry more than one request.
-    let last = Promise.resolve();
+    let last = Promise.resolve(true);
     return watchRemovedRequests(epicId, (requestId, from) => {
       last = last.then(() => cancelRemoved(requestId, from));
+      return last;
     });
   }, [epicId]);
 }

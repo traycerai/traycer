@@ -17,10 +17,12 @@ import {
   useCancelRemovedRequests,
   useDraftedRequests,
 } from "@/hooks/factory-dashboard/use-drafted-requests";
+import { useFactoryDashboardQuery } from "@/hooks/factory-dashboard/use-factory-dashboard-query";
 import { contentWithRequests } from "@/lib/factory-dashboard/__tests__/dashboard-request-content";
 import {
   draftedRequests,
   EMPTIED_DRAFT_SETTLE_MS,
+  REMOVED_REQUEST_RETRY_MS,
   REMOVED_REQUEST_SETTLE_MS,
   removeDraftedRequest,
   takeRequestsFromQueue,
@@ -132,7 +134,9 @@ describe("requests waiting in drafts", () => {
 });
 
 describe("noticing a request the person removed", () => {
-  const removed = vi.fn<(requestId: string, from: RequestTakenFrom) => void>();
+  const removed = vi.fn((_requestId: string, _from: RequestTakenFrom) =>
+    Promise.resolve(true),
+  );
   let stop: () => void = () => undefined;
 
   beforeEach(() => {
@@ -204,21 +208,23 @@ describe("cancelling a removed request", () => {
     type(drafted);
   });
 
-  function watch(): { readonly unmount: () => void } {
+  function withQueries() {
     const queryClient = new QueryClient();
+    return (props: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        {props.children}
+      </QueryClientProvider>
+    );
+  }
+
+  function watch(): { readonly unmount: () => void } {
     return renderHook(
       () =>
         useCancelRemovedRequests({
           client: host.client,
           epicId: DASHBOARD_EPIC_ID,
         }),
-      {
-        wrapper: (props: { readonly children: ReactNode }) => (
-          <QueryClientProvider client={queryClient}>
-            {props.children}
-          </QueryClientProvider>
-        ),
-      },
+      { wrapper: withQueries() },
     );
   }
 
@@ -334,6 +340,105 @@ describe("cancelling a removed request", () => {
 
       await wait(EMPTIED_DRAFT_SETTLE_MS);
       expect(host.writes()).toEqual(["create", "create"]);
+    });
+  });
+
+  describe("when the host fails", () => {
+    const READ = "host.factory.dashboard.get";
+    const WRITE = "host.factory.dashboard.request";
+
+    /** Until the answer is called, the host fails what it is asked. */
+    function failing(method: typeof READ | typeof WRITE): () => void {
+      const failure = vi
+        .spyOn(host.handlers, method)
+        .mockRejectedValue(new Error("connection lost"));
+      return () => failure.mockRestore();
+    }
+
+    /** The first try, with the reads that follow a failed one. */
+    async function firstTry(settleMs: number): Promise<void> {
+      await wait(settleMs);
+      await wait(10_000);
+    }
+
+    it("keeps one sent since the last answer, when it can't be asked", async () => {
+      renderHook(
+        () => {
+          useFactoryDashboardQuery({
+            client: host.client,
+            epicId: DASHBOARD_EPIC_ID,
+            enabled: true,
+          });
+          useCancelRemovedRequests({
+            client: host.client,
+            epicId: DASHBOARD_EPIC_ID,
+          });
+        },
+        { wrapper: withQueries() },
+      );
+      await wait(100);
+      failing(READ);
+      host.send(requestId);
+      emptyDraft();
+
+      await firstTry(EMPTIED_DRAFT_SETTLE_MS);
+      expect(host.request(requestId).state).toBe("sent");
+      expect(host.writes()).toEqual(["create"]);
+    });
+
+    it.each([
+      { failed: "read", method: READ },
+      { failed: "cancel", method: WRITE },
+    ] as const)(
+      "cancels it later after a failed $failed",
+      async ({ method }) => {
+        watch();
+        const recover = failing(method);
+        type(TYPED);
+        await firstTry(REMOVED_REQUEST_SETTLE_MS);
+        expect(host.request(requestId).state).toBe("draft");
+        recover();
+
+        await wait(REMOVED_REQUEST_RETRY_MS);
+        expect(host.request(requestId).state).toBe("cancelled");
+      },
+    );
+
+    it("keeps one put back in the draft before the next try", async () => {
+      watch();
+      const recover = failing(WRITE);
+      type(TYPED);
+      await firstTry(REMOVED_REQUEST_SETTLE_MS);
+      recover();
+      type(drafted);
+
+      await wait(REMOVED_REQUEST_RETRY_MS);
+      expect(host.request(requestId).state).toBe("draft");
+    });
+
+    it("keeps one the host says was sent by the next try", async () => {
+      watch();
+      const recover = failing(READ);
+      emptyDraft();
+      await firstTry(EMPTIED_DRAFT_SETTLE_MS);
+      recover();
+      host.send(requestId);
+
+      await wait(REMOVED_REQUEST_RETRY_MS);
+      expect(host.request(requestId).state).toBe("sent");
+    });
+
+    it("tries no more once the dashboard is gone", async () => {
+      const { unmount } = watch();
+      const recover = failing(READ);
+      type(TYPED);
+      await wait(REMOVED_REQUEST_SETTLE_MS);
+      unmount();
+      await wait(10_000);
+      recover();
+
+      await wait(REMOVED_REQUEST_RETRY_MS);
+      expect(host.request(requestId).state).toBe("draft");
     });
   });
 
