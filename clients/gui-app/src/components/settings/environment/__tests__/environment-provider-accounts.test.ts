@@ -59,6 +59,11 @@ const signedOut: Partial<ProviderRow> = {
 const unchecked: Partial<ProviderRow> = {
   localSignIn: { status: "unchecked", needsSignIn: false },
 };
+/** A credential nobody checked: listed, with no status of its own. */
+const configured: Partial<ProviderRow> = {
+  ...unchecked,
+  profiles: [ambientRow("configured")],
+};
 
 describe("environmentLocalSignInStatus", () => {
   it.each([
@@ -115,6 +120,11 @@ describe("environmentLocalSignInStatus", () => {
       ],
       expected: "local sign-in",
     },
+    {
+      when: "a computer lists a credential it could not check",
+      computers: [computer("Studio", configured)],
+      expected: "local sign-in",
+    },
   ])("says $expected when $when", ({ computers, expected }) => {
     expect(environmentLocalSignInStatus(computers, "claude-code")).toBe(
       expected,
@@ -130,6 +140,10 @@ describe("environmentProviderAccounts", () => {
       new Map(),
     ).localSignIns.map((row) => row.profile);
   }
+
+  it("shows the row a computer lists for a credential it could not check", () => {
+    expect(listedRows(configured)).toEqual([ambientRow("configured")]);
+  });
 
   it.each([
     { found: "authenticated", shown: 1 },

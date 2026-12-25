@@ -38,10 +38,8 @@ export function environmentProviderAccounts(
     const state = computerProviderState(computer, providerId);
     if (state?.localSignIn === undefined) continue;
     const signIn = state.localSignIn;
-    if (signIn.status === "signed-in") {
-      const ambient = state.profiles.find(
-        (profile) => profile.kind === "ambient",
-      );
+    const ambient = listedLocalSignIn(state);
+    if (signIn.status === "signed-in" || ambient !== undefined) {
       const folded = state.profiles.find(
         (profile) => profile.terminalOnThisComputer === true,
       );
@@ -79,6 +77,13 @@ export function environmentProviderAccounts(
     ),
     localSignIns,
   };
+}
+
+/** The local sign-in's own row, which a computer also lists for one it could not check, such as an API key. */
+function listedLocalSignIn(
+  state: ComputerProviderState,
+): ProviderProfile | undefined {
+  return state.profiles.find((profile) => profile.kind === "ambient");
 }
 
 export function matchedHostProfileForRow(
@@ -132,7 +137,9 @@ export function environmentLocalSignInStatus(
     );
   if (
     statesOf(computers).some(
-      (state) => state.localSignIn?.status === "signed-in",
+      (state) =>
+        state.localSignIn?.status === "signed-in" ||
+        listedLocalSignIn(state) !== undefined,
     )
   )
     return "local sign-in";
