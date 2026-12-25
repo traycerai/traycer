@@ -5,7 +5,7 @@ import { linearNeed } from "@traycer/protocol/environment/linear-standing";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import type { ConnectorServicesResult } from "@/hooks/environment/use-connector-services";
 import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
-import { useRunnerHostOrNull } from "@/providers/use-runner-host";
+import { useAppReturn } from "@/hooks/use-app-return";
 
 /** How often the services are read while a row waits for something in Linear. */
 const WAITING_POLL_MS = 5_000;
@@ -17,7 +17,7 @@ const WAITING_POLL_MS = 5_000;
  * server can hear of the change after the person is back.
  *
  * A Connect view rereads on a return only from the returned press until Teams
- * is connected: its Connect is out of reach during a read.
+ * is connected.
  */
 export function useConnectorServiceRereads(
   environmentId: string | null,
@@ -26,7 +26,6 @@ export function useConnectorServiceRereads(
 ): () => void {
   const { data, readAt } = services;
   const queries = useQueryClient();
-  const runner = useRunnerHostOrNull();
   const [addingToTeam, setAddingToTeam] = useState(false);
   const teams = data?.connectors.find((row) => row.catalogueId === "teams");
   if (
@@ -36,7 +35,7 @@ export function useConnectorServiceRereads(
   )
     setAddingToTeam(false);
 
-  const reread = useEffectEvent(async () => {
+  const reread = async (): Promise<void> => {
     const moved = await services.reread();
     if (!moved || environmentId === null) return;
     // The servers and bots on screen were read for the rows as they were.
@@ -45,21 +44,9 @@ export function useConnectorServiceRereads(
       "environment.configuration.items",
     ]);
     await invalidateBotConnectorSettings(queries);
-  });
-
-  const onReturn = !visiting || addingToTeam;
-  useEffect(() => {
-    if (!onReturn) return;
-    const returned = (): void => void reread();
-    window.addEventListener("focus", returned);
-    const resumed = runner?.onSystemResumed((event) => {
-      if (!event.screenLocked) returned();
-    });
-    return () => {
-      resumed?.dispose();
-      window.removeEventListener("focus", returned);
-    };
-  }, [onReturn, runner]);
+  };
+  useAppReturn(!visiting || addingToTeam, () => void reread());
+  const pollNow = useEffectEvent(reread);
 
   const waits =
     !visiting &&
@@ -67,7 +54,7 @@ export function useConnectorServiceRereads(
   useEffect(() => {
     if (!waits) return;
     const poll = window.setInterval(() => {
-      if (document.visibilityState === "visible") void reread();
+      if (document.visibilityState === "visible") void pollNow();
     }, WAITING_POLL_MS);
     return () => window.clearInterval(poll);
   }, [waits]);
