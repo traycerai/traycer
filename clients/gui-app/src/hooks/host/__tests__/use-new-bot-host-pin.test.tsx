@@ -14,7 +14,10 @@ import {
   type SandboxStartAuth,
 } from "@/components/host/sandbox-starts";
 import { sandboxHostEntryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { useNewBotHostPin } from "@/hooks/host/use-new-bot-host-pin";
+import {
+  readNextBotHostId,
+  useNewBotHostPin,
+} from "@/hooks/host/use-new-bot-host-pin";
 import { AuthService } from "@/lib/auth/auth-service";
 import { SETTINGS } from "@/lib/bots-in-tasks/__tests__/first-send-test-support";
 import {
@@ -111,32 +114,55 @@ function mount(namedHostId: string | null) {
   return renderHook(() => useNewBotHostPin(EPIC, namedHostId));
 }
 
+let directoryEntries: readonly HostDirectoryEntry[] = [];
+const directoryListeners = new Set<() => void>();
+
 function listDirectory(entries: readonly HostDirectoryEntry[]): void {
+  directoryEntries = entries;
   installHostConnectionRegistrySource({
     directory: {
       findById: (hostId) =>
-        entries.find((entry) => entry.hostId === hostId) ?? null,
-      onDirectoryChanged: () => ({ dispose: () => undefined }),
+        directoryEntries.find((entry) => entry.hostId === hostId) ?? null,
+      onDirectoryChanged: (listener) => {
+        directoryListeners.add(listener);
+        return {
+          dispose: () => {
+            directoryListeners.delete(listener);
+          },
+        };
+      },
     },
     leases: null,
   });
+}
+
+function pushDirectoryEntries(entries: readonly HostDirectoryEntry[]): void {
+  directoryEntries = entries;
+  for (const listener of [...directoryListeners]) listener();
 }
 
 beforeEach(() => {
   useSurfaceHostSelectionStore.getState().resetForTests();
   useNewConversationModalStore.getState().resetForTests();
   useSelectionAuthorityStore.getState().reset();
+  directoryListeners.clear();
   listDirectory([]);
   rule(["pc-last", "pc-other"], { lastUsedHostId: "pc-last", chatsRead: true });
 });
 
 afterEach(() => {
   cleanup();
+  directoryListeners.clear();
+  directoryEntries = [];
   resetHostConnectionRegistryForTest();
   useSurfaceHostSelectionStore.getState().resetForTests();
   useNewConversationModalStore.getState().resetForTests();
   useSelectionAuthorityStore.getState().reset();
-  useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
   mocks.answer.current = null;
 });
 
@@ -478,6 +504,60 @@ describe("useNewBotHostPin keeps a computer's folders with the draft", () => {
     expect(draftNow()?.keptWorkspace).toBeUndefined();
     expect(draftNow()?.workspace?.folders).toEqual(["/repo"]);
   });
+
+  it("keeps folders set aside while the computer's directory row is absent, and restores them when it arrives", () => {
+    listDirectory([
+      listedComputerEntry("pc-held", "Studio", "connectable"),
+      sandboxHostEntryFixture("sbx-1", "awake", false),
+    ]);
+    const sandbox = sandboxRow("sbx-1", {
+      owner: OWN,
+      state: "awake",
+      summary: {},
+      frozen: false,
+    });
+    const machine = computerRow("pc-held", {
+      owner: TEAM,
+      local: true,
+      offline: false,
+    });
+    const answerFor = (teamId: string | null) =>
+      newBotHost(
+        newBotFacts({
+          hosts: [machine, sandbox],
+          leases: leasesOf("ready", "pc-held", "pc-other", "sbx-1"),
+          team: { kind: "read", teamId },
+        }),
+      );
+    mocks.answer.current = answerFor(TEAM_ID);
+    act(() => holdWithFolders("pc-held"));
+    const { rerender } = mount(null);
+
+    mocks.answer.current = answerFor(null);
+    rerender();
+    expect(draftNow()?.keptWorkspace?.folders).toEqual(["/repo"]);
+
+    act(() => {
+      useNewConversationModalStore
+        .getState()
+        .setPlacedHost(EPIC, { hostId: "pc-other", chosenBy: "person" });
+    });
+    rerender();
+
+    expect(draftNow()?.workspace).toBeNull();
+    expect(draftNow()?.keptWorkspace?.folders).toEqual(["/repo"]);
+
+    act(() => {
+      pushDirectoryEntries([
+        listedComputerEntry("pc-held", "Studio", "connectable"),
+        listedComputerEntry("pc-other", "Other", "connectable"),
+        sandboxHostEntryFixture("sbx-1", "awake", false),
+      ]);
+    });
+
+    expect(draftNow()?.keptWorkspace).toBeUndefined();
+    expect(draftNow()?.workspace?.folders).toEqual(["/repo"]);
+  });
 });
 
 describe("useNewBotHostPin and the task's pin", () => {
@@ -499,5 +579,37 @@ describe("useNewBotHostPin and the task's pin", () => {
     });
 
     expect(placed()?.chosenBy).not.toBe("person");
+  });
+
+  it("keeps a task pin on a down host for readNextBotHostId, and drops it once membership confirms the host left", () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
+      profile: {
+        userId: VIEWER_ID,
+        userName: VIEWER_ID,
+        email: "",
+        avatarUrl: null,
+      },
+    });
+    const authority = mountTestSelectionAuthority({
+      accountId: VIEWER_ID,
+      hosts: [fleetEntry("pc-pin"), fleetEntry("pc-other")],
+      readyComputers: ["pc-pin", "pc-other"],
+    });
+    act(() => {
+      useSurfaceHostSelectionStore
+        .getState()
+        .setSelection(newBotSurfaceKey(EPIC), "pc-pin");
+      authority.goCold("pc-pin");
+    });
+
+    expect(readNextBotHostId(EPIC)).toBe("pc-pin");
+
+    act(() => {
+      authority.publishFleet([fleetEntry("pc-other")], null);
+    });
+
+    expect(readNextBotHostId(EPIC)).toBe("pc-last");
   });
 });

@@ -4117,7 +4117,9 @@ function seedWorkspaceFromMemory(
 ): LandingDraftWorkspaceSnapshot {
   if (!(draft.workspaceSeedPending ?? unseeded)) return draft.workspace;
   const remembered = readLandingDraftWorkspaceSnapshotForHost(hostId);
-  return remembered === null || remembered.folders.length === 0
+  return remembered === null ||
+    remembered.folders.length === 0 ||
+    sameLandingDraftWorkspace(remembered, draft.workspace)
     ? draft.workspace
     : remembered;
 }
@@ -4222,7 +4224,12 @@ function foldersFromHostDocument(
 ): Pick<LandingDraftTab, "workspace"> & PlacementFields {
   if (existing === undefined) return { workspace };
   const placement = placementFieldsOf(existing);
-  if (!draftFoldersAside(existing)) return { workspace, ...placement };
+  if (!draftFoldersAside(existing))
+    // Folders this device remembered are in no document until the next edit.
+    return existing.workspaceSeedPending === true &&
+      workspace.folders.length === 0
+      ? { workspace: existing.workspace, ...placement }
+      : { workspace, ...placement };
   return sameLandingDraftWorkspace(
     landingDocumentWorkspace(existing),
     workspace,
@@ -4237,7 +4244,7 @@ function foldersFromHostDocument(
 
 interface PlacedDraftFolders {
   readonly workspace: LandingDraftWorkspaceSnapshot;
-  /** The workspace is empty until its host's folders are known. */
+  /** The folders are the host's remembered ones, known or not: no choice yet. */
   readonly pending: boolean;
   /** The computer's folders to keep aside, or `null`. */
   readonly kept: LandingDraftWorkspaceSnapshot | null;
@@ -4255,13 +4262,12 @@ function placedDraftFolders(
     kept: draft.keptWorkspace ?? null,
   };
   const leavesSandbox = draftOnRuleSandbox(draft);
-  const remembered = (): Omit<PlacedDraftFolders, "kept"> => {
-    const workspace = readLandingDraftWorkspaceSnapshotForHost(hostId);
-    return {
-      workspace: workspace ?? emptyLandingDraftWorkspaceSnapshot(),
-      pending: workspace === null,
-    };
-  };
+  const remembered = (): Omit<PlacedDraftFolders, "kept"> => ({
+    workspace:
+      readLandingDraftWorkspaceSnapshotForHost(hostId) ??
+      emptyLandingDraftWorkspaceSnapshot(),
+    pending: true,
+  });
   if (isSandboxHostId(hostId)) {
     if (!byRule || draft.ruleHostId === hostId) return stays;
     // What a sandbox gave the draft is nobody's choice to keep.
@@ -5324,13 +5330,17 @@ function landingRowFromHostDocument({
     document.workspace === null
       ? emptyLandingDraftWorkspaceSnapshot()
       : document.workspace;
+  const folders = foldersFromHostDocument(workspace, existing);
   // A copy whose content (text, images, folders, run settings) equals the
   // clean row's keeps the local caret: it reaches the host with the next
   // content edit.
   const sameContent =
     existing !== undefined &&
     sameBody &&
-    sameLandingDraftWorkspace(landingDocumentWorkspace(existing), workspace) &&
+    sameLandingDraftWorkspace(
+      landingDocumentWorkspace(existing),
+      landingDocumentWorkspace(folders),
+    ) &&
     sameNullableChatRunSettings(existing.settings, preferences.settings);
   return {
     takesHostSelection: !sameContent,
@@ -5342,7 +5352,7 @@ function landingRowFromHostDocument({
         ? Math.max(existing.lastTouchedAt, document.lastTouchedAt)
         : document.lastTouchedAt,
       ...preferences,
-      ...foldersFromHostDocument(workspace, existing),
+      ...folders,
       adoption: { state: "adopted", hostId: document.adoption.hostId },
       localContentEditId: sameBody ? existing?.localContentEditId : undefined,
       retainedContentEditId: existing?.retainedContentEditId,

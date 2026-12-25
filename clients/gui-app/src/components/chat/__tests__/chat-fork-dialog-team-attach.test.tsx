@@ -60,6 +60,7 @@ const dialogMocks = vi.hoisted(() => ({
   /** Every `epic.createChat` the dialog sent, with the client it was sent on. */
   creates: [] as Array<{ readonly client: unknown; readonly input: unknown }>,
   events: [] as string[],
+  completeCreates: false,
   clientsByHostId: new Map<string, unknown>(),
   /** The host the app-wide (effective) client belongs to. */
   appWideHostId: "tab-host-id",
@@ -81,9 +82,22 @@ vi.mock("sonner", async (importOriginal) => {
 
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   useEpicCreateChatForHostClient: (client: unknown) => ({
-    mutate: (input: unknown) => {
+    mutate: (
+      input: unknown,
+      options:
+        | {
+            readonly onSuccess?: (result: {
+              readonly chatId: string;
+              readonly refusal?: undefined;
+            }) => void;
+          }
+        | undefined,
+    ) => {
       dialogMocks.events.push("create");
       dialogMocks.creates.push({ client, input });
+      if (dialogMocks.completeCreates) {
+        options?.onSuccess?.({ chatId: "forked-chat" });
+      }
     },
     isPending: false,
     error: null,
@@ -252,6 +266,10 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
   }),
 }));
 
+import {
+  newBotSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 import { ChatForkDialog, type ChatForkDialogTarget } from "../chat-fork-dialog";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { useSeededWorkspaceSnapshotStore } from "@/stores/worktree/seeded-workspace-snapshot-store";
@@ -704,7 +722,9 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
   beforeEach(async () => {
     dialogMocks.creates.length = 0;
     dialogMocks.events.length = 0;
+    dialogMocks.completeCreates = false;
     dialogMocks.toastError.mockReset();
+    useSurfaceHostSelectionStore.getState().resetForTests();
     attachCalls.length = 0;
     heldAttachmentPost = null;
     onOpenChange.mockReset();
@@ -798,6 +818,7 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
     publishEnvironmentArmScope(null, false);
     resetNegotiatedManifests();
     resetHostConnectionRegistryForTest();
+    useSurfaceHostSelectionStore.getState().resetForTests();
     useWorktreeIntentStagingStore.getState().resetForTests();
     useSeededWorkspaceSnapshotStore.getState().resetForTests();
     cleanup();
@@ -1198,5 +1219,25 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
     expect(arm.result.current.map((chat) => chat.identity.chatId)).toEqual([
       "team-fork",
     ]);
+  });
+
+  it("keeps a task pin changed while waiting for the team attachment after the fork is created", async () => {
+    dialogMocks.completeCreates = true;
+    const pinKey = newBotSurfaceKey("epic-test");
+    useSurfaceHostSelectionStore.getState().setSelection(pinKey, TAB_HOST_ID);
+    await startFork();
+
+    act(() => {
+      useSurfaceHostSelectionStore.getState().setSelection(pinKey, "host-b");
+    });
+
+    attachCalls[0]?.settle("resolve");
+    await waitFor(() => {
+      expect(dialogMocks.creates).toHaveLength(1);
+    });
+
+    expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
+      "host-b",
+    );
   });
 });

@@ -72,6 +72,8 @@ import {
 import {
   composerSurfaceKey,
   landingDraftOwnSurfaceKey,
+  newBotSurfaceKey,
+  newConversationSurfaceKey,
   tabSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -5839,5 +5841,129 @@ describe("runStagedSandbox just after a wake", () => {
 
     expect(auth.listReads).toBe(reads);
     expect(held.calls).toHaveLength(1);
+  });
+});
+
+describe("handOff for a New bot dialog whose draft was moved", () => {
+  const TEXT_DOC = {
+    type: "doc" as const,
+    content: [
+      {
+        type: "paragraph" as const,
+        content: [{ type: "text" as const, text: "keep on picked host" }],
+      },
+    ],
+  };
+  const EMPTY_DOC = {
+    type: "doc" as const,
+    content: [{ type: "paragraph" as const }],
+  };
+
+  it("keeps the draft on the computer a person picked while a New bot create ran, sets no pin, and clears the stage", async () => {
+    const epicId = "epic-handoff-picked";
+    surfaceKey = newConversationSurfaceKey(epicId);
+    onTestFinished(() =>
+      useNewConversationModalStore.getState().resetForTests(),
+    );
+    const { deps } = harness(
+      {
+        createSandbox: () => {
+          const drafts = useNewConversationModalStore.getState();
+          drafts.setContent(epicId, TEXT_DOC);
+          drafts.setPlacedHost(epicId, {
+            hostId: "computer-a",
+            chosenBy: "person",
+          });
+          return created;
+        },
+      },
+      true,
+    );
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+
+    await run(false, deps);
+
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+        ?.placedHost,
+    ).toEqual({ hostId: "computer-a", chosenBy: "person" });
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[
+        newBotSurfaceKey(epicId)
+      ],
+    ).toBeUndefined();
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+  });
+
+  it("takes the sandbox as usual when the draft is empty even though its host was picked", async () => {
+    const epicId = "epic-handoff-empty";
+    surfaceKey = newConversationSurfaceKey(epicId);
+    onTestFinished(() =>
+      useNewConversationModalStore.getState().resetForTests(),
+    );
+    const { deps } = harness(
+      {
+        createSandbox: () => {
+          const drafts = useNewConversationModalStore.getState();
+          drafts.setContent(epicId, EMPTY_DOC);
+          drafts.setPlacedHost(epicId, {
+            hostId: "computer-a",
+            chosenBy: "person",
+          });
+          return created;
+        },
+      },
+      true,
+    );
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+
+    await run(false, deps);
+
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+        ?.placedHost,
+    ).toBeUndefined();
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[
+        newBotSurfaceKey(epicId)
+      ],
+    ).toBe(NEW_HOST_ID);
+    expect(readStagedSandbox(surfaceKey)?.phase).toBe("handoff");
+  });
+
+  it("takes the sandbox as usual when the draft's host was only held", async () => {
+    const epicId = "epic-handoff-held";
+    surfaceKey = newConversationSurfaceKey(epicId);
+    onTestFinished(() =>
+      useNewConversationModalStore.getState().resetForTests(),
+    );
+    const { deps } = harness(
+      {
+        createSandbox: () => {
+          const drafts = useNewConversationModalStore.getState();
+          drafts.setContent(epicId, TEXT_DOC);
+          drafts.setPlacedHost(epicId, {
+            hostId: "computer-a",
+            chosenBy: "hold",
+          });
+          return created;
+        },
+      },
+      true,
+    );
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+
+    await run(false, deps);
+
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+        ?.placedHost,
+    ).toBeUndefined();
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[
+        newBotSurfaceKey(epicId)
+      ],
+    ).toBe(NEW_HOST_ID);
+    expect(readStagedSandbox(surfaceKey)?.phase).toBe("handoff");
   });
 });

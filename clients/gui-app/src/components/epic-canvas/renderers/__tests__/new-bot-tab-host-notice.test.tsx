@@ -57,6 +57,7 @@ const NONE_ANSWER: NewBotHostAnswer = {
   onSandbox: false,
   thisComputerAllowed: true,
   foreignHostId: null,
+  ownerUnreadHostId: null,
 };
 
 const USER = "user-1";

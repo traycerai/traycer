@@ -80,6 +80,8 @@ export interface NewBotHostAnswer {
    * to be on that team. A draft holds it no longer.
    */
   readonly foreignHostId: string | null;
+  /** This machine, while its owner is still being read. */
+  readonly ownerUnreadHostId: string | null;
 }
 
 interface Candidate {
@@ -169,15 +171,23 @@ function newTaskStaysOnServing(facts: NewBotHostFacts): boolean {
 
 function thisComputerFacts(
   facts: NewBotHostFacts,
-): Pick<NewBotHostAnswer, "thisComputerAllowed" | "foreignHostId"> {
+): Pick<
+  NewBotHostAnswer,
+  "thisComputerAllowed" | "foreignHostId" | "ownerUnreadHostId"
+> {
   const machine = facts.hosts.find((host) => host.isLocalMachine);
   if (machine === undefined)
-    return { thisComputerAllowed: true, foreignHostId: null };
+    return {
+      thisComputerAllowed: true,
+      foreignHostId: null,
+      ownerUnreadHostId: null,
+    };
   const allowed = allowedForTask(machine, facts);
   return {
     thisComputerAllowed: allowed === "yes" || allowed === "owner-unread",
     foreignHostId:
       allowed === "no" && facts.team?.kind === "read" ? machine.hostId : null,
+    ownerUnreadHostId: allowed === "owner-unread" ? machine.hostId : null,
   };
 }
 

@@ -71,6 +71,7 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import {
+  changeChatDraft,
   editChatDraft,
   readChatDraft,
   recordDraftPick,
@@ -1459,5 +1460,84 @@ describe("ChatDraftTile New bot draft", () => {
 
     expect(request.settings?.model).toBe("model-a");
     expect(shownWhileSending).toBe("model-a");
+  });
+
+  it.each([
+    {
+      draftKind: "a draft whose host the person picked",
+      chosenBy: "person" as const,
+      expectedPin: HOST_C,
+    },
+    {
+      draftKind: "a draft following the rule",
+      chosenBy: "rule" as const,
+      expectedPin: undefined,
+    },
+  ])(
+    "leaves the task pin alone or clears it on a picker move for $draftKind",
+    async ({ chosenBy, expectedPin }) => {
+      const pinKey = newBotSurfaceKey(EPIC);
+      const { draft } = await mountDraftTileRig({
+        thread: null,
+        remoteHosts: [remoteHost(HOST_B), remoteHost(HOST_C)],
+        rows: [],
+        prepareDraft: async (created) => {
+          await changeChatDraft(created, (current) => ({
+            ...current,
+            hostChosenBy: chosenBy,
+          }));
+          useSurfaceHostSelectionStore.getState().setSelection(pinKey, HOST_C);
+        },
+        handlers: claudeCatalog([CATALOG_DEFAULT_MODEL], []),
+      });
+      await untilClockless(
+        () => controlsSeam.latest?.hostScope.kind === "selected",
+      );
+
+      switchComputer(HOST_B);
+      await untilClockless(
+        () => useChatDrafts.getState().get(draft.id)?.hostId === HOST_B,
+      );
+
+      expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
+        expectedPin,
+      );
+    },
+  );
+
+  it("shows Wake on an empty New bot tab following a task pin on a sleeping sandbox", async () => {
+    const pinKey = newBotSurfaceKey(EPIC);
+    const authority = mountTestSelectionAuthority({
+      accountId: USER,
+      hosts: [HOST, HOST_B].map((hostId) => ({
+        hostId,
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      })),
+      readyComputers: [HOST],
+    });
+    authority.goCold(HOST_B);
+    await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [
+        stoppedSandboxEntry(
+          listedComputerEntry(HOST_B, "Sleepy Box", "offline"),
+        ),
+      ],
+      rows: [],
+      prepareDraft: async (created) => {
+        await changeChatDraft(created, (current) => ({
+          ...current,
+          hostChosenBy: "rule",
+        }));
+        useSurfaceHostSelectionStore.getState().setSelection(pinKey, HOST_B);
+      },
+      handlers: claudeCatalog([CATALOG_DEFAULT_MODEL], []),
+    });
+
+    expect(
+      await screen.findByRole("button", { name: "Wake Sleepy Box" }),
+    ).toBeTruthy();
   });
 });

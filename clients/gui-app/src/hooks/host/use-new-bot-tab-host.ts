@@ -83,9 +83,11 @@ export function draftHostHold(
   if (rule === null) return { held: unavailable, hint: null };
   // This machine is shown while its owner is still being read.
   const ownerPending =
-    current.chosenBy === "rule" &&
-    rule.taskPin === null &&
-    !rule.answer.ownerRead;
+    (current.chosenBy === "rule" &&
+      rule.taskPin === null &&
+      !rule.answer.ownerRead) ||
+    (current.chosenBy === "hold" &&
+      current.hostId === rule.answer.ownerUnreadHostId);
   return {
     held: unavailable || ownerPending,
     hint: unavailable ? newBotTabHostHint(rule.hosts, current.hostId) : null,
