@@ -46,6 +46,10 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
 import { invalidateEpicListPinned } from "@/hooks/epic/use-epic-list-pinned-query";
 import { useHostMutation, useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import {
+  useHostNegotiatedMethodVersion,
+  type NegotiatedMethodVersion,
+} from "@/hooks/host/use-host-negotiated-method-version";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
 import {
   usePoolTierHostClient,
@@ -114,6 +118,12 @@ function mayMountOrganizationStreams(
     ownAccount &&
     (readProcessHostRpcTierPlan().pool !== null || hostSupport === true)
   );
+}
+
+/** `organization.command` reads the catalog a created label names from 1.2 on. */
+function commandNamesLabelCatalog(version: NegotiatedMethodVersion): boolean {
+  if (version === null || version === false) return false;
+  return version.major === 1 && version.minor >= 2;
 }
 
 /** One host-owned projection. React only subscribes and sends commands; it never queues edits. */
@@ -204,6 +214,9 @@ export function OrganizationProvider({
   }, [edits, scope]);
   const authorized = useAuthStore((s) => authorizesCloudCapability(s.status));
   const hostSupport = useHostMethodSupport(hostId, "organization.command");
+  const createsTeamLabels = commandNamesLabelCatalog(
+    useHostNegotiatedMethodVersion(client, "organization.command"),
+  );
   // The projection is this account's or it is nobody's. Identity is the only
   // part of `supported` that governs whether the cached view may be SHOWN:
   // losing cloud authorization, or a handshake that has not landed, must not
@@ -627,6 +640,7 @@ export function OrganizationProvider({
       hostSupport,
       client,
       userId,
+      createsTeamLabels,
       readView: viewSource.readView,
       subscribeView: viewSource.subscribeView,
       register,
@@ -639,6 +653,7 @@ export function OrganizationProvider({
       hostSupport,
       client,
       userId,
+      createsTeamLabels,
       viewSource,
       register,
       command,

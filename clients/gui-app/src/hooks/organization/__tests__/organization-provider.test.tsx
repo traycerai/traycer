@@ -40,6 +40,10 @@ import {
   useTaskOrganization,
 } from "@/hooks/organization/organization-context";
 import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
   cloudEpicTasksQueryKey,
   LIST_CLOUD_TASKS_REQUEST,
 } from "@/lib/cloud-epic-tasks-query";
@@ -81,6 +85,7 @@ const state = vi.hoisted(() => {
   const client = {
     getActiveHostId: () => identity.hostId,
     getRequestContextUserId: () => identity.userId,
+    onChange: () => () => undefined,
   };
   // What the host answered at its last handshake: `null` before any.
   const support: { current: boolean | null } = { current: true };
@@ -147,6 +152,7 @@ vi.mock("@/stores/auth/auth-store", () => ({
       selector: (auth: {
         readonly status: "signed-in";
         readonly contextMetadata: { readonly userId: string } | null;
+        readonly shareableTeams: readonly never[];
       }) => T,
     ): T => selector(authSnapshot()),
     {
@@ -159,9 +165,11 @@ vi.mock("@/stores/auth/auth-store", () => ({
 function authSnapshot(): {
   readonly status: "signed-in";
   readonly contextMetadata: { readonly userId: string } | null;
+  readonly shareableTeams: readonly never[];
 } {
   return {
     status: "signed-in",
+    shareableTeams: [],
     contextMetadata:
       state.identity.authUserId === null
         ? null
@@ -256,6 +264,7 @@ function renderProvider(queryClient: QueryClient, children: ReactNode) {
 }
 
 function resetStores(): void {
+  resetNegotiatedManifests();
   state.stream.current = null;
   state.viewFromCache = false;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -288,6 +297,15 @@ function OrganizationRenderProbe() {
   return (
     <output data-testid="organization-context">
       {String(organization?.supported)}
+    </output>
+  );
+}
+
+function TeamLabelCreationProbe() {
+  const organization = useOrganization();
+  return (
+    <output data-testid="creates-team-labels">
+      {String(organization?.createsTeamLabels)}
     </output>
   );
 }
@@ -368,6 +386,24 @@ afterEach(() => {
 });
 
 describe("OrganizationProvider lifecycle projection", () => {
+  it.each([
+    { minor: 2, creates: "true" },
+    { minor: 1, creates: "false" },
+  ])(
+    "lets a team label be created only where organization.command reads its owner (1.$minor)",
+    ({ minor, creates }) => {
+      recordNegotiatedHostManifest("host-1", {
+        "organization.command": { major: 1, minor },
+      });
+
+      renderProvider(new QueryClient(), <TeamLabelCreationProbe />);
+
+      expect(screen.getByTestId("creates-team-labels").textContent).toBe(
+        creates,
+      );
+    },
+  );
+
   it("commits a token-only account-wide frame once, with no render of its own for the identity re-read", async () => {
     // Each notification reaches the provider as it is made, so a re-read
     // that rendered would commit on its own instead of batching with the view.

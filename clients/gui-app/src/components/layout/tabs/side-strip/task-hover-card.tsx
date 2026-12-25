@@ -60,7 +60,6 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
   drawnTaskLabels,
-  useOrganization,
   useTaskOrganization,
 } from "@/hooks/organization/organization-context";
 import { displayTitle } from "@/lib/display-title";
@@ -543,13 +542,9 @@ function CardEnvironmentAndLabels(props: {
   readonly taskId: string;
   readonly environmentName: string | null;
 }): ReactNode {
-  const userId = useOrganization()?.userId ?? null;
   const taskLabels = useTaskOrganization(props.taskId, undefined)?.labels;
   // The row's colour bar draws these same labels, in this order.
-  const labels = useMemo(
-    () => drawnTaskLabels(taskLabels ?? [], userId),
-    [taskLabels, userId],
-  );
+  const labels = useMemo(() => drawnTaskLabels(taskLabels ?? []), [taskLabels]);
   return (
     <>
       {props.environmentName === null ? null : (
