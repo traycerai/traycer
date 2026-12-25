@@ -4,7 +4,10 @@ import { act, screen, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
-import { workerChange } from "@/components/chat/__tests__/worker-skill-change-fixture";
+import {
+  WORKER_NAME,
+  workerChange,
+} from "@/components/chat/__tests__/worker-skill-change-fixture";
 import { saidBy } from "@/components/chat/segments/__tests__/skill-change-test-support";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { SkillStoreShell } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
@@ -18,6 +21,7 @@ import {
   EPIC_ID,
   hostState,
   renderChatTile,
+  renderChatTileForOwner,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
 import {
@@ -31,7 +35,7 @@ import {
   botSend,
   opening,
 } from "./chat-tile-courier-reactions-fixtures";
-import { rowNaming } from "./chat-tile-windowed-test-support";
+import { readCall, rowNaming } from "./chat-tile-windowed-test-support";
 
 /** What the tile's calls to the skill store reach. */
 const store = vi.hoisted(
@@ -141,6 +145,43 @@ describe("the skill changes of a bot's workers in the bot's tile", () => {
 
     expect(screen.queryByTestId("assistant-elapsed-footer")).toBeNull();
   });
+
+  it.each([
+    { view: "Focused", detailed: false },
+    { view: "Detailed", detailed: true },
+  ])(
+    "draws a change in a teammate's bot on a team's computer, in the $view view",
+    async ({ detailed }) => {
+      // A team's computer lists its bots as the team's, not as the person's
+      // who made one.
+      const team = "env_team";
+      hostState.sessionOwnerUserId = team;
+      setCourierDetailedView(CHAT_ARTIFACT.id, detailed);
+      forgetChatCreatedHere(CHAT_ARTIFACT.id);
+      shell.workerChanges = [workerChange("notes", 200)];
+      renderChatTileForOwner(team);
+      await screen.findByText("Host chat content");
+      publishChat(
+        { ownerUserId: team, oldHistory: { version: 1, state: "new" } },
+        2,
+      );
+      emitMessages([
+        opening(),
+        botSend(),
+        { ...opening(), messageId: "message-later", timestamp: 250 },
+        assistantRecord("later", 300, [readCall("read-1", 300)]),
+      ]);
+      await settleLegendList();
+
+      await waitFor(() => {
+        expect(rowNaming("notes")).toBe("assistant:turn-message-send");
+      });
+      expect(screen.queryByText(WORKER_NAME) !== null).toBe(detailed);
+      expect(shell.callsTo("worker-changes").map(({ body }) => body)).toEqual([
+        { taskId: EPIC_ID, chatId: CHAT_ARTIFACT.id },
+      ]);
+    },
+  );
 
   it("is not read while another tab hides the tile, and is once it shows", async () => {
     setEvictedTilePaneVisible(false);
