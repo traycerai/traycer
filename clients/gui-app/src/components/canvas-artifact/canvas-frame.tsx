@@ -336,9 +336,6 @@ export function CanvasBoardFrame({
     },
     [events, path, onError, remountEpoch],
   );
-  const [readyBridge, setReadyBridge] = useState<SandboxBridgeHost | null>(
-    null,
-  );
   const finder = use(TilePageFindContext)?.adapter;
   const frameId = useId();
   // A tall board's frame does not scroll, the canvas scrolls around it.
@@ -350,19 +347,37 @@ export function CanvasBoardFrame({
       bounds.top + (shownAt * bounds.height) / frame.clientHeight,
     );
   });
+  // Hands the page of a board in full view to the tile's find bar, again at
+  // each change of its status. A ref and not state: a board that loads on the
+  // overview is not drawn again for a search it has no part in.
+  const updateSearchedPage = useRef<(() => void) | null>(null);
   useEffect(() => {
-    if (finder === undefined || !fullscreen || readyBridge === null) return;
-    return finder.showPage(readyBridge, frameId, onHitShown);
-  }, [finder, frameId, fullscreen, readyBridge]);
+    if (finder === undefined || !fullscreen) return;
+    let letGo: (() => void) | null = null;
+    const update = (): void => {
+      letGo?.();
+      const bridge = bridgeRef.current;
+      letGo =
+        bridge?.status === "ready"
+          ? finder.showPage(bridge, frameId, onHitShown)
+          : null;
+    };
+    update();
+    updateSearchedPage.current = update;
+    return () => {
+      updateSearchedPage.current = null;
+      letGo?.();
+    };
+  }, [finder, frameId, fullscreen]);
   const onStatus = useCallback(
     (status: SandboxStatus) => {
-      setReadyBridge(status === "ready" ? bridgeRef.current : null);
       if (status === "ready") {
         void bridgeRef.current?.setMode(mode);
         void bridgeRef.current?.setCovered(covered);
         navigate();
       }
       if (status === "crashed") setCrashed(true);
+      updateSearchedPage.current?.();
       events?.onStatus(path, status);
     },
     [events, path, mode, covered, navigate],
