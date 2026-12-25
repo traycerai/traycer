@@ -245,6 +245,21 @@ describe("how often the list is read", () => {
     expect(listReads(server) - lists).toBeLessThanOrEqual(2);
   });
 
+  it("reads the webhook's own line again with the read that says Delivered", async () => {
+    const server = await sendAndWait([OTHER]);
+    const lists = listReads(server);
+
+    await pass(1_100);
+    expect(within(lines()[0]).getByText("Waiting")).not.toBeNull();
+    expect(listReads(server)).toBe(lists);
+
+    keep(server, [DELIVERED, OTHER]);
+    await pass(1_100);
+
+    expect(within(lines()[0]).getByText("Delivered")).not.toBeNull();
+    expect(listReads(server)).toBe(lists + 1);
+  });
+
   it("reads every second for fifteen at most, then every ten", async () => {
     const server = await sendAndWait([]);
     const sent = reads(server);
