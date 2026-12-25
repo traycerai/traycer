@@ -11,6 +11,7 @@ import {
   retryBotConnectorRead,
   sendBotConnectorRead,
   useBotConnectorViewer,
+  type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
@@ -109,6 +110,36 @@ function factsOf(
   };
 }
 
+/** `GET /api/connector-bindings/mentions`: how the bot is named on each service. */
+export function botMentionsQueryOptions(
+  viewer: BotConnectorViewer,
+  bot: ConnectorBotKey,
+  enabled: boolean,
+) {
+  return queryOptions({
+    queryKey: botConnectorQueryKeys.mentions(viewer, bot),
+    meta: signInReadMeta(viewer.userId, null),
+    enabled: viewer.ready && enabled,
+    retry: retryBotConnectorRead,
+    queryFn: async (): Promise<MentionListing> => {
+      const {
+        mentions,
+        gitlabProjects,
+        chatMentions,
+        gitlabConnected,
+        canEdit,
+      } = await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
+      return {
+        mentions,
+        gitlabProjects,
+        chatMentions,
+        gitlabConnected,
+        canEdit,
+      };
+    },
+  });
+}
+
 type BotConnectorRight = "unread" | "may" | "may_not";
 
 /** A read that failed refuses nothing: the server still does, on the write. */
@@ -149,31 +180,10 @@ function useMentionReads(bot: ConnectorBotKey) {
         row.bindingSchema.mentionScope !== undefined &&
         connectorMentionProviderSchema.safeParse(row.provider).success,
     ) === true;
+  // Read whatever the services are: `canEdit` comes with it, and a viewer's
+  // services may be ones that take no mentions.
   const mentions = useQuery(
-    queryOptions({
-      queryKey,
-      meta: signInReadMeta(viewer.userId, null),
-      // Read whatever the services are: `canEdit` comes with it, and a
-      // viewer's services may be ones that take no mentions.
-      enabled: viewer.ready && descriptors.isSuccess,
-      retry: retryBotConnectorRead,
-      queryFn: async (): Promise<MentionListing> => {
-        const {
-          mentions,
-          gitlabProjects,
-          chatMentions,
-          gitlabConnected,
-          canEdit,
-        } = await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
-        return {
-          mentions,
-          gitlabProjects,
-          chatMentions,
-          gitlabConnected,
-          canEdit,
-        };
-      },
-    }),
+    botMentionsQueryOptions(viewer, bot, descriptors.isSuccess),
   );
   const rows =
     descriptors.isSuccess && supported && mentions.isSuccess

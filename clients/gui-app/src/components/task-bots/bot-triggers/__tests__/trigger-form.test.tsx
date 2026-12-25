@@ -269,6 +269,29 @@ describe("what the form keeps", () => {
     expect(screen.queryByText("Couldn't save")).toBeNull();
   });
 
+  it("says the bot already has a trigger the server refuses as one, until the form changes", async () => {
+    const server = createServer({
+      options: PROJECTS,
+      bindings: [INBOX_ROW],
+      writeFailure: { kind: "duplicate" },
+    });
+    const user = userEvent.setup();
+    mount(server, SENTRY_ONLY);
+    await openService("Sentry");
+    await choosePlace(user, "sentry", "Inbox");
+
+    await user.click(saveButton());
+
+    expect(
+      await screen.findByText("This bot already has a trigger for this."),
+    ).toBeTruthy();
+    expect(screen.queryByText("Couldn't save")).toBeNull();
+    await user.click(box("Issue resolved"));
+    expect(
+      screen.queryByText("This bot already has a trigger for this."),
+    ).toBeNull();
+  });
+
   it("draws no field for a parameter Traycer fills in, and sends it back as read", async () => {
     const organization = {
       key: "organization",

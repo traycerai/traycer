@@ -5,6 +5,7 @@ import {
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
 import {
+  botWindowUp,
   openBotAdding,
   settleUsageBotSettings,
   useBotSettingsDialogStore,
@@ -47,7 +48,9 @@ export function AddBotToSlackButton(props: {
 export function SlackPickItems(props: { readonly pick: SlackPick }): ReactNode {
   const { task, bots } = props.pick;
   const add = useAddToSlack();
-  const busy = useBotSettingsDialogStore((state) => state.target !== null);
+  const busy = useBotSettingsDialogStore(
+    (state) => botWindowUp(state.target) !== null,
+  );
   return (
     <>
       <DropdownMenuLabel>

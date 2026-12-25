@@ -62,6 +62,7 @@ export function ConnectorProposalApproval(props: {
         <ServiceCardActions>
           {asked && phase !== "approved" ? (
             <CopyApprovalMessage
+              onCopied={null}
               look="card"
               message={wait.message}
               url={approval.url}

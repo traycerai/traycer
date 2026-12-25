@@ -22,6 +22,11 @@ export function countBotRules(rules: readonly CountedRule[]): string {
   return `${String(rules.length)} ${botRuleNoun(rules)}`;
 }
 
+/** "1 thread", "2 threads". */
+export function countOf(n: number, noun: string): string {
+  return `${String(n)} ${noun}${n === 1 ? "" : "s"}`;
+}
+
 const ruleNames = new Intl.ListFormat("en", { type: "conjunction" });
 
 /** What a delete of the chats that receive `rules` says happens to them. */

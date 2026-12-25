@@ -910,6 +910,7 @@ function ArchiveBotModal(): ReactNode {
             epicId={EPIC_ID}
             bot={bot}
             hostId={HOST_ID}
+            unasked={null}
             onOpenChange={() => undefined}
             onArchived={() => undefined}
             returnFocusTo={null}

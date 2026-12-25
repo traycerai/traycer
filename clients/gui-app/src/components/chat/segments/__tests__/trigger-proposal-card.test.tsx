@@ -62,7 +62,7 @@ describe("TriggerProposalCard", () => {
     expect(screen.getByText("Add trigger")).toBeTruthy();
     expect(screen.getByText("Issue created")).toBeTruthy();
     expect(screen.getByText("checkout-web")).toBeTruthy();
-    expect(screen.getByText("Level · fatal")).toBeTruthy();
+    expect(screen.getByText("Fatal")).toBeTruthy();
     expect(screen.getByText("Not connected")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
@@ -131,6 +131,39 @@ describe("TriggerProposalCard", () => {
     expect(screen.getByText("checkout-web")).toBeTruthy();
   });
 
+  it.each([
+    ["gitlab", "merge_request.opened", "All connected projects"],
+    ["sentry", "issue.created", "All projects"],
+    ["github", "issue_opened", "All repositories"],
+  ])(
+    "names every place of %s, which the server calls all",
+    (catalogueId, eventKind, place) => {
+      const proposal: TriggerProposalStamp = {
+        ...PROPOSAL,
+        catalogueId,
+        eventKind,
+        scopeKey: "all",
+        scopeLabel: "all",
+        filters: {},
+      };
+      render(
+        <TriggerProposalCard
+          blockId="proposal-block"
+          proposal={proposal}
+          eventLabel="Event"
+          status={null}
+          disconnected={false}
+          actions={null}
+        />,
+      );
+
+      expect(screen.getByText(place)).toBeTruthy();
+      expect(
+        proposalFindText({ triggerProposal: proposal }, true, () => null),
+      ).toContain(place);
+    },
+  );
+
   it("formats Atlassian filter keys and unknown camelCase keys as words", () => {
     const proposal: TriggerProposalStamp = {
       catalogueId: "atlassian",
@@ -159,11 +192,9 @@ describe("TriggerProposalCard", () => {
     );
 
     expect(screen.getByText("Atlassian (Jira, Confluence)")).toBeTruthy();
-    expect(screen.getByText("New status · In Review")).toBeTruthy();
-    expect(
-      screen.getByText("Assignee account IDs · acc-1, acc-2"),
-    ).toBeTruthy();
-    expect(screen.getByText("Issue priority · High")).toBeTruthy();
+    expect(screen.getByText("New status: In Review")).toBeTruthy();
+    expect(screen.getByText("Assignee account IDs: acc-1, acc-2")).toBeTruthy();
+    expect(screen.getByText("Issue priority: High")).toBeTruthy();
   });
 
   function drawHeld(
@@ -206,7 +237,6 @@ describe("TriggerProposalCard", () => {
       );
       screen.getByText("Fatal");
       expect(screen.queryByText("Issue created")).toBeNull();
-      expect(screen.queryByText("Level · fatal")).toBeNull();
     },
   );
 
@@ -218,10 +248,75 @@ describe("TriggerProposalCard", () => {
       screen.getByText("Add trigger");
       screen.getByText("checkout-web");
       screen.getByText("Issue created");
-      screen.getByText("Level · fatal");
+      screen.getByText("Fatal");
       expect(screen.queryByText("Resume trigger")).toBeNull();
     },
   );
+});
+
+describe("a settled trigger's closed row", () => {
+  it.each<{
+    readonly proposal: Partial<TriggerProposalStamp>;
+    readonly eventLabel: string;
+    readonly verdict: string;
+    readonly subject: string;
+  }>([
+    {
+      proposal: {},
+      eventLabel: "Issue created",
+      verdict: "Trigger added",
+      subject: "Sentry · checkout-web · Issue created · Fatal",
+    },
+    {
+      proposal: { filters: { levels: ["fatal", "error"] } },
+      eventLabel: "Issue created",
+      verdict: "Trigger added",
+      subject: "Sentry · checkout-web · Issue created · Fatal, Error",
+    },
+    {
+      proposal: {
+        eventKind: "alert.triggered",
+        filters: { rules: ["id:7:Checkout error spike"] },
+      },
+      eventLabel: "Alert triggered",
+      verdict: "Trigger added",
+      subject: "Sentry · checkout-web · Alert triggered · Checkout error spike",
+    },
+    {
+      proposal: { scopeKey: "all", scopeLabel: "all", filters: {} },
+      eventLabel: "Issue created",
+      verdict: "Trigger added",
+      subject: "Sentry · All projects · Issue created · All levels",
+    },
+    {
+      proposal: { heldBecause: "paused" },
+      eventLabel: "Issue created",
+      verdict: "Trigger resumed",
+      subject: "Sentry · checkout-web · Issue created · Fatal",
+    },
+  ])("reads $subject", ({ proposal, eventLabel, verdict, subject }) => {
+    render(
+      <TriggerProposalCard
+        blockId="proposal-block"
+        proposal={{ ...PROPOSAL, ...proposal }}
+        eventLabel={eventLabel}
+        status={null}
+        disconnected={false}
+        actions={null}
+        verdict={verdict}
+        renderRequest={(request) => (
+          <ProposalRequestShell
+            blockId="proposal-block"
+            request={request}
+            askedAt={1}
+          />
+        )}
+      />,
+    );
+
+    const toggle = screen.getByRole("button", { expanded: false });
+    expect(toggle.lastElementChild?.textContent).toBe(subject);
+  });
 });
 
 /** The card for `proposal`, and the words Find counts in it. */
@@ -333,22 +428,36 @@ describe("a trigger's filters on its card, as Find counts them", () => {
   );
 
   const CHIPS: ReadonlyArray<{
+    readonly eventKind: string;
     readonly filters: TriggerProposalStamp["filters"];
     readonly chips: ReadonlyArray<string>;
   }> = [
     {
+      eventKind: "alert.triggered",
       filters: { rules: ["id:7:Checkout error spike"] },
-      chips: ["Rule · Checkout error spike"],
+      chips: ["Checkout error spike"],
     },
-    { filters: { rules: ["id:9"] }, chips: ["Rule · 9"] },
-    { filters: { levels: ["fatal"] }, chips: ["Level · fatal"] },
-    { filters: { rules: [] }, chips: [] },
+    {
+      eventKind: "alert.triggered",
+      filters: { rules: ["id:9"] },
+      chips: ["Rule 9"],
+    },
+    {
+      eventKind: "issue.created",
+      filters: { levels: ["fatal"] },
+      chips: ["Fatal"],
+    },
+    {
+      eventKind: "alert.triggered",
+      filters: { rules: [] },
+      chips: ["Any rule"],
+    },
   ];
 
   it.each(CHIPS)(
     "draws the chips $chips on the ordinary card",
-    ({ filters, chips }) => {
-      const found = drawAndCount({ ...PROPOSAL, filters });
+    ({ eventKind, filters, chips }) => {
+      const found = drawAndCount({ ...PROPOSAL, eventKind, filters });
 
       // The event's chip stands first.
       expect(textsAfter(screen.getByText("Issue created"), 1)).toEqual(chips);
@@ -358,9 +467,8 @@ describe("a trigger's filters on its card, as Find counts them", () => {
 
   it.each(CHIPS)(
     "draws the chips $chips on the waiting card",
-    ({ filters, chips }) => {
-      const { catalogueId, scopeKey, eventKind, reason, installSnapshot } =
-        PROPOSAL;
+    ({ eventKind, filters, chips }) => {
+      const { catalogueId, scopeKey, reason, installSnapshot } = PROPOSAL;
       const found = drawAndCount({
         catalogueId,
         scopeKey,
