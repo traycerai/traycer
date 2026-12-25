@@ -129,6 +129,20 @@ const CONNECTOR_SERVICES = {
   ],
 };
 
+/** PagerDuty's own test reached the environment's webhook at 13:58. */
+const PAGERDUTY_WEBHOOK = {
+  installKey: "99999999-9999-4999-8999-999999999999",
+  ownershipGeneration: "88888888-8888-4888-8888-888888888888",
+  state: "on",
+  testAskedAt: null,
+  testArrivedAt: new Date(new Date().setHours(13, 58, 0, 0)).toISOString(),
+};
+
+function connectorAnswer(path: string): object | null {
+  if (path.endsWith("/connector-services")) return CONNECTOR_SERVICES;
+  return path.endsWith("/pagerduty/webhook") ? PAGERDUTY_WEBHOOK : null;
+}
+
 /** A signed-in runner whose one environment is the person's own. */
 class TriggerRunner extends ConnectorPageRunner {
   constructor(hostId: string) {
@@ -143,10 +157,10 @@ class TriggerRunner extends ConnectorPageRunner {
         displayName: "This computer",
         availability: "available",
       },
-      onRequest: ({ url }) =>
-        new URL(url).pathname.endsWith("/connector-services")
-          ? { status: 200, text: JSON.stringify(CONNECTOR_SERVICES) }
-          : null,
+      onRequest: ({ url }) => {
+        const answer = connectorAnswer(new URL(url).pathname);
+        return answer && { status: 200, text: JSON.stringify(answer) };
+      },
       answerBots: () => Promise.resolve({ kind: "unavailable" }),
     });
   }

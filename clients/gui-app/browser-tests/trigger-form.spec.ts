@@ -795,12 +795,50 @@ for (const size of [WIDE, PHONE]) {
         row.getByText("Answers: a note on the incident"),
       ).toBeVisible();
       await expect(row.getByText(/By hand/u)).toHaveCount(0);
+      await expect(
+        row.getByRole("button", { name: "Try an incident" }),
+      ).toHaveCount(0);
       await shoot(page, info, `${prefix}-row-incident`);
       await expectInside(row);
       await last.click();
       await expect(
         page.getByRole("dialog", { name: "What Incident triage received" }),
       ).toBeVisible();
+    });
+
+    test("a row offers an incident to try before the first", async ({
+      page,
+    }, info) => {
+      if (size.touch) await page.setViewportSize({ width: 320, height: 640 });
+      const dialog = await openTriggers(page, size, "pagerduty-high");
+      const row = dialog
+        .getByRole("list", { name: "Event triggers" })
+        .getByRole("listitem");
+      const offer = row.getByRole("button", { name: "Try an incident" });
+      const line = row.getByText(
+        /^No incidents yet · PagerDuty test arrived .*1?[13]:58/u,
+      );
+      await expect(offer).toBeVisible();
+      await expect(line).toBeVisible();
+      await shoot(page, info, `${prefix}-row-none-yet`);
+      const [button, words, toggle, bin, card] = await Promise.all([
+        boxOf(offer),
+        boxOf(line),
+        boxOf(row.getByRole("switch")),
+        boxOf(row.getByRole("button", { name: /^Remove /u })),
+        boxOf(row),
+      ]);
+      expect(button.x + button.width).toBeLessThanOrEqual(toggle.x);
+      if (size.touch) {
+        expect(button.y).toBeGreaterThanOrEqual(words.y + words.height);
+        const free = card.x + card.width - (bin.x + bin.width);
+        expect(button.x - card.x).toBeGreaterThanOrEqual(free);
+      } else expect(button.x).toBeGreaterThanOrEqual(words.x + words.width);
+      await expectInside(row);
+      await expectWhole(offer);
+      if (size.touch) await expectTouchHeights(offer);
+      await offer.click();
+      await expect(dialog).toHaveCount(0);
     });
 
     for (const { name, scene, board } of [
