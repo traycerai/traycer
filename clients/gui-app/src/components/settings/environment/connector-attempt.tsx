@@ -3,6 +3,7 @@ import { ArrowUpRight, Check, Copy, X } from "lucide-react";
 import {
   CONNECTOR_LIST_COPY as COPY,
   connectorShortName,
+  type ConnectorFailureLine,
 } from "@traycer/protocol/environment/connector-list";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -465,26 +466,72 @@ export function ConnectorAttempt(props: AttemptProps): ReactNode {
   );
 }
 
+interface FailureProps {
+  /** Null while nothing failed. */
+  readonly failure: ConnectorFailureLine | null;
+}
+
+/** The way on that a failure offers: a message to send, or the service's site. */
+export function FailureActions({
+  failure,
+  look,
+}: FailureProps & { readonly look: AttemptLook }): ReactNode {
+  const openLink = useOpenLink();
+  if (failure === null) return null;
+  const { message, note, site } = failure;
+  return (
+    <>
+      {message === null ? null : (
+        <CopyMessageButton
+          look={look}
+          message={message}
+          shown={note !== null}
+          describedBy={undefined}
+        />
+      )}
+      {site === null ? null : (
+        <Button
+          type="button"
+          variant="outline"
+          {...ATTEMPT_LOOKS[look]}
+          onClick={(event) => void openLink(site.url, "account", event)}
+        >
+          {site.label}
+          <ArrowUpRight aria-hidden />
+        </Button>
+      )}
+    </>
+  );
+}
+
+/** The message as its row shows it, where it does. */
+export function FailureNote({ failure }: FailureProps): ReactNode {
+  const note = failure?.note ?? null;
+  return note === null ? null : (
+    <p className="max-w-155 rounded-md border border-border/60 px-3 py-2.5 text-ui-xs wrap-anywhere text-muted-foreground">
+      {note}
+    </p>
+  );
+}
+
 /** A connector's row after connecting it failed. */
 export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
   const { view, title, catalogueId } = props;
   const environment = useKnownConfigurationName();
   const bots = useAttemptBots(props);
   const connectorsUrl = useTeamConnectorsUrl();
-  const openLink = useOpenLink();
   const failure = attemptFailure(view, {
     catalogueId,
     name: title,
     environment,
     connectorsUrl,
   });
-  const { message, note, site } = failure;
   return (
     <>
       <ConnectorRowHead
         name={title}
         catalogueId={catalogueId}
-        wraps={message !== null || site !== null}
+        wraps={failure.message !== null || failure.site !== null}
         status={
           <ConnectorStatus
             name={title}
@@ -497,24 +544,7 @@ export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
         actions={
           <>
             {bots.button}
-            {message === null ? null : (
-              <CopyMessageButton
-                look="row"
-                message={message}
-                shown={note !== null}
-                describedBy={undefined}
-              />
-            )}
-            {site === null ? null : (
-              <Button
-                type="button"
-                variant="outline"
-                onClick={(event) => void openLink(site.url, "account", event)}
-              >
-                {site.label}
-                <ArrowUpRight aria-hidden />
-              </Button>
-            )}
+            <FailureActions look="row" failure={failure} />
             {failure.retry ? (
               <Button type="button" onClick={returnActions(view).again}>
                 {COPY.tryAgain}
@@ -532,13 +562,9 @@ export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
           </>
         }
       />
-      {note === null ? null : (
-        <ConnectorRowPanel>
-          <p className="max-w-155 rounded-md border border-border/60 px-3 py-2.5 text-ui-xs wrap-anywhere text-muted-foreground">
-            {note}
-          </p>
-        </ConnectorRowPanel>
-      )}
+      <ConnectorRowPanel>
+        <FailureNote failure={failure} />
+      </ConnectorRowPanel>
       {bots.list}
     </>
   );

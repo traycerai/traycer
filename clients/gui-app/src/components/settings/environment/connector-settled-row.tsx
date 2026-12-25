@@ -5,6 +5,7 @@ import {
   CONNECTOR_LIST_COPY as COPY,
   connectorAddress,
   connectorShortName,
+  type ConnectorFailureLine,
 } from "@traycer/protocol/environment/connector-list";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -19,6 +20,7 @@ import {
   connectorWebhookStopped,
   type ConnectorApprovalWait,
 } from "./connector-approval";
+import { FailureActions, FailureNote } from "./connector-attempt";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import {
   botsStopping,
@@ -381,7 +383,7 @@ function SettledRow(
   const editable = page.canEdit && listing.standing !== "unsure";
   const givesBots = page.canEdit && takesBots(service);
   const webhook = useWebhookSwitch({
-    service,
+    listing,
     environmentId: page.environmentId,
     onIssue: page.onIssue,
   });
@@ -390,8 +392,12 @@ function SettledRow(
       <ConnectorRowHead
         name={name}
         catalogueId={catalogueId}
-        wraps={difference !== undefined || addToTeam !== undefined}
-        status={<Standing listing={listing} />}
+        wraps={
+          difference !== undefined ||
+          addToTeam !== undefined ||
+          listing.standing === "stopped"
+        }
+        status={<Standing listing={listing} refusal={webhook.refusal} />}
         actions={
           <>
             {difference === undefined ? null : (
@@ -433,6 +439,7 @@ function SettledRow(
               variant="outline"
               turnOn={props.turnOn}
             />
+            <FailureActions look="row" failure={webhook.refusal} />
             <TurnOnButton
               name={name}
               label={COPY.switchOn}
@@ -460,6 +467,7 @@ function SettledRow(
         }
       />
       <ConnectorRowPanel>
+        <FailureNote failure={webhook.refusal} />
         <GitlabProjects
           service={service}
           environmentId={page.environmentId}
@@ -490,10 +498,17 @@ function SettledRow(
   );
 }
 
-function Standing(props: { readonly listing: ConnectorListing }): ReactNode {
-  const { listing } = props;
+function Standing(props: {
+  readonly listing: ConnectorListing;
+  /** What Switch on was just refused for, which says more than the standing. */
+  readonly refusal: ConnectorFailureLine | null;
+}): ReactNode {
+  const { listing, refusal } = props;
   const { name, catalogueId } = listing;
-  const standing = standingLine(listing);
+  const standing =
+    refusal === null
+      ? standingLine(listing)
+      : ({ tone: "failed", line: refusal.line } as const);
   return standing === null ? null : (
     <>
       <ConnectorStatus name={name} tone={standing.tone} line={standing.line}>
