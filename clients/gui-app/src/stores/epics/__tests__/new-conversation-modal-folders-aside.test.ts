@@ -38,6 +38,7 @@ function foldersOf(path: string): LandingDraftWorkspaceSnapshot {
 
 const REPO = foldersOf("/work/repo");
 const OTHER = foldersOf("/work/other");
+const SANDBOX = foldersOf("/sandbox/repo");
 
 function textOf(text: string): JsonContent {
   return {
@@ -168,14 +169,24 @@ describe("a New bot draft whose folders are set aside", () => {
     expect(patch().workspace).toEqual(OTHER);
   });
 
-  it("clears the folders set aside for a document with none", () => {
+  it("keeps a sandbox's own folders when the document has none and then others", () => {
     seedClean();
-    useNewConversationModalStore.getState().keepWorkspaceAside(EPIC);
+    const store = useNewConversationModalStore.getState();
+    store.keepWorkspaceAside(EPIC);
+    useNewConversationModalStore.setState({
+      draftPatchesByEpicId: { [EPIC]: { ...patch(), workspace: SANDBOX } },
+    });
 
     applyNewChatHostDocument(hostDocument(2, "old text", null));
+    expect(patch().workspace).toEqual(SANDBOX);
+    expect(newChatDocumentWorkspace(patch())).toBeNull();
 
-    expect(patch().keptWorkspace).toBeUndefined();
-    expect(patch().workspace).toBeNull();
+    applyNewChatHostDocument(hostDocument(3, "old text", OTHER));
+    expect(patch().workspace).toEqual(SANDBOX);
+    expect(newChatDocumentWorkspace(patch())).toEqual(OTHER);
+
+    store.restoreKeptWorkspace(EPIC);
+    expect(patch().workspace).toEqual(OTHER);
   });
 
   it("writes the folders set aside to the host once the draft is typed in", () => {

@@ -159,9 +159,10 @@ export interface NewConversationModalDraftPatch {
   readonly placedHost?: NewBotDraftHost;
   /**
    * Local to this device: the computer's folders, set aside while the draft
-   * is on a sandbox it was moved to by itself, which has none of them.
+   * is on a sandbox it was moved to by itself, which has none of them. `null`
+   * once its document has none; absent when `workspace` is the computer's.
    */
-  readonly keptWorkspace?: LandingDraftWorkspaceSnapshot;
+  readonly keptWorkspace?: LandingDraftWorkspaceSnapshot | null;
   /** Local to this device: a draft without it whose settings are set counts as chosen and never moves. */
   readonly accountFollowsDefault?: true;
 }
@@ -179,7 +180,7 @@ export function isNewConversationDraftOccupied(
     ((draft.content !== null && !isEmptyLandingDraftContent(draft.content)) ||
       draft.settings !== null ||
       draft.workspace !== null ||
-      draft.keptWorkspace !== undefined ||
+      (draft.keptWorkspace ?? null) !== null ||
       annotationsFor(draft, userId).length > 0)
   );
 }
@@ -1087,7 +1088,9 @@ function applyNewChatLocalPatch(
 export function newChatDocumentWorkspace(
   draft: Pick<NewConversationModalDraftPatch, "workspace" | "keptWorkspace">,
 ): LandingDraftWorkspaceSnapshot | null {
-  return draft.keptWorkspace ?? draft.workspace;
+  return draft.keptWorkspace === undefined
+    ? draft.workspace
+    : draft.keptWorkspace;
 }
 
 /**
@@ -1110,10 +1113,7 @@ function foldersFromNewChatDocument(
 ): Pick<NewConversationModalDraftPatch, "workspace" | "keptWorkspace"> {
   return draft.keptWorkspace === undefined
     ? { workspace }
-    : {
-        workspace: draft.workspace,
-        keptWorkspace: workspace ?? undefined,
-      };
+    : { workspace: draft.workspace, keptWorkspace: workspace };
 }
 
 export function newChatDraftIsDirty(draftId: string): boolean {
@@ -1216,7 +1216,9 @@ function parsePersistedNewChatPatch(
     ...patch,
     ...(returnedSandbox === null ? {} : { returnedSandbox }),
     ...(placedHost === null ? {} : { placedHost }),
-    ...(keptWorkspace === null ? {} : { keptWorkspace }),
+    ...(keptWorkspace === null && raw.keptWorkspace !== null
+      ? {}
+      : { keptWorkspace }),
     ...(raw.accountFollowsDefault === true
       ? { accountFollowsDefault: true as const }
       : {}),
