@@ -1,33 +1,20 @@
-import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openWithSystemHandler } from "../open-external";
 
-interface RecordedSpawnOptions {
-  readonly env: NodeJS.ProcessEnv;
-  readonly detached: boolean;
-  readonly stdio: string;
+interface RecordedLaunch {
+  readonly url: string;
+  readonly desktopName: string | undefined;
 }
 
-class FakeChild extends EventEmitter {
-  readonly unref = vi.fn();
-}
-
-const { spawn, openExternal } = vi.hoisted(() => ({
-  spawn:
-    vi.fn<
-      (
-        command: string,
-        args: readonly string[],
-        options: RecordedSpawnOptions,
-      ) => EventEmitter
-    >(),
+const { openExternal } = vi.hoisted(() => ({
   openExternal: vi.fn<(url: string) => Promise<void>>(),
 }));
 
-vi.mock("node:child_process", () => ({ spawn }));
 vi.mock("electron", () => ({ shell: { openExternal } }));
 
-const URL_TO_OPEN = "https://example.invalid/sign-in";
+const DESKTOP_NAME = "app-under-test.desktop";
+const FIRST_URL = `https://example.invalid/a path?q="x"&r='y';echo $(id)`;
+const SECOND_URL = "https://example.invalid/second";
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
 
 function stubPlatform(platform: NodeJS.Platform): void {
@@ -38,16 +25,19 @@ function stubPlatform(platform: NodeJS.Platform): void {
 }
 
 describe("openWithSystemHandler", () => {
-  let child: FakeChild;
+  let launches: RecordedLaunch[];
+
+  // What the handler would inherit, read at the moment it is started.
+  function recordLaunch(url: string): Promise<void> {
+    launches.push({ url, desktopName: process.env.CHROME_DESKTOP });
+    return Promise.resolve();
+  }
 
   beforeEach(() => {
-    child = new FakeChild();
-    spawn.mockReset();
-    spawn.mockReturnValue(child);
+    launches = [];
     openExternal.mockReset();
-    openExternal.mockResolvedValue(undefined);
-    vi.stubEnv("CHROME_DESKTOP", "made-up-app.desktop");
-    vi.stubEnv("TRAYCER_OPEN_EXTERNAL_TEST", "kept");
+    openExternal.mockImplementation(recordLaunch);
+    vi.stubEnv("CHROME_DESKTOP", DESKTOP_NAME);
   });
 
   afterEach(() => {
@@ -57,53 +47,75 @@ describe("openWithSystemHandler", () => {
     }
   });
 
-  it("on Linux runs xdg-open without CHROME_DESKTOP and settles once it has started", async () => {
+  it("on Linux starts the handler without CHROME_DESKTOP and returns Electron's promise", async () => {
     stubPlatform("linux");
-    const onOpened = vi.fn();
-    const url = `https://example.invalid/a path?q="x"&r='y';echo $(id)`;
+    const electronResult = Promise.withResolvers<void>();
+    openExternal.mockImplementation((url) => {
+      void recordLaunch(url);
+      return electronResult.promise;
+    });
 
-    const opened = openWithSystemHandler(url).then(onOpened);
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    const opened = openWithSystemHandler(FIRST_URL);
 
-    expect(onOpened).not.toHaveBeenCalled();
-    expect(child.unref).not.toHaveBeenCalled();
-
-    child.emit("spawn");
+    expect(opened).toBe(electronResult.promise);
+    expect(launches).toEqual([{ url: FIRST_URL, desktopName: undefined }]);
+    expect(process.env.CHROME_DESKTOP).toBe(DESKTOP_NAME);
+    electronResult.resolve();
     await opened;
-
-    expect(onOpened).toHaveBeenCalledOnce();
-    expect(child.unref).toHaveBeenCalledOnce();
-    // Assert field by field: a failed whole-call match would print the
-    // environment.
-    expect(spawn.mock.calls.length).toBe(1);
-    const [command, args, options] = spawn.mock.calls[0];
-    expect(command).toBe("xdg-open");
-    expect(args).toEqual([url]);
-    expect(options.detached).toBe(true);
-    expect(options.stdio).toBe("ignore");
-    expect("shell" in options).toBe(false);
-    expect("CHROME_DESKTOP" in options.env).toBe(false);
-    expect(options.env.TRAYCER_OPEN_EXTERNAL_TEST).toBe("kept");
-    expect(process.env.CHROME_DESKTOP).toBe("made-up-app.desktop");
-    expect(openExternal).not.toHaveBeenCalled();
   });
 
-  it("on Linux rejects with the error from a handler that did not start", async () => {
+  it("on Linux keeps CHROME_DESKTOP missing until the outermost of nested calls returns", async () => {
     stubPlatform("linux");
-    const failure = new Error("spawn xdg-open ENOENT");
+    let nameAfterNestedCall: string | undefined;
+    let nestedOpened: Promise<void> | undefined;
+    openExternal.mockImplementationOnce((url) => {
+      const opened = recordLaunch(url);
+      nestedOpened = openWithSystemHandler(SECOND_URL);
+      nameAfterNestedCall = process.env.CHROME_DESKTOP;
+      return opened;
+    });
 
-    const opened = openWithSystemHandler(URL_TO_OPEN);
-    child.emit("error", failure);
+    const opened = openWithSystemHandler(FIRST_URL);
 
-    await expect(opened).rejects.toBe(failure);
+    expect(launches).toEqual([
+      { url: FIRST_URL, desktopName: undefined },
+      { url: SECOND_URL, desktopName: undefined },
+    ]);
+    expect(nameAfterNestedCall).toBeUndefined();
+    expect(process.env.CHROME_DESKTOP).toBe(DESKTOP_NAME);
+    await Promise.all([opened, nestedOpened]);
   });
 
-  it("elsewhere hands the URL to Electron", async () => {
+  it("on Linux restores CHROME_DESKTOP when Electron throws, and the next call still removes it", async () => {
+    stubPlatform("linux");
+    const failure = new Error("made-up launch failure");
+    openExternal.mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    expect(() => openWithSystemHandler(FIRST_URL)).toThrow(failure);
+    expect(process.env.CHROME_DESKTOP).toBe(DESKTOP_NAME);
+
+    await openWithSystemHandler(SECOND_URL);
+
+    expect(launches).toEqual([{ url: SECOND_URL, desktopName: undefined }]);
+    expect(process.env.CHROME_DESKTOP).toBe(DESKTOP_NAME);
+  });
+
+  it("on Linux leaves an unset CHROME_DESKTOP unset", async () => {
+    stubPlatform("linux");
+    vi.stubEnv("CHROME_DESKTOP", undefined);
+
+    await openWithSystemHandler(FIRST_URL);
+
+    expect("CHROME_DESKTOP" in process.env).toBe(false);
+  });
+
+  it("elsewhere hands the URL to Electron with CHROME_DESKTOP unchanged", async () => {
     stubPlatform("darwin");
 
-    await openWithSystemHandler(URL_TO_OPEN);
+    await openWithSystemHandler(FIRST_URL);
 
-    expect(openExternal).toHaveBeenCalledExactlyOnceWith(URL_TO_OPEN);
-    expect(spawn.mock.calls.length).toBe(0);
+    expect(launches).toEqual([{ url: FIRST_URL, desktopName: DESKTOP_NAME }]);
   });
 });
