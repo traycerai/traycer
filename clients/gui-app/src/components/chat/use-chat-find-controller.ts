@@ -133,6 +133,11 @@ interface ChatFindControllerArgs {
    */
   readonly getFirstRowKey: () => string | null;
   /**
+   * The first message the reader sees any of; `null` at the chat's start,
+   * where a thread's opening stands above its rows.
+   */
+  readonly getTopVisibleMessageId: () => string | null;
+  /**
    * Brings a chat row the list does not hold into it (the list holds a slice
    * of the chat) and calls `then` once it does.
    *
@@ -224,6 +229,7 @@ export function useChatFindController(
     requestIndexRead,
     rowIndexByKeyRef,
     getFirstRowKey,
+    getTopVisibleMessageId,
     revealRowInSlice,
     openFoldOverRow,
     getScroller,
@@ -267,6 +273,7 @@ export function useChatFindController(
     getFirstRowKey,
     getNavigationGeneration,
     getSubagentViewRoot,
+    getTopVisibleMessageId,
     isBotConversationRow,
     openFoldOverRow,
     queuePauseReasonSupport,
@@ -798,6 +805,7 @@ export function useChatFindController(
       getReaderNavigationGeneration: () =>
         latestRef.current.getNavigationGeneration() -
         findNavigationBumpsRef.current,
+      getTopVisibleMessageId: () => latestRef.current.getTopVisibleMessageId(),
       indexDemand,
       jumpToIndexHit: (target) => latestRef.current.requestIndexJump(target),
       readIndexHit: (read) => latestRef.current.requestIndexRead(read),
@@ -810,7 +818,11 @@ export function useChatFindController(
     });
     adapter.setIndexAnswer(indexAnswerRef.current);
     chatFindAdapterRef.current = adapter;
-    const unregisterAdapter = tileFindContext.registerAdapter(adapter);
+    // Registering searches for what the bar already holds, as it does when the
+    // reader switches the view: they are reading, not looking for a match.
+    const unregisterAdapter = adapter.countOnly(() =>
+      tileFindContext.registerAdapter(adapter),
+    );
 
     return () => {
       unregisterAdapter();

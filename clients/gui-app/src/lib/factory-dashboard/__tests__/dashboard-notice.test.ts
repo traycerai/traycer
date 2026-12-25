@@ -13,7 +13,7 @@ import {
 
 type Item = FactoryDashboardNotice["items"][number];
 
-const DEC_21 = Date.UTC(2026, 11, 21, 12);
+const DEC_21 = new Date(2026, 11, 21, 12).getTime();
 const TAB_IDS = ["overview", "work"];
 
 function chart(

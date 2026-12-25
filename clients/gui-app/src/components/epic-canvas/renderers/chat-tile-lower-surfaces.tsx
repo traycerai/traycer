@@ -189,6 +189,7 @@ import {
   type LowerSurfaceFrameInput,
 } from "@/lib/chat/chat-lower-scroll-budget";
 import type { WorkspaceComposerAvailability } from "@/lib/composer/workspace-composer-availability";
+import type { ComposerFilesSupply } from "@/components/chat/composer/use-chat-composer-submit";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { usePortForwardsForChat } from "@/stores/port-forwards/port-forwards-for-chat";
 import { useChatAgentSandboxes } from "@/hooks/sandboxes/use-chat-agent-sandboxes";
@@ -496,6 +497,7 @@ export interface ChatLowerComposerState {
   readonly onSubmitMessage: (
     input: ChatComposerSubmitInput,
   ) => boolean | Promise<boolean>;
+  readonly supplyFiles: ComposerFilesSupply;
   /** `/btw` / `/side`: ask aside (`startSideChat`); see the composer's `onSideChat`. */
   readonly onSideChat: (
     input: ChatComposerSideChatInput,
@@ -2748,6 +2750,7 @@ function LiveChatComposer(props: {
       fallbackSettingsSeed={model.composer.fallbackSettingsSeed}
       defaultsSignedOutAccount={model.composer.defaultsSignedOutAccount}
       onSubmitMessage={sendState.locked ? null : onSubmitMessage}
+      supplyFiles={model.composer.supplyFiles}
       onSideChat={sendState.locked ? null : model.composer.onSideChat}
       onSettingsChange={
         sendState.locked ? null : model.composer.onSettingsChange

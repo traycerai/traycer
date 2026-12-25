@@ -4545,14 +4545,17 @@ function nonNegativeNumber(value: unknown): number {
 }
 
 export function landingDraftIsDirty(draftId: string): boolean {
+  return (
+    landingDraftHasUnsyncedEdit(draftId) && landingDraftMayRestore(draftId)
+  );
+}
+
+/** Whether a draft here holds an edit no host has confirmed, sent or not. */
+export function landingDraftHasUnsyncedEdit(draftId: string): boolean {
   const draft = useLandingDraftStore
     .getState()
     .drafts.find((entry) => entry.id === draftId);
-  return (
-    draft !== undefined &&
-    hasUnsyncedEdit(draft) &&
-    landingDraftMayRestore(draftId)
-  );
+  return draft !== undefined && hasUnsyncedEdit(draft);
 }
 
 /** An edit no host has confirmed, or text of its opening chat that will be one. */
@@ -5180,7 +5183,6 @@ type LandingHostDocument = Extract<DraftDocument, { kind: "landing" }>;
 
 /** What a landing document does to the row it names. */
 type LandingHostDocumentPlan =
-  | { readonly kind: "refused" }
   | {
       readonly kind: "merge";
       readonly existing: LandingDraftTab;
@@ -5198,8 +5200,6 @@ function planLandingHostDocument(
   existing: LandingDraftTab | undefined,
   omitted: OmittedLandingDraft | undefined,
 ): LandingHostDocumentPlan {
-  if (landingHostDocumentIsStale(document, existing))
-    return { kind: "refused" };
   if (existing !== undefined && existing.generation > existing.syncedGeneration)
     return { kind: "merge", existing, importedEdit: false };
   const sameBody =
@@ -5227,8 +5227,15 @@ function planLandingHostDocument(
 function landingHostDocumentIsStale(
   document: LandingHostDocument,
   existing: LandingDraftTab | undefined,
+  admitted: ReadonlySet<string> | null,
 ): boolean {
-  if (!landingDraftMayRestore(document.draftId)) return true;
+  if (
+    !(
+      admitted?.has(document.draftId) ??
+      landingDraftMayRestore(document.draftId)
+    )
+  )
+    return true;
   // Revision zero is an unknown cloud frontier, not an older host revision.
   return (
     existing !== undefined &&
@@ -5356,17 +5363,17 @@ export function applyLandingHostDocument(
   if (document.kind !== "landing") return false;
   let state = useLandingDraftStore.getState();
   let existing = state.drafts.find((draft) => draft.id === document.draftId);
-  if (landingHostDocumentIsStale(document, existing)) return false;
+  if (landingHostDocumentIsStale(document, existing, null)) return false;
   draftRuntimeRegistry.prepareHostDocument(document.draftId);
   state = useLandingDraftStore.getState();
   existing = state.drafts.find((draft) => draft.id === document.draftId);
+  if (landingHostDocumentIsStale(document, existing, null)) return false;
   const plan = planLandingHostDocument(
     document,
     content,
     existing,
     state.omittedDrafts.get(document.draftId),
   );
-  if (plan.kind === "refused") return false;
   if (plan.kind === "merge") {
     mergeLandingHostDocument(document, plan.existing, plan.importedEdit);
     return true;
@@ -5420,7 +5427,12 @@ export function applyLandingHostDocuments(
   let pending: (LandingHostRow & { readonly index: number })[] = [];
   const pendingById = new Map<string, LandingDraftTab>();
   let storedById: ReadonlyMap<string, LandingDraftTab> | null = null;
+  // One answer from main for the rows planned before the first write.
+  let admitted = listedDraftsAllowedToRestore(
+    documents.map(({ draftId }) => draftId),
+  );
   const write = (): void => {
+    admitted = null;
     if (pending.length === 0) return;
     let rows = pending;
     pending = [];
@@ -5494,7 +5506,7 @@ export function applyLandingHostDocuments(
       const existing = useLandingDraftStore
         .getState()
         .drafts.find((draft) => draft.id === id);
-      results[index] = landingHostDocumentIsStale(document, existing)
+      results[index] = landingHostDocumentIsStale(document, existing, null)
         ? { taken: false }
         : { error: preflightErrors.get(id) };
       continue;
@@ -5509,15 +5521,17 @@ export function applyLandingHostDocuments(
     storedById ??= firstLandingDraftById(state.drafts);
     const existing = pendingById.get(id) ?? storedById.get(id);
     try {
+      if (landingHostDocumentIsStale(document, existing, admitted)) {
+        results[index] = { taken: false };
+        continue;
+      }
       const plan = planLandingHostDocument(
         document,
         document.portable.content,
         existing,
         state.omittedDrafts.get(id),
       );
-      if (plan.kind === "refused") {
-        results[index] = { taken: false };
-      } else if (plan.kind === "merge") {
+      if (plan.kind === "merge") {
         write();
         storedById = null;
         mergeLandingHostDocument(document, plan.existing, plan.importedEdit);
@@ -5564,7 +5578,11 @@ function prepareLandingHostDocuments(
       if (
         !errors.has(document.draftId) &&
         draftRuntimeRegistry.hasRuntime(document.draftId) &&
-        !landingHostDocumentIsStale(document, currentById.get(document.draftId))
+        !landingHostDocumentIsStale(
+          document,
+          currentById.get(document.draftId),
+          null,
+        )
       )
         draftRuntimeRegistry.prepareHostDocument(document.draftId);
     } catch (error: unknown) {

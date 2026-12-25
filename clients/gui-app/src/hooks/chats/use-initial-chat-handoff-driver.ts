@@ -25,6 +25,7 @@ import type { ChatDraftRestoreClaim } from "@traycer-clients/shared/landing-send
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import { pendingSandboxMessageOwnsAction } from "@/lib/sandboxes/pending-sandbox-send";
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -70,6 +71,19 @@ import {
 import { mergedIntoDraft } from "./use-chat-message-delivery-restore-driver";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import {
+  messageFiles,
+  messageFilesReturnReason,
+  NO_FILES,
+  sendableContent,
+  showMessageFilesRefusal,
+  type MessageFilesOutcome,
+  type MessageFilesRefusal,
+  type SendableContent,
+  type SuppliedFiles,
+} from "@/lib/composer/message-files";
+import type { ChatFilesSupply } from "@/hooks/composer/use-supply-message-files";
+import { useWritePress } from "@/hooks/use-write-press";
+import {
   hashOnlyImageHashes,
   inlineHashOnlyImageBytes,
 } from "@/lib/composer/image-atoms";
@@ -81,6 +95,7 @@ import {
   prepareDraftImageInlining,
 } from "@/lib/drafts/draft-image-inlining";
 import {
+  handoffMessageIsOut,
   nextHandoffTransition,
   type HandoffStep,
 } from "@/lib/chats/next-handoff-transition";
@@ -137,6 +152,8 @@ export interface InitialChatHandoffDriverOptions {
    * edit opened in another pane changes nothing this hook subscribes to.
    */
   readonly isQueueEditOpen: () => boolean;
+  /** Supplies this chat's computer with the files of a message. */
+  readonly supplyFiles: ChatFilesSupply;
 }
 
 const noEditSubscription = () => () => undefined;
@@ -153,6 +170,7 @@ export function useInitialChatHandoffDriver(
     profileUserId,
     getDraftBlobBridgeSupported,
     isQueueEditOpen,
+    supplyFiles,
   } = options;
   const { handoff, firstUnsettled, openingSettled } =
     useInitialChatHandoffStore(
@@ -212,12 +230,19 @@ export function useInitialChatHandoffDriver(
     watchEdits ? useWorktreeIntentStagingStore.subscribe : noEditSubscription,
     () => watchEdits && isQueueEditOpen(),
   );
-  const seed = seededMessage(handoff, firstUnsettled);
+  const messageOut = ownMessageIsOut(handoff, chatSnapshot, openingSettled);
+  const seed = seededMessage(handoff, firstUnsettled, messageOut);
   const preparedActionId = seed?.clientActionId ?? null;
-  const sendContent = useSeededSendContent(
+  const supplySeedFiles = useSeedFilesSupply(
+    supplyFiles,
+    chatTakesMessages(chatSnapshot) &&
+      handoffTakesFiles(handoff, profileUserId, messageOut),
+  );
+  const seededSend = useSeededSend(
     seed,
     nodeId,
     getDraftBlobBridgeSupported,
+    supplySeedFiles,
   );
   // The request context every stream of this window dials with.
   const sender = useHostBinding()?.hostClient ?? null;
@@ -272,7 +297,7 @@ export function useInitialChatHandoffDriver(
       replaceDraftContent,
       retryRevision,
       scope,
-      sendContent,
+      seededSend,
       preparedActionId,
       sender,
       state,
@@ -305,7 +330,7 @@ export function useInitialChatHandoffDriver(
     replaceDraftContent,
     retryRevision,
     scope,
-    sendContent,
+    seededSend,
     preparedActionId,
     sender,
     snapshotLoaded,
@@ -323,11 +348,31 @@ export function useInitialChatHandoffDriver(
   );
 }
 
+function ownMessageIsOut(
+  handoff: InitialChatHandoff | null,
+  chat: Pick<ChatSessionState, "messages"> & {
+    readonly delivery: ChatSessionState["messageDelivery"];
+  },
+  openingSettled: boolean,
+): boolean {
+  return (
+    handoff !== null &&
+    handoffMessageIsOut(handoff, {
+      messages: chat.messages,
+      deliveryMessageId: chat.delivery?.messageId ?? null,
+      openingSettled,
+    })
+  );
+}
+
+/** The next message to send: the handoff's own, or its first follow-up. */
 function seededMessage(
   handoff: InitialChatHandoff | null,
   first: TaskFollowUp | undefined,
+  messageOut: boolean,
 ) {
-  if (handoff?.opening === undefined) return handoff;
+  if (handoff === null) return null;
+  if (handoff.opening === undefined && !messageOut) return handoff;
   if (first?.content === undefined) return null;
   return {
     key: handoff.key,
@@ -337,8 +382,61 @@ function seededMessage(
   };
 }
 
+type SupplySeedFiles = (content: JsonContent) => Promise<MessageFilesOutcome>;
+
 /**
- * The handoff's content in the shape THIS stream takes.
+ * The computer is asked about files only once the chat there can take the
+ * message: until then the create carries it, and has seen to its files.
+ */
+function useSeedFilesSupply(
+  supplyFiles: ChatFilesSupply,
+  chatTakesMessage: boolean,
+): SupplySeedFiles | null {
+  const takeWritePress = useWritePress();
+  const supply = useCallback<SupplySeedFiles>(
+    (content) => supplyFiles(content, takeWritePress()),
+    [supplyFiles, takeWritePress],
+  );
+  return chatTakesMessage ? supply : null;
+}
+
+function chatTakesMessages(chat: {
+  readonly connectionStatus: ChatSessionState["connectionStatus"];
+  readonly snapshotLoaded: boolean;
+  readonly canAct: boolean;
+}): boolean {
+  return chat.connectionStatus === "open" && chat.canAct && chat.snapshotLoaded;
+}
+
+function handoffTakesFiles(
+  handoff: InitialChatHandoff | null,
+  profileUserId: string | null,
+  messageOut: boolean,
+): boolean {
+  return (
+    handoff !== null &&
+    handoff.userId === profileUserId &&
+    (handoff.opening !== undefined ||
+      messageOut ||
+      handoff.status === "waitingChat")
+  );
+}
+
+/** A message ready to go out, or stopped for its files. */
+type SeededSend =
+  | { readonly kind: "ready"; readonly content: SendableContent }
+  | { readonly kind: "stopped"; readonly refusal: MessageFilesRefusal };
+
+function seededSendOf(content: JsonContent, files: SuppliedFiles): SeededSend {
+  const sendable = sendableContent(content, files);
+  return sendable === null
+    ? { kind: "stopped", refusal: { kind: "failed" } }
+    : { kind: "ready", content: sendable };
+}
+
+/**
+ * The handoff's content in the shape THIS stream takes, once this chat's
+ * computer has its files.
  *
  * The landing composer registers the HASH-ONLY document - that is what keeps
  * base64 out of `localStorage` under this key and what lets the handoff root
@@ -361,23 +459,25 @@ function seededMessage(
  * this window) confirms nothing, so every node inlines - which is the correct
  * answer rather than a degenerate one.
  *
- * `null` means "not ready yet, do not send": the inline shape needs an await -
- * a partition read, a `drafts.readBlob`, a cloud fetch. That await settling is
+ * `null` means "not ready yet, do not send": the files and the inline shape need
+ * an await - an upload, a partition read, a `drafts.readBlob`, a cloud fetch. That await settling is
  * what re-renders this hook and lets the transition fire, so the send is delayed
  * rather than dropped.
  *
  * A legacy v3 handoff - already fully inlined, written before any of this - and
- * an image-free prompt both take the FAST PATH below: no hash-only node means
- * nothing to decide, no state, no extra render.
+ * a prompt without images or files both take the FAST PATH below: nothing to
+ * decide, no state, no extra render.
  */
-function useSeededSendContent(
+function useSeededSend(
   handoff: Pick<
     InitialChatHandoff,
     "key" | "clientActionId" | "hostId" | "content"
   > | null,
   nodeId: string,
   getDraftBlobBridgeSupported: () => boolean,
-): JsonContent | null {
+  /** `null` while the chat cannot take the message. */
+  supplyFiles: SupplySeedFiles | null,
+): SeededSend | null {
   const content = handoff?.content ?? null;
   // The per-REGISTRATION identity, and deliberately not `handoff.key`. The key
   // is `[userId, epicId]`, and a second create in the same epic REPLACES the
@@ -398,16 +498,25 @@ function useSeededSendContent(
   const hostId = handoff?.hostId ?? null;
   // Structural, so memoizing is safe: it asks about the recorded document's
   // shape, never about custody. The live questions are all inside the effect.
-  const nothingToDecide = useMemo(
-    () => content === null || hashOnlyImageHashes(content).length === 0,
+  const hasFiles = useMemo(
+    () => content !== null && messageFiles(content).length > 0,
     [content],
+  );
+  const undecided = useMemo(
+    () =>
+      content === null || hasFiles || hashOnlyImageHashes(content).length > 0
+        ? null
+        : seededSendOf(content, NO_FILES),
+    [content, hasFiles],
   );
   const [resolved, setResolved] = useState<{
     readonly identity: string;
-    readonly content: JsonContent;
+    readonly send: SeededSend;
   } | null>(null);
+  const supply = hasFiles ? supplyFiles : null;
   useEffect(() => {
-    if (content === null || identity === null || nothingToDecide) return;
+    if (content === null || identity === null || undecided !== null) return;
+    let cancelled = false;
     // Recomputed, never captured - the same contract the submit path states.
     // A `drafts.putBlob` confirmed while this resolution runs should let its
     // node travel bare; a confirmation invalidated in that window must not.
@@ -420,56 +529,74 @@ function useSeededSendContent(
         bridgeSupported: getDraftBlobBridgeSupported(),
         ownerUserId: currentDraftBlobOwnerId(),
       });
-    const needed = draftImageInliningNeeded(content, readHeld());
-    if (needed.length === 0) {
-      // Every hash-only node is in the host's custody: the recorded document IS
-      // the wire shape, and no byte ever leaves this window.
-      setResolved({ identity, content });
-      return;
-    }
-    let cancelled = false;
-    void prepareDraftImageInlining({
-      initialHashes: needed,
-      target: draftImageByteTargetForHost(hostId),
-      // The handoff's content is FROZEN - no editor owns it, nothing appends to
-      // it while the reads run - so this re-read is constant and the reconcile
-      // loop settles in one pass. The shared function is still the right one:
-      // its other half, the synchronous `commit` contract, is what keeps this
-      // rewrite in the same step as the final custody read.
-      readRequiredHashes: () => draftImageInliningNeeded(content, readHeld()),
-      commit: (base64ByHash) => {
+    const prepareImages = (files: SuppliedFiles): void => {
+      const needed = draftImageInliningNeeded(content, readHeld());
+      if (needed.length === 0) {
+        // Every hash-only node is in the host's custody: the recorded document
+        // IS the wire shape, and no byte ever leaves this window.
+        setResolved({ identity, send: seededSendOf(content, files) });
+        return;
+      }
+      void prepareDraftImageInlining({
+        initialHashes: needed,
+        target: draftImageByteTargetForHost(hostId),
+        // The handoff's content is FROZEN - no editor owns it, nothing appends
+        // to it while the reads run - so this re-read is constant and the
+        // reconcile loop settles in one pass. The shared function is still the
+        // right one: its other half, the synchronous `commit` contract, is what
+        // keeps this rewrite in the same step as the final custody read.
+        readRequiredHashes: () => draftImageInliningNeeded(content, readHeld()),
+        commit: (base64ByHash) => {
+          if (cancelled) return;
+          setResolved({
+            identity,
+            send: seededSendOf(
+              inlineHashOnlyImageBytes(content, base64ByHash),
+              files,
+            ),
+          });
+        },
+      }).catch(() => {
+        // No byte source could be reached at all. Send what we have rather than
+        // stalling the handoff forever: a hash the host cannot resolve comes
+        // back as the existing dangling-hash rejection, which surfaces as a
+        // failed send and restores the prompt to the composer - a visible
+        // failure the user can act on, and the honest outcome when the bytes
+        // are genuinely unreachable.
         if (cancelled) return;
-        setResolved({
-          identity,
-          content: inlineHashOnlyImageBytes(content, base64ByHash),
-        });
-      },
-    }).catch(() => {
-      // No byte source could be reached at all. Send what we have rather than
-      // stalling the handoff forever: a hash the host cannot resolve comes back
-      // as the existing dangling-hash rejection, which surfaces as a failed send
-      // and restores the prompt to the composer - a visible failure the user can
-      // act on, and the honest outcome when the bytes are genuinely unreachable.
-      if (cancelled) return;
-      setResolved({ identity, content });
-    });
+        setResolved({ identity, send: seededSendOf(content, files) });
+      });
+    };
+    if (!hasFiles) prepareImages(NO_FILES);
+    else if (supply !== null)
+      void supply(content).then((outcome) => {
+        if (cancelled || outcome.kind === "ended") return;
+        if (outcome.kind === "supplied") prepareImages(outcome.files);
+        else
+          setResolved({
+            identity,
+            send: { kind: "stopped", refusal: outcome },
+          });
+      });
     return () => {
       cancelled = true;
     };
   }, [
     content,
     getDraftBlobBridgeSupported,
+    hasFiles,
     hostId,
     identity,
     nodeId,
-    nothingToDecide,
+    supply,
+    undecided,
   ]);
-  if (nothingToDecide) return content;
+  if (undecided !== null) return undecided;
   // Identity-matched so a handoff replaced while its reads were in flight (a
   // second create in the same epic) can never send the previous one's message.
   // The identity is per REGISTRATION, not the store key the replacement reuses.
   return resolved !== null && resolved.identity === identity
-    ? resolved.content
+    ? resolved.send
     : null;
 }
 
@@ -496,11 +623,11 @@ interface ApplyInitialChatHandoffStepInput {
   readonly scope: InitialChatHandoffScope;
   /**
    * The handoff's content in the shape this stream takes - see
-   * {@link useSeededSendContent}. `null` while its bytes are still being
-   * resolved, which HOLDS the send rather than shipping a document the host
-   * cannot resolve.
+   * {@link useSeededSend}. `null` while its bytes are still being resolved,
+   * which HOLDS the send rather than shipping a document the host cannot
+   * resolve.
    */
-  readonly sendContent: JsonContent | null;
+  readonly seededSend: SeededSend | null;
   readonly preparedActionId: string | null;
   /** What the resend goes out on; see {@link applyInitialChatHandoffStep}. */
   readonly sender: QueuedWriteSender | null;
@@ -593,18 +720,9 @@ function settleFollowUps(
   if (handoff.opening !== undefined)
     return deliverFollowUps(input, owner, items, handoff);
   if (phase === "pending") return false;
-  if (phase !== "withdrawn")
-    return deliverFollowUps(input, owner, items, handoff);
-  // Held before anything goes back: a composer that cannot take them yet, or
-  // one whose queue edit is open.
-  const draftAddress = input.draftAddress;
-  if (draftAddress === null || input.isQueueEditOpen()) return false;
-  if (restoreFollowUps(input, draftAddress, items) === "refused") return false;
-  useInitialChatHandoffStore.getState().markFollowUpsSettled(
-    handoff,
-    items.map((item) => item.clientActionId),
-  );
-  return true;
+  return phase === "withdrawn"
+    ? giveBackFollowUps(input, handoff, items)
+    : deliverFollowUps(input, owner, items, handoff);
 }
 
 /**
@@ -635,19 +753,48 @@ function followUpsClaim(
     : input.state.draftRestoreClaim("handoff-follow-ups", messageId);
 }
 
-function followUpContent(
+function followUpSend(
   item: TaskFollowUp,
   index: number,
   input: ApplyInitialChatHandoffStepInput,
-): JsonContent | null {
-  if (item.content === undefined)
-    return { type: "doc", content: plainTextParagraphs(item.text) };
-  if (hashOnlyImageHashes(item.content).length === 0) return item.content;
+): SeededSend | null {
+  const content = item.content ?? {
+    type: "doc",
+    content: plainTextParagraphs(item.text),
+  };
+  const sendable = sendableContent(content, NO_FILES);
+  if (sendable !== null && hashOnlyImageHashes(content).length === 0)
+    return { kind: "ready", content: sendable };
   // Settled items can remain in storage if rewriting the queue failed.
   // Only the action whose bytes were prepared can use this document.
   return index === 0 && input.preparedActionId === item.clientActionId
-    ? input.sendContent
+    ? input.seededSend
     : null;
+}
+
+/**
+ * Follow-ups that cannot go out, put back in the composer and off the handoff.
+ * `false` while that composer cannot take them: kept off it while a queue edit
+ * is open, as a withdrawn opening's are, and closing the edit settles them
+ * again.
+ */
+function giveBackFollowUps(
+  input: ApplyInitialChatHandoffStepInput,
+  handoff: InitialChatHandoff,
+  unsent: readonly TaskFollowUp[],
+): boolean {
+  const { draftAddress } = input;
+  if (
+    draftAddress === null ||
+    input.isQueueEditOpen() ||
+    restoreFollowUps(input, draftAddress, unsent) === "refused"
+  )
+    return false;
+  useInitialChatHandoffStore.getState().markFollowUpsSettled(
+    handoff,
+    unsent.map((item) => item.clientActionId),
+  );
+  return true;
 }
 
 /**
@@ -662,7 +809,7 @@ function deliverFollowUps(
   items: readonly TaskFollowUp[],
   handoff: InitialChatHandoff,
 ): boolean {
-  const { draftAddress, sender } = input;
+  const { sender } = input;
   for (const [index, item] of items.entries()) {
     const unsent = items.slice(index);
     const live = input.readState();
@@ -676,14 +823,20 @@ function deliverFollowUps(
       item.deliveryPolicy === "after_safe_point" && live.steerProtocolSupported
         ? "after_safe_point"
         : "after_turn";
-    const content = followUpContent(item, index, input);
-    if (content === null)
+    const prepared = followUpSend(item, index, input);
+    if (prepared === null)
       return keepUnsentFollowUps(input, handoff, unsent, index > 0);
+    if (prepared.kind === "stopped") {
+      if (!giveBackFollowUps(input, handoff, unsent))
+        return keepUnsentFollowUps(input, handoff, unsent, index > 0);
+      showMessageFilesRefusal(prepared.refusal, "message");
+      return true;
+    }
     const sent = live.sendSeededUserMessage({
       ...(item.desktopDraft === true ? { draftDeliveries: [] } : {}),
       messageId: item.messageId,
       clientActionId: item.clientActionId,
-      content,
+      content: prepared.content,
       sender: { type: "user", userId: owner },
       settings: handoff.settings,
       accountContext: item.accountContext ?? handoff.accountContext,
@@ -696,21 +849,11 @@ function deliverFollowUps(
         .markFollowUpsSettled(handoff, [item.clientActionId]);
       continue;
     }
-    if (handoff.opening !== undefined)
-      return keepUnsentFollowUps(input, handoff, unsent, index > 0);
-    // Kept off the composer while a queue edit is open, as a withdrawn
-    // opening's are; closing the edit settles them again.
     if (
-      draftAddress !== null &&
-      !input.isQueueEditOpen() &&
-      restoreFollowUps(input, draftAddress, unsent) !== "refused"
-    ) {
-      useInitialChatHandoffStore.getState().markFollowUpsSettled(
-        handoff,
-        unsent.map((entry) => entry.clientActionId),
-      );
+      handoff.opening === undefined &&
+      giveBackFollowUps(input, handoff, unsent)
+    )
       return true;
-    }
     return keepUnsentFollowUps(input, handoff, unsent, index > 0);
   }
   return true;
@@ -756,9 +899,11 @@ function applyInitialChatHandoffStep(
       ) {
         return;
       }
-      // Its images are still being resolved. Holding is the whole point of the
-      // `null`: the transition fires again when that settles.
-      if (input.sendContent === null) return;
+      // Its images are still being resolved, or its files supplied. Holding is
+      // the whole point of the `null`: the transition fires again when that
+      // settles.
+      const { seededSend } = input;
+      if (seededSend === null) return;
       const live = input.readState();
       if (
         live.connectionStatus !== "open" ||
@@ -766,6 +911,13 @@ function applyInitialChatHandoffStep(
       )
         return;
       const sender: UserMessageSender = { type: "user", userId: owner };
+      if (seededSend.kind === "stopped") {
+        returnStoppedOpening(live, input, input.handoff, {
+          sender,
+          refusal: seededSend.refusal,
+        });
+        return;
+      }
       // Reuse the handoff's pre-minted ids so this send reconciles the
       // optimistic seed in place (and matches the host turn-overlap
       // idempotency gate) rather than rendering a second user message.
@@ -773,7 +925,7 @@ function applyInitialChatHandoffStep(
         draftDeliveries: input.handoff.draftDeliveries,
         messageId: input.handoff.messageId,
         clientActionId: input.handoff.clientActionId,
-        content: input.sendContent,
+        content: seededSend.content,
         browserAnnotations: input.handoff.browserAnnotations,
         accountContext: input.handoff.accountContext,
         sender,
@@ -809,6 +961,35 @@ function applyInitialChatHandoffStep(
       restoreRefusedComposerDraft(input, input.step);
       return;
   }
+}
+
+/** Ends an opening that was stopped for its files as a refused send ends. */
+function returnStoppedOpening(
+  live: ChatSessionState,
+  input: ApplyInitialChatHandoffStepInput,
+  handoff: InitialChatHandoff,
+  stop: {
+    readonly sender: UserMessageSender;
+    readonly refusal: MessageFilesRefusal;
+  },
+): void {
+  const { messageId, clientActionId } = handoff;
+  if (messageId === null || clientActionId === null) return;
+  const reason = messageFilesReturnReason(stop.refusal);
+  live.returnSeededUserMessage({
+    browserAnnotations: handoff.browserAnnotations ?? [],
+    draftDeliveries: handoff.draftDeliveries,
+    accountContext: handoff.accountContext,
+    messageId,
+    clientActionId,
+    content: handoff.content,
+    sender: stop.sender,
+    settings: handoff.settings,
+    reason,
+  });
+  useInitialChatHandoffStore
+    .getState()
+    .markFailedByAction(input.scope, input.nodeId, clientActionId, reason);
 }
 
 /** Whether a host-owned opening is far enough along for its follow-ups to go. */

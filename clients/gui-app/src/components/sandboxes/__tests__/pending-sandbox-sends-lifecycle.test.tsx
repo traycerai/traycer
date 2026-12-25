@@ -204,6 +204,7 @@ import {
   clearSandboxPageRequest,
   useSandboxPageRequestStore,
 } from "@/stores/sandboxes/sandbox-page-request-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 afterEach(() => {
   act(() => useSetupAfter.setState(new Map(), true));
@@ -3674,7 +3675,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
         initialMessage: {
           messageId: "message-credit-blocked",
           clientActionId: "action-credit-blocked",
-          content: MESSAGE_CONTENT,
+          content: sendable(MESSAGE_CONTENT),
           sender: { type: "user", userId: AUTHENTICATED_USER_FIXTURE_ID },
           settings: PICKED_SETTINGS,
           accountContext: { type: "PERSONAL" },
@@ -3748,7 +3749,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
         initialMessage: {
           messageId: `message-credit-list-${listState}`,
           clientActionId: `action-credit-list-${listState}`,
-          content: MESSAGE_CONTENT,
+          content: sendable(MESSAGE_CONTENT),
           sender: {
             type: "user",
             userId: AUTHENTICATED_USER_FIXTURE_ID,
@@ -3827,7 +3828,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       initialMessage: {
         messageId: "saved-message-id",
         clientActionId: "saved-action-id",
-        content: MESSAGE_CONTENT,
+        content: sendable(MESSAGE_CONTENT),
         sender: { type: "user", userId: "user-1" },
         settings: PICKED_SETTINGS,
         accountContext: { type: "PERSONAL" },
@@ -5994,7 +5995,7 @@ describe("a task deleted while its message waits on a sandbox", () => {
       initialMessage: {
         messageId: "saved-message-id",
         clientActionId: "saved-action-id",
-        content: MESSAGE_CONTENT,
+        content: sendable(MESSAGE_CONTENT),
         sender: { type: "user", userId: "user-1" },
         settings: PICKED_SETTINGS,
         accountContext: { type: "PERSONAL" },
