@@ -8,8 +8,6 @@ import {
 } from "./mirrored-draft-delivery.fixture";
 import { expect, it, vi } from "vitest";
 import { type DraftDocument } from "@traycer/protocol/host/drafts/schemas";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import {
   DesktopStateTestAuthSession,
   DesktopStateTestMain,
@@ -25,6 +23,7 @@ import {
   identity,
   target,
 } from "./mirrored-draft-delivery-test-support";
+import { savedLandingSends } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/saved-landing-sends";
 
 it.each(["refusal", "reconnect", "accepted then reconnect"] as const)(
   "publishes a hosted draft returned after %s before deleting the old row",
@@ -168,10 +167,8 @@ it.each(["refusal", "reconnect", "accepted then reconnect"] as const)(
         .view()
         .deliveries.every(({ deleteTarget }) => deleteTarget === null),
     ).toBe(true);
-    expect(
-      JSON.parse(
-        await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-      ),
-    ).toMatchObject({ body: { chatSends: [] } });
+    expect(JSON.parse(savedLandingSends(main.directory))).toMatchObject({
+      body: { chatSends: [] },
+    });
   },
 );

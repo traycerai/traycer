@@ -1,14 +1,19 @@
 import { recoverJsonProperties } from "./recover-json-properties";
 import { randomUUID } from "node:crypto";
 import {
+  close,
   closeSync,
+  fstatSync,
+  fsync,
   fsyncSync,
+  ftruncateSync,
   mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
   renameSync,
   unlinkSync,
+  writeFileSync,
   writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -71,12 +76,25 @@ const FORMAT_VERSION = 1;
 const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 30_000;
 
+/** What becomes of a file once its bytes are written in place. */
+export type WriteAtEnd =
+  /** Cut off behind them, and forced before the call returns. */
+  | { readonly kind: "force" }
+  /** Cut off behind them; the force is started and nobody waits for it. */
+  | { readonly kind: "start-force"; readonly failed: () => void }
+  /** The rest stays as it is, and nothing is forced. */
+  | { readonly kind: "keep" };
+
 /** Synchronous file work; tests wrap it to fail one step. */
 export interface UndeliveredSendsFs {
   /** Throws `ENOENT` when there is no file. */
   readFile(path: string): string;
   /** Create, write and fsync. */
   writeFile(path: string, data: string): void;
+  /** Create and write, without fsync. */
+  writeUnforced(path: string, data: string): void;
+  /** Throws when there is no file, or one that ends before byte `at`. */
+  writeAt(path: string, at: number, data: string, end: WriteAtEnd): void;
   rename(from: string, to: string): void;
   syncDirectory(path: string): void;
   unlink(path: string): void;
@@ -95,6 +113,36 @@ export const nodeUndeliveredSendsFs: UndeliveredSendsFs = {
       fsyncSync(fd);
     } finally {
       closeSync(fd);
+    }
+  },
+  writeUnforced: (path, data) => writeFileSync(path, data, { mode: 0o600 }),
+  writeAt: (path, at, data, end) => {
+    const fd = openSync(path, "r+");
+    let forcing = false;
+    try {
+      if (fstatSync(fd).size < at)
+        throw new Error("the file is shorter than what was written to it");
+      if (end.kind !== "keep") ftruncateSync(fd, at);
+      const bytes = Buffer.from(data);
+      let written = 0;
+      while (written < bytes.length)
+        written += writeSync(
+          fd,
+          bytes,
+          written,
+          bytes.length - written,
+          at + written,
+        );
+      if (end.kind === "force") fsyncSync(fd);
+      if (end.kind === "start-force") {
+        forcing = true;
+        fsync(fd, (error) => {
+          if (error !== null) end.failed();
+          close(fd, () => undefined);
+        });
+      }
+    } finally {
+      if (!forcing) closeSync(fd);
     }
   },
   rename: (from, to) => renameSync(from, to),
