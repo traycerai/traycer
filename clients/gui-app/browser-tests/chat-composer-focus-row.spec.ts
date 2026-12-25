@@ -19,19 +19,14 @@ const SHEET = "[data-composer-shell]";
 const ONE_PIXEL_PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-/**
- * Every toolbar control but Send: the desktop toolbar's items, and the phone
- * toolbar's attach and permissions controls.
- */
-function pickers(page: Page): Locator {
-  return page.locator(
-    [
-      '[data-testid^="toolbar-item-"]:not([data-testid="toolbar-item-send"])',
-      '[data-chat-composer] button[aria-label="Attach"]',
-      '[data-testid="composer-mobile-options-trigger"]',
-    ].join(", "),
-  );
-}
+// The phone toolbar's controls beside Send: two before the draft and, with
+// dictation available, two after it.
+const ATTACH = '[data-chat-composer] button[aria-label="Attach"]';
+const PERMISSIONS = '[data-testid="composer-mobile-options-trigger"]';
+const MODEL = '[data-chat-composer] button[aria-label="Select model"]';
+const MICROPHONE =
+  '[data-chat-composer] button[aria-label="Start voice input"]';
+const ROW_IN_ORDER = [ATTACH, PERMISSIONS, EDITOR, MODEL, MICROPHONE, SEND];
 
 async function openComposer(page: Page, search: string): Promise<void> {
   await page.goto(`${fixture("chat-send-follow")}${search}`);
@@ -47,6 +42,29 @@ async function boxOf(locator: Locator) {
   const box = await locator.boundingBox();
   if (box === null) throw new Error("no box");
   return box;
+}
+
+/**
+ * Each of `parts` shows inside the card, and ends where the next one starts or
+ * before it: one line, in this order, with nothing over anything else.
+ */
+async function expectOneLine(
+  page: Page,
+  parts: readonly string[],
+): Promise<void> {
+  const composer = await boxOf(page.locator(COMPOSER));
+  let previousEnd = composer.x;
+  for (const part of parts) {
+    await expect(page.locator(part), part).toBeVisible();
+    const box = await boxOf(page.locator(part));
+    expect(box.x, part).toBeGreaterThanOrEqual(previousEnd - 0.5);
+    expect(box.y, part).toBeGreaterThanOrEqual(composer.y - 0.5);
+    expect(box.y + box.height, part).toBeLessThanOrEqual(
+      composer.y + composer.height + 0.5,
+    );
+    previousEnd = box.x + box.width;
+  }
+  expect(previousEnd).toBeLessThanOrEqual(composer.x + composer.width + 0.5);
 }
 
 /** A press at (x, y), dragged `travel` down (negative is up), then released. */
@@ -65,7 +83,7 @@ async function pullFrom(
 test.use({ viewport: { width: 874, height: 402 }, hasTouch: true });
 
 test("draws the card as one 44 row", async ({ page }) => {
-  await openComposer(page, "?focus-row");
+  await openComposer(page, "?focus-row&dictation");
   const composer = await boxOf(page.locator(COMPOSER));
   expect(composer.height).toBeLessThanOrEqual(44.5);
 });
@@ -85,7 +103,7 @@ test("puts Send inside the row, beside the editor", async ({ page }) => {
 
 test.describe("a long draft", () => {
   async function typeLongDraft(page: Page): Promise<void> {
-    await openComposer(page, "?focus-row");
+    await openComposer(page, "?focus-row&dictation");
     await page.locator(EDITOR).click();
     await page.keyboard.insertText(
       Array.from({ length: 40 }, (_, index) => `word${String(index)}`).join(
@@ -112,36 +130,71 @@ test.describe("a long draft", () => {
   });
 });
 
-test("gives up the pickers on the row", async ({ page }) => {
-  await openComposer(page, "?focus-row");
-  // Hidden, not removed: they keep what they hold for when the row goes.
-  await expect(pickers(page)).not.toHaveCount(0);
-  for (const item of await pickers(page).all()) {
-    await expect(item).toBeHidden();
-  }
-});
-
-test("draws the pickers again without the row", async ({ page }) => {
-  await openComposer(page, "");
-  await expect(pickers(page).first()).toBeVisible();
-});
-
-// The phone toolbar's second group: its model control and, with dictation
-// available, its microphone.
-test.describe("the phone toolbar's model and microphone", () => {
-  const PHONE_MODEL = '[data-chat-composer] button[aria-label="Select model"]';
-  const MICROPHONE =
-    '[data-chat-composer] button[aria-label="Start voice input"]';
-
-  test("are kept, hidden, on the row", async ({ page }) => {
+test.describe("the phone toolbar's controls", () => {
+  test("stand in the row, around the draft", async ({ page }) => {
     await openComposer(page, "?focus-row&dictation");
-    for (const control of [PHONE_MODEL, MICROPHONE]) {
-      await expect(page.locator(control), control).toHaveCount(1);
-      await expect(page.locator(control), control).toBeHidden();
-    }
+    await expectOneLine(page, ROW_IN_ORDER);
   });
 
-  test("are drawn again in the opened sheet", async ({ page }) => {
+  test("leave the draft two fifths of a 384 row, cutting a long model name off", async ({
+    page,
+  }) => {
+    // The narrowest pane a phone on its side can show.
+    await page.setViewportSize({ width: 384, height: 402 });
+    await openComposer(page, "?focus-row&dictation");
+    const longName = "A model with a far longer name than any row has room for";
+    const model = page.locator(MODEL);
+    await model.getByText("Select model").evaluate((label, text) => {
+      label.textContent = text;
+    }, longName);
+    await nextFrames(page, 2);
+
+    await expectOneLine(page, ROW_IN_ORDER);
+    const row = await boxOf(page.locator("[data-composer-focus-row]"));
+    const draft = await boxOf(
+      page.locator("[data-composer-focus-row] > [data-layout-passive]"),
+    );
+    expect(draft.width).toBeGreaterThanOrEqual(row.width * 0.4 - 0.5);
+    const name = model.getByText(longName);
+    const [shown, whole] = await name.evaluate((label) => [
+      label.clientWidth,
+      label.scrollWidth,
+    ]);
+    expect(shown).toBeLessThan(whole);
+    const nameBox = await boxOf(name);
+    const modelBox = await boxOf(model);
+    expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(
+      modelBox.x + modelBox.width + 0.5,
+    );
+  });
+
+  test("give way to the recording strip, which leaves the row its height", async ({
+    page,
+  }) => {
+    // A runner has no microphone: a silent stream stands for one.
+    await page.addInitScript(() => {
+      navigator.mediaDevices.getUserMedia = () =>
+        Promise.resolve(
+          new AudioContext().createMediaStreamDestination().stream,
+        );
+    });
+    await openComposer(page, "?focus-row&dictation");
+    const idle = await boxOf(page.locator(COMPOSER));
+    await page.locator(MICROPHONE).click();
+    const stop = '[aria-label="Stop and insert transcript"]';
+    await expect(page.locator(stop)).toBeVisible();
+    await nextFrames(page, 2);
+
+    await expectOneLine(page, [
+      EDITOR,
+      '[aria-label="Cancel voice input"]',
+      stop,
+    ]);
+    const recording = await boxOf(page.locator(COMPOSER));
+    expect(recording.height).toBeLessThanOrEqual(idle.height + 0.5);
+  });
+
+  test("are drawn in the opened sheet too", async ({ page }) => {
     await openComposer(page, "?focus-row&dictation");
     const zone = await boxOf(page.locator(GRABBER));
     await pullFrom(
@@ -151,7 +204,7 @@ test.describe("the phone toolbar's model and microphone", () => {
       -60,
     );
     await expect(page.locator(EXPANDED)).toBeVisible();
-    for (const control of [PHONE_MODEL, MICROPHONE]) {
+    for (const control of [MODEL, MICROPHONE]) {
       await expect(page.locator(control), control).toBeVisible();
     }
   });

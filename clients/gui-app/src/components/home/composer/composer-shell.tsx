@@ -522,8 +522,11 @@ function DesktopComposerSheetHeader({
 
 /**
  * The draft's column: the attachments above the editor, and the editor. On the
- * focus layout's one row it sits beside Send and carries `draftGrabber`; in
- * the sheet it takes the scroll, so the toolbar stays put.
+ * focus layout's one row it sits between the toolbar's controls and carries
+ * `draftGrabber`. A long model name is cut off there before the draft has less
+ * than two fifths of the row, which still leaves the model its icon in the
+ * narrowest pane of a phone on its side. In the sheet the column takes the
+ * scroll, so the toolbar stays put.
  */
 function ComposerEditorFrame(props: {
   readonly ref: RefCallback<HTMLDivElement>;
@@ -544,7 +547,7 @@ function ComposerEditorFrame(props: {
       data-layout-passive
       className={cn(
         focusRow
-          ? "relative min-w-0 flex-1 px-3 [&_[data-composer-editor]]:max-h-10 [&_[data-composer-editor]]:py-2 [&_[data-composer-editor]]:no-scrollbar"
+          ? "relative min-w-2/5 flex-1 px-3 [&_[data-composer-editor]]:max-h-10 [&_[data-composer-editor]]:py-2 [&_[data-composer-editor]]:no-scrollbar"
           : "px-4 pt-4",
         !focusRow && reserveCornerSpace && "pr-10",
         expanded &&
@@ -794,9 +797,9 @@ function ComposerAreaImpl({
 }: ComposerAreaProps): ReactNode {
   const composerSurfaceId = useId();
   const phoneLayout = useIsMobileViewport();
-  // One row, the editor beside Send. A draft pulled open as a sheet keeps the
-  // sheet, which is how a long draft gets its room back. The same elements
-  // restyle, so the editor keeps its focus.
+  // One row, the editor between the toolbar's controls. A draft pulled open as
+  // a sheet keeps the sheet, which is how a long draft gets its room back. The
+  // same elements restyle, so the editor keeps its focus.
   const focusLayout = use(ComposerFocusLayoutContext);
   const topJoin = use(ComposerTopJoinContext);
   const {
