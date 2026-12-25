@@ -405,19 +405,22 @@ describe("useHostNotificationIndicators recovery", () => {
 });
 
 describe("useHostNotificationIndicators across crossed chunks", () => {
-  it("counts an entity once when two requests about it answer with the same rows", async () => {
+  it("counts an entity once, and joins whether it is worth reading, when two requests about it answer", async () => {
     const queryClient = createAppQueryClient();
     queryClient.setDefaultOptions({
       queries: { ...queryClient.getDefaultOptions().queries, retry: false },
     });
-    const counted = (unreadCount: number): HostNotificationsIndicatorState => ({
+    const counted = (
+      unreadCount: number,
+      unreadWorthReading: boolean,
+    ): HostNotificationsIndicatorState => ({
       unreadFailure: false,
       pendingFork: false,
       pendingApproval: false,
       pendingInterview: false,
       unreadDone: true,
       unreadCount,
-      unreadWorthReading: true,
+      unreadWorthReading,
     });
     const requests: Array<{
       readonly epicIds: ReadonlyArray<string>;
@@ -442,9 +445,9 @@ describe("useHostNotificationIndicators across crossed chunks", () => {
             // first chunk answers its whole origin, the second the empty
             // partition.
             return {
-              epics: { "epic-a": counted(2) },
+              epics: { "epic-a": counted(2, requests.length === 1) },
               chats: Object.fromEntries(
-                params.chatIds.map((chatId) => [chatId, counted(1)]),
+                params.chatIds.map((chatId) => [chatId, counted(1, false)]),
               ),
               complete: requests.length === 1,
             };
@@ -492,6 +495,8 @@ describe("useHostNotificationIndicators across crossed chunks", () => {
     // A partition among the chunks makes the combined answer a partition.
     expect(result.current.data.complete).toBe(false);
     expect(result.current.data.epics["epic-a"].unreadCount).toBe(2);
+    // Only the first chunk's answer says the epic is worth reading.
+    expect(result.current.data.epics["epic-a"].unreadWorthReading).toBe(true);
     expect(Object.keys(result.current.data.chats)).toHaveLength(chatIds.length);
     expect(
       Object.values(result.current.data.chats).every(

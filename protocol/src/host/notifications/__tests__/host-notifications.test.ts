@@ -619,6 +619,38 @@ describe("host.notifications.indicatorState", () => {
       }),
     ).toEqual({ epics: {}, chats: {}, complete: false });
   });
+
+  it("bridges an @1.2 host's answer to an unknown worth-reading flag, keeping every other field", () => {
+    const line = hostRpcRegistry["host.notifications.indicatorState"][1];
+
+    expect(
+      line.versions[3].upgradeFromPreviousVersion.upgradeResponse({
+        epics: { "epic-1": counted },
+        chats: { "chat-1": counted },
+        complete: true,
+      }),
+    ).toEqual({
+      epics: { "epic-1": { ...counted, unreadWorthReading: null } },
+      chats: { "chat-1": { ...counted, unreadWorthReading: null } },
+      complete: true,
+    });
+  });
+
+  it("lets an @1.2 peer read an @1.3 answer, dropping only the worth-reading flag", () => {
+    const line = hostRpcRegistry["host.notifications.indicatorState"][1];
+
+    expect(
+      line.versions[2].contract.responseSchema.parse({
+        epics: { "epic-1": { ...counted, unreadWorthReading: true } },
+        chats: { "chat-1": { ...counted, unreadWorthReading: false } },
+        complete: true,
+      }),
+    ).toEqual({
+      epics: { "epic-1": counted },
+      chats: { "chat-1": counted },
+      complete: true,
+    });
+  });
 });
 
 describe("host.notifications.subscribe@1.0 frozen legacy stream", () => {
