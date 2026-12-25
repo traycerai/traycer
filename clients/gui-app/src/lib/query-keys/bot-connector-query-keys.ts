@@ -309,6 +309,11 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.writeChatService",
       hashAppQueryKey(botConnectorQueryKeys.chatServices(scope, bot)),
     ] as const,
+  endSlackWait: (scope: BotConnectorReadScope, environmentId: string) =>
+    [
+      "bot-connector-settings.endSlackWait",
+      hashAppQueryKey([...scopeParts(scope), environmentId]),
+    ] as const,
   saveAudience: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,

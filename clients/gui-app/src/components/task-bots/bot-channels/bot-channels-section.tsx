@@ -75,6 +75,7 @@ import { ServiceRow } from "./service-row";
 import { SlackServiceRow } from "./slack-row";
 import { TelegramChannel } from "./telegram-channel";
 import { useKeyboardStays } from "./use-keyboard-stays";
+import { useAskedSlackAdd } from "./use-asked-slack-add";
 import type { SlackRow } from "./use-slack-row";
 import { SandboxRemovedLine } from "../sandbox-removed-line";
 import { cn } from "@/lib/utils";
@@ -793,6 +794,7 @@ function ChannelList(
       ),
     };
   }
+  useAskedSlackAdd(slack, form, chatsRead && !locked);
   const own = ownSlack();
   const services = [
     own,

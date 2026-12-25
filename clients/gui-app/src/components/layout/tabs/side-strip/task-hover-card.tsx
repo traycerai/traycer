@@ -85,6 +85,7 @@ import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
+import { usePausedService } from "@/stores/task-bots/paused-services-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
@@ -478,6 +479,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         return (
           <CardBotRow
             key={bot.chat.id}
+            taskId={task.id}
             bot={bot}
             startsThreads={
               botStartsThreads(bot.chat.hostId, props.sessionHostId) &&
@@ -622,6 +624,7 @@ function CardCloseButton(props: { readonly task: TaskCardTask }): ReactNode {
 }
 
 function CardBotRow(props: {
+  readonly taskId: string;
   readonly bot: TaskBotSummary;
   readonly startsThreads: boolean;
   /** Why the bot is read-only or set aside, shown in place of `word`. */
@@ -631,6 +634,7 @@ function CardBotRow(props: {
   readonly onStartThread: () => void;
 }): ReactNode {
   const { bot } = props;
+  const pausedService = usePausedService(props.taskId, bot.chat.id);
   // With no hover in the phone's drawer, the + is always drawn.
   const inDrawer = useTaskListInDrawer();
   return (
@@ -674,6 +678,7 @@ function CardBotRow(props: {
           <BotStateMarks
             state={bot.state}
             activity={props.activity}
+            pausedService={pausedService}
             className="flex-1 justify-end"
           />
         )}

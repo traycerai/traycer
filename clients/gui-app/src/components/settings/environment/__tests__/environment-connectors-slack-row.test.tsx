@@ -17,16 +17,24 @@ import {
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import {
   CONNECTOR_SERVICES_PATH,
-  EMPTY_ACTION_SNAPSHOT,
   confirmDisconnect,
 } from "./environment-connectors-support";
+import {
+  ASKED,
+  LINEAR_ON,
+  QUIET,
+  REQUEST_TEXT,
+  SLACK_OFF,
+  SLACK_READ,
+  WAITING,
+  slackOn,
+} from "./environment-connectors-slack-support";
 import {
   SLACK_INSTALL_KEY,
   SLACK_OWNERSHIP_GENERATION,
   disconnectRoute,
   press,
   settled,
-  slackServiceRow,
 } from "./environment-connectors-plain-row-support";
 import {
   WIRE_LAUNCH_NONCE,
@@ -56,77 +64,10 @@ import {
   type TeamPageHarness,
 } from "./team-configuration-test-support";
 
-const SLACK_READ = `GET ${CONNECTOR_SERVICES_PATH}/slack`;
-const REQUEST_TEXT =
-  "Can you approve Traycer for our Slack?\n  https://slack.com/apps/A1?team=T1 ";
-const WAITING = "Waiting for approval";
 const STILL = "Still in Slack: Reviewer, Triage. Remove them in Slack.";
-const QUIET: SlackServiceResponse = {
-  waiting: null,
-  connectAgain: false,
-  stillInSlack: [],
-};
-const ASKED: SlackServiceResponse = {
-  ...QUIET,
-  waiting: { requestText: REQUEST_TEXT },
-};
 const LEFT: SlackServiceResponse = {
   ...QUIET,
   stillInSlack: ["Reviewer", "Triage"],
-};
-
-const SLACK_OFF: EnvironmentConnectorSummary = {
-  catalogueId: "slack",
-  tools: null,
-  events: { status: "disconnected", installs: [] },
-  actionSnapshot: EMPTY_ACTION_SNAPSHOT,
-};
-
-/** Slack connected for its bots, under the account "Acme". */
-function slackOn(): EnvironmentConnectorSummary {
-  const row = slackServiceRow(null, true);
-  if (row.events === null || !("installs" in row.events))
-    throw new Error("Slack has no install");
-  return {
-    ...row,
-    tools: null,
-    events: {
-      ...row.events,
-      installs: row.events.installs.map((install) => ({
-        ...install,
-        vendorAccountLabel: "Acme",
-      })),
-    },
-  };
-}
-
-/** A connected service the catalogue lists before Slack. */
-const LINEAR_ON: EnvironmentConnectorSummary = {
-  catalogueId: "linear",
-  tools: null,
-  events: {
-    status: "connected",
-    installs: [
-      {
-        id: "22222222-2222-4222-8222-222222222222",
-        environmentId: "env-a",
-        provider: "linear",
-        vendorAccountId: "guild",
-        vendorAccountLabel: "Guild",
-        botAddress: null,
-        status: "connected",
-        statusReason: null,
-      },
-    ],
-  },
-  actionSnapshot: {
-    tools: null,
-    install: {
-      installKey: "22222222-2222-4222-8222-222222222222",
-      ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
-      credentialRevision: 1,
-    },
-  },
 };
 
 class OneSlackBot implements BotConnectorSettingsClient {
@@ -481,7 +422,7 @@ describe("after Disconnect", () => {
     await rowSaying("Connected · Acme");
     expect(screen.queryByText(STILL)).toBeNull();
 
-    await press("Slack", "Disconnect");
+    await press("Slack", "Disconnect for Acme");
     confirmDisconnect();
 
     expect(await keptRow()).toBeTruthy();
