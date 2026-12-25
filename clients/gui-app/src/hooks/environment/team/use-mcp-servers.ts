@@ -4,7 +4,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   putConfigurationMcpServer,
   listConfigurationMcpServers,
-  readConnectorSecrets,
   disconnectConfigurationMcpServer,
   deleteConfigurationMcpServer,
   setConfigurationMcpServerEnabled,
@@ -41,6 +40,7 @@ import {
   useEnvironmentHandOver,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
+import { useLiveSecretsQuery } from "@/hooks/environment/use-live-secrets-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import {
@@ -55,13 +55,10 @@ import { environmentMutationKeys } from "@/lib/query-keys";
 
 export function useConnectorSecrets(enabled: boolean, secretId: string | null) {
   const source = useConfigurationSource();
-  const environmentId = source.kind === "pool" ? source.environmentId : "";
-  return useEnvironmentCloudOwnRead({
-    method: "environment.secrets.list",
-    params: { environmentId },
-    cacheKeyIdentity: ["connector", secretId],
-    enabled: enabled && source.kind === "pool",
-    read: (cloud) => readConnectorSecrets(cloud, environmentId, secretId),
+  return useLiveSecretsQuery({
+    environmentId: source.kind === "pool" ? source.environmentId : null,
+    secretId,
+    enabled,
   });
 }
 

@@ -1,5 +1,8 @@
 import { create } from "zustand";
-import type { SupportEnvironmentSection } from "@/lib/support-environment-section";
+import type {
+  SupportEnvironmentRotation,
+  SupportEnvironmentSection,
+} from "@/lib/support-environment-section";
 
 /**
  * Availability of one captured field. `known` is a fresh, currently-observed
@@ -79,6 +82,18 @@ export const EMPTY_SUPPORT_CONTEXT_SNAPSHOT: SupportContextSnapshot = {
   providerVersion: UNAVAILABLE,
 };
 
+/** The computer the environment section is about, and the environment it runs. */
+export interface SupportReportedEnvironment {
+  readonly hostId: string;
+  readonly environmentId: string;
+}
+
+/** What an open report has read so far of a computer's replaced secrets. */
+export interface SupportReportedRotations {
+  readonly hostId: string;
+  readonly rotations: readonly SupportEnvironmentRotation[];
+}
+
 interface SupportContextRegistryState {
   readonly snapshot: SupportContextSnapshot;
   readonly setSnapshot: (patch: Partial<SupportContextSnapshot>) => void;
@@ -91,6 +106,10 @@ interface SupportContextRegistryState {
   readonly setEnvironment: (
     environment: CapturedField<SupportEnvironmentSection>,
   ) => void;
+  /** Null until a computer has named its environment. Kept past a crash. */
+  readonly reportedEnvironment: SupportReportedEnvironment | null;
+  /** Null while no report is open, and until its first read answers. */
+  readonly reportedRotations: SupportReportedRotations | null;
 }
 
 /**
@@ -113,6 +132,8 @@ export const useSupportContextRegistry = create<SupportContextRegistryState>(
     setEnvironment: (environment) => {
       set({ environment });
     },
+    reportedEnvironment: null,
+    reportedRotations: null,
   }),
 );
 
@@ -141,10 +162,28 @@ export function setSupportEnvironmentSection(
   useSupportContextRegistry.getState().setEnvironment(environment);
 }
 
+export function setSupportReportedEnvironment(
+  reportedEnvironment: SupportReportedEnvironment,
+): void {
+  useSupportContextRegistry.setState({ reportedEnvironment });
+}
+
+export function getSupportReportedRotations(): SupportReportedRotations | null {
+  return useSupportContextRegistry.getState().reportedRotations;
+}
+
+export function setSupportReportedRotations(
+  reportedRotations: SupportReportedRotations | null,
+): void {
+  useSupportContextRegistry.setState({ reportedRotations });
+}
+
 /** Test-only reset back to the all-`unavailable` initial state. */
 export function __resetSupportContextRegistryForTests(): void {
   useSupportContextRegistry.setState({
     snapshot: EMPTY_SUPPORT_CONTEXT_SNAPSHOT,
     environment: UNAVAILABLE,
+    reportedEnvironment: null,
+    reportedRotations: null,
   });
 }

@@ -110,9 +110,20 @@ export type EnvironmentCloudResponse<Method extends EnvironmentCloudMethod> =
           ? ConfigurationItemPutRefusal
           : unknown);
 
+/**
+ * The query a read answers. TanStack aborts `signal` when it cancels the
+ * query, and only once a read has touched `signal`: a read that never does is
+ * not cancelled.
+ */
+export interface EnvironmentCloudOwnReadQuery {
+  readonly signal: AbortSignal;
+}
+
 type EnvironmentCloudCall<Method extends EnvironmentCloudMethod> = (
   cloud: EnvironmentCloud,
   request: RequestOfMethod<HostRpcRegistry, Method>,
+  /** Null for a send of an operation: nothing cancels one. */
+  query: EnvironmentCloudOwnReadQuery | null,
 ) => Promise<EnvironmentCloudResponse<Method>>;
 
 /** A null environment is refused here, unsent, as a host with no environment refused it. */
@@ -142,8 +153,13 @@ const READ_CALLS: {
     readConfigurationSeats(cloud, request.environmentId),
   "environment.plans.list": (cloud, request) =>
     listConfigurationPlans(cloud, request.environmentId),
-  "environment.secrets.list": (cloud, request) =>
-    askSecretsList(cloud, namedEnvironment(request.environmentId)),
+  // The one read big enough to be worth stopping when a newer one replaces it.
+  "environment.secrets.list": (cloud, request, query) =>
+    askSecretsList(
+      cloud,
+      namedEnvironment(request.environmentId),
+      query?.signal ?? null,
+    ),
   "environment.secrets.versions": (cloud, request) =>
     readSecretVersions(cloud, namedEnvironment(request.environmentId), request),
   "environment.secrets.rotation": (cloud, request) =>
@@ -329,6 +345,17 @@ interface EnvironmentCloudFollowUp<Method extends EnvironmentCloudMethod> {
   ) => Promise<void> | void;
 }
 
+/** Answers one page's `query` with what authn answered. */
+export function readEnvironmentCloud<Method extends EnvironmentCloudMethod>(
+  cloud: EnvironmentCloud,
+  method: Method,
+  request: RequestOfMethod<HostRpcRegistry, Method>,
+  query: EnvironmentCloudOwnReadQuery,
+): Promise<EnvironmentCloudResponse<Method>> {
+  const call: EnvironmentCloudCall<Method> = CALLS[method];
+  return call(cloud, request, query);
+}
+
 /** Answers what authn answered, once its `followUp` has settled. */
 export async function callEnvironmentCloud<
   Method extends EnvironmentCloudMethod,
@@ -341,7 +368,7 @@ export async function callEnvironmentCloud<
   const call: EnvironmentCloudCall<Method> = CALLS[method];
   let answer: EnvironmentCloudResponse<Method>;
   try {
-    answer = await call(cloud, request);
+    answer = await call(cloud, request, null);
   } catch (error) {
     throw environmentCloudHostError(method, error);
   }

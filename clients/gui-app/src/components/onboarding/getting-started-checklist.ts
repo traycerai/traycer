@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
-import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { useLiveSecretsQuery } from "@/hooks/environment/use-live-secrets-query";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
@@ -199,15 +199,10 @@ export function useGettingStartedFacts(): GettingStartedFacts {
   const ownEnvironment = useHostOwnEnvironment(client, hostId, hostId !== null);
   const personal = usePersonalEnvironment(hostId === null);
   const environment = hostId === null ? personal : ownEnvironment;
-  const secrets = useEnvironmentCloudQuery({
-    method: "environment.secrets.list",
-    params: { environmentId: environment.environmentId },
-    cacheKeyIdentity: [],
-    mapResponse: (response) => response,
-    enabled:
-      environment.resolved &&
-      (hostId !== null || environment.environmentId !== null),
-    poll: false,
+  const secrets = useLiveSecretsQuery({
+    environmentId: environment.environmentId,
+    secretId: null,
+    enabled: environment.resolved,
   });
   const { tasks } = useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, {
     enabled: true,
@@ -237,7 +232,7 @@ export function useGettingStartedFacts(): GettingStartedFacts {
       ? null
       : providers.data !== undefined && providerSetUp(providers.data.providers),
     hasTask: tasks.length > 0,
-    hasSecret: secrets.data?.secrets.some((secret) => !secret.revoked) === true,
+    hasSecret: secrets.data !== undefined && secrets.data.length > 0,
     hasSecondHost: countedHosts.length >= 2,
     sandboxStaged: sandboxIsStagedInThisWindow(staged),
     creditsAboveZero: (sandboxBalanceMc(user) ?? 0) > 0,

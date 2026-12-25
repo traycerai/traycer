@@ -12,7 +12,9 @@ import {
   useSecretsEnvironment,
   useSecretsRead,
 } from "@/hooks/environment/use-environment-secrets-calls";
+import { liveSecretsKey } from "@/hooks/environment/use-live-secrets-query";
 import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
+import { ignoreError } from "@/lib/browser-view/ignore-error";
 import {
   anotherDraftInDoubt,
   sendInDoubt,
@@ -99,9 +101,17 @@ export function useSecretsListNow(): SecretsListNow {
       readNow: async (environmentId, read) => {
         const asksBefore = secretsListAsks();
         const answer = await read().catch(() => null);
-        // Only while the entry is there: a sign-out takes it away.
-        if (answer !== null && entryOf(environmentId) !== undefined) {
-          queryClient.setQueryData<SecretsList>(keyOf(environmentId), answer);
+        if (answer !== null) {
+          // Only while the entry is there: a sign-out takes it away.
+          if (entryOf(environmentId) !== undefined) {
+            queryClient.setQueryData<SecretsList>(keyOf(environmentId), answer);
+          }
+          // This answer is the whole list's: the shorter ones ask for theirs.
+          void queryClient
+            .invalidateQueries({
+              queryKey: liveSecretsKey(environmentId, viewerId),
+            })
+            .catch(ignoreError);
         }
         const held = lastRead(environmentId);
         return held !== null && askedAfter(held, asksBefore) ? held : answer;

@@ -610,7 +610,7 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
             if (!unconfirmed) effect = "nothing";
             if (input.settle !== null && unconfirmed) {
               const answer = await listNow.readNow(envId, () =>
-                askSecretsList(cloud, envId),
+                askSecretsList(cloud, envId, null),
               );
               if (answer !== null) effect = "listed";
               const now = answer ?? listNow.lastRead(envId);
@@ -694,7 +694,7 @@ export function useEnvironmentSecretValueCreateMutation(
       // A conflict has no kind. Confirm ownership after the conflict before
       // offering Replace, keeping the version the write actually encountered.
       const list = await listNow.readNow(envId, () =>
-        askSecretsList(cloud, envId),
+        askSecretsList(cloud, envId, null),
       );
       const target = list?.secrets.find(
         (row) => row.secretId === taken.secretId,

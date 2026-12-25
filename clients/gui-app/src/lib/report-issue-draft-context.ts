@@ -6,6 +6,7 @@ import type { ReportIssueErrorCapture } from "@/lib/report-issue-error-capture";
 import {
   getSupportContextSnapshot,
   getSupportEnvironmentSection,
+  getSupportReportedRotations,
   type CapturedField,
   type SupportContextSnapshot,
 } from "@/lib/support-context-registry";
@@ -164,7 +165,8 @@ export function createReportIssueDraftContext(input: {
  * hoc) so the exact field list is a single, testable contract for the
  * IPC wire shape to match: `cause` (type/message/stack/componentStack/
  * errorCode/sourceAction/timestamp/hostTimestamp/turnId), `registry`, `fingerprint`, `stackFamily`,
- * `correlationId`, `environment`.
+ * `correlationId`, `environment`. Taken as the report is sent, so the
+ * environment carries the rotations read while it was open.
  */
 export type SerializedReportIssuePrivateDiagnostics =
   ReportIssuePrivateDiagnostics;
@@ -178,6 +180,22 @@ export function serializeReportIssuePrivateDiagnostics(
     fingerprint: diagnostics.fingerprint,
     stackFamily: diagnostics.stackFamily,
     correlationId: diagnostics.correlationId,
-    environment: diagnostics.environment,
+    environment: withReportedRotations(diagnostics.environment),
+  };
+}
+
+function withReportedRotations(
+  environment: CapturedField<SupportEnvironmentSection>,
+): CapturedField<SupportEnvironmentSection> {
+  const read = getSupportReportedRotations();
+  if (
+    read === null ||
+    environment.status === "unavailable" ||
+    environment.value.hostId !== read.hostId
+  )
+    return environment;
+  return {
+    ...environment,
+    value: { ...environment.value, rotations: read.rotations },
   };
 }
