@@ -22,7 +22,10 @@ import type { BotWebhooksForm } from "@/components/task-bots/bot-triggers/webhoo
 import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { bindingDirty } from "@/hooks/bot-triggers/bot-trigger-model";
+import {
+  bindingDirty,
+  listedBindings,
+} from "@/hooks/bot-triggers/bot-trigger-model";
 import {
   useListeningTriggers,
   type ListeningTriggersRead,
@@ -43,6 +46,10 @@ export function BotTriggersSection(props: {
   readonly onLeave: LeaveSettings;
   readonly bot: ConnectorBotKey | null;
   readonly sandboxRemoved?: boolean;
+  /** The server says this person may not change what the bot is connected to. */
+  readonly noRight?: boolean;
+  /** Whether that is still unread. */
+  readonly rightUnread?: boolean;
   /** Whether a trigger's GitLab project is off the Connectors list. */
   readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
   readonly onConnectors: (provider: ConnectorProviderId) => void;
@@ -53,6 +60,7 @@ export function BotTriggersSection(props: {
   const bot = props.bot;
   const justPicked = useRef<string | null>(null);
   const listening = useListeningTriggers(bot, "slack");
+  const right = triggerRight(props, listening);
   const changed = controller.bindings.some((binding) =>
     controller.drafts.some(
       (draft) => draft.bindingId === binding.id && bindingDirty(draft, binding),
@@ -93,6 +101,7 @@ export function BotTriggersSection(props: {
         controller={controller}
         webhooks={webhooks}
         listening={listening}
+        noRight={props.noRight === true}
       />
       {isLoading(controller, webhooks) ? (
         <AgentSpinningDots
@@ -135,6 +144,8 @@ export function BotTriggersSection(props: {
               bot={bot}
               controller={controller}
               sandboxRemoved={sandboxRemoved}
+              readOnly={right.readOnly}
+              readsHeld={right.readsHeld}
               projectOff={props.projectOff}
               listKey={listKey}
               // The pressed service leaves with the list, so focus moves on.
@@ -151,6 +162,11 @@ export function BotTriggersSection(props: {
       {bot === null ? null : (
         <ListeningTriggers bot={bot} provider="slack" rows={listening.rows} />
       )}
+      {right.asksAdmin ? (
+        <p className="text-ui-xs text-muted-foreground">
+          Ask a team admin to change the triggers.
+        </p>
+      ) : null}
       {controller.saveFailed ? (
         <p className="text-ui-xs text-destructive">
           Couldn't save Triggers. {onlyAdding ? "Add" : "Save"} again to retry.
@@ -185,6 +201,47 @@ function hasNoTriggers(
     return false;
   }
   return controller.bindings.length === 0 && listening.none;
+}
+
+/** How the tab stands for a person the server refuses every change. */
+function triggerRight(
+  props: {
+    readonly noRight?: boolean;
+    readonly rightUnread?: boolean;
+    readonly controller: BotTriggersController;
+    readonly webhooks: BotWebhooksForm | null;
+  },
+  listening: ListeningTriggersRead,
+) {
+  const { controller } = props;
+  const readOnly = props.noRight === true || controller.refused;
+  // A refused list has nothing in it; otherwise it is empty once read.
+  const nothingListed =
+    controller.refused && !controller.loadFailed
+      ? listening.rows.length === 0
+      : listening.none &&
+        controller.phase !== "loading" &&
+        !controller.loadFailed &&
+        !controller.services.some(
+          (service) => listedBindings(controller.bindings, service).length > 0,
+        );
+  return {
+    readOnly,
+    // This read is refused to a person without the right.
+    readsHeld: readOnly || props.rightUnread === true,
+    asksAdmin: readOnly && nothingListed && noWebhook(props.webhooks),
+  };
+}
+
+/** No webhook to show, to wait for or to add. */
+function noWebhook(webhooks: BotWebhooksForm | null): boolean {
+  if (webhooks === null) return true;
+  return (
+    !webhooks.loading &&
+    !webhooks.failed &&
+    !webhooks.offered &&
+    webhooks.webhooks.length === 0
+  );
 }
 
 function cardKey({ provider, installKey }: PickedTriggerService): string {
@@ -232,13 +289,19 @@ function LoadFailed(props: {
   readonly controller: BotTriggersController;
   readonly webhooks: BotWebhooksForm | null;
   readonly listening: ListeningTriggersRead;
+  readonly noRight: boolean;
 }) {
   const { controller, webhooks, listening } = props;
   const webhooksFailed = webhooks?.failed === true;
-  // Someone who can only look is refused the other services' triggers.
-  const readsServices = webhooks?.canEdit !== false;
+  // Someone who can only look at the bot is refused the other services'
+  // triggers. An owner without the connector right still reads them.
+  const readsServices = webhooks?.canEdit !== false || props.noRight;
   const servicesFailed = controller.loadFailed && readsServices;
-  const listeningFailed = listening.failed && readsServices;
+  // A refused list says it all, unless something else is also out.
+  const listeningFailed =
+    listening.failed &&
+    readsServices &&
+    (controller.loadFailed || !controller.refused);
   if (!servicesFailed && !webhooksFailed && !listeningFailed) return null;
   const fetching =
     (servicesFailed && controller.loadFetching) ||
