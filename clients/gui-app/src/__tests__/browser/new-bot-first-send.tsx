@@ -82,6 +82,8 @@ interface NewBotProbe {
   readonly refuseCreate: () => void;
   readonly streamConnected: () => boolean;
   readonly deliverFirstSnapshot: () => void;
+  /** The same chat, longer by one message for each text. */
+  readonly deliverMoreMessages: (texts: ReadonlyArray<string>) => void;
   /** The chat draws the message from its own records, not as just sent. */
   readonly openingRetired: () => boolean;
 }
@@ -193,7 +195,25 @@ function firstMessage(request: CreateChatRequestV18): Chat["messages"] {
   ];
 }
 
-function deliverFirstSnapshot(): void {
+function moreMessages(texts: ReadonlyArray<string>): Chat["messages"] {
+  return texts.map((text, index) => ({
+    role: "user",
+    messageId: `message-more-${String(index)}`,
+    sender: { type: "user", userId: OWNER_ID },
+    message: {
+      kind: "user",
+      content: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+      browserAnnotations: [],
+    },
+    timestamp: Date.now(),
+    sessionAnchor: null,
+  }));
+}
+
+function deliverSnapshot(moreTexts: ReadonlyArray<string>): void {
   if (createRequest === null || liveCallbacks === null)
     throw new Error("the new bot's chat is not open yet");
   const now = Date.now();
@@ -217,7 +237,7 @@ function deliverFirstSnapshot(): void {
         settings: RUN_SETTINGS,
         activeSessionChain: null,
         claudePendingWakes: [],
-        messages: firstMessage(createRequest),
+        messages: [...firstMessage(createRequest), ...moreMessages(moreTexts)],
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
@@ -465,7 +485,8 @@ window.__newBotProbe = {
     createRequest = null;
   },
   streamConnected: () => liveCallbacks !== null,
-  deliverFirstSnapshot,
+  deliverFirstSnapshot: () => deliverSnapshot([]),
+  deliverMoreMessages: deliverSnapshot,
   openingRetired: () =>
     useInitialChatHandoffStore.getState().sentDrafts.size === 0,
 };

@@ -26,6 +26,7 @@ import {
 import { drainDesktopTabsPersistence } from "@/stores/tabs/desktop-tabs-persistence";
 import { appLogger } from "@/lib/logger";
 import { flushLiveReadingPositions } from "@/lib/reading-position";
+import { saveBeforeQuit } from "@/lib/windows/window-going";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 
 /**
@@ -174,9 +175,9 @@ export function QuitInterceptBridge(): null | React.ReactElement {
   //
   // In review mode (`reviewOnly: true`), only the bounded held-body journal
   // flush runs before reading the live registry so pre-check polls stay fast.
-  // On teardown (`reviewOnly !== true`), flush reading positions, held-body
-  // journal, per-window projection, tabs, tab recovery, and file recovery
-  // before replying.
+  // On teardown (`reviewOnly !== true`), flush reading positions, words held
+  // for a chat that has not answered, held-body journal, per-window
+  // projection, tabs, tab recovery, and file recovery before replying.
   useEffect(() => {
     if (appLifecycle === null) return;
     const onGet = appLifecycle.onGetFreshUnsyncedSnapshot;
@@ -213,6 +214,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
         return;
       }
       flushLiveReadingPositions(null);
+      saveBeforeQuit();
       void Promise.allSettled([
         boundedFlushHeldBodyJournal(
           registry,
