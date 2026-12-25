@@ -27,6 +27,7 @@ import {
   CHOICES_READ,
   CONNECTED,
   EVERY,
+  LEFT_PATH,
   NONE_IN_USE,
   ONLY,
   PROJECTS_PATH,
@@ -46,6 +47,7 @@ import {
   projectsAnswer,
   radio,
   saves,
+  startOutage,
   tick,
   ticked,
 } from "./environment-connectors-gitlab-projects-support";
@@ -171,23 +173,27 @@ describe("saving GitLab's projects", () => {
 });
 
 describe("a GitLab project list that cannot be read or saved", () => {
-  it("offers Retry for a list that could not be read, and shows it then", async () => {
+  it("keeps the window, GitLab's row and its line when an outage hits the opening, and Retry shows the list", async () => {
     const harness = mountGitlab(CONNECTED, projectsAnswer({}));
     harness.cloudResponses.set(CHOICES_READ, () =>
       json(200, choicesOf(1, [1])),
     );
-    const restore = answerWith(
-      harness,
-      CHOICES_READ,
-      json(503, { code: "connector_gitlab_projects_unavailable" }),
-    );
     openPage(harness, "editor");
-    fireEvent.click(await changeButton());
-    expect(
-      await screen.findByText("Couldn’t load your projects."),
-    ).toBeTruthy();
+    const open = await changeButton();
+    const outage = await startOutage(harness, CHOICES_READ);
+    const row = connectorNamed("GitLab");
 
-    restore();
+    fireEvent.click(open);
+    await outage.over();
+
+    expect(
+      within(dialog()).getByText("Couldn’t load your projects."),
+    ).toBeTruthy();
+    expect(row.isConnected).toBe(true);
+    expect(standingOf(row)).toBe("Connected · sam-acme");
+    expect(screen.getByText("acme/web, acme/api")).toBeTruthy();
+
+    outage.end();
     fireEvent.click(button("Retry"));
 
     expect(
@@ -195,18 +201,37 @@ describe("a GitLab project list that cannot be read or saved", () => {
     ).toBeTruthy();
   });
 
-  it("keeps the ticks and the row's line when a save and the read after it fail", async () => {
-    const { harness } = await openDialog(choicesOf(3, [1]));
-    harness.cloudResponses.set(SAVE, () => json(500, { code: "server_error" }));
-    answerWith(harness, PROJECTS_READ, json(500, { code: "server_error" }));
-
+  it("keeps the window, the ticks and the row when an outage hits a save, and saves the same ticks after it", async () => {
+    const harness = mountGitlab(CONNECTED, projectsAnswer({}));
+    harness.cloudResponses.set(CHOICES_READ, () =>
+      json(200, choicesOf(3, [1])),
+    );
+    harness.cloudResponses.set(SAVE, () => json(200, ONE_ON));
+    openPage(harness, "editor");
+    const open = await changeButton();
+    const row = connectorNamed("GitLab");
+    fireEvent.click(open);
+    await screen.findByRole("radio", { name: ONLY });
     tick("acme/app-3");
+    const outage = await startOutage(harness, SAVE);
+
+    fireEvent.click(button("Save 2 projects"));
+    await outage.over();
+
+    expect(
+      within(dialog()).getByText("Couldn’t save. Try again."),
+    ).toBeTruthy();
+    expect(ticked()).toEqual(["acme/app-1", "acme/app-3"]);
+    expect(row.isConnected).toBe(true);
+    expect(standingOf(row)).toBe("Connected · sam-acme");
+    expect(screen.getByText("acme/web, acme/api")).toBeTruthy();
+
+    outage.end();
     fireEvent.click(button("Save 2 projects"));
 
-    expect(await screen.findByText("Couldn’t save. Try again.")).toBeTruthy();
-    await settled(harness);
-    expect(ticked()).toEqual(["acme/app-1", "acme/app-3"]);
-    expect(screen.getByText("acme/web, acme/api")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const sent = picked(["1", "3"], [], NONE_IN_USE);
+    expect(saves(harness)).toEqual([sent, sent]);
   });
 
   it("says that a save failed, and takes the next one, before the projects are read again", async () => {
@@ -261,10 +286,13 @@ describe("a GitLab project list that cannot be read or saved", () => {
     await waitFor(() => expect(servicesReads(harness)).toBe(reads + 1));
   });
 
-  it.each(["save", "list read"])(
+  it.each(["save", "list read", "left-out read"])(
     "reads the connectors again when the %s finds GitLab disconnected elsewhere",
     async (request) => {
-      const harness = mountGitlab(CONNECTED, projectsAnswer({}));
+      const harness = mountGitlab(
+        CONNECTED,
+        projectsAnswer({ left: { total: 1240, connected: 1000 } }),
+      );
       harness.cloudResponses.set(CHOICES_READ, () =>
         json(200, choicesOf(1, [1])),
       );
@@ -285,9 +313,16 @@ describe("a GitLab project list that cannot be read or saved", () => {
         harness.cloudResponses.set(PROJECTS_READ, gone);
         harness.cloudResponses.set(CHOICES_READ, gone);
         harness.cloudResponses.set(SAVE, gone);
+        harness.cloudResponses.set(`GET ${LEFT_PATH}`, gone);
       };
-      if (request === "list read") disconnect();
-      fireEvent.click(open);
+      if (request !== "save") disconnect();
+      fireEvent.click(
+        request === "left-out read"
+          ? screen.getByRole("button", {
+              name: "Show: 240 projects not connected",
+            })
+          : open,
+      );
       if (request === "save") {
         await screen.findByRole("radio", { name: ONLY });
         disconnect();

@@ -1,6 +1,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
+import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
+import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import type { UnsyncedEditsSnapshotEntry } from "../../../ipc-contracts/app-lifecycle-types";
 import type { DesktopStateAdmission } from "../../../ipc-contracts/desktop-state-types";
@@ -58,6 +60,12 @@ const shell = vi.hoisted(() => ({
   // null for the quit's capture of every window).
   verdicts: [] as string[],
   stopRequests: [] as unknown[],
+  launchChatLink: null as ChatLink | null,
+  chatLinkHandler: null as ((link: ChatLink) => void) | null,
+  launchConnectorLink: null as ConnectorLink | null,
+  connectorLinkHandler: null as ((link: ConnectorLink) => void) | null,
+  // What the main process answers a window's `sendSync` with.
+  syncListeners: new Map<string, (event: unknown) => void>(),
   modeWrites: [] as unknown[],
   serviceRefreshes: 0,
   soundtrackFinishes: 0,
@@ -129,8 +137,12 @@ vi.mock("electron", () => ({
     removeHandler: (channel: string) => {
       shell.ipcHandlers.delete(channel);
     },
-    on: () => undefined,
-    removeListener: () => undefined,
+    on: (channel: string, listener: (event: unknown) => void) => {
+      shell.syncListeners.set(channel, listener);
+    },
+    removeListener: (channel: string) => {
+      shell.syncListeners.delete(channel);
+    },
   },
   BrowserWindow: {
     fromWebContents: () => null,
@@ -185,7 +197,20 @@ vi.mock("../../app/jumplist-commands", () => ({
 }));
 vi.mock("../../auth/deep-link", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../auth/deep-link")>()),
-  registerDeepLinkHandling: () => undefined,
+  // Keeps the link handlers the boot registers, and hands each the link that
+  // started the app, as the real registration does.
+  registerDeepLinkHandling: (
+    _onAuthReturn: unknown,
+    _onConnectorReturn: unknown,
+    onConnectorLink: (link: ConnectorLink) => void,
+    onChatLink: (link: ChatLink) => void,
+  ) => {
+    shell.connectorLinkHandler = onConnectorLink;
+    if (shell.launchConnectorLink !== null)
+      onConnectorLink(shell.launchConnectorLink);
+    shell.chatLinkHandler = onChatLink;
+    if (shell.launchChatLink !== null) onChatLink(shell.launchChatLink);
+  },
 }));
 vi.mock("../../ipc/connector-attempt-ipc", () => ({
   registerConnectorAttemptIpc: () => {
@@ -821,6 +846,11 @@ export function useBootHarness(): void {
     shell.profileCaptures.length = 0;
     shell.profileCaptureHeld = null;
     shell.pageLoad = null;
+    shell.launchChatLink = null;
+    shell.chatLinkHandler = null;
+    shell.launchConnectorLink = null;
+    shell.connectorLinkHandler = null;
+    shell.syncListeners.clear();
   });
 
   afterEach(() => {

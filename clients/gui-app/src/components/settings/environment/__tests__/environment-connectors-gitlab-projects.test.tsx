@@ -24,8 +24,13 @@ import {
   mountGitlab,
   openPage,
   projectsAnswer,
+  startOutage,
 } from "./environment-connectors-gitlab-projects-support";
-import { connectorNamed, offeredBy } from "./connector-list-test-support";
+import {
+  connectorNamed,
+  offeredBy,
+  standingOf,
+} from "./connector-list-test-support";
 import type { TeamPageHarness } from "./team-configuration-test-support";
 
 const REFUSED = { id: "7", name: "acme/docs", reason: "role" as const };
@@ -332,4 +337,33 @@ describe("the lines about GitLab projects that are not connected", () => {
 
     expect(await screen.findByText(line)).toBeTruthy();
   });
+
+  it.each([
+    { press: "Try again: acme/docs", route: "retry" },
+    { press: "Remove: acme/docs", route: "drop" },
+  ])(
+    "keeps the lines and GitLab's row when an outage hits '$press'",
+    async ({ press: label, route }) => {
+      const harness = mountGitlab(CONNECTED, TROUBLED);
+      harness.cloudResponses.set(`POST ${PROJECTS_PATH}/${route}`, () =>
+        json(200, projectsAnswer({})),
+      );
+      openPage(harness, "editor");
+      const pressed = await screen.findByRole("button", { name: label });
+      const outage = await startOutage(
+        harness,
+        `POST ${PROJECTS_PATH}/${route}`,
+      );
+      const standing = standingOf(connectorNamed("GitLab"));
+
+      fireEvent.click(pressed);
+      await outage.over();
+
+      expect(screen.getByText("Couldn’t save. Try again.")).toBeTruthy();
+      expect(screen.getByText(REFUSED_LINE)).toBeTruthy();
+      expect(screen.getByText(STOPPED_LINE)).toBeTruthy();
+      expect(screen.getByText("240 projects not connected")).toBeTruthy();
+      expect(standingOf(connectorNamed("GitLab"))).toBe(standing);
+    },
+  );
 });

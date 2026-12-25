@@ -1,5 +1,13 @@
 import { json, requestsTo } from "./environment-connectors-github-test-support";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { expect } from "vitest";
+import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import type {
   GitlabGroupChoice,
@@ -16,8 +24,10 @@ import {
 import {
   catalogueEntryById,
   connectedOAuthAuthnServer,
+  answerWith,
   mountEnvPage,
   serverDeclaration,
+  settled,
   slackServiceRow,
 } from "./environment-connectors-plain-row-support";
 import { poolSource } from "./team-configuration-test-support";
@@ -119,6 +129,12 @@ export function mountGitlab(
     services: () => ({ connectors: [gitlabService(shape)] }),
   });
   harness.cloudResponses.set(PROJECTS_READ, () => json(200, answer));
+  // The connector list is retried once. Without this it waits a second first,
+  // which is as long as a `waitFor` waits.
+  harness.queryClient.setQueryDefaults(
+    connectorServicesEnvironmentKey("env-a"),
+    { retryDelay: 0 },
+  );
   return harness;
 }
 
@@ -247,4 +263,49 @@ export function lineReading(line: string): HTMLElement {
   const found = screen.getByText(line).closest("li");
   if (found === null) throw new Error(`No line reads ${line}.`);
   return found;
+}
+
+/**
+ * The server down for a moment: the connector list, the projects and `route`
+ * answer 503. `over` waits until the list has been asked again and given up,
+ * and `end` brings the server back.
+ */
+export async function startOutage(harness: TeamPageHarness, route: string) {
+  await settled(harness);
+  const unavailable = json(503, {
+    code: "connector_gitlab_projects_unavailable",
+  });
+  const restores = [
+    answerWith(
+      harness,
+      `GET ${CONNECTOR_SERVICES_PATH}`,
+      json(503, { code: "server_error" }),
+    ),
+    answerWith(harness, PROJECTS_READ, unavailable),
+    answerWith(harness, route, unavailable),
+  ];
+  return {
+    // Not `settled`: a page that dropped the list could ask for it for good.
+    over: () =>
+      waitFor(() => {
+        const queries = harness.queryClient;
+        const lists = queries
+          .getQueryCache()
+          .findAll({ queryKey: connectorServicesEnvironmentKey("env-a") })
+          .filter(({ queryKey }) => !queryKey.includes("gitlab-projects"));
+        // One error is a read that failed and failed again on its retry.
+        expect(lists.some(({ state }) => state.errorUpdateCount > 0)).toBe(
+          true,
+        );
+        expect(queries.isMutating()).toBe(0);
+        expect(
+          queries.isFetching({
+            predicate: (query) => !lists.includes(query),
+          }),
+        ).toBe(0);
+      }),
+    end: () => {
+      for (const restore of restores.reverse()) restore();
+    },
+  };
 }
