@@ -356,6 +356,47 @@ for (const height of [620, 800, 980]) {
   });
 }
 
+// The list has written its first scroll to the end and heard of it, but has not
+// finished it: the rows above the view still have guessed heights. A person who
+// turns the wheel then keeps the rows in front of them. How far the first scroll
+// gets before it is finished depends on the height of the window: at 620, 720 and
+// 980 px the list never took such a view away.
+test.describe("a long chat scrolled while it opens", () => {
+  test.use({ viewport: DEVICES[0].size });
+
+  test("stays near its end when the person scrolls", async ({ page }) => {
+    await openTile(page, "");
+    const frames = await framesOfOpening(page, TILE, () =>
+      page.evaluate((selector) => {
+        const onFirstScroll = ({ target }: Event): void => {
+          if (!(target instanceof HTMLElement) || !target.matches(selector))
+            return;
+          document.removeEventListener("scroll", onFirstScroll, true);
+          // Added now, it runs after the list's own listener for this same event.
+          target.addEventListener(
+            "scroll",
+            () => {
+              target.dispatchEvent(
+                new WheelEvent("wheel", { deltaY: -120, bubbles: true }),
+              );
+              target.scrollBy(0, -120);
+            },
+            { once: true },
+          );
+        };
+        document.addEventListener("scroll", onFirstScroll, true);
+        window.__eyeProbe?.answer();
+      }, TILE),
+    );
+    expect(
+      frames.at(-1)?.fromEnd,
+      "how far from the end the wheel took the view",
+    ).toBeCloseTo(120, -1);
+    expectNoBlankFrame(frames);
+    expectTextStays(frames);
+  });
+});
+
 // The list takes a chat that waits for its saved row to its end by itself. That
 // must not reach the row, nor the person's hand, once either has the view.
 test.describe("a chat that waits at its end for the row it was left at", () => {
