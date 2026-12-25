@@ -28,6 +28,11 @@ import {
   TaskPanelDrawerFrontItemsContext,
 } from "../task-panel-drawer-context";
 import { TaskPanelMoreMenu } from "../task-panel";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import { AssistantMenu } from "@/components/epic-canvas/assistant/assistant-menu";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { setTaskTitleAction } from "@/lib/layout/arrangement-gestures";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -46,6 +51,12 @@ const state = vi.hoisted(() => ({
   severity: "steady" as "steady" | "warning" | "danger",
   paused: false,
   exportMutate: vi.fn(),
+  openSkills: vi.fn(),
+}));
+
+// Finds the bot's environment on the server before it opens the page.
+vi.mock("@/hooks/skill-store/use-open-bot-skills", () => ({
+  useOpenBotSkills: () => ({ open: state.openSkills }),
 }));
 
 vi.mock("@/components/epic-canvas/panels/epic-connection-pill", async () => {
@@ -267,6 +278,7 @@ beforeEach(() => {
   state.severity = "steady";
   state.paused = false;
   state.exportMutate.mockReset();
+  state.openSkills.mockReset();
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
 });
 
@@ -274,6 +286,8 @@ afterEach(() => {
   cleanup();
   sessionHandle?.dispose();
   sessionHandle = null;
+  useAuthStore.setState({ contextMetadata: null });
+  useBotSettingsDialogStore.setState({ target: null });
 });
 
 describe("the task menu in the desktop column's header", () => {
@@ -453,6 +467,79 @@ function makeWrite(
     resolution,
   };
 }
+
+describe("the assistant's menu", () => {
+  const assistantId = assistantTaskIdFor("user-1");
+
+  async function openAssistantMenu(): Promise<HTMLElement> {
+    useAuthStore.setState({
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+    const handle = ensureSessionHandle();
+    handle.store.setState({
+      chats: {
+        allIds: ["bot-1"],
+        byId: { "bot-1": chatProjection("bot-1", { hostId: "host-bot" }) },
+      },
+    });
+    render(
+      <TooltipProvider>
+        <EpicSessionContext value={handle}>
+          <AssistantMenu
+            epicId={assistantId}
+            tabId="tab-1"
+            botChatId="bot-1"
+            tileInstanceId={null}
+          />
+        </EpicSessionContext>
+      </TooltipProvider>,
+    );
+    return openMenu();
+  }
+
+  it("offers its bot's entries and no worktree clean-up", async () => {
+    const menu = await openAssistantMenu();
+
+    expect(
+      within(menu).getByRole("menuitem", { name: "Edit bot" }),
+    ).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: "Skills" })).toBeTruthy();
+    expect(within(menu).getByTestId("epic-usage-menu-item")).toBeTruthy();
+    expect(within(menu).queryByTestId("epic-sweep-menu-item")).toBeNull();
+  });
+
+  it("opens the bot's settings from Edit bot, to come back to the menu's button", async () => {
+    const menu = await openAssistantMenu();
+    const button = screen.getByTestId("task-panel-more");
+
+    await userEvent
+      .setup()
+      .click(within(menu).getByRole("menuitem", { name: "Edit bot" }));
+
+    const target = useBotSettingsDialogStore.getState().target;
+    expect(target).toMatchObject({
+      taskId: assistantId,
+      botChatId: "bot-1",
+      view: "settings",
+    });
+    // By identity: a subset match would walk the element's whole React tree.
+    expect(target?.opener).toBe(button);
+  });
+
+  it("opens the bot's own skills from Skills", async () => {
+    const menu = await openAssistantMenu();
+
+    await userEvent
+      .setup()
+      .click(within(menu).getByRole("menuitem", { name: "Skills" }));
+
+    expect(state.openSkills).toHaveBeenCalledExactlyOnceWith({
+      taskId: assistantId,
+      chatId: "bot-1",
+      hostId: "host-bot",
+    });
+  });
+});
 
 describe("the dot on the menu's button", () => {
   it("shows no dot when calm, amber on warning, red on danger, and clears again with matching accessible name", () => {

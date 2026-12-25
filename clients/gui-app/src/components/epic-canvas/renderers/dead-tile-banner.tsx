@@ -1,5 +1,6 @@
 import { canChangeOfflineHost } from "./chat-pre-content";
 import type { ReactNode } from "react";
+import { useUnderChatCorner } from "@/components/epic-canvas/assistant/chat-corner";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -843,6 +844,7 @@ function ownerSwappedCopy(props: ChatDeadTileBannerProps): {
 }
 
 export function ChatDeadTileBanner(props: ChatDeadTileBannerProps): ReactNode {
+  const underCorner = useUnderChatCorner();
   const copy = CHAT_DEAD_TILE_BANNER_COPY[props.reason];
   const swapped = ownerSwappedCopy(props);
   const report = swapped === null ? copy : swapped.report;
@@ -860,6 +862,7 @@ export function ChatDeadTileBanner(props: ChatDeadTileBannerProps): ReactNode {
       data-testid={props.testId}
       className={cn(
         "flex items-center gap-3 border-b border-warning/40 bg-warning/10 px-4 py-2 text-ui-sm text-warning-foreground",
+        underCorner && "pr-12",
         props.className,
       )}
     >

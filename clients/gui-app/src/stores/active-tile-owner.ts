@@ -45,7 +45,9 @@ export function takesEscape(tileInstanceId: string | null): boolean {
     return activeOwner.tileInstanceId === tileInstanceId;
   const tile = targetsByTileInstanceId[tileInstanceId];
   if (tile === undefined) return true;
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[tile.viewTabId];
+  const { canvasByTabId, modalCanvasByTabId } = useEpicCanvasStore.getState();
+  const canvas =
+    modalCanvasByTabId[tile.viewTabId] ?? canvasByTabId[tile.viewTabId];
   if (canvas === undefined || canvas.activePaneId === null) return false;
   const paneInUse = findPaneById(canvas.root, canvas.activePaneId);
   return paneInUse?.activeTabId === tileInstanceId;
