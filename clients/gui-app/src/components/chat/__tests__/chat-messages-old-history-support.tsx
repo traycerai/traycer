@@ -1,11 +1,12 @@
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import type { ReactElement } from "react";
+import { useMemo, type ReactElement } from "react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import {
   ChatMessages,
   type ChatMessageScrollRequest,
 } from "@/components/chat/chat-messages";
 import type { ChatMessageActions } from "@/components/chat/chat-message";
+import { withWorkerSkillChanges } from "@/components/chat/worker-skill-changes";
 import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
@@ -19,7 +20,9 @@ import {
 } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { WorkerSkillChangesContext } from "@/hooks/skill-store/use-worker-skill-changes";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import type { WorkerSkillChange } from "@/lib/skill-store/skill-store-answers";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type {
   OrdinalRange,
@@ -48,6 +51,8 @@ export interface SceneProps {
   readonly scrollRequest: ChatMessageScrollRequest | null;
   readonly oldHistory: ChatOldHistory | null;
   readonly messages: readonly ChatMessage[];
+  /** What the bot's workers changed, laid into `messages` as the tile does. */
+  readonly workerSkillChanges: readonly WorkerSkillChange[];
   /** The browser height cap the list slices a long chat under; `null` keeps it whole. */
   readonly heightCap: number | null;
   /** Whether the list draws the bots view; `false` is the Detailed view's transcript. */
@@ -55,8 +60,7 @@ export interface SceneProps {
   readonly visible: boolean;
   /** The message actions the list draws its rows with; `null` draws none. */
   readonly getMessageActions:
-    | ((message: ChatMessage) => ChatMessageActions | null)
-    | null;
+    ((message: ChatMessage) => ChatMessageActions | null) | null;
   /** The tile find the list registers its search with; `null` offers none. */
   readonly tileFind: TileFindContextValue | null;
   /** The viewport report the list makes, as the tile hands it to the session store. */
@@ -71,6 +75,15 @@ function Scene(props: SceneProps): ReactElement {
   const drillIn = useSubagentDrillIn(true);
   // The windowed line reads a host connection these tests do not provide.
   const windowed = props.transcriptWindow !== null;
+  const messages = useMemo(
+    () =>
+      withWorkerSkillChanges(
+        props.messages,
+        props.workerSkillChanges,
+        props.transcriptWindow,
+      ),
+    [props.messages, props.transcriptWindow, props.workerSkillChanges],
+  );
   return (
     <CourierSkinContext value={props.courierSkin}>
       <CourierOldHistoryContext value={props.oldHistory}>
@@ -80,7 +93,7 @@ function Scene(props: SceneProps): ReactElement {
           sessionHostId={props.hostId}
           messageInput
           loaded
-          messages={props.messages}
+          messages={messages}
           transcriptWindow={props.transcriptWindow}
         >
           <div
@@ -89,37 +102,43 @@ function Scene(props: SceneProps): ReactElement {
             data-group-id="pane-fold"
             style={{ height: 700, width: 800 }}
           >
-            <ElementHeightCapOverrideContext value={props.heightCap}>
-              <ChatMessages
-                // As the chat tile keys it: the conversation and the full
-                // transcript list different rows, so a switch remounts the list.
-                key={props.courierSkin ? "courier" : "transcript"}
-                taskTitle="Old bot"
-                taskId={props.chatId}
-                epicId={props.epicId}
-                hostId={windowed ? null : props.hostId}
-                payerHostId={windowed ? null : props.hostId}
-                messages={props.messages}
-                transcriptWindow={props.transcriptWindow}
-                onVisibleOrdinalRangeChange={props.onVisibleOrdinalRangeChange}
-                onFindReadOrdinalChange={() => undefined}
-                baselineEpoch={0}
-                hydrationSequence={0}
-                coldRewrittenMessageIds={new Set()}
-                backgroundItems={undefined}
-                getMessageActions={props.getMessageActions ?? noMessageActions}
-                nextStepActions={null}
-                instanceId="instance-fold"
-                visible={props.visible}
-                systemOverlayActive={false}
-                scrollRequest={props.scrollRequest}
-                onScrollRequestSettled={null}
-                onReaderMoved={null}
-                layoutHandleRef={null}
-                composerOverlayHeight={80}
-                subagentDrillIn={drillIn}
-              />
-            </ElementHeightCapOverrideContext>
+            <WorkerSkillChangesContext value={props.workerSkillChanges}>
+              <ElementHeightCapOverrideContext value={props.heightCap}>
+                <ChatMessages
+                  // As the chat tile keys it: the conversation and the full
+                  // transcript list different rows, so a switch remounts the list.
+                  key={props.courierSkin ? "courier" : "transcript"}
+                  taskTitle="Old bot"
+                  taskId={props.chatId}
+                  epicId={props.epicId}
+                  hostId={windowed ? null : props.hostId}
+                  payerHostId={windowed ? null : props.hostId}
+                  messages={messages}
+                  transcriptWindow={props.transcriptWindow}
+                  onVisibleOrdinalRangeChange={
+                    props.onVisibleOrdinalRangeChange
+                  }
+                  onFindReadOrdinalChange={() => undefined}
+                  baselineEpoch={0}
+                  hydrationSequence={0}
+                  coldRewrittenMessageIds={new Set()}
+                  backgroundItems={undefined}
+                  getMessageActions={
+                    props.getMessageActions ?? noMessageActions
+                  }
+                  nextStepActions={null}
+                  instanceId="instance-fold"
+                  visible={props.visible}
+                  systemOverlayActive={false}
+                  scrollRequest={props.scrollRequest}
+                  onScrollRequestSettled={null}
+                  onReaderMoved={null}
+                  layoutHandleRef={null}
+                  composerOverlayHeight={80}
+                  subagentDrillIn={drillIn}
+                />
+              </ElementHeightCapOverrideContext>
+            </WorkerSkillChangesContext>
           </div>
         </CourierConversationScope>
       </CourierOldHistoryContext>

@@ -150,6 +150,15 @@ export function region(label: string): HTMLElement {
   return screen.getByRole("region", { name: label });
 }
 
+/** What the line in `container` says, its Review included, as it is drawn. */
+export function saidBy(container: HTMLElement): string {
+  const words = container.querySelector("p");
+  if (words === null) throw new Error("no line is drawn");
+  return Array.from(words.children, (part) => part.textContent)
+    .filter((part) => part !== "")
+    .join(" ");
+}
+
 /** What the last press asked the Skills page of `environmentId` to open. */
 export function expectAsked(
   environmentId: string,
