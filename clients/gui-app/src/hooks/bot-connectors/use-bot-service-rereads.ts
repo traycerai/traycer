@@ -2,7 +2,10 @@ import { useEffect, useEffectEvent, useState } from "react";
 import { notifyManager, useQueryClient } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
-import type { MentionListing } from "@/components/task-bots/bot-channels/mention-model";
+import {
+  mentionServices,
+  type MentionListing,
+} from "@/components/task-bots/bot-channels/mention-model";
 import {
   refreshBotConnectorReads,
   sendBotConnectorRead,
@@ -18,8 +21,9 @@ import { hashAppQueryKey } from "@/lib/query/query-key-hash";
  * waits, and an answer still on its way is dropped and asked for again after.
  *
  * It goes past the queries, whose fetching locks the window's controls, and
- * both answers land together: the rows are drawn from the two. A failed read
- * leaves the rows as they are.
+ * both answers land together: the rows are drawn from the two. Two that don't
+ * fit, since a service was connected between them, are asked for once more. A
+ * failed read leaves the rows as they are.
  */
 export function useBotServiceRereads(
   viewer: BotConnectorViewer,
@@ -33,12 +37,14 @@ export function useBotServiceRereads(
   const waiting = !held && returns !== answered;
   const mentionsKey = botConnectorQueryKeys.mentions(viewer, bot);
   const place = hashAppQueryKey(mentionsKey);
-  const read = useEffectEvent(() =>
-    Promise.all([
+  const read = useEffectEvent(async () => {
+    const [{ descriptors }, mentions] = await Promise.all([
       sendBotConnectorRead(viewer, { op: "descriptors.list", bot }),
       sendBotConnectorRead(viewer, { op: "mentions.list", bot }),
-    ]),
-  );
+    ]);
+    const fits = mentionServices(descriptors.providers, mentions) !== null;
+    return fits ? { descriptors, mentions } : null;
+  });
   const land = useEffectEvent(
     (descriptors: ConnectorTriggerDescriptors, mentions: MentionListing) => {
       const before = client.getQueryData(mentionsKey);
@@ -61,10 +67,13 @@ export function useBotServiceRereads(
     const settle = (): void => {
       if (current) setAnswered(returns);
     };
-    void read().then(([{ descriptors }, mentions]) => {
-      if (current) land(descriptors, mentions);
-      settle();
-    }, settle);
+    void read()
+      .then((answers) => answers ?? (current ? read() : null))
+      .then((answers) => {
+        if (current && answers !== null)
+          land(answers.descriptors, answers.mentions);
+        settle();
+      }, settle);
     return () => {
       current = false;
     };

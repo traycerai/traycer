@@ -832,6 +832,39 @@ describe("Linear, connected elsewhere while the bot's window is open", () => {
     },
   );
 
+  it("asks once more when Linear is connected between the two answers", async () => {
+    const { server } = await showWithJira();
+    const reading = Promise.withResolvers<void>();
+    server.state.mentionsGate = reading.promise;
+    const before = reads(server);
+    comeBack();
+    await waitFor(() => expect(reads(server)).toBe(before + 1));
+
+    connectElsewhere(server);
+    server.state.mentionsGate = null;
+    reading.resolve();
+
+    await row();
+    expect(reads(server)).toBe(before + 2);
+  });
+
+  it("stays as it is while the two answers don't fit, and turns on the next return", async () => {
+    const { server } = await showWithJira();
+    server.state.mentions = [JIRA_CHOICE, EVERYWHERE];
+    const before = reads(server);
+    comeBack();
+    await waitFor(() => expect(reads(server)).toBe(before + 2));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(await tile()).toHaveProperty("disabled", false);
+
+    connectElsewhere(server);
+    comeBack();
+
+    await row();
+  });
+
   it("stays as it is after a failed read, and turns on the next return", async () => {
     const { server } = await showWithJira();
     connectElsewhere(server);

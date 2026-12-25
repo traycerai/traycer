@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import {
+  isFilledParameter,
   shownLabel,
   triggerParameterLabel,
   withParameter,
@@ -234,7 +235,7 @@ function TriggerEvents(props: {
               {trigger === undefined
                 ? null
                 : definition.parameters
-                    .filter((parameter) => !isFilled(parameter))
+                    .filter((parameter) => !isFilledParameter(parameter))
                     .map((parameter) => (
                       <ParameterField
                         key={parameter.key}
@@ -254,14 +255,6 @@ function TriggerEvents(props: {
         })}
     </div>
   );
-}
-
-/** A parameter Traycer fills in by itself, which no person sets. */
-function isFilled(parameter: {
-  readonly key: string;
-  readonly filled?: boolean;
-}): boolean {
-  return parameter.filled === true;
 }
 
 /** How often an event came up last week, where the trigger listens. */

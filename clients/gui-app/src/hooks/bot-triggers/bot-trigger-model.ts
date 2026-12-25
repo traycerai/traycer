@@ -379,11 +379,20 @@ const TRIGGER_PARAMETER_LABELS: Readonly<Record<string, string>> = {
   assigneeAccountIds: "Assignee account IDs",
   toStatuses: "New status",
   stateTypes: "State type",
+  statusNames: "Changed to",
   urgencies: "Urgency",
   levels: "Level",
   rules: "Rule",
   emoji: "Emoji",
 };
+
+/** A parameter Traycer fills in by itself, which no person sets. */
+export function isFilledParameter(parameter: {
+  readonly key: string;
+  readonly filled?: boolean;
+}): boolean {
+  return parameter.filled === true;
+}
 
 export function triggerParameterLabel(key: string): string {
   if (Object.hasOwn(TRIGGER_PARAMETER_LABELS, key)) {
