@@ -1993,13 +1993,21 @@ export const approvalBlockSchemaPreRequest = lazySchema(() =>
   }),
 );
 
-export const approvalBlockSchema = lazySchema(() =>
+/** The approval block `chat.subscribe@1.54` through `@1.70` ship: no `connectorLine`. */
+export const approvalBlockSchemaPreOutsideConversations = lazySchema(() =>
   approvalBlockSchemaPreRequest.extend({
     /**
      * The permission request this prompt became (`chatRequestStampSchema`).
      * Null for a prompt that was decided while it waited.
      */
     request: chatRequestStampSchema.nullable().default(null),
+  }),
+);
+
+export const approvalBlockSchema = lazySchema(() =>
+  approvalBlockSchemaPreOutsideConversations.extend({
+    /** How the change this prompt asked about ended (`chat.subscribe@1.71`). */
+    connectorLine: connectorLineSchema.optional().catch(undefined),
   }),
 );
 export type ApprovalBlock = z.infer<typeof approvalBlockSchema>;

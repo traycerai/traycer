@@ -12,6 +12,7 @@ import {
   setupFailedRestorationAwaitsCustody,
   type SentChatMessageAction,
 } from "@/stores/chats/chat-session-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * A send that took the desktop's draft (`draftDeliveries` on its restore copy,
@@ -71,7 +72,7 @@ function send(
   taken: boolean,
 ): SentChatMessageAction {
   const sent = harness.handle.store.getState().sendMessage({
-    content: CONTENT,
+    content: sendable(CONTENT),
     sender: { type: "user", userId: IDENTITY.userId },
     settings: SETTINGS,
     attachments: buildAttachmentsFromJSONContent(CONTENT),

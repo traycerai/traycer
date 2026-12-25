@@ -5,6 +5,7 @@ import { useChatSendOffReason } from "@/components/chat/chat-send-off-reason-con
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import type { ComposerFileAttachmentAttrs } from "@/lib/composer/file-attachments";
 import type { TraycerNextStepOption } from "@/markdown/traycer-next-steps";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
@@ -12,15 +13,20 @@ import { SPOKEN_CONTROL_ATTR } from "@/lib/speech/spoken-reply-dom";
 import { cn } from "@/lib/utils";
 
 export interface NextStepSend extends TraycerNextStepOption {
-  /** Sent after the prompt; the chat's host already holds it. */
-  readonly file?: ComposerFileAttachmentAttrs | undefined;
+  /** Sent after the prompt. */
+  readonly file?:
+    | {
+        readonly attrs: ComposerFileAttachmentAttrs;
+        readonly bytes: ImageBytes;
+      }
+    | undefined;
 }
 
 export interface NextStepActionHandler {
   readonly canSend: boolean;
   /**
-   * Whether it was sent. A promise where the chat first asks the person, which
-   * settles with their answer.
+   * Whether it was sent. A promise where the chat first sees to the file or asks
+   * the person, which settles with the answer.
    */
   readonly onSend: (step: NextStepSend) => boolean | Promise<boolean>;
 }

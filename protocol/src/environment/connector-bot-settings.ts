@@ -6,6 +6,7 @@ import {
   connectorProviderIdSchema,
   triggerProposalRuleSchema,
 } from "./connector-bindings";
+import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
 
 /**
  * The user-session bot settings routes of traycer-server
@@ -16,6 +17,7 @@ import {
  */
 
 const identifier = lazySchema(() => z.string().min(1).max(255));
+const httpsUrl = lazySchema(() => z.url({ protocol: /^https$/ }).max(2_048));
 
 export const connectorBotKeySchema = lazySchema(() =>
   z.strictObject({
@@ -32,7 +34,10 @@ export const connectorBindingListQuerySchema = lazySchema(() =>
   connectorBotKeySchema.extend({ proposalRef: proposalRef.optional() }),
 );
 
-/** Allow names the card and the install the person selected. The server owns origin. */
+/**
+ * Allow names the card and the install the person selected, and who gets the
+ * events when that is one of the bot's agents. The server owns origin.
+ */
 export const connectorBindingAllowRequestSchema = lazySchema(() =>
   connectorBotKeySchema
     .extend({
@@ -40,6 +45,8 @@ export const connectorBindingAllowRequestSchema = lazySchema(() =>
       installKey: identifier,
       installSnapshot: triggerInstallSnapshotSchema,
       ...triggerProposalRuleSchema.shape,
+      /** The agent the card's `to` names; left out when that is the bot. */
+      to: z.strictObject({ chatId: identifier }).optional(),
     })
     .refine(
       ({ installKey, installSnapshot }) =>
@@ -64,23 +71,47 @@ export type ConnectorBindingOptionsQuery = z.infer<
   typeof connectorBindingOptionsQuerySchema
 >;
 
+const connectorOptionProjectSchema = lazySchema(() =>
+  z.strictObject({ key: identifier, name: z.string().min(1).max(255) }),
+);
 const connectorBindingOptionSchema = lazySchema(() =>
   z.strictObject({
     key: identifier,
     label: z.string().max(255),
+    /**
+     * Whether a Sentry alert rule sends to Traycer. Absent when the server
+     * couldn't tell, and for every other kind of option.
+     */
+    sendsToTraycer: z.boolean().optional(),
+    /** The projects a Sentry alert rule watches. Absent as `sendsToTraycer` is. */
+    projects: z.array(connectorOptionProjectSchema).max(100).optional(),
   }),
 );
+/** Answers `scopeKind: "alert"` too, with a Sentry organization's alert rules. */
 export const connectorBindingOptionsResponseSchema = lazySchema(() =>
   z.strictObject({
     options: z.array(connectorBindingOptionSchema).max(1_000),
     nextCursor: z.string().min(1).max(2_048).nullable(),
     /** The saved Teams or Discord destination, only on the page that lists it. */
     selectedScopeKey: identifier.optional(),
+    /** Where a person changes these options in the service. */
+    manageUrl: httpsUrl.optional(),
   }),
 );
 export const connectorBindingOptionsResponseReaderSchema = lazySchema(() =>
   connectorBindingOptionsResponseSchema.strip().extend({
-    options: z.array(connectorBindingOptionSchema.strip()).max(1_000),
+    options: z
+      .array(
+        connectorBindingOptionSchema.strip().extend({
+          sendsToTraycer: z.boolean().optional().catch(undefined),
+          projects: z
+            .array(connectorOptionProjectSchema.strip())
+            .optional()
+            .catch(undefined),
+        }),
+      )
+      .max(1_000),
+    manageUrl: httpsUrl.optional().catch(undefined),
   }),
 );
 export type ConnectorBindingOptionsResponse = z.infer<
@@ -119,6 +150,16 @@ export const connectorBindingDetailsReaderSchema = lazySchema(() =>
     paused: z.boolean().default(false),
     origin: z.enum(["manual", "chat"]).default("manual"),
     originRef: proposalRef.nullish(),
+    /**
+     * The chat this trigger's events go to. Null or absent is the bot itself.
+     * No write takes it: only the bot chooses who gets its events.
+     */
+    receiverChatId: identifier.nullish(),
+    /**
+     * The name `scopeKey` had when it was saved, for when the service can't be
+     * asked any more. Null when none was saved.
+     */
+    scopeName: z.string().max(255).nullable().optional().catch(undefined),
   }),
 );
 export type ConnectorBindingDetails = z.infer<
@@ -177,6 +218,26 @@ export const connectorBindingRemoveQuerySchema = lazySchema(() =>
 );
 export type ConnectorBindingRemoveQuery = z.infer<
   typeof connectorBindingRemoveQuerySchema
+>;
+
+/** `DELETE /api/connector-bindings`. An older server's body says nothing. */
+export const connectorBindingRemoveResponseSchema = lazySchema(() =>
+  z.strictObject({
+    /** Whether `POST /restore` can bring the trigger back. */
+    restorable: z.literal(true).optional(),
+  }),
+);
+export const connectorBindingRemoveResponseReaderSchema = lazySchema(() =>
+  z.object({ restorable: z.literal(true).optional().catch(undefined) }),
+);
+
+/**
+ * `POST /api/connector-bindings/restore`: brings a removed trigger back under
+ * its own id, with its receiver. Answers it as a details read does.
+ */
+export const connectorBindingRestoreSchema = connectorBindingRemoveQuerySchema;
+export type ConnectorBindingRestore = z.infer<
+  typeof connectorBindingRestoreSchema
 >;
 
 /** PUT /state compares the version the editor read with the stored row. */
@@ -427,3 +488,176 @@ export const CONNECTOR_NOT_CONNECTED = "CONNECTOR_NOT_CONNECTED";
 /** The 409 codes a versioned write answers when the version it read is no longer current. */
 export const CONNECTOR_BOT_SETTINGS_STALE = "CONNECTOR_BOT_SETTINGS_STALE";
 export const CONNECTOR_BINDING_STALE = "CONNECTOR_BINDING_STALE";
+
+/** The value at which a count stops: this many or more. */
+export const CONNECTOR_COUNT_LIMIT = 1_000;
+/** The most scopes one read may ask about. */
+export const CONNECTOR_COUNT_SCOPES = 20;
+
+/**
+ * `GET /api/connector-bindings/counts`: how much the service saw in each scope.
+ * `scopeKey` is repeated in the address, once for each scope, and `level` once
+ * for each level.
+ */
+export const connectorCountsQuerySchema = lazySchema(() =>
+  connectorBotKeySchema.extend({
+    provider: connectorProviderIdSchema,
+    installKey: identifier,
+    scopeKeys: z.array(identifier).min(1).max(CONNECTOR_COUNT_SCOPES),
+    /**
+     * `week` is what was created in the last seven days, `levels` the same by
+     * level, `open` what is unresolved now.
+     */
+    want: z.enum(["week", "levels", "open"]),
+    /** Counts only these levels for `week` and `open`. Left out: every level. */
+    levels: z.array(identifier).min(1).max(10).optional(),
+  }),
+);
+export type ConnectorCountsQuery = z.infer<typeof connectorCountsQuerySchema>;
+
+const countSchema = lazySchema(() =>
+  z.number().int().min(0).max(CONNECTOR_COUNT_LIMIT),
+);
+/** A number is null when it wasn't asked for or couldn't be read, never 0. */
+const connectorScopeCountsSchema = lazySchema(() =>
+  z.strictObject({
+    scopeKey: identifier,
+    week: countSchema.nullable(),
+    byLevel: z.record(identifier, countSchema.nullable()).nullable(),
+    open: countSchema.nullable(),
+  }),
+);
+export type ConnectorScopeCounts = z.infer<typeof connectorScopeCountsSchema>;
+export const connectorCountsResponseSchema = lazySchema(() =>
+  z.strictObject({
+    counts: z.array(connectorScopeCountsSchema).max(CONNECTOR_COUNT_SCOPES),
+  }),
+);
+/** Reads any number, so a server that counts further loses the app nothing. */
+export const connectorCountsResponseReaderSchema = lazySchema(() => {
+  const count = z.number().int().min(0).nullable();
+  return z.object({
+    counts: z.array(
+      z.object({
+        scopeKey: identifier,
+        week: count,
+        byLevel: z.record(identifier, count).nullable(),
+        open: count,
+      }),
+    ),
+  });
+});
+export type ConnectorCountsResponse = z.infer<
+  typeof connectorCountsResponseSchema
+>;
+
+/**
+ * One entry of a Sentry trigger's `rules`: an alert rule by its ID, with the
+ * name it had when it was chosen, so that a rule deleted since can be named.
+ */
+export function sentryRuleById(id: string, name: string): string {
+  return `id:${id}:${name}`;
+}
+
+/**
+ * An entry of `rules` as it was saved. One without an `id` is a name typed
+ * before rules were saved by ID; one without a `name` carries the ID alone.
+ */
+export function readSentryRule(entry: string): {
+  readonly id: string | null;
+  readonly name: string | null;
+} {
+  const saved = /^id:([^:\s]+)(?::([\s\S]*))?$/.exec(entry);
+  return saved === null
+    ? { id: null, name: entry }
+    : { id: saved[1], name: saved[2] || null };
+}
+
+/**
+ * What a bot may do in a service without asking. `/api/connector-bindings/
+ * standing` reads, allows and ends it, one action at a time.
+ */
+export const connectorStandingActionSchema = lazySchema(() =>
+  z.strictObject({
+    provider: connectorProviderIdSchema,
+    /** `resolve`, `set_up`, or `tool:<name>` for one of the service's tools. */
+    action: identifier,
+  }),
+);
+export type ConnectorStandingAction = z.infer<
+  typeof connectorStandingActionSchema
+>;
+/** The action that lets a bot set up its own triggers in a service. */
+export const CONNECTOR_SET_UP_ACTION = "set_up";
+/** That action's `label`, for every service. */
+export function connectorSetUpLabel(service: string): string {
+  return `Set up in ${service}`;
+}
+
+export const connectorStandingWriteSchema = lazySchema(() =>
+  connectorBotKeySchema.extend(connectorStandingActionSchema.shape),
+);
+export type ConnectorStandingWrite = z.infer<
+  typeof connectorStandingWriteSchema
+>;
+
+const connectorStandingRowSchema = lazySchema(() =>
+  connectorStandingActionSchema.extend({
+    /** Such as "Resolve issues in Sentry". The server writes it. */
+    label: z.string().min(1).max(255),
+    /**
+     * The account ID of who allowed it, which the app turns into a name. Null
+     * when it is no longer known.
+     */
+    allowedBy: identifier.nullable(),
+  }),
+);
+export type ConnectorStandingRow = z.infer<typeof connectorStandingRowSchema>;
+export const connectorStandingListResponseSchema = lazySchema(() =>
+  z.strictObject({ standing: z.array(connectorStandingRowSchema).max(1_000) }),
+);
+/** Leaves out a row this build can't read, such as one of a service added later. */
+export const connectorStandingListResponseReaderSchema = lazySchema(() => {
+  const row = connectorStandingRowSchema.strip();
+  return z.object({
+    standing: z.array(z.unknown()).transform((rows) =>
+      rows.flatMap((entry) => {
+        const read = row.safeParse(entry);
+        return read.success ? [read.data] : [];
+      }),
+    ),
+  });
+});
+/** `PUT` answers the row as the list shows it. */
+export const connectorStandingAnswerSchema = lazySchema(() =>
+  z.strictObject({ row: connectorStandingRowSchema }),
+);
+export const connectorStandingAnswerReaderSchema = lazySchema(() =>
+  z.object({ row: connectorStandingRowSchema.strip() }),
+);
+
+/** `GET /api/connector-bindings/bots`: the bots this person may change. */
+export const connectorBotListQuerySchema = lazySchema(() =>
+  z.strictObject({ environmentId: identifier }),
+);
+const connectorEditableBotSchema = lazySchema(() =>
+  connectorBotKeySchema.extend({
+    title: z.string().min(1).max(1_000),
+    /** The mascot its owner chose; absent draws the one the chat id gives. */
+    appearance: chatAppearanceSchema.optional(),
+    taskTitle: z.string().max(1_000),
+  }),
+);
+export type ConnectorEditableBot = z.infer<typeof connectorEditableBotSchema>;
+export const connectorBotListResponseSchema = lazySchema(() =>
+  z.strictObject({ bots: z.array(connectorEditableBotSchema).max(2_000) }),
+);
+export const connectorBotListResponseReaderSchema = lazySchema(() =>
+  z.object({
+    bots: z.array(
+      connectorEditableBotSchema.strip().extend({
+        appearance: chatAppearanceSchema.optional().catch(undefined),
+      }),
+    ),
+  }),
+);

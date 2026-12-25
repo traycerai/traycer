@@ -80,6 +80,8 @@ export const hostNotificationKindSchema = lazySchema(() =>
     "setup.image.failed",
     "setup.proposal.sent",
     "bot.service",
+    "bot.told",
+    "connector.approved",
   ]),
 );
 export type HostNotificationKind = z.infer<typeof hostNotificationKindSchema>;
@@ -924,26 +926,55 @@ const botServiceEntryArm = lazySchema(() =>
 );
 
 /**
- * `@2.7`'s arms plus `bot.service`; list `@2.8` / feed `@1.12`. A NEW minor
- * because a GUI that negotiated list `@2.7` or feed `@1.11` cannot absorb an
+ * A bot found something worth telling a person: the answer it names. The bot
+ * decides which answers are.
+ */
+const botToldEntryArm = lazySchema(() =>
+  z.object({
+    ...hostNotificationEntryBaseFields,
+    kind: z.literal("bot.told"),
+    outcome: z.literal("completed"),
+    payload: hostNotificationPayloadSchema,
+  }),
+);
+
+/**
+ * An admin of a service approved a connection the person asked for, which they
+ * can connect now. Server-written, cloud feed only.
+ */
+const connectorApprovedEntryArm = lazySchema(() =>
+  z.object({
+    ...hostNotificationEntryBaseFields,
+    kind: z.literal("connector.approved"),
+    outcome: z.literal("completed"),
+    payload: hostNotificationPayloadSchema,
+  }),
+);
+
+/**
+ * `@2.7`'s arms plus `bot.service` and `bot.told`; list `@2.8` / feed
+ * `@1.12`. A NEW minor because a GUI that negotiated list `@2.7` or feed `@1.11` cannot absorb an
  * unknown arm.
  */
 export const hostNotificationEntrySchemaV29 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...hostNotificationEntrySchemaV28.options,
     botServiceEntryArm,
+    botToldEntryArm,
   ]),
 );
 export type HostNotificationEntryV29 = z.infer<
   typeof hostNotificationEntrySchemaV29
 >;
 
-/** Latest cloud entry union: cloudFeed `@1.14`'s arms plus `bot.service`;
- * cloudFeed `@1.15`. */
+/** Latest cloud entry union: cloudFeed `@1.14`'s arms plus `bot.service`,
+ * `bot.told` and `connector.approved`; cloudFeed `@1.15`. */
 export const hostNotificationCloudEntrySchemaV215 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...hostNotificationCloudEntrySchemaV214.options,
     botServiceEntryArm,
+    botToldEntryArm,
+    connectorApprovedEntryArm,
   ]),
 );
 export type HostNotificationCloudEntryV215 = z.infer<
@@ -1094,6 +1125,7 @@ export const V28_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
 export const V29_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
   ...V28_HOST_NOTIFICATION_KINDS,
   "bot.service",
+  "bot.told",
 ];
 /** Frozen cloudFeed @1.8 vocabulary. */
 export const V28_CLOUD_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
@@ -1142,6 +1174,8 @@ export const V214_CLOUD_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
 export const ALL_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
   ...V214_CLOUD_NOTIFICATION_KINDS,
   "bot.service",
+  "bot.told",
+  "connector.approved",
 ];
 
 /**
@@ -2793,8 +2827,8 @@ export type HostNotificationsSubscribeServerFrameV111 = z.infer<
 
 /**
  * Feed `@1.12` server frames: `@1.11`'s frame kinds and summaries, every entry
- * slot widened to `hostNotificationEntrySchemaV29` (`bot.service`). Written
- * out in full for the reason `@1.4` is.
+ * slot widened to `hostNotificationEntrySchemaV29` (`bot.service`,
+ * `bot.told`). Written out in full for the reason `@1.4` is.
  */
 const hostNotificationsSnapshotSchemaV112 = lazySchema(() =>
   z.object({
@@ -4348,7 +4382,7 @@ export type HostNotificationsCloudFeedSubscribeServerFrameV115 = z.infer<
 >;
 
 /** Additive minor: `@1.14`'s open request and client frames; the entry union
- * widens by `bot.service`. */
+ * widens by `bot.service`, `bot.told` and `connector.approved`. */
 export const hostNotificationsCloudFeedSubscribeV115 = defineStreamRpcContract({
   method: "host.notifications.cloudFeed.subscribe",
   schemaVersion: { major: 1, minor: 15 } as const,
@@ -4609,7 +4643,7 @@ export const hostNotificationsFeedSubscribeV111 = defineStreamRpcContract({
 });
 
 /** Additive minor: `@1.11`'s open request, client frames and frame kinds; the
- * entry union widens by `bot.service`. */
+ * entry union widens by `bot.service` and `bot.told`. */
 export const hostNotificationsFeedSubscribeV112 = defineStreamRpcContract({
   method: "host.notifications.feed.subscribe",
   schemaVersion: { major: 1, minor: 12 } as const,

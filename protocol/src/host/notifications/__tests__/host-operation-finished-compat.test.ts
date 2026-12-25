@@ -646,6 +646,8 @@ describe("negotiated-version visibility projection", () => {
           "setup.image.failed",
           "setup.proposal.sent",
           "bot.service",
+          "bot.told",
+          "connector.approved",
         ]);
       }
     }
