@@ -7,7 +7,7 @@ import {
   taskStartsSandbox,
 } from "@/components/host/sandbox-starts";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import { createdSandboxUnfinished } from "@/hooks/host/use-new-bot-host";
+import { createdSandboxUnfinished } from "@/lib/composer/new-bot-account-facts";
 import type { SurfaceHostPin } from "@/hooks/host/use-surface-host-pin";
 import { useHostBinding } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";

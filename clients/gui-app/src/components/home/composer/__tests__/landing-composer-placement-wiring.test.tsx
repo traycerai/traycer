@@ -14,7 +14,6 @@ import type { ComposerPromptEditorHandle } from "@/components/chat/composer/comp
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
-import { notifyEffectiveHostChanged } from "@/stores/host/surface-host-selection-store";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import {
   readStagedWorktreeIntent,
@@ -103,11 +102,8 @@ const testState = vi.hoisted(() => ({
     | null,
   /** The target `useLandingComposerActions` was actually constructed with. */
   actionsTarget: null as { readonly hostLabel: string } | null,
-  // G4 fixture: `ComposerPlacement.followsEffective` as `useComposerPlacement`
-  // would compute it. Set per test - `true` for a following composer
-  // (including a DEPOSED pin, which still reads `isPinned: true`), `false`
-  // for a genuinely pinned one.
-  composerFollowsEffective: true,
+  /** The host picked on the Start page, or `null` while the rule answers. */
+  pickedHostId: null as string | null,
   // `pin.isPinned` varies INDEPENDENTLY of `followsEffective` - a deposed pin
   // is the case where both are `true` at once (the pin survives death;
   // `honoredSelection` going null is what makes it follow). Fixed `true` by
@@ -188,7 +184,7 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
     testState.placementInputs.push(namedHostId);
     return {
       pin: {
-        selection: null,
+        selection: testState.pickedHostId,
         setSelection: () => undefined,
         resolvedHostId: landingTarget.resolvedHostId,
         readResolvedHostId: () => landingTarget.resolvedHostId,
@@ -201,7 +197,10 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
       target: landingTarget,
       submitTarget: SUBMIT_TARGET,
       hostLabelFor: () => "Studio Mac",
-      followsEffective: testState.composerFollowsEffective,
+      followsEffective: false,
+      nothingCanTake: false,
+      named: false,
+      placedByRule: false,
     };
   },
 }));
@@ -243,6 +242,7 @@ vi.mock("@/stores/home/landing-draft-store", () => {
     // createDraft directly.
     createDraftWithId: vi.fn(() => "draft-for-test"),
     restoreDraftWorkspaceForHost: vi.fn(),
+    settleDraftPlacement: vi.fn(),
     setDraftContent: vi.fn(),
   };
   // A store API, not just a selector hook: the landing composer also reads
@@ -601,7 +601,7 @@ afterEach(() => {
   testState.bodySubmit = null;
   testState.installEditor = null;
   testState.snapshot = null;
-  testState.composerFollowsEffective = true;
+  testState.pickedHostId = null;
   testState.composerIsPinned = true;
   testState.namedDraftHostId = null;
   testState.poolUnavailable = false;
@@ -764,7 +764,6 @@ describe("landing composer forwards the selected toolbar profile to the picker h
 
 describe("landing composer G4 re-point", () => {
   it("keeps older host picks when the first effective host appears for a mounted draft", () => {
-    testState.composerFollowsEffective = true;
     landingTarget = { ...READ_TARGET, resolvedHostId: null };
     const draftId = "draft-1";
     const savedHostSlot = { ...PREVIOUS_HOST_SLOT, draftId };
@@ -799,23 +798,35 @@ describe("landing composer G4 re-point", () => {
         workspaceControls={() => null}
       />,
     );
-    act(() => {
-      notifyEffectiveHostChanged(null, "host-b");
-    });
-
     expect(readStagedWorktreeIntent(savedHostSlot)).toEqual(STAGED_INTENT);
     expect(readStagedWorktreeIntent(olderHostSlot)).toEqual(STAGED_INTENT);
     expect(readStagedWorktreeIntent(unresolvedHostSlot)).toEqual(STAGED_INTENT);
     expect(toastMocks.toastRepointedStagingReset).not.toHaveBeenCalled();
   });
 
-  it("clears only the departed host pick for a DEPOSED pin and preserves older host picks", () => {
-    // A deposed pin still reads `pin.isPinned: true` (the pin itself is never
-    // cleared by death - only `honoredSelection` goes null), but the
-    // composer's resolved host has fallen back to `effective`, so it IS
-    // following and a derivation move DOES re-point it. Gating G4 on
-    // `isPinned` instead of `followsEffective` would wrongly suppress this.
-    testState.composerFollowsEffective = true;
+  function mountOn(hostId: string, draftId: string | null) {
+    landingTarget = { ...READ_TARGET, resolvedHostId: hostId };
+    // A new element per render: React skips one it has already drawn.
+    const element = () => (
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId="pending-1"
+        initialSettings={null}
+        workspaceControls={() => null}
+      />
+    );
+    const view = render(element());
+    return {
+      moveTo: (next: string) => {
+        landingTarget = { ...READ_TARGET, resolvedHostId: next };
+        act(() => {
+          view.rerender(element());
+        });
+      },
+    };
+  }
+
+  it("clears only the departed host's pick when the rule moves the composer, and says so once", () => {
     const draftId = "draft-1";
     const previousHostSlot = { ...PREVIOUS_HOST_SLOT, draftId };
     const nextHostSlot = { ...PREVIOUS_HOST_SLOT, hostId: "host-b", draftId };
@@ -824,18 +835,9 @@ describe("landing composer G4 re-point", () => {
     staging.setIntent(previousHostSlot, STAGED_INTENT);
     staging.setIntent(nextHostSlot, STAGED_INTENT);
     staging.setIntent(olderHostSlot, STAGED_INTENT);
-    render(
-      <LandingComposer
-        draftId={draftId}
-        pendingCreateId="pending-1"
-        initialSettings={null}
-        workspaceControls={() => null}
-      />,
-    );
+    const page = mountOn("host-a", draftId);
 
-    act(() => {
-      notifyEffectiveHostChanged("host-a", "host-b");
-    });
+    page.moveTo("host-b");
 
     expect(readStagedWorktreeIntent(previousHostSlot)).toBeNull();
     expect(readStagedWorktreeIntent(nextHostSlot)).toEqual(STAGED_INTENT);
@@ -848,46 +850,25 @@ describe("landing composer G4 re-point", () => {
     expect(screen.queryByTestId("composer-host-notice")).toBeNull();
   });
 
-  it("leaves an empty staging slot untouched and stays silent on a host change", () => {
-    testState.composerFollowsEffective = true;
+  it("stays silent when an automatic move finds nothing staged", () => {
     const revision = stagedWorktreeIntentRevision(PREVIOUS_HOST_SLOT);
-    render(
-      <LandingComposer
-        draftId={null}
-        pendingCreateId="pending-1"
-        initialSettings={null}
-        workspaceControls={() => null}
-      />,
-    );
+    const page = mountOn("host-a", null);
 
-    act(() => {
-      notifyEffectiveHostChanged("host-a", "host-b");
-    });
+    page.moveTo("host-b");
 
     expect(stagedWorktreeIntentRevision(PREVIOUS_HOST_SLOT)).toBe(revision);
     expect(toastMocks.toastRepointedStagingReset).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("composer-host-notice")).toBeNull();
   });
 
-  it("does not clear staged intent or toast for a composer resting on its own pin", () => {
-    testState.composerFollowsEffective = false;
+  it("keeps what each host has staged when the person picks another host", () => {
     useWorktreeIntentStagingStore
       .getState()
       .setIntent(PREVIOUS_HOST_SLOT, STAGED_INTENT);
-    render(
-      <LandingComposer
-        draftId={null}
-        pendingCreateId="pending-1"
-        initialSettings={null}
-        workspaceControls={() => null}
-      />,
-    );
+    const page = mountOn("host-a", null);
 
-    act(() => {
-      notifyEffectiveHostChanged("host-a", "host-b");
-    });
+    testState.pickedHostId = "host-b";
+    page.moveTo("host-b");
 
-    expect(screen.queryByTestId("composer-host-notice")).toBeNull();
     expect(readStagedWorktreeIntent(PREVIOUS_HOST_SLOT)).toEqual(STAGED_INTENT);
     expect(toastMocks.toastRepointedStagingReset).not.toHaveBeenCalled();
   });

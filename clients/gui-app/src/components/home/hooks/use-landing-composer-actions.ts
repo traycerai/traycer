@@ -80,10 +80,8 @@ import {
   type LandingOwnerTeam,
 } from "@/components/home/composer/landing-owner-model";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
-import {
-  hostRunsOlderTraycer,
-  olderComputerCreateRefusal,
-} from "@/lib/bots-in-tasks/older-computer";
+import { olderComputerCreateRefusal } from "@/lib/bots-in-tasks/older-computer";
+import { hostRunsOlderTraycer } from "@/lib/host/older-host";
 import {
   applyWorktreeStagingWrite,
   updateOpeningPick,

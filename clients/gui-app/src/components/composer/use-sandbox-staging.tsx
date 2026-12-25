@@ -1,6 +1,6 @@
 import { useCallback, useMemo, type ReactNode } from "react";
 import { create } from "zustand";
-import { confirmSandboxPick } from "@/components/composer/use-pool-sandbox-default";
+import { confirmSandboxPick } from "@/lib/sandboxes/sandbox-suggestions";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";

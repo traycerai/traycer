@@ -1729,7 +1729,7 @@ function ComputerNewConversationModalBody(
     active: canSuggestSandbox,
     pinnedHostId: composerPlacement.pin.honoredSelection,
     unavailable: props.needsSandbox,
-    task: { thisComputerAllowed: composerPlacement.thisComputerAllowed },
+    thisComputerAllowed: composerPlacement.thisComputerAllowed,
     hasDraft: hasSubmittableContent,
   });
   const prestart = useNewConversationPrestart({

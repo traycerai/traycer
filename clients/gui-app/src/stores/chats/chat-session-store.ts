@@ -438,7 +438,7 @@ import {
   CHAT_NOT_CHECKED_CODE,
   type ChatPersonWriteRefusal,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import { hostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
+import { hostRunsOlderTraycer } from "@/lib/host/older-host";
 import type {
   ChatKind,
   ChatRevisionedHistoryFact,

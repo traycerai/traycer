@@ -90,6 +90,8 @@ import {
 // load (mirrors `theme-applier.ts`). The class drives the `wco:`
 // Tailwind variant so titlebar insets toggle on fullscreen.
 import "@/lib/window-controls-overlay";
+import { readNewTaskHost } from "@/lib/composer/new-bot-account-facts";
+import { installNewTaskHostReader } from "@/lib/composer/new-task-host-reader";
 import { installOpenSelection } from "@/lib/perf/open-selection";
 import { startMainThreadBlockProbe } from "@/lib/perf/main-thread-block-probe";
 import { markStartupFirstPaint } from "@/lib/perf/startup-marks";
@@ -99,6 +101,7 @@ import { appLogger, describeLogError } from "@/lib/logger";
 // by a busy main thread are visible directly. Gated to dev / opt-in.
 startMainThreadBlockProbe();
 markStartupFirstPaint();
+installNewTaskHostReader(readNewTaskHost);
 import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";

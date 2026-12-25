@@ -253,7 +253,7 @@ async function reuploadRefusedImages(input: {
  * epic and its folded chat live on the created-on host for life - so the
  * caller must name the machine rather than inherit whichever one the window
  * happens to be bound to. The landing composer resolves it from its surface
- * pin (`pin ?? effective`), re-validated at submit.
+ * pin (`pin ?? newBotHost`), re-validated at submit.
  *
  * The folded chat seed carries its own `hostId`, and a mismatch between it and
  * the client this hook would send on is refused here, in the same shape (and

@@ -1,4 +1,4 @@
-import { suggestionIsEditable } from "@/components/composer/use-pool-sandbox-default";
+import { suggestionIsEditable } from "@/lib/sandboxes/sandbox-suggestions";
 import { useLayoutEffect, useRef } from "react";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,

@@ -35,7 +35,7 @@ export function composerHostLabel(
  * captured at the moment of submit.
  */
 export interface LandingPlacementTarget {
-  /** `pin ?? effective` - the host the composer's chip is rendering. */
+  /** The host the composer's chip is rendering. */
   readonly resolvedHostId: string | null;
   /**
    * The client the creates would actually be sent on: the app-wide bound
