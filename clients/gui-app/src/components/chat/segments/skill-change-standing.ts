@@ -73,6 +73,9 @@ export function stampedStanding(change: AgentSkillChange): SkillChangeStanding {
   return standingOf(change, null, null, null);
 }
 
+/** `waits`: it still waits. `over`: its wait is over. `null`: the list does not tell. */
+type WaitTold = "waits" | "over" | null;
+
 /**
  * What a list tells of a change's wait: that it still waits, that the wait is
  * over, or nothing. The change's own environment lists a skill while a change
@@ -84,7 +87,7 @@ export function listTells(
   change: ToolCallSkillChange,
   home: SkillHome | null,
   skills: readonly ListedSkill[] | null,
-): "waits" | "over" | null {
+): WaitTold {
   if (!change.waiting || skills === null) return null;
   const listed = listedSkill(change, skills);
   if (home?.madeIn !== true && listed?.reviewer !== true) return null;
@@ -122,9 +125,6 @@ export function standingOf(
   history: SkillHistory | null,
 ): SkillChangeStanding {
   const listed = listedSkill(change, skills);
-  // A new skill that only waits, or was declined, has no copy to open.
-  const opensSkill: SkillOpened | null =
-    listed === undefined || listed.inUse === null ? null : { kind: "skill" };
   const applied: SkillChangeStanding = {
     change,
     name: listed === undefined ? change.name : skillName(listed),
@@ -139,19 +139,35 @@ export function standingOf(
   const entry = history?.versions.find(
     ({ version }) => version === change.version,
   );
-  if (!change.waiting) {
-    // A merge changed the skill itself, as any other update.
-    if (!change.settles || entry?.settled === null) return applied;
-    return { ...applied, outcome: decidedAs(entry), onlyDecides: true };
-  }
-  const told = listTells(change, home, skills);
+  if (change.waiting)
+    return proposalStanding(
+      applied,
+      listTells(change, home, skills),
+      listed,
+      entry,
+    );
+  // A merge changed the skill itself, as any other update.
+  if (!change.settles || entry?.settled === null) return applied;
+  return { ...applied, outcome: decidedAs(entry), onlyDecides: true };
+}
+
+/** Where a change that waited stands, `applied` being where it does once it took effect. */
+function proposalStanding(
+  applied: SkillChangeStanding,
+  told: WaitTold,
+  listed: ListedSkill | undefined,
+  entry: SkillHistoryVersion | undefined,
+): SkillChangeStanding {
   if (told === "waits")
     return {
       ...applied,
       outcome: "waiting",
-      opens: { kind: "review", version: change.version },
+      opens: { kind: "review", version: applied.change.version },
       reviewable: listed?.reviewer === true,
     };
+  // A new skill that only waits, or was declined, has no copy to open.
+  const opensSkill: SkillOpened | null =
+    listed === undefined || listed.inUse === null ? null : { kind: "skill" };
   if (told === null)
     return { ...applied, outcome: "proposed", opens: opensSkill };
   if (entry === undefined)

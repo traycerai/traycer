@@ -1,14 +1,10 @@
 import type { ReactNode } from "react";
 import { Sparkles } from "lucide-react";
+import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
 import { Button } from "@/components/ui/button";
 import { skillOperationVerb } from "@/lib/chat/artifact-operation-verb";
 import { ObjectCardFrame } from "./artifact-card-segment";
-import type {
-  AgentSkillChange,
-  SkillChangeOutcome,
-  SkillChangeStanding,
-  SkillHome,
-} from "./skill-change-standing";
+import type { SkillChangeStanding, SkillHome } from "./skill-change-standing";
 import {
   skillOpener,
   useSkillChangeStandings,
@@ -26,7 +22,7 @@ const SKILL_KIND = "Skill";
  * stands is `useSkillChangeStandings`' to say.
  */
 export function SkillChangeCard(props: {
-  readonly change: AgentSkillChange;
+  readonly change: ToolCallSkillChange;
   readonly findUnitId: string | null;
 }): ReactNode {
   const home = useSkillHome([props.change]);
@@ -41,13 +37,16 @@ export function SkillChangeCard(props: {
 }
 
 function SkillChangeCardAt(props: {
-  readonly change: AgentSkillChange;
+  readonly change: ToolCallSkillChange;
   readonly home: SkillHome | null;
   readonly findUnitId: string | null;
 }): ReactNode {
   const { change, home } = props;
-  const [standing] = useSkillChangeStandings([change], home);
-  const noEffect = withoutEffect(standing.outcome);
+  // The card says what the stamp says, also of a settling.
+  const [standing] = useSkillChangeStandings(
+    [{ ...change, settles: false }],
+    home,
+  );
   const open = skillOpener(home, {
     skillId: change.skillId,
     opens: standing.opens,
@@ -59,7 +58,7 @@ function SkillChangeCardAt(props: {
       icon={<Sparkles className="size-3.5" />}
       title={standing.name}
       struck={false}
-      kindLine={kindLine(standing, noEffect)}
+      kindLine={kindLine(standing)}
       onOpen={open}
       action={
         open === null || !standing.reviewable ? null : (
@@ -75,44 +74,23 @@ function SkillChangeCardAt(props: {
         )
       }
       drag={null}
-      // A waiting one's Review sits where the badge would be.
+      // A change that is waiting or was declined has not taken effect, so it
+      // shows no badge; a waiting one's Review sits where the badge would be.
       badge={
-        noEffect === null
-          ? {
+        standing.outcome === "waiting" || standing.outcome === "declined"
+          ? null
+          : {
               operation: change.operation,
               label: skillOperationVerb(change.operation),
             }
-          : null
       }
     />
   );
 }
 
-/**
- * What the card says of a change that did not do what its stamp says, `null`
- * of one that did or may have.
- */
-function withoutEffect(outcome: SkillChangeOutcome): string | null {
-  switch (outcome) {
-    case "waiting":
-      return "Waiting for approval";
-    case "declined":
-      return "Declined";
-    case "declining":
-      return "Declined a change";
-    case "reviewed":
-      return "Reviewed a change";
-    case "applied":
-    case "proposed":
-      return null;
-  }
-}
-
-function kindLine(
-  { change, outcome }: SkillChangeStanding,
-  noEffect: string | null,
-): string {
-  if (noEffect !== null) return `${SKILL_KIND} · ${noEffect}`;
+function kindLine({ change, outcome }: SkillChangeStanding): string {
+  if (outcome === "waiting") return `${SKILL_KIND} · Waiting for approval`;
+  if (outcome === "declined") return `${SKILL_KIND} · Declined`;
   // Only a delete that took effect has removed the skill.
   return outcome === "applied" && change.operation === "delete"
     ? `${SKILL_KIND} · Removed`
