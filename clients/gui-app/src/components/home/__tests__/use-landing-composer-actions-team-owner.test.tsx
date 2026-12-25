@@ -855,6 +855,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         sandboxTeamId: "t1",
         text: SUBMITTED_PROMPT,
         hand: () => ({
+          sendId: "send-1",
           isCurrent: () => true,
           confirm: () => {
             confirmed = true;
@@ -1107,6 +1108,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         sandboxTeamId: "t1",
         text: SUBMITTED_PROMPT,
         hand: (_epicId) => ({
+          sendId: "send-1",
           isCurrent: () => true,
           confirm: () => {
             confirmed = true;
@@ -1180,6 +1182,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         sandboxTeamId: "t2",
         text: SUBMITTED_PROMPT,
         hand: () => ({
+          sendId: "send-1",
           isCurrent: () => true,
           confirm: () => {
             confirmed = true;
@@ -1250,6 +1253,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         sandboxTeamId: "t2",
         text: SUBMITTED_PROMPT,
         hand: () => ({
+          sendId: "send-1",
           isCurrent: () => true,
           confirm: () => {
             confirmed = true;
@@ -1343,6 +1347,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         hand: () => {
           handed = true;
           return {
+            sendId: "send-1",
             isCurrent: () => true,
             confirm: () => undefined,
             giveBack: () => null,
