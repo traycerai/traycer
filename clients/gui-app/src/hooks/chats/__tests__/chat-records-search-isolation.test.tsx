@@ -66,6 +66,8 @@ async function mountSearch(): Promise<void> {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(250);
   });
+  // A search that never left would leave the cases below comparing nothing.
+  expect(recordedSearches(host)).toHaveLength(1);
 }
 
 const WHOLE_PARAMS = {
