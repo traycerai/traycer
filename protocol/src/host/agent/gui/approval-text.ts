@@ -146,8 +146,8 @@ function singleDetailText(detail: ToolInputDetail | null): string | null {
 const CODEX_TRAYCER_CALL = "mcp:traycer_a2a";
 
 /**
- * The question a host asks before a bot posts in a chat service, or hears more
- * there.
+ * The question a host asks before a bot uses a chat service: posts, reads,
+ * lists its places or hears more in one.
  */
 export interface AskedPost {
   /** "Post in #run-4?" */
@@ -157,9 +157,9 @@ export interface AskedPost {
 }
 
 /**
- * The question in a `traycer_post` or `traycer_watch` approval's description:
- * its first line, and under a blank line all that a post sends. Null for any
- * other call, and from a host that asks no question.
+ * The question in a chat service tool approval's description: its first line,
+ * and under a blank line all that a post sends. Null for any other call, and
+ * from a host that asks no question.
  */
 export function askedPost(
   toolName: string | null,
@@ -170,6 +170,9 @@ export function askedPost(
     description === null ||
     (toolName !== CODEX_TRAYCER_CALL &&
       tool !== "traycer_post" &&
+      tool !== "traycer_read" &&
+      tool !== "traycer_places" &&
+      tool !== "traycer_remember_person" &&
       tool !== "traycer_watch")
   ) {
     return null;
