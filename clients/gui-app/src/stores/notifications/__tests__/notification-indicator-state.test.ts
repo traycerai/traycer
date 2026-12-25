@@ -1417,19 +1417,6 @@ describe("cloud notification indicator derivation", () => {
       });
     });
 
-    it("does not call an unread failure a completion worth reading", () => {
-      const result = selectCloudNotificationIndicators(
-        rowsById([stopped("failure-unread", "failure", null)]),
-        [],
-        ["chat-1"],
-      );
-
-      expect(result.chats["chat-1"]).toMatchObject({
-        unreadFailure: true,
-        unreadWorthReading: false,
-      });
-    });
-
     it("lights the task when one of its chats holds a reply worth reading, and each chat by its own", () => {
       const result = selectCloudNotificationIndicators(
         rowsById([

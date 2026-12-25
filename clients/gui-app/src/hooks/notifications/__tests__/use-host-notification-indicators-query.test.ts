@@ -412,7 +412,7 @@ describe("useHostNotificationIndicators across crossed chunks", () => {
     });
     const counted = (
       unreadCount: number,
-      unreadWorthReading: boolean,
+      unreadWorthReading: boolean | null,
     ): HostNotificationsIndicatorState => ({
       unreadFailure: false,
       pendingFork: false,
@@ -441,15 +441,20 @@ describe("useHostNotificationIndicators across crossed chunks", () => {
               epicIds: params.epicIds,
               chatIds: params.chatIds,
             });
-            // The epic's rows do not depend on which chats rode along. The
+            const isFirst = requests.length === 1;
+            // An epic's rows do not depend on which chats rode along. The
             // first chunk answers its whole origin, the second the empty
             // partition.
             return {
-              epics: { "epic-a": counted(2, requests.length === 1) },
+              epics: {
+                "epic-a": counted(2, isFirst),
+                "epic-b": counted(1, !isFirst),
+                "epic-c": counted(1, isFirst ? null : false),
+              },
               chats: Object.fromEntries(
                 params.chatIds.map((chatId) => [chatId, counted(1, false)]),
               ),
-              complete: requests.length === 1,
+              complete: isFirst,
             };
           },
         },
@@ -478,7 +483,7 @@ describe("useHostNotificationIndicators across crossed chunks", () => {
         useHostNotificationIndicators({
           freshnessMode: "base",
           hostId: mockLocalHostEntry.hostId,
-          epicIds: ["epic-a"],
+          epicIds: ["epic-a", "epic-b", "epic-c"],
           chatIds,
           enabled: true,
         }),
@@ -495,8 +500,11 @@ describe("useHostNotificationIndicators across crossed chunks", () => {
     // A partition among the chunks makes the combined answer a partition.
     expect(result.current.data.complete).toBe(false);
     expect(result.current.data.epics["epic-a"].unreadCount).toBe(2);
-    // Only the first chunk's answer says the epic is worth reading.
+    // Worth reading when either answer says so, whichever came first, and
+    // unknown when neither does and one cannot tell.
     expect(result.current.data.epics["epic-a"].unreadWorthReading).toBe(true);
+    expect(result.current.data.epics["epic-b"].unreadWorthReading).toBe(true);
+    expect(result.current.data.epics["epic-c"].unreadWorthReading).toBeNull();
     expect(Object.keys(result.current.data.chats)).toHaveLength(chatIds.length);
     expect(
       Object.values(result.current.data.chats).every(
