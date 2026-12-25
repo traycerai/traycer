@@ -1,3 +1,4 @@
+import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   ENVIRONMENT_ID,
   VIEWER_ID,
@@ -591,7 +592,7 @@ export async function mountCards(
 /** The one card proposing `name`. */
 export function proposalCard(name: string): HTMLElement {
   const card = screen
-    .getByText(`Connect ${name} to Personal`)
+    .getByText(markedLine(`Connect ${name} to Personal`))
     .closest<HTMLElement>('[data-testid="connector-proposal"]');
   if (card === null) throw new Error(`no card proposes ${name}`);
   return card;
@@ -641,7 +642,9 @@ export async function settled(card: MountedCard): Promise<void> {
 }
 
 export async function pressConnect(name: string): Promise<void> {
-  expect(await screen.findByText(`Connect ${name} to Personal`)).toBeTruthy();
+  expect(
+    await screen.findByText(markedLine(`Connect ${name} to Personal`)),
+  ).toBeTruthy();
   const button = await screen.findByRole("button", { name: "Connect" });
   await waitFor(() => expect(button).toHaveProperty("disabled", false));
   fireEvent.click(button);

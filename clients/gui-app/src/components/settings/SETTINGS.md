@@ -1016,16 +1016,23 @@ Account; the rest is the app itself.
 - **Account** - Sessions, Link mobile app, Usage, Credits, and Delete
   account on mobile. Read through the window's own host, never
   through the picker. The list is headed **Signed-in sessions**, with "Browser,
-  desktop, CLI, extension, and host access for this account." A row's heading
-  is **This session** or **Session**. The client kind is an outline badge
-  (**Web**, **Desktop**, **CLI**, **Extension**, **Mobile app**, **Host**, or
-  **Unknown client**), and a revoked row adds **Signed out**. The next line
+  desktop, CLI, extension, host, and sandbox access for this account." A row's
+  heading is **This session** or **Session**. The client kind is an outline
+  badge (**Web**, **Desktop**, **CLI**, **Extension**, **Mobile app**,
+  **Host**, **Sandbox**, or **Unknown client**), and a revoked row adds
+  **Signed out**. The next line
   joins the display label, platform, **App** version and location with slashes,
   or reads **Session details unavailable** when none of those are present. The
   timeline is **Created** {relative} · **Last seen** {relative}, **Signed out**
   {relative}, or **Signing out**. The icon is decorative. **Sign out** is on
-  the row; **Sign out everywhere** is on the list. Above the list, **GitHub for
-  bots and sandboxes** shows the person's own linked GitHub login with
+  the row; **Sign out everywhere** is on the list. A **Sandbox** row is one of
+  the person's own sandboxes while it is awake: signing it out stops it, so its
+  row goes, and a sandbox in use stays awake and says so. Signing out
+  everywhere stops each of them first, one in use too, ending its running
+  work, which the verification dialog says, and signs out even when a stop
+  fails: a toast then names the sandboxes that may still be running, the
+  person's own that are only being created or waking among them. Above the
+  list, **GitHub for bots and sandboxes** shows the person's own linked GitHub login with
   **Unlink**, the same on every environment and only while they are linked.
 - **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
   `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
@@ -1120,18 +1127,18 @@ row has no known price, and **—** over **Billed by the hour while awake** when
 none has one. Awake means one thing on the page (`sandboxRowAwake`): awake,
 resuming or starting, not out of credits and not waiting for a machine. The
 strip, the **Awake** segment and the order all use it, and **Asleep** is every
-other row. The counts cover the whole list whatever the filter hides, so a
-hidden row still reads its host and publishes what it found
+other row. The counts cover the whole list whatever the filter hides, so every
+row publishes what its host last said
 (`stores/sandboxes/sandbox-row-facts-store.ts`). Kind and Started by are behind
 the Filter button.
 
 The list is paged in tens (`panels/sandboxes-list-page.ts`), with the pager
 drawn once there is a second page. Every row of the configuration stays mounted
 whatever the page and the filter: one that is not shown draws nothing, and keeps
-its host read, its unfinished action, its failure and its open dialog. A row the
-person is acting on (folded out, its menu or a dialog open, or an action not
-settled) keeps its place, and stays even when that action ends its match with
-the filter; the others sort and filter around it
+what its host last said, its unfinished action, its failure and its open dialog.
+A row the person is acting on (folded out, its menu or a dialog open, or an
+action not settled) keeps its place, and stays even when that action ends its
+match with the filter; the others sort and filter around it
 (`lib/sandboxes/sandbox-row-placement.ts`). It takes its sorted place once it is
 folded in and the action settles, and the person's own change of filter lets go
 of it at once. A new segment, filter or search opens page 1 with no row open,
@@ -1141,6 +1148,22 @@ filter, so a row that joins later does not move the person on. Changing page
 with the pager brings the top of the list into view. A link to a row clears the
 segment, the filter and the search, then goes to the row's page and folds it
 out. An Automations row that has not started yet is first on page 1.
+
+A row reads its host live only while it is in use: drawn with the list's tab
+selected, folded out, its menu or a dialog open, or an action not settled
+(`hooks/sandboxes/use-sandbox-row-host-read.ts`). Every other awake row takes
+turns (`lib/sandboxes/host-read-turns.ts`). Four hosts at a time are asked once
+for `host.status`, never for `environment.status`, which only a drawn row shows.
+Hosts with no answer yet go first, each as soon as a place is free, so the count
+under **Awake with nothing running** is soon complete. A host is asked again
+five minutes after its last turn, or later in a long list: its place then stays
+taken until its connection has closed, so these rows hold about four connections
+open. One that has not answered in 20 seconds gives its place up and is not
+counted as having nothing running. Between turns a row counts by its last
+answer, until its sandbox changes state; then it is asked again. The turns stop
+while the list is not on screen: the window hidden, another app tab in front, or
+**Setup** or **Defaults** selected. A resting sandbox is never read. The Destroy
+confirmation reads each sandbox it names itself.
 
 Whoever's role can edit the configuration, whatever computer the window is on,
 has a tick box on every row whose menu offers **Destroy**, awake ones included;
@@ -1524,12 +1547,47 @@ leaves them without a credential; any that need one stop working until you pick
 another secret on MCP servers."), whose "MCP servers" opens that page
 (`secretUsedByLine`).
 
+**Secrets on computers.** While the capabilities answer says
+`environmentSecretsReachComputers` (`useSecretsReachComputers`), a secret that is
+one value also goes to the environment's computers, and the page's list says of
+each secret whether it does and which computers received it
+(`secrets/secret-computers.ts`). With the field
+missing or false, or no answer known, as after a failed read, nothing on the
+page speaks of computers and every sentence above stands. Turned on: the
+sentence under a value being saved or replaced ends "Programs on your computers
+can read it.", or a team's "Anyone who can run work on one of its computers can
+read it.", in both forms, unless the secret stays on sandboxes; for one not
+saved yet it goes on ", unless its name changes how programs run or where they
+send requests.", as the server keeps such a name from computers. A secret that
+stays says why, "Sandboxes only: this name changes how programs run or where
+they send requests.", on its row, or in the opened row of the environment form;
+Remove adds "Computers stop getting it. A program already running may still have
+it, so also replace it at the service it belongs to." and "2 computers have
+received this value: studio and build-box.", which the leak steps name too; the
+empty and team texts name computers; and the page ends with a line on Cursor
+agents. A connector's secret pick follows the same answer for a team's saved
+secret.
+
+**Removing a member lists computers.** While the server gives secrets to
+computers (`useEnvironmentSecretsReachComputersOnceRead`), the removal's preview
+(`members/remove-preview.tsx`) gets one more row, "Computers Priya gave", with
+"None." when there are none, and under "Not known who gave these" every team
+computer whose giver isn't known (`members/removal-computers.tsx`). Each has
+"Claim this computer", which asks first, in the dialog of the Computers list
+below the members (`team/team-computer-claim-dialog.tsx`); a claim reads the
+preview again and removes nobody. "Can't be recalled" then also names the
+secrets those computers got. The preview keeps loading, with Remove off, until
+that answer is in or has failed. With the switch off, an older service, or someone
+who never joined, the preview has its three rows as before. The preview asks
+for the computers in its query (`include=computers`), as an older service
+refuses a body key it doesn't know.
+
 **What Secrets asks for.** One list answers every reader of
 `environment.secrets.list` (`clients/shared/environment/configuration-secrets.ts`).
 It leaves out who holds each secret and each removal's per-host progress
 (`omit=holders,removal_targets`), and adds each key's type and limits, failed
-cleanups and value dates (`include=access,cleanup_failure,version_dates`). An
-older server ignores a name it doesn't know and answers in full, and the page
+cleanups, what computers get of each secret and value dates
+(`include=access,cleanup_failure,computers,version_dates`). An older server ignores a name it doesn't know and answers in full, and the page
 draws the same from both. A second read of the limits alone
 (`include=access&omit=holders,removed`) starts when Domain limits opens, or when
 a delivery failed and its Retry needs the newest ones; the answer with the
@@ -1554,8 +1612,9 @@ unseen. The released form still reads every row's versions.
 
 A write's re-read starts at the server's answer, and the form or
 panel moves on at that answer too, refused or not: the hand-over to the
-computers is started beside it and never waited for. Only Retry cleanup waits
-for it, since the computers' own copies are what it clears. A Remove or an Add whose
+computers is started beside it and never waited for. Only a Retry cleanup that
+went through waits for it, since the computers' own copies are what it clears. A
+Remove or an Add whose
 answer was lost asks the list once (`useSecretsListNow`) and goes by the newest
 list the page then has: reads are ordered by when they were asked, so an earlier
 one never replaces a later one, whichever answers last. A key gone from it, or
@@ -1569,7 +1628,7 @@ confirm STRIPE_KEY was saved. Try again." Any other change left unanswered reads
 
 **Removing several secrets.** Where the environment takes keys by name and value
 and its capabilities answer `bulkRemove` (asked with
-`include=enabled,bulk_remove`), a person who may change keys selects rows and
+`include=enabled,bulk_remove,computers`), a person who may change keys selects rows and
 removes them together (`secrets/use-secrets-selection.ts`,
 `secrets/use-secrets-remove.ts`). Anywhere else the page draws no box and keeps
 no place for one.
@@ -6476,7 +6535,13 @@ set-state-in-effect` forbids the effect form, and an effect would also
   The read-only list shows live secret names and their declared variables,
   excluding provider keys and removals. Applied variables come from that
   host's report in the same environment. Neither list shows values or grants
-  access. Costs holds the awake rate and the storage rate and, for a
+  access. While the server gives secrets to computers
+  (`useEnvironmentSecretsReachComputers`), a computer whose report has
+  `computerSecrets` no longer says "Viewing these names doesn’t grant this host
+  access.", and each secret it doesn't have says why: "Not on this computer: too
+  long.", or the Secrets page's "Sandboxes only: …". An older host keeps the
+  line, and so does a computer that holds no secrets and names none it lacks.
+  Costs holds the awake rate and the storage rate and, for a
   personal sandbox, today's charge
   and the ledger. A team's sandbox keeps the rate lines and skips the
   ledger.
@@ -7757,7 +7822,7 @@ level`, `Host log level` and the host's log tails described the selected host.
     computation, e.g. reasoning tokens/cache-savings multiple render only
     when the known sum is actually positive); and a Model/Day toggle on the
     harness/model breakdown table (`buildUsageDayBreakdownRows` folds the
-    same buckets by day instead). A window-wide note ("Excludes N turns with
+    same buckets by day instead). A window-wide note ("Leaves out N turns with
     no usage reported") appears under the stat tiles whenever
     `usageCompletenessBreakdown.absent > 0` - those turns still contribute
     silent zeros to every token sum, which would otherwise misread as "no

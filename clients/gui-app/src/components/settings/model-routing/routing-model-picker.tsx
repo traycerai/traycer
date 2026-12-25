@@ -265,6 +265,7 @@ function RoutingModelPickerPanel(
         list.refresh();
       }}
       hostUnavailableLabel={offlineLabel}
+      refreshDisabledReason={offlineLabel ?? undefined}
       onOpenProviderSettings={openProviderSettings}
       onOpenHostUpdates={onClose}
       onClosePicker={onClose}

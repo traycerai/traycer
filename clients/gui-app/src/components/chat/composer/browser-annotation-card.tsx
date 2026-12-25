@@ -63,8 +63,8 @@ function BrowserSourceAnnotationCard(
   const stalenessCopy =
     staleness === null ? "" : ANNOTATION_STALENESS_COPY[staleness];
   const secondary = stalenessCopy.length > 0 ? stalenessCopy : countsLine;
-  const comment =
-    record.comment.trim().length > 0 ? record.comment.trim() : "No comment";
+  const written = record.comment.trim();
+  const comment = written.length > 0 ? written : "No comment";
   const title = [comment, countsLine, stalenessCopy]
     .filter((part) => part.length > 0)
     .join(" · ");
@@ -75,7 +75,7 @@ function BrowserSourceAnnotationCard(
         data-testid="browser-annotation-card"
         data-annotation-id={record.annotationId}
         data-annotation-tab={record.source.tabId}
-        className="group flex h-10 max-w-[min(70vw,16rem)] shrink-0 items-center gap-2 rounded-lg bg-foreground/5 p-1 pe-1.5"
+        className="group flex min-h-10 max-w-[min(70vw,16rem)] shrink-0 items-center gap-2 rounded-lg bg-foreground/5 p-1 pe-1.5"
       >
         <div
           className={cn(
@@ -97,11 +97,15 @@ function BrowserSourceAnnotationCard(
           )}
         </div>
         <div className="flex min-w-0 flex-1 items-baseline gap-1">
-          <p className="min-w-0 truncate text-ui-sm font-medium text-foreground">
+          <p
+            data-find-skip={written.length > 0 ? undefined : ""}
+            className="min-w-0 truncate text-ui-sm font-medium text-foreground"
+          >
             {comment}
           </p>
           {secondary.length > 0 ? (
             <span
+              data-find-skip=""
               className={cn(
                 "max-w-24 shrink-0 truncate text-ui-xs text-muted-foreground",
                 staleness !== null && "text-warning-foreground",

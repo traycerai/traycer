@@ -149,6 +149,9 @@ const hostedSurfaceBodyTestState = vi.hoisted(() => ({
 const epicSurfaceExtraTestState = vi.hoisted(() => ({
   render: null as ((tabId: string) => ReactNode) | null,
 }));
+const composerDraws = vi.hoisted(() =>
+  vi.fn<(draftId: string | null) => void>(),
+);
 const deferredTabBodyImports = vi.hoisted(() => ({
   history: {
     hold: false,
@@ -287,6 +290,7 @@ vi.mock(
 );
 vi.mock("@/components/home/composer/landing-composer", () => ({
   LandingComposer: (props: { readonly draftId: string | null }) => {
+    composerDraws(props.draftId);
     const active = useSurfaceActivity();
     const isPaneFocusedNow = usePaneFocusProbe();
     const ref = useRef<HTMLButtonElement | null>(null);
@@ -808,6 +812,22 @@ describe("<TopLevelTabHost />", () => {
           mountFocused: "false",
         },
       ]);
+    });
+
+    it("draws a hidden Start page on no switch between two others, and draws it as it is shown", () => {
+      const refs = [EPIC_A, EPIC_B, DRAFT_A];
+      seedSources(refs);
+      setSingle(DRAFT_A, refs);
+      render(<TopLevelTabHost />);
+      act(() => setSingle(EPIC_A, refs));
+      act(() => setSingle(EPIC_B, refs));
+      composerDraws.mockClear();
+
+      act(() => setSingle(EPIC_A, refs));
+      expect(composerDraws).not.toHaveBeenCalled();
+
+      act(() => setSingle(DRAFT_A, refs));
+      expect(composerDraws).toHaveBeenCalledWith(DRAFT_A.id);
     });
 
     it("tells a split side it lost focus in the commit that moves the focus", () => {

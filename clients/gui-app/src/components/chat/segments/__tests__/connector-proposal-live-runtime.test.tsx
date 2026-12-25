@@ -1,3 +1,4 @@
+import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   installLiveHarness,
   proposalDirectory,
@@ -471,7 +472,9 @@ describe("ConnectorProposalLive while the services read fails", () => {
         expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
       );
       expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
-      expect(screen.getByText("Connect GitHub to Personal")).toBeTruthy();
+      expect(
+        screen.getByText(markedLine("Connect GitHub to Personal")),
+      ).toBeTruthy();
       for (const name of ["Copy link", "Enter return code", "Refresh"]) {
         expect(screen.queryByRole("button", { name })).toBeNull();
       }

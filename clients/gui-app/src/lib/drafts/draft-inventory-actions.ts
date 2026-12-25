@@ -1,4 +1,6 @@
 import type { DraftDeleteSelection } from "./checked-draft-delete";
+import { fileHashesFromContent } from "@/lib/composer/file-attachments";
+import { holdDraftFiles } from "@/lib/composer/landing-image-store";
 import { draftPlace, type DraftPlace } from "./draft-place";
 import {
   afterPhoneDraftSave,
@@ -148,6 +150,34 @@ export type DraftRowDeleteOutcome =
       readonly undo: DraftUndo | null;
       readonly expireUndo?: () => void;
     };
+
+/**
+ * An offered Undo that keeps the deleted draft's files on this device: no draft
+ * names them until it is used, so a sweep would remove them. `release` ends
+ * that, once the draft is back or the offer is over.
+ */
+function undoKeepingFiles(
+  release: () => void,
+  undo: DraftUndo,
+  expireUndo: () => void,
+): { readonly undo: DraftUndo; readonly expireUndo: () => void } {
+  const settled = (restored: boolean): boolean => {
+    if (restored) release();
+    return restored;
+  };
+  return {
+    undo: (press) => {
+      const restored = undo(press);
+      return restored instanceof Promise
+        ? restored.then(settled)
+        : settled(restored);
+    },
+    expireUndo: () => {
+      release();
+      expireUndo();
+    },
+  };
+}
 
 /**
  * Open a chat row: activate its epic's header tab and land the chat tile on
@@ -377,22 +407,21 @@ function deleteLandingDraftWithUndo(
   let undoAvailable = true;
   return {
     deleted: true,
-    undo: untilCleared(signal, () => {
-      if (!undoAvailable || !canRestore()) return false;
-      const restoredId = restoreLandingDraft(draft, key, canRestore);
-      if (restoredId === null) return false;
-      undoAvailable = false;
-      retirement?.restore(restoredId);
-      return true;
-    }),
-    ...(retirement === undefined
-      ? {}
-      : {
-          expireUndo: () => {
-            undoAvailable = false;
-            retirement.finish();
-          },
-        }),
+    ...undoKeepingFiles(
+      holdDraftFiles(fileHashesFromContent(draft.content)),
+      untilCleared(signal, () => {
+        if (!undoAvailable || !canRestore()) return false;
+        const restoredId = restoreLandingDraft(draft, key, canRestore);
+        if (restoredId === null) return false;
+        undoAvailable = false;
+        retirement?.restore(restoredId);
+        return true;
+      }),
+      () => {
+        undoAvailable = false;
+        retirement?.finish();
+      },
+    ),
   };
 }
 
@@ -564,6 +593,7 @@ export function deleteComposerDraftRow(
   const before = readComposerDraftSnapshot(address);
   if (before.draftId !== row.draftId || !draftMirrorWriteIsCurrent(signal))
     return { deleted: false };
+  const releaseFiles = holdDraftFiles(fileHashesFromContent(before.content));
   const removed = deleteListedComposerDraft(
     address,
     before,
@@ -573,28 +603,39 @@ export function deleteComposerDraftRow(
     row.deleteWitness ?? null,
   );
   const finish = (accepted: boolean): DraftRowDeleteOutcome => {
-    if (!accepted || !draftMirrorWriteIsCurrent(signal))
+    if (!accepted || !draftMirrorWriteIsCurrent(signal)) {
+      releaseFiles();
       return { deleted: false };
+    }
     // Another tab may have detached a newer document while Retry waited.
     // Detach alone also leaves a null ID, but keeps the document intact.
     const cleared = readComposerDraftSnapshot(address);
-    const undo =
+    const offer =
       row.foreign ||
       cleared.draftId !== null ||
       cleared.revision !== before.revision + 1 ||
       !sameDraftHostContent(cleared.content, EMPTY_COMPOSER_DRAFT.content) ||
       cleared.browserAnnotations.length > 0
         ? null
-        : untilCleared(signal, (press) =>
-            undoListedComposerDraft(address, cleared, () =>
-              restoreComposerDraft(address, before, {
-                hostId: row.ownerHostId,
-                client,
-                press,
-              }),
+        : undoKeepingFiles(
+            releaseFiles,
+            untilCleared(signal, (press) =>
+              undoListedComposerDraft(address, cleared, () =>
+                restoreComposerDraft(address, before, {
+                  hostId: row.ownerHostId,
+                  client,
+                  press,
+                }),
+              ),
             ),
+            () => undefined,
           );
-    if (row.ownerHostId === null) return { deleted: true, undo };
+    if (offer === null) releaseFiles();
+    const outcome: DraftRowDeleteOutcome =
+      offer === null
+        ? { deleted: true, undo: null }
+        : { deleted: true, ...offer };
+    if (row.ownerHostId === null) return outcome;
     if (hasDraftMirrorSession(row.ownerHostId)) {
       // Serialize the receipt behind this host's in-flight writes.
       void retrySubmittedDraftDelete(row.draftId);
@@ -603,9 +644,14 @@ export function deleteComposerDraftRow(
       if (place !== null)
         settleComposerDelete(place, row.draftId, row.ownerHostId, signal);
     }
-    return { deleted: true, undo };
+    return outcome;
   };
-  return typeof removed === "boolean" ? finish(removed) : removed.then(finish);
+  return typeof removed === "boolean"
+    ? finish(removed)
+    : removed.then(finish, (error: unknown) => {
+        releaseFiles();
+        throw error;
+      });
 }
 
 /**
@@ -865,17 +911,21 @@ export function deleteNewChatDraftRow(
   if (content === null) return { deleted: true, undo: null };
   return {
     deleted: true,
-    undo: untilCleared(signal, (press) => {
-      if (
-        useNewConversationModalStore.getState().draftPatchesByEpicId[
-          row.epicId
-        ] !== cleared
-      ) {
-        return false;
-      }
-      restoreNewChatDraft(row, before, content, { client, press });
-      return true;
-    }),
+    ...undoKeepingFiles(
+      holdDraftFiles(fileHashesFromContent(content)),
+      untilCleared(signal, (press) => {
+        if (
+          useNewConversationModalStore.getState().draftPatchesByEpicId[
+            row.epicId
+          ] !== cleared
+        ) {
+          return false;
+        }
+        restoreNewChatDraft(row, before, content, { client, press });
+        return true;
+      }),
+      () => undefined,
+    ),
   };
 }
 

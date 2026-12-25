@@ -1555,21 +1555,25 @@ test.describe("a two-finger pinch on the canvas", () => {
           type: "touchMove",
           touchPoints: now.touchPoints,
         });
-        await nextFrames(page, 1);
 
         // Zooming about the fingers: the canvas point that was under the
-        // starting midpoint is under the current one.
+        // starting midpoint is under the current one. React draws a move in
+        // a task of its own, which can miss the next frame, so the board is
+        // given time. The fingers rest meanwhile: a board drawn in the wrong
+        // place stays there.
         const ratio = now.gap / start.gap;
-        const box = await boardA.boundingBox();
-        if (box === null) throw new Error("board A has no box");
-        expect(box.x).toBeCloseTo(
-          now.mid.x + (boxBefore.x - start.mid.x) * ratio,
-          0,
-        );
-        expect(box.y).toBeCloseTo(
-          now.mid.y + (boxBefore.y - start.mid.y) * ratio,
-          0,
-        );
+        await expect(async () => {
+          const box = await boardA.boundingBox();
+          if (box === null) throw new Error("board A has no box");
+          expect(box.x).toBeCloseTo(
+            now.mid.x + (boxBefore.x - start.mid.x) * ratio,
+            0,
+          );
+          expect(box.y).toBeCloseTo(
+            now.mid.y + (boxBefore.y - start.mid.y) * ratio,
+            0,
+          );
+        }).toPass({ intervals: [16, 16, 50, 100], timeout: 2000 });
         // The box React Flow measures the fingers against stays put.
         expect(await flow.boundingBox()).toEqual(flowBefore);
       }
@@ -1690,6 +1694,86 @@ async function clickPinAndWaitForReveal(
     await waitForViewportSteady(page);
     expect(await offCentre()).toBeLessThan(limit);
   }).toPass({ timeout: 10_000 });
+}
+
+/**
+ * React commits a frame's viewport and schedules passive effects (including
+ * xyflow's `useViewportSync`) via MessageChannel from inside that work turn.
+ * On a loaded runner BeginMainFrame ticks the next animation frame before
+ * that passive-effect macrotask runs; deferring a bounded count of passive
+ * flushes planted from inside a scheduler turn behind one animation frame
+ * reproduces that order without relying on wall-clock duration.
+ */
+async function runFramesAheadOfPassiveEffects(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    let remainingDeferrals = 0;
+    let deferredTurns = 0;
+    const probeWindow = window as LaggingSchedulerWindow;
+    probeWindow.__lagNextPassiveTurns = (turns: number): void => {
+      remainingDeferrals = turns;
+    };
+    probeWindow.__deferredPassiveTurns = (): number => deferredTurns;
+    const OriginalChannel = window.MessageChannel;
+    class LaggingPassiveChannel extends OriginalChannel {
+      constructor() {
+        super();
+        let inSchedulerTurn = false;
+        let deferNext = false;
+        const postToPort2 = this.port2.postMessage.bind(this.port2);
+        this.port2.postMessage = (message: unknown): void => {
+          if (inSchedulerTurn && remainingDeferrals > 0) {
+            remainingDeferrals -= 1;
+            deferNext = true;
+          }
+          postToPort2(message);
+        };
+        const descriptor = Object.getOwnPropertyDescriptor(
+          MessagePort.prototype,
+          "onmessage",
+        );
+        if (descriptor?.set !== undefined) {
+          const port1 = this.port1;
+          const setOnMessage = descriptor.set.bind(port1);
+          let currentHandler:
+            | ((this: MessagePort, ev: MessageEvent) => void)
+            | null = null;
+          Object.defineProperty(port1, "onmessage", {
+            configurable: true,
+            get() {
+              return currentHandler;
+            },
+            set(fn: ((this: MessagePort, ev: MessageEvent) => void) | null) {
+              currentHandler = fn;
+              if (fn === null) {
+                setOnMessage(null);
+                return;
+              }
+              setOnMessage((ev: MessageEvent) => {
+                const run = (): void => {
+                  inSchedulerTurn = true;
+                  try {
+                    fn.call(port1, ev);
+                  } finally {
+                    inSchedulerTurn = false;
+                  }
+                };
+                if (deferNext) {
+                  deferNext = false;
+                  deferredTurns += 1;
+                  window.requestAnimationFrame(() => {
+                    window.setTimeout(run, 0);
+                  });
+                  return;
+                }
+                run();
+              });
+            },
+          });
+        }
+      }
+    }
+    window.MessageChannel = LaggingPassiveChannel;
+  });
 }
 
 test.describe("comments mode and the shared sidebar", () => {
@@ -3186,81 +3270,7 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
   test("clicking a board pin still refits when animation frames run ahead of React's passive viewport sync", async ({
     page,
   }) => {
-    // React commits a frame's viewport and schedules passive effects (including
-    // xyflow's `useViewportSync`) via MessageChannel from inside that work turn.
-    // On a loaded runner BeginMainFrame ticks the next animation frame before
-    // that passive-effect macrotask runs; deferring a bounded count of passive
-    // flushes planted from inside a scheduler turn behind one animation frame
-    // reproduces that order without relying on wall-clock duration.
-    await page.addInitScript(() => {
-      let remainingDeferrals = 0;
-      let deferredTurns = 0;
-      const probeWindow = window as LaggingSchedulerWindow;
-      probeWindow.__lagNextPassiveTurns = (turns: number): void => {
-        remainingDeferrals = turns;
-      };
-      probeWindow.__deferredPassiveTurns = (): number => deferredTurns;
-      const OriginalChannel = window.MessageChannel;
-      class LaggingPassiveChannel extends OriginalChannel {
-        constructor() {
-          super();
-          let inSchedulerTurn = false;
-          let deferNext = false;
-          const postToPort2 = this.port2.postMessage.bind(this.port2);
-          this.port2.postMessage = (message: unknown): void => {
-            if (inSchedulerTurn && remainingDeferrals > 0) {
-              remainingDeferrals -= 1;
-              deferNext = true;
-            }
-            postToPort2(message);
-          };
-          const descriptor = Object.getOwnPropertyDescriptor(
-            MessagePort.prototype,
-            "onmessage",
-          );
-          if (descriptor?.set !== undefined) {
-            const port1 = this.port1;
-            const setOnMessage = descriptor.set.bind(port1);
-            let currentHandler:
-              | ((this: MessagePort, ev: MessageEvent) => void)
-              | null = null;
-            Object.defineProperty(port1, "onmessage", {
-              configurable: true,
-              get() {
-                return currentHandler;
-              },
-              set(fn: ((this: MessagePort, ev: MessageEvent) => void) | null) {
-                currentHandler = fn;
-                if (fn === null) {
-                  setOnMessage(null);
-                  return;
-                }
-                setOnMessage((ev: MessageEvent) => {
-                  const run = (): void => {
-                    inSchedulerTurn = true;
-                    try {
-                      fn.call(port1, ev);
-                    } finally {
-                      inSchedulerTurn = false;
-                    }
-                  };
-                  if (deferNext) {
-                    deferNext = false;
-                    deferredTurns += 1;
-                    window.requestAnimationFrame(() => {
-                      window.setTimeout(run, 0);
-                    });
-                    return;
-                  }
-                  run();
-                });
-              },
-            });
-          }
-        }
-      }
-      window.MessageChannel = LaggingPassiveChannel;
-    });
+    await runFramesAheadOfPassiveEffects(page);
 
     await open(page);
 
@@ -3309,6 +3319,172 @@ async function cursorAt(
     return top === null ? null : getComputedStyle(top).cursor;
   }, point);
 }
+
+/** Chooses `title` in the Pages menu, which glides to that board. */
+async function chooseBoardInPagesMenu(
+  page: Page,
+  title: string,
+): Promise<void> {
+  await page.getByRole("button", { name: "Pages", exact: true }).click();
+  await page
+    .getByRole("list", { name: "Board reading order" })
+    .getByRole("button", { name: title })
+    .click();
+}
+
+async function chooseInZoomMenu(page: Page, item: string): Promise<void> {
+  await page.getByRole("button", { name: /, zoom$/ }).click();
+  await page.getByRole("menuitem", { name: item }).click();
+}
+
+test.describe("a camera glide", () => {
+  /** Lets the next animation frames run before React's viewport sync. */
+  const lagPassiveEffects = (page: Page) =>
+    page.evaluate(() =>
+      (window as LaggingSchedulerWindow).__lagNextPassiveTurns?.(12),
+    );
+  const deferredTurns = (page: Page) =>
+    page.evaluate(
+      () => (window as LaggingSchedulerWindow).__deferredPassiveTurns?.() ?? 0,
+    );
+
+  test("to a board chosen in the Pages menu lands on it when animation frames run ahead of React", async ({
+    page,
+  }) => {
+    await runFramesAheadOfPassiveEffects(page);
+    await open(page);
+    await lagPassiveEffects(page);
+
+    await chooseBoardInPagesMenu(page, "B");
+
+    await waitForBoardCentred(page, "B");
+    expect(await deferredTurns(page)).toBeGreaterThan(0);
+  });
+
+  test("to fit the page shows every board when animation frames run ahead of React", async ({
+    page,
+  }) => {
+    await runFramesAheadOfPassiveEffects(page);
+    await open(page);
+    await chooseInZoomMenu(page, "100%");
+    await expect
+      .poll(async () => readViewportTransform(await viewportTransform(page)))
+      .toMatchObject({ scale: 1 });
+    await lagPassiveEffects(page);
+
+    await chooseInZoomMenu(page, "Fit to screen");
+
+    await expect(async () => {
+      const stage = await boxOf(canvasStage(page));
+      const first = await boxOf(page.locator('iframe[title="A"]'));
+      const last = await boxOf(page.locator('iframe[title="B"]'));
+      const left = first.x - stage.x;
+      const right = stage.x + stage.width - (last.x + last.width);
+      expect(left).toBeGreaterThan(0);
+      expect(Math.abs(left - right)).toBeLessThan(2);
+    }).toPass({ timeout: 2000 });
+    expect(await deferredTurns(page)).toBeGreaterThan(0);
+  });
+
+  test.describe("stops at once", () => {
+    // d3-zoom binds its touch listeners only on a touch-capable page.
+    test.use({ hasTouch: true });
+
+    interface View {
+      readonly scale: number;
+      readonly x: number;
+      readonly y: number;
+    }
+    /** Free canvas under the boards, where a gesture meets no page. */
+    const freeSpot = async (page: Page) => {
+      const stage = await boxOf(canvasStage(page));
+      return { x: stage.x + stage.width / 2, y: stage.y + stage.height - 40 };
+    };
+    const pinch = async (page: Page): Promise<void> => {
+      const spot = await freeSpot(page);
+      const cdp = await page.context().newCDPSession(page);
+      const touchPoints = (halfGap: number) => [
+        { x: spot.x - halfGap, y: spot.y, id: 0 },
+        { x: spot.x + halfGap, y: spot.y, id: 1 },
+      ];
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: touchPoints(50),
+      });
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: touchPoints(75),
+      });
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+    };
+
+    const takeovers: readonly {
+      readonly by: string;
+      readonly act: (page: Page) => Promise<void>;
+      readonly end: (at: View) => Partial<View>;
+    }[] = [
+      {
+        by: "a wheel",
+        act: async (page) => {
+          const spot = await freeSpot(page);
+          await page.mouse.move(spot.x, spot.y);
+          await page.mouse.wheel(0, 30);
+        },
+        end: (at) => ({ ...at, y: at.y - 30 }),
+      },
+      {
+        by: "a drag",
+        act: async (page) => {
+          const spot = await freeSpot(page);
+          await page.mouse.move(spot.x, spot.y);
+          await page.mouse.down({ button: "middle" });
+          await page.mouse.move(spot.x + 50, spot.y - 20, { steps: 2 });
+          await page.mouse.up({ button: "middle" });
+        },
+        end: (at) => ({ ...at, x: at.x + 50, y: at.y - 20 }),
+      },
+      {
+        by: "a pinch",
+        act: pinch,
+        end: (at) => ({ scale: at.scale * 1.5 }),
+      },
+    ];
+    for (const { by, act, end } of takeovers)
+      test(`for ${by}`, async ({ page }) => {
+        await open(page);
+        await page.clock.pauseAt(
+          (await page.evaluate(() => Date.now())) + 5_000,
+        );
+        await chooseBoardInPagesMenu(page, "B");
+        await page.clock.runFor(100);
+        const start = readViewportTransform(await viewportTransform(page));
+
+        await act(page);
+        await page.clock.runFor(1_000);
+
+        const view = readViewportTransform(await viewportTransform(page));
+        for (const [key, value] of Object.entries(end(start)))
+          expect(view[key as keyof View]).toBeCloseTo(value, 1);
+        await page.clock.resume();
+      });
+
+    test("for a jump to another board", async ({ page }) => {
+      await open(page);
+      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 5_000);
+      await chooseBoardInPagesMenu(page, "B");
+      await page.clock.runFor(100);
+
+      await chooseBoardInPagesMenu(page, "A");
+      await page.clock.runFor(1_000);
+
+      await waitForBoardCentred(page, "A");
+      await page.clock.resume();
+    });
+  });
+});
 
 test.describe("the pointer over a canvas board", () => {
   // Only the title drags a board, so only there does the pointer offer to.

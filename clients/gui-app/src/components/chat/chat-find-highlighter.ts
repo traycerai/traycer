@@ -6,35 +6,16 @@ import {
   FIND_VISIBLE_ATTR,
   type FindBlockHit,
 } from "@/lib/find-engine/find-blocks";
+import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
 import { findTextMatches } from "@traycer/protocol/common/find-text";
 import {
   getHighlights,
   RangeHighlighter,
 } from "@/lib/find-engine/range-highlighter";
 
-// `svg` stays skipped here on purpose: icons carry no findable text, and a
-// diagram's labels are reached through its block's visible region below, so
-// that a hit in the diagram's source is painted once, never twice.
-const SKIPPED_HIGHLIGHT_ANCESTOR_SELECTOR = [
-  "[data-find-skip]",
-  "input",
-  "textarea",
-  "select",
-  "script",
-  "style",
-  "noscript",
-  "svg",
-  "title",
-  "[hidden]",
-  "[data-slot='collapsible-content'][data-state='closed']",
-  ".sr-only",
-  "[aria-hidden='true']",
-].join(",");
-const INCLUDED_BUTTON_HIGHLIGHT_SELECTOR = "button[data-find-include='true']";
-
 // Inside a block's visible region the drawing itself is the text worth
-// painting, so the button and svg rules above do not apply; what a drawing
-// embeds but never shows (its own styles, accessible names) still does not.
+// painting, buttons and svg included; what a drawing embeds but never shows
+// (its own styles, accessible names) still is not.
 const SKIPPED_VISIBLE_ANCESTOR_SELECTOR = [
   "script",
   "style",
@@ -132,6 +113,7 @@ export function queryMountedChatBlock(
 export class ChatFindHighlighter {
   private readonly highlighter = new RangeHighlighter();
   private markedBlocks: HTMLElement[] = [];
+  private wholeLines: ReadonlyArray<HTMLElement> = [];
   private lastNavigatedBlock: HTMLElement | null = null;
   private pulseTarget: HTMLElement | null = null;
   private pulseAnimation: Animation | null = null;
@@ -147,7 +129,7 @@ export class ChatFindHighlighter {
       this.clear();
       return false;
     }
-    const aligned = collectTextRanges(input.root, input.query, input.matchCase);
+    const aligned = drawnTextMatches(input.root, input.query, input.matchCase);
     if (aligned.at(input.activeMatchIndex) === undefined) {
       this.clear();
       return false;
@@ -181,6 +163,7 @@ export class ChatFindHighlighter {
       );
     }
 
+    this.showWholeLine(activeRange);
     this.highlighter.paintRanges(input.root, painted, activeRange);
     if (input.scrollActiveIntoView) {
       if (activeBlock !== null) {
@@ -190,16 +173,8 @@ export class ChatFindHighlighter {
           block: this.lastNavigatedBlock === activeBlock ? "nearest" : "center",
           inline: "nearest",
         });
-      } else {
-        // Also reveal matches inside a card's own height-capped scroller.
-        const rangeParent = activeRange?.startContainer.parentElement;
-        if (rangeParent) {
-          announceChatTimelineReveal(rangeParent);
-          rangeParent.scrollIntoView({
-            block: "nearest",
-            inline: "nearest",
-          });
-        }
+      } else if (activeRange !== null) {
+        bringIntoClearView(activeRange);
       }
       this.lastNavigatedBlock = activeBlock;
     }
@@ -210,6 +185,7 @@ export class ChatFindHighlighter {
     this.stopPulse();
     this.lastNavigatedBlock = null;
     this.unmarkBlocks();
+    this.showWholeLine(null);
     this.highlighter.clear();
   }
 
@@ -250,6 +226,19 @@ export class ChatFindHighlighter {
     this.pulseTarget = null;
   }
 
+  /**
+   * A line cut by an ellipsis shows whole for as long as the active match is
+   * in it: the match can be in the part that is cut.
+   */
+  private showWholeLine(active: Range | null): void {
+    const cut = cutLinesAround(active);
+    for (const line of this.wholeLines) {
+      if (!cut.includes(line)) line.removeAttribute(FIND_WHOLE_LINE_ATTR);
+    }
+    for (const line of cut) line.setAttribute(FIND_WHOLE_LINE_ATTR, "");
+    this.wholeLines = cut;
+  }
+
   private markBlock(block: HTMLElement, mark: FindBlockHit): void {
     block.setAttribute(FIND_HIT_ATTR, mark);
     this.markedBlocks.push(block);
@@ -261,29 +250,113 @@ export class ChatFindHighlighter {
   }
 }
 
+/** See `index.css`, which lets a line marked with it wrap. */
+const FIND_WHOLE_LINE_ATTR = "data-find-whole-line";
+
+function cutLinesAround(range: Range | null): ReadonlyArray<HTMLElement> {
+  const lines: HTMLElement[] = [];
+  for (const end of [range?.startContainer, range?.endContainer]) {
+    let element = end?.parentElement ?? null;
+    while (element !== null) {
+      const { textOverflow, webkitLineClamp } = getComputedStyle(element);
+      const isCut =
+        element.hasAttribute(FIND_WHOLE_LINE_ATTR) ||
+        textOverflow === "ellipsis" ||
+        /^\d/.test(webkitLineClamp);
+      if (isCut) lines.push(element);
+      element = element.parentElement;
+    }
+  }
+  return lines;
+}
+
+/**
+ * What floats over a transcript, in px: the find bar at its top, which wraps
+ * in a narrow pane, and the button to the latest message above the room its
+ * scroll padding keeps for the message box.
+ */
+const FLOATING_ROOM = { top: 88, bottom: 48 };
+
+/**
+ * Scrolls a match to where it can be read: out of a closed `<details>`, inside
+ * a card's own scroller, and clear of what floats over the transcript.
+ */
+function bringIntoClearView(range: Range): void {
+  const element = range.startContainer.parentElement;
+  if (element === null) return;
+  for (
+    let fold = element.closest<HTMLDetailsElement>("details:not([open])");
+    fold !== null;
+    fold = fold.parentElement?.closest("details:not([open])") ?? null
+  ) {
+    // Its heading shows while it is closed.
+    if (element.closest("summary")?.parentElement !== fold) fold.open = true;
+  }
+  announceChatTimelineReveal(element);
+  element.scrollIntoView({ block: "nearest", inline: "nearest" });
+  // The element can be taller than the view, and the match in the rest of it.
+  let scroller = scrollerOf(element);
+  while (scroller !== null) {
+    const outer = scrollerOf(scroller);
+    const match = range.getBoundingClientRect();
+    // Things float over the transcript, the outermost, not over a card in it.
+    const { top, bottom } =
+      outer === null ? clearView(scroller) : scroller.getBoundingClientRect();
+    if (match.top < top || match.bottom > bottom) {
+      scroller.scrollBy({ top: (match.top + match.bottom - top - bottom) / 2 });
+    }
+    scroller = outer;
+  }
+  keepFindBarOff(range);
+}
+
+/**
+ * A match in the chat's first message can still be under the find bar, with
+ * nothing left to scroll. The bar then stands below it until the next match.
+ */
+function keepFindBarOff(range: Range): void {
+  const tile = range.startContainer.parentElement?.closest(
+    "[data-tile-find-scope]",
+  );
+  const bar = tile?.querySelector<HTMLElement>("[data-tile-find-bar]");
+  if (!tile || !bar) return;
+  bar.style.top = "";
+  const match = range.getBoundingClientRect();
+  const { left, right, bottom } = bar.getBoundingClientRect();
+  if (match.top >= bottom || match.right <= left || match.left >= right) return;
+  bar.style.top = `${match.bottom - tile.getBoundingClientRect().top + 8}px`;
+}
+
+/** The part of the transcript that nothing floats over. */
+function clearView(transcript: HTMLElement): { top: number; bottom: number } {
+  const { top, bottom } = transcript.getBoundingClientRect();
+  const { scrollPaddingBottom } = getComputedStyle(transcript);
+  const messageBox = Number.parseFloat(scrollPaddingBottom) || 0;
+  return {
+    top: top + FLOATING_ROOM.top,
+    bottom: bottom - messageBox - FLOATING_ROOM.bottom,
+  };
+}
+
+/** The nearest scroller around `element` within its tile. */
+function scrollerOf(element: HTMLElement): HTMLElement | null {
+  let candidate = element.parentElement;
+  while (candidate !== null) {
+    if (candidate.hasAttribute("data-tile-find-scope")) return null;
+    const { overflowY } = getComputedStyle(candidate);
+    const scrolls = overflowY === "auto" || overflowY === "scroll";
+    if (scrolls && candidate.scrollHeight > candidate.clientHeight) break;
+    candidate = candidate.parentElement;
+  }
+  return candidate;
+}
+
 /** The block whose mirror holds this range, or `null` for ordinary text. */
 function mirrorBlockOf(range: Range): HTMLElement | null {
   const mirror = range.startContainer.parentElement?.closest<HTMLElement>(
     `[${FIND_MIRROR_ATTR}]`,
   );
   return mirror?.closest<HTMLElement>(`[${FIND_BLOCK_ATTR}]`) ?? null;
-}
-
-function collectTextRanges(
-  root: HTMLElement,
-  query: string,
-  matchCase: boolean,
-): ReadonlyArray<Range> {
-  return collectRanges(root, query, matchCase, (parent) => {
-    if (parent.closest(SKIPPED_HIGHLIGHT_ANCESTOR_SELECTOR) !== null) {
-      return false;
-    }
-    const button = parent.closest("button");
-    return (
-      button === null ||
-      button.closest(INCLUDED_BUTTON_HIGHLIGHT_SELECTOR) !== null
-    );
-  });
 }
 
 /** The words a block draws for its hits, in document order. */
@@ -294,27 +367,13 @@ function collectVisibleRanges(
 ): ReadonlyArray<Range> {
   const region = block.querySelector<HTMLElement>(`[${FIND_VISIBLE_ATTR}]`);
   if (region === null) return [];
-  return collectRanges(
-    region,
-    query,
-    matchCase,
-    (parent) => parent.closest(SKIPPED_VISIBLE_ANCESTOR_SELECTOR) === null,
-  );
-}
-
-function collectRanges(
-  root: HTMLElement,
-  query: string,
-  matchCase: boolean,
-  accepts: (parent: Element) => boolean,
-): ReadonlyArray<Range> {
   const ranges: Range[] = [];
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode: (node) => {
-      const parent = node.parentElement;
-      if (parent === null || !accepts(parent)) return NodeFilter.FILTER_REJECT;
-      return NodeFilter.FILTER_ACCEPT;
-    },
+  const walker = document.createTreeWalker(region, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) =>
+      node.parentElement === null ||
+      node.parentElement.closest(SKIPPED_VISIBLE_ANCESTOR_SELECTOR) !== null
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT,
   });
 
   let node = walker.nextNode() as Text | null;

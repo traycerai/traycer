@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { AddressInfo, NetConnectOpts, Server, Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,7 +13,16 @@ import {
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { AuthInfo, ProxyConfig } from "electron";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type {
   ProxyCredential,
   ResolvedAddress,
@@ -23,11 +34,23 @@ interface DirectDialCall {
   readonly port: number;
 }
 
+type CertificateVerifyProc = (
+  check: {
+    readonly hostname: string;
+    readonly certificate: { readonly data: string };
+    readonly errorCode: number;
+  },
+  callback: (result: number) => void,
+) => void;
+
 interface FakeBrowserSession {
   readonly partition: string;
   readonly proxyConfigs: ProxyConfig[];
   clearStorageDataCalls: number;
+  certificateChecks: number;
   setProxy(config: ProxyConfig): Promise<void>;
+  certificateVerifyProc: CertificateVerifyProc | null;
+  setCertificateVerifyProc(proc: CertificateVerifyProc): void;
   clearStorageData(): Promise<void>;
   clearCache(): Promise<void>;
   readonly cookies: {
@@ -64,6 +87,12 @@ function getOrCreateSession(partition: string): FakeBrowserSession {
     partition,
     proxyConfigs: [],
     clearStorageDataCalls: 0,
+    certificateChecks: 0,
+    certificateVerifyProc: null,
+    setCertificateVerifyProc: (proc) => {
+      created.certificateChecks += 1;
+      created.certificateVerifyProc = proc;
+    },
     setProxy: async (config) => {
       created.proxyConfigs.push(config);
     },
@@ -376,6 +405,7 @@ describe("RemoteNetworks", () => {
       openSession: (target) => sessionsByHost.get(target.hostId) ?? null,
       closeGuests,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
@@ -450,7 +480,7 @@ describe("RemoteNetworks", () => {
     );
   });
 
-  it("enforces mode A (direct non-loopback) and mode B (home-only refusal) while keeping local loopback silent", async () => {
+  it("enforces a computer as direct and a sandbox as via-home, keeping local loopback silent", async () => {
     let canaryConnections = 0;
     const canary = createRawServer((s) => {
       canaryConnections += 1;
@@ -497,6 +527,7 @@ describe("RemoteNetworks", () => {
     ]);
     const sessionP = new FakeTunnelSessionPort(true, "supported");
     const sessionS = new FakeTunnelSessionPort(true, "supported");
+    sessionS.egress = "supported";
     const lookup = vi.fn(async (): Promise<readonly ResolvedAddress[]> => [
       { address: "203.0.113.5", family: 4 },
     ]);
@@ -511,6 +542,7 @@ describe("RemoteNetworks", () => {
         target.hostId === "host-personal" ? sessionP : sessionS,
       closeGuests: async () => undefined,
       lookup,
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
@@ -521,7 +553,7 @@ describe("RemoteNetworks", () => {
       throw new Error("expected ready");
     }
     expect(ansP.mode).toBe("direct");
-    expect(ansS.mode).toBe("home-only");
+    expect(ansS.mode).toBe("via-home");
 
     const portP = proxyPortFromSession(ansP.partition);
     const portS = proxyPortFromSession(ansS.partition);
@@ -554,11 +586,16 @@ describe("RemoteNetworks", () => {
 
     expect(canaryConnections).toBe(0);
 
-    const blockedS = await connectSocket(portS, "example.com:443", credS);
-    expect(blockedS.head).toContain("HTTP/1.1 403 Forbidden");
+    const siteS = connectSocket(portS, "example.com:443", credS);
+    await vi.waitFor(() => {
+      expect(sessionS.openedEgressStreams).toHaveLength(1);
+    });
+    sessionS.openedEgressStreams[0]?.emitAccept();
+    const connSiteS = await siteS;
+    expect(connSiteS.head).toBe("HTTP/1.1 200 Connection Established");
     expect(lookup).not.toHaveBeenCalled();
     expect(state.directDials).toHaveLength(0);
-    blockedS.socket.destroy();
+    connSiteS.socket.destroy();
 
     const directP = await connectSocket(portP, "example.com:443", credP);
     expect(directP.head).toBe("HTTP/1.1 200 Connection Established");
@@ -566,6 +603,232 @@ describe("RemoteNetworks", () => {
     expect(state.directDials).toEqual([{ host: "203.0.113.5", port: 443 }]);
     directP.socket.destroy();
   });
+
+  const SCOPES = [["shared"], ["isolated"]] as const;
+  type Scope = (typeof SCOPES)[number][0];
+
+  function modeRig(kind: "personal" | "sandbox") {
+    const row = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Machine A",
+      kind,
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/a",
+      publicKey: "a2V5LWE=",
+    });
+    const sessions = [
+      new FakeTunnelSessionPort(true, "supported"),
+      new FakeTunnelSessionPort(true, "supported"),
+    ] as const;
+    let opened = 0;
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: { resolve: async () => row, peek: () => row },
+      openSession: () => sessions[opened++] ?? null,
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+      fetchTrustAnchor: async () => null,
+      onPartitionDelta: () => false,
+    });
+    activeNetworks.push(networks);
+    const ensure = (scope: Scope) =>
+      scope === "shared"
+        ? networks.ensure("host-a")
+        : networks.ensureIsolated("host-a", "sess-1");
+    return { sessions, ensure };
+  }
+
+  it.each(SCOPES)(
+    "gives a sandbox without page egress no network at all, in a %s session",
+    async (scope) => {
+      const { ensure } = modeRig("sandbox");
+
+      expect(await ensure(scope)).toEqual({ kind: "unsupported" });
+      expect(
+        [...state.sessions.values()].flatMap((sess) => sess.proxyConfigs),
+      ).toEqual([]);
+      expect(remotePartitionsOfUser("user-a")).toEqual([]);
+    },
+  );
+
+  it.each(SCOPES)(
+    "puts a sandbox with page egress in via-home with a certificate check, in a %s session",
+    async (scope) => {
+      const { sessions, ensure } = modeRig("sandbox");
+      sessions[0].egress = "supported";
+
+      const answer = await ensure(scope);
+
+      if (answer.kind !== "ready") throw new Error("expected ready");
+      expect(answer.mode).toBe("via-home");
+      expect(getOrCreateSession(answer.partition).certificateChecks).toBe(1);
+    },
+  );
+
+  describe("the certificate of a machine that changes hands", () => {
+    const AUTHORITY_INVALID = -202;
+    const ACCEPT = 0;
+    const USE_CHROMIUM_RESULT = -3;
+    let certificate: string;
+    let directory: string;
+
+    beforeAll(() => {
+      directory = mkdtempSync(join(tmpdir(), "remote-networks-cert-"));
+      execFileSync(
+        "openssl",
+        [
+          "req",
+          "-x509",
+          "-newkey",
+          "ec",
+          "-pkeyopt",
+          "ec_paramgen_curve:prime256v1",
+          "-nodes",
+          "-days",
+          "36500",
+          "-subj",
+          "/CN=Machine A",
+          "-addext",
+          "subjectAltName=DNS:site.example",
+          "-keyout",
+          join(directory, "key.pem"),
+          "-out",
+          join(directory, "cert.pem"),
+        ],
+        { stdio: "ignore" },
+      );
+      certificate = readFileSync(join(directory, "cert.pem"), "utf8");
+    });
+
+    afterAll(() => {
+      rmSync(directory, { recursive: true, force: true });
+    });
+
+    async function viaHomeOf(owner: string) {
+      let row: RemoteHostDirectoryEntry | null = makeRemoteEntry({
+        hostId: "host-a",
+        label: "Machine A",
+        kind: "personal",
+        ownerId: owner,
+        websocketUrl: "wss://relay.test/a",
+        publicKey: "a2V5LWE=",
+      });
+      const session = new FakeTunnelSessionPort(true, "supported");
+      session.egress = "supported";
+      const fetchTrustAnchor = vi
+        .fn<(hostId: string) => Promise<string | null>>()
+        .mockResolvedValueOnce(certificate)
+        .mockResolvedValue(null);
+      const networks = new RemoteNetworks({
+        userId: () => owner,
+        directory: { resolve: async () => row, peek: () => row },
+        openSession: () => session,
+        closeGuests: async () => undefined,
+        lookup: async () => [],
+        fetchTrustAnchor,
+        onPartitionDelta: () => false,
+      });
+      activeNetworks.push(networks);
+      const answer = await networks.ensure("host-a");
+      if (answer.kind !== "ready") throw new Error("expected ready");
+      const verify = getOrCreateSession(answer.partition).certificateVerifyProc;
+      if (verify === null) throw new Error("no certificate check");
+      const ask = () =>
+        new Promise<number>((resolve) => {
+          verify(
+            {
+              hostname: "site.example",
+              certificate: { data: certificate },
+              errorCode: AUTHORITY_INVALID,
+            },
+            resolve,
+          );
+        });
+      await expect(ask()).resolves.toBe(ACCEPT);
+      return {
+        networks,
+        ask,
+        fetchTrustAnchor,
+        setRow: (next: RemoteHostDirectoryEntry | null) => {
+          row = next;
+        },
+      };
+    }
+
+    it.each([
+      [
+        "another owner on the row",
+        makeRemoteEntry({
+          hostId: "host-a",
+          label: "Machine A",
+          kind: "personal",
+          ownerId: "user-b",
+          websocketUrl: "wss://relay.test/a",
+          publicKey: "a2V5LWE=",
+        }),
+      ],
+      ["no row", null],
+    ])("drops it when a completed list read has %s", async (_label, next) => {
+      const rig = await viaHomeOf("user-a");
+
+      rig.setRow(next);
+      rig.networks.followDirectory();
+
+      await expect(rig.ask()).resolves.toBe(USE_CHROMIUM_RESULT);
+      expect(rig.fetchTrustAnchor).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps it, with no second read, when the same owner is still on the row", async () => {
+      const rig = await viaHomeOf("user-a");
+
+      rig.setRow(
+        makeRemoteEntry({
+          hostId: "host-a",
+          label: "Renamed",
+          kind: "personal",
+          ownerId: "user-a",
+          websocketUrl: "wss://relay.test/a",
+          publicKey: "a2V5LWE=",
+        }),
+      );
+      rig.networks.followDirectory();
+
+      await expect(rig.ask()).resolves.toBe(ACCEPT);
+      expect(rig.fetchTrustAnchor).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it.each(SCOPES)(
+    "leaves a computer without page egress direct with no certificate check, in a %s session",
+    async (scope) => {
+      const { ensure } = modeRig("personal");
+
+      const answer = await ensure(scope);
+
+      if (answer.kind !== "ready") throw new Error("expected ready");
+      expect(answer.mode).toBe("direct");
+      expect(getOrCreateSession(answer.partition).certificateChecks).toBe(0);
+    },
+  );
+
+  it.each(SCOPES)(
+    "gives a computer a new listener when its streams changed between two runs, in a %s session",
+    async (scope) => {
+      const { sessions, ensure } = modeRig("personal");
+      sessions[1].egress = "supported";
+      const first = await ensure(scope);
+      if (first.kind !== "ready") throw new Error("expected ready");
+      const firstPort = proxyPortFromSession(first.partition);
+
+      sessions[0].emitClosed(true);
+      const second = await ensure(scope);
+
+      if (second.kind !== "ready") throw new Error("expected ready");
+      expect(second.mode).toBe("via-home");
+      expect(second.partition).toBe(first.partition);
+      expect(proxyPortFromSession(second.partition)).not.toBe(firstPort);
+    },
+  );
 
   it("tears down held and open connections on account change, computer removal, and LOOPBACK_NOT_ADMITTED", async () => {
     let activeUser: string | null = "user-a";
@@ -606,6 +869,7 @@ describe("RemoteNetworks", () => {
       },
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
@@ -701,6 +965,7 @@ describe("RemoteNetworks", () => {
       openSession: () => new FakeTunnelSessionPort(true, "supported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
@@ -776,6 +1041,7 @@ describe("RemoteNetworks", () => {
       },
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
@@ -830,6 +1096,7 @@ describe("RemoteNetworks", () => {
       openSession: () => session,
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
@@ -912,6 +1179,7 @@ describe("RemoteNetworks", () => {
       publicKey: "a2V5LXM=",
     });
     const session1 = new FakeTunnelSessionPort(true, "supported");
+    session1.egress = "supported";
     const session2 = new FakeTunnelSessionPort(false, "unknown");
     const session3 = new FakeTunnelSessionPort(false, "unknown");
     const sessions = [session1, session2, session3];
@@ -930,13 +1198,14 @@ describe("RemoteNetworks", () => {
       },
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
 
     const first = await networks.ensure("host-a");
     if (first.kind !== "ready") throw new Error("expected sandbox ready");
-    expect(first.mode).toBe("home-only");
+    expect(first.mode).toBe("via-home");
     const port1 = proxyPortFromSession(first.partition);
 
     session1.emitClosed(true);
@@ -1000,6 +1269,7 @@ describe("RemoteNetworks", () => {
       },
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
@@ -1050,6 +1320,7 @@ describe("RemoteNetworks", () => {
       openSession: () => tunnelSession,
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
@@ -1149,6 +1420,7 @@ describe("RemoteNetworks", () => {
       },
       closeGuests,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
@@ -1244,6 +1516,7 @@ describe("RemoteNetworks", () => {
       openSession: () => new FakeTunnelSessionPort(true, "supported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
@@ -1306,6 +1579,7 @@ describe("RemoteNetworks", () => {
       },
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
@@ -1344,6 +1618,7 @@ describe("RemoteNetworks", () => {
       openSession: () => new FakeTunnelSessionPort(true, "supported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
@@ -1405,6 +1680,7 @@ describe("RemoteNetworks", () => {
       },
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
@@ -1480,6 +1756,7 @@ describe("RemoteNetworks", () => {
       openSession: () => new FakeTunnelSessionPort(true, "supported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
@@ -1531,6 +1808,7 @@ describe("RemoteNetworks", () => {
       publicKey: "a2V5LWI=",
     });
     const firstA = new FakeTunnelSessionPort(true, "supported");
+    firstA.egress = "supported";
     const rebuiltA = new FakeTunnelSessionPort(false, "unknown");
     const sessionsA = [firstA, rebuiltA];
     let openedA = 0;
@@ -1550,6 +1828,7 @@ describe("RemoteNetworks", () => {
       },
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
@@ -1557,9 +1836,9 @@ describe("RemoteNetworks", () => {
     const a = await networks.ensure("host-a");
     if (a.kind !== "ready") throw new Error("expected host-a ready");
     const portA = proxyPortFromSession(a.partition);
-    // Host A's session ends and its kind changes: the next ensure retires
-    // its listener and probes again, while host A's pages still point at
-    // portA.
+    // Host A's session ends and its streams change: the next ensure retires
+    // its listener, while host A's pages point at portA until the session
+    // takes the new proxy.
     firstA.emitClosed(true);
     rowA = makeRemoteEntry({
       hostId: "host-a",
@@ -1569,8 +1848,18 @@ describe("RemoteNetworks", () => {
       websocketUrl: "wss://relay.test/p",
       publicKey: "a2V5LXA=",
     });
+    const sessionOfA = getOrCreateSession(a.partition);
+    const proxySet = Promise.withResolvers<void>();
+    const repoint = vi
+      .spyOn(sessionOfA, "setProxy")
+      .mockImplementation(async (config) => {
+        await proxySet.promise;
+        sessionOfA.proxyConfigs.push(config);
+      });
     const rebuilding = networks.ensure("host-a");
     await vi.waitFor(() => expect(openedA).toBe(2));
+    rebuiltA.setReady(true, "supported");
+    await vi.waitFor(() => expect(repoint).toHaveBeenCalled());
 
     // Meanwhile host B's network starts, and the OS offers it portA.
     state.forceNextListenPort = portA;
@@ -1582,7 +1871,7 @@ describe("RemoteNetworks", () => {
     expect(proxyPortFromSession(a.partition)).toBe(portA);
     expect(networks.answerChallenge(makeProxyChallenge(portA))).toBe(null);
 
-    rebuiltA.setReady(true, "supported");
+    proxySet.resolve();
     const rebuilt = await rebuilding;
     if (rebuilt.kind !== "ready") throw new Error("expected host-a rebuilt");
     expect(proxyPortFromSession(rebuilt.partition)).not.toBe(portA);
@@ -1623,6 +1912,7 @@ describe("RemoteNetworks", () => {
       openSession: () => new FakeTunnelSessionPort(true, "supported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);
@@ -1664,6 +1954,7 @@ describe("RemoteNetworks", () => {
       openSession: () => new FakeTunnelSessionPort(true, "supported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     activeNetworks.push(networks);

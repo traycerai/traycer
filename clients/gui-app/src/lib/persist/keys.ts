@@ -429,6 +429,11 @@ export const PERSIST_STORES = [
   { camelName: "prPanel", leaf: "pr-panel", kind: "static" },
   { camelName: "prPresence", leaf: "pr-presence", kind: "static" },
   {
+    camelName: "dashboardPreferences",
+    leaf: "dashboard-preferences",
+    kind: "static",
+  },
+  {
     camelName: "initialChatHandoff",
     leaf: "initial-chat-handoffs",
     kind: "static",

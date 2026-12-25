@@ -140,6 +140,25 @@ const writerSchema = z.strictObject({
 type Writer = z.infer<typeof writerSchema>;
 const NO_WRITER: Writer = { writerId: null };
 
+/**
+ * When a complete read of the account's machines first lacked the machine a
+ * persisted partition belongs to, by partition. Kept apart from the index,
+ * whose rows an older desktop reads strictly. A lost or unreadable file starts
+ * the wait again.
+ */
+const MISSING_MACHINES_FILE_NAME =
+  "browser-remote-partition-missing-machines.json";
+const missingMachinesSchema = z.strictObject({
+  missingSince: z.record(z.string(), z.number()),
+});
+type MissingMachines = z.infer<typeof missingMachinesSchema>;
+const NO_MISSING_MACHINES: MissingMachines = { missingSince: {} };
+/**
+ * A computer that is signed out or has been off for two weeks leaves the list
+ * and can come back, so its profile outlives its row by this much.
+ */
+const GONE_MACHINE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
+
 const indexEntrySchema = z.strictObject({
   userId: z.string().min(1),
   hostId: z.string().min(1),
@@ -184,6 +203,8 @@ let removalDigests: ReadonlyMap<string, readonly string[]> = new Map();
 let unansweredStore: StrictJsonFileStore<UnansweredRemovals> | null = null;
 /** Oldest first, as {@link UNANSWERED_REMOVALS_FILE_NAME} holds them. */
 let unanswered: readonly UnansweredRemoval[] = [];
+let missingStore: StrictJsonFileStore<MissingMachines> | null = null;
+let missingSince: ReadonlyMap<string, number> = new Map();
 let writerStore: StrictJsonFileStore<Writer> | null = null;
 let writerId: string | null = null;
 /** In-memory partitions opened this run: nothing on disk, so no index row. */
@@ -251,6 +272,15 @@ export async function initRemotePartitionStore(
       EMPTY_UNANSWERED_REMOVALS,
   );
   unanswered = (await unansweredStore.load()).removals;
+  missingStore = createJsonFileStore<MissingMachines>(
+    join(dirname(filePath), MISSING_MACHINES_FILE_NAME),
+    NO_MISSING_MACHINES,
+    (value) =>
+      missingMachinesSchema.safeParse(value).data ?? NO_MISSING_MACHINES,
+  );
+  missingSince = new Map(
+    Object.entries((await missingStore.load()).missingSince),
+  );
   writerStore = createJsonFileStore<Writer>(
     join(dirname(filePath), WRITER_FILE_NAME),
     NO_WRITER,
@@ -1087,11 +1117,63 @@ export function retireRemotePartitionRemoval(
 export function removeRemotePartitions(
   select: (entry: RemotePartitionEntry) => boolean,
 ): Promise<void> {
-  return runSerialized(() => removeNow(select));
+  return runSerialized(() => removeNow(select, () => false));
 }
 
+/**
+ * A complete read of `userId`'s machines named `listed`. The saved browser
+ * profile of a machine that such reads have lacked for
+ * {@link GONE_MACHINE_AFTER_MS} is removed. What its home was still to forget
+ * stays recorded, for a machine that comes back after all.
+ */
+export function followListedMachines(
+  userId: string,
+  listed: ReadonlySet<string>,
+  now: number,
+): Promise<void> {
+  const save = async (waiting: ReadonlyMap<string, number>): Promise<void> => {
+    if (missingStore === null) {
+      throw new Error("remote partition store is not initialised");
+    }
+    missingSince = waiting;
+    await missingStore.saveStrict({
+      missingSince: Object.fromEntries(waiting),
+    });
+  };
+  return runSerialized(async () => {
+    const waiting = new Map<string, number>();
+    const gone = new Set<string>();
+    for (const { partition, ...entry } of persisted) {
+      const since = missingSince.get(partition);
+      if (entry.userId !== userId) {
+        if (since !== undefined) waiting.set(partition, since);
+      } else if (!listed.has(entry.hostId)) {
+        waiting.set(partition, since ?? now);
+        if (now - (since ?? now) >= GONE_MACHINE_AFTER_MS) gone.add(partition);
+      }
+    }
+    await save(waiting);
+    if (gone.size === 0) return;
+    await removeNow((entry) => gone.has(entry.partition), owesHomeRemoval);
+    await save(
+      new Map([...waiting].filter(([partition]) => !gone.has(partition))),
+    );
+  });
+}
+
+/** Whether the home has yet to be told of, or to answer, a removal here. */
+function owesHomeRemoval(entry: RemotePartitionEntry): boolean {
+  return (
+    entry.pendingForgetAt !== null ||
+    entry.pendingRemovals.length > 0 ||
+    unanswered.some((removal) => isOfHome(removal, entry.userId, entry.hostId))
+  );
+}
+
+/** `keepsRow` names the entries whose index row outlives their data. */
 async function removeNow(
   select: (entry: RemotePartitionEntry) => boolean,
+  keepsRow: (entry: RemotePartitionEntry) => boolean,
 ): Promise<void> {
   const sweep = owedSweep;
   const untracked = sweep === null ? [] : await untrackedPersistedPartitions();
@@ -1128,14 +1210,14 @@ async function removeNow(
     });
   }
   for (const partition of removed) inMemory.delete(partition);
-  const next = persisted.filter((entry) => !removed.has(entry.partition));
+  const removedRows = persisted.filter(
+    (entry) => removed.has(entry.partition) && !keepsRow(entry),
+  );
+  const next = persisted.filter((entry) => !removedRows.includes(entry));
   if (next.length !== persisted.length) {
     if (store === null || unansweredStore === null) {
       throw new Error("remote partition store is not initialised");
     }
-    const removedRows = persisted.filter((entry) =>
-      removed.has(entry.partition),
-    );
     await store.saveStrict({ entries: next });
     persisted = next;
     await writeRemovalDigests(new Map());

@@ -60,6 +60,12 @@
   --usage-series-15: #312e81; /* violet, shade */
   --usage-series-16: #991b1b; /* red, shade */
   --usage-series-other: var(--muted-foreground);
+  /* The dashboard's kinds of work. Each keeps its colour in every chart, and
+     none is a harness's colour beside it. */
+  --work-kind-pull-request: #4a3aa7;
+  --work-kind-review: #0f8a68;
+  --work-kind-artifact: #9d174d;
+  --work-kind-answer: #b87a00;
   /* Sequential ramp for the activity heatmap (dataviz skill blue ramp,
      steps 150/300/450/650 light): one hue, monotonic lightness. Light mode
      runs light→dark, so the DARKER tile is the busier day.
@@ -113,6 +119,10 @@
   --usage-series-15: #c4b5fd; /* violet, tint */
   --usage-series-16: #fca5a5; /* red, tint */
   --usage-series-other: var(--muted-foreground);
+  --work-kind-pull-request: #9085e9;
+  --work-kind-review: #199e70;
+  --work-kind-artifact: #b83a6b;
+  --work-kind-answer: #c98500;
   --usage-heat-0: color-mix(in oklab, var(--foreground) 8%, transparent);
   /* Dark→bright, mirroring GitHub's dark ramp - see the note above. */
   --usage-heat-1: #104281;

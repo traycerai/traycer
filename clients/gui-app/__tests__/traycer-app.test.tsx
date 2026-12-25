@@ -2,7 +2,15 @@ import {
   installAuthValidationFetch,
   installMockLocalStorage,
 } from "./test-browser-apis";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -33,6 +41,10 @@ import { queryClient } from "@/lib/query-client";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { epicCanvasKey } from "@/lib/persist";
+import {
+  CARET_REST_DELAY_MS,
+  CARET_RESTING_ATTRIBUTE,
+} from "@/lib/dom/caret-rest";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   GuiHarnessId,
@@ -227,6 +239,32 @@ describe("<TraycerApp />", () => {
     // User menu (which now hosts the Switch host action) should not
     // appear while signed-out.
     expect(screen.queryByTestId("user-menu-trigger")).toBeNull();
+  });
+
+  it("rests the caret of a text box left untouched", async () => {
+    render(
+      <TraycerApp
+        runnerHost={buildHost()}
+        registry={hostRpcRegistry}
+        remoteFetcher={null}
+      />,
+    );
+    await screen.findByRole("button", { name: "Sign in" });
+    const box = document.createElement("textarea");
+    document.body.append(box);
+    onTestFinished(() => box.remove());
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    box.focus();
+    act(() => {
+      vi.advanceTimersByTime(CARET_REST_DELAY_MS);
+    });
+    expect(document.documentElement.hasAttribute(CARET_RESTING_ATTRIBUTE)).toBe(
+      true,
+    );
   });
 
   it("starts the device flow and opens the verification page through openExternalLink on sign-in", async () => {

@@ -10,6 +10,7 @@ import type { ChatForkDialogTarget } from "@/components/chat/chat-fork-dialog";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import type { NewStagedSandboxTarget } from "@/components/composer/use-sandbox-staging";
 import { openChatClone } from "@/lib/chats/chat-clone-registry";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
   useTabHostId: () => "host-1",
@@ -93,8 +94,8 @@ function inputFor(
     dispatchUi: vi.fn(),
     activeInlineEdit: null,
     canModifyMessages: true,
-    agentInstalling: false,
-    agentInstallRefusal: () => null,
+    sendWaits: false,
+    sendWaitsRefusal: () => null,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,
@@ -124,6 +125,7 @@ function inputFor(
     revertOnEditRevertArtifacts: true,
     messageInput: true,
     queuedCount: 0,
+    supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => true,
   };
 }

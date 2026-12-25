@@ -114,6 +114,8 @@ function FencedCodeBlock({
       )}
     >
       <div
+        // The language is the app's label for the code, not part of the reply.
+        data-find-skip=""
         className={cn(
           "flex items-center justify-between gap-2 px-3 py-1.5",
           "border-b border-border/40",

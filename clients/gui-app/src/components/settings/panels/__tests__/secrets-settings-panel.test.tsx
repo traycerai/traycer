@@ -57,6 +57,20 @@ vi.mock("@/hooks/host/use-host-provisioning-progress", () => ({
   useHostProvisioningProgress: () => null,
 }));
 
+// The capabilities answer: whether the server gives secrets to computers.
+const reach = vi.hoisted((): { current: boolean | null } => ({
+  current: false,
+}));
+vi.mock(
+  "@/hooks/environment/team/use-environment-secret-access",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/team/use-environment-secret-access")
+    >()),
+    useSecretsReachComputers: () => reach.current,
+  }),
+);
+
 // The page itself is `secrets-page.test.tsx`'s subject: here it is a marker
 // that the panel chose it.
 vi.mock("@/components/settings/secrets/secrets-page", () => ({
@@ -83,6 +97,7 @@ afterEach(() => {
   scopeOverrides.current = {};
   support.current = null;
   statusRead.current = null;
+  reach.current = false;
 });
 
 function renderPanel(options: {
@@ -145,6 +160,29 @@ describe("<SecretsSettingsPanel />", () => {
     expect(screen.queryByTestId("secrets-page")).toBeNull();
     expect(screen.queryByTestId("secrets-update-host")).toBeNull();
   });
+
+  it.each([
+    {
+      answer: true,
+      line: "Team secrets are used on the team's sandboxes and computers.",
+    },
+    { answer: false, line: TEAM_SECRETS_LINE },
+    { answer: null, line: TEAM_SECRETS_LINE },
+  ])(
+    "names computers in the team line only once the server gives them secrets ($answer)",
+    ({ answer, line }) => {
+      reach.current = answer;
+      renderPanel({
+        supported: true,
+        status: environmentStatusFixture({
+          principal: { kind: "team", teamName: "Acme" },
+        }),
+        hasClient: true,
+      });
+
+      expect(screen.getByTestId("secrets-team-line").textContent).toBe(line);
+    },
+  );
 
   it("shows the team line on a team's host that predates the page", () => {
     renderPanel({

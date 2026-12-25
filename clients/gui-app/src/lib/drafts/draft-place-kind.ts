@@ -1,8 +1,5 @@
 import { getNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import {
-  readHostOwner,
-  type HostOwnerRead,
-} from "@/hooks/sandboxes/use-on-team-sandbox";
+import { readHostOwner, type HostOwnerRead } from "@/lib/host/host-owner";
 import { draftPlaceKey } from "@/lib/persist/keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 

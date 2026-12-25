@@ -139,6 +139,7 @@ function TextSegmentPart(props: TextSegmentPartProps) {
         // Inside a bubble when there is one, whose own rule is a smaller,
         // concentric corner (`COURIER_BOT_BUBBLE`).
         rowCorner={null}
+        findUnitId={null}
       />
     </div>
   );

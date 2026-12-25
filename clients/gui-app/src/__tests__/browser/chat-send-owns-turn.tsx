@@ -78,6 +78,7 @@ import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-
 import "@/lib/theme-applier";
 import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * A SEND INTO A CHAT, end to end: the real chat session store, fed scripted
@@ -361,7 +362,7 @@ const driver: SendDriver = {
   open,
   send: (text, options) => {
     const sent = handle.store.getState().sendMessage({
-      content: promptContent(text, options.image),
+      content: sendable(promptContent(text, options.image)),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: [],
@@ -452,7 +453,7 @@ const queryClient = createPageQueryClient();
  */
 function submitFromComposer(input: ChatComposerSubmitInput): boolean {
   const sent = handle.store.getState().sendMessage({
-    content: input.content,
+    content: sendable(input.content),
     sender: { type: "user", userId: OWNER_ID },
     settings: input.settings,
     attachments: input.attachments,
@@ -690,6 +691,7 @@ export function Fixture(): ReactElement {
               steerProtocolSupported={false}
               autoPermissionModeProtocolSupported={null}
               ultracodeProtocolSupported={false}
+              supplyFiles={() => null}
               getDraftBlobBridgeSupported={() => false}
               getActiveTurnForSteer={() => null}
               editingQueueItemId={null}

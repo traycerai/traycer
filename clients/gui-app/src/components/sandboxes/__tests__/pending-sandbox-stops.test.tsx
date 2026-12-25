@@ -321,6 +321,20 @@ describe("choosing Stop on an unclaimed send", () => {
     await settleStop(answer);
   });
 
+  it("keeps the strip's card, its Stop disabled, while the Stop is in flight", async () => {
+    const answer = deferred<SandboxVerbOutcome>();
+    mocks.verbAnswer = answer.promise;
+    await chooseStop();
+    await waitFor(() => {
+      expect(mocks.stopSandbox).toHaveBeenCalledWith("stop");
+    });
+
+    expect(
+      screen.getByTestId<HTMLButtonElement>("sandbox-setup-stop").disabled,
+    ).toBe(true);
+    await settleStop(answer);
+  });
+
   it("keeps the message and Stop when a list request sent before Stop was chosen resolves at rest after it", async () => {
     const answer = deferred<SandboxVerbOutcome>();
     mocks.verbAnswer = answer.promise;
@@ -947,7 +961,11 @@ describe("choosing Stop on an unclaimed send", () => {
     view.rerender(
       <QueryClientProvider client={client}>
         <PendingSandboxSendsDriver />
-        <StoppedSandboxSendReceiptStrip epicId="epic-1" tabId="tab-1" />
+        <StoppedSandboxSendReceiptStrip
+          epicId="epic-1"
+          tabId="tab-1"
+          saidInTiles={[]}
+        />
       </QueryClientProvider>,
     );
 
@@ -973,7 +991,11 @@ describe("choosing Stop on an unclaimed send", () => {
     view.rerender(
       <QueryClientProvider client={client}>
         <PendingSandboxSendsDriver />
-        <StoppedSandboxSendReceiptStrip epicId="epic-1" tabId="tab-1" />
+        <StoppedSandboxSendReceiptStrip
+          epicId="epic-1"
+          tabId="tab-1"
+          saidInTiles={[]}
+        />
       </QueryClientProvider>,
     );
     const strip = await screen.findByTestId("sandbox-stopped-line");

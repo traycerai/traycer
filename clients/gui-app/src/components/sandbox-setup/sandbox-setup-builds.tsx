@@ -11,7 +11,10 @@ import {
 import type { SandboxSetupFix } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
 import type { UseSetupBuildInput } from "@/hooks/sandbox-setup/use-sandbox-setup-build-actions";
 import { useSandboxSetupIdentity } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
-import { formatRelativeTimestamp } from "@/lib/relative-time";
+import {
+  formatRelativeTimestamp,
+  relativeTimeInSentence,
+} from "@/lib/relative-time";
 import { formatCredits } from "@/lib/sandboxes/sandbox-pricing";
 import { cn } from "@/lib/utils";
 import { sandboxSetupBuildAnchor } from "@/stores/sandboxes/sandboxes-page-store";
@@ -21,7 +24,6 @@ import { SandboxSetupError } from "./sandbox-setup-cards";
 import {
   approvedSetupBuild,
   platformName,
-  relativeTimeInSentence,
   setupBuildOutcome,
   type PlatformSetupSettings,
   type SetupBuildOutcome,

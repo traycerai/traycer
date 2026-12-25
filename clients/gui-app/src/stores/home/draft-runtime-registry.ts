@@ -19,6 +19,7 @@ import {
 const DRAFT_CONTENT_DEBOUNCE_MS = 300;
 
 const workSettledListeners = new Set<() => void>();
+const beforeCloseListeners = new Set<(draftId: string) => void>();
 
 function notifyWorkSettled(): void {
   for (const listener of workSettledListeners) listener();
@@ -161,19 +162,11 @@ export class DraftRuntime {
     private readonly settlementGeneration: () => number,
   ) {
     this.pendingTask = new PendingTask(draftId, (paragraphs) => {
-      if (!this.acceptsEdits()) return;
       const { content } = this.store.getState();
-      this.setSnapshot(
-        {
-          ...content,
-          content: [...(content.content ?? []), ...paragraphs],
-        },
-        null,
-      );
-      this.store.setState({
-        recoveryRevision: this.store.getState().contentRevision,
+      this.recoverContent({
+        ...content,
+        content: [...(content.content ?? []), ...paragraphs],
       });
-      this.flush();
     });
     this.creationGeneration = this.settlementGeneration();
     this.store = createStore<DraftRuntimeState>(() => ({
@@ -226,6 +219,16 @@ export class DraftRuntime {
       contentRevision: current.contentRevision + 1,
       attachmentRoots: imageHashes(content),
     });
+  }
+
+  /** Writes text that comes from outside the editor, which a mounted one takes in. */
+  recoverContent(content: JsonContent): void {
+    if (!this.acceptsEdits()) return;
+    this.setSnapshot(content, null);
+    this.store.setState({
+      recoveryRevision: this.store.getState().contentRevision,
+    });
+    this.flush();
   }
 
   /**
@@ -1084,9 +1087,24 @@ export class DraftRuntimeRegistry {
     return this.runtimes.get(draftId)?.workInFlight() ?? false;
   }
 
-  /** Call `listener` each time a send ends or a pending edit is written. */
-  onWorkSettled(listener: () => void): void {
+  /** Whether draft `draftId` has a send in flight, a create awaiting its answer included. */
+  isSubmitting(draftId: string): boolean {
+    return this.runtimes.get(draftId)?.store.getState().isSubmitting ?? false;
+  }
+
+  /**
+   * Call `listener` each time a send ends or a pending edit is written, until
+   * the returned stop.
+   */
+  onWorkSettled(listener: () => void): () => void {
     workSettledListeners.add(listener);
+    return () => workSettledListeners.delete(listener);
+  }
+
+  /** Call `listener` before a draft closes, while it still takes edits. */
+  onBeforeClose(listener: (draftId: string) => void): () => void {
+    beforeCloseListeners.add(listener);
+    return () => beforeCloseListeners.delete(listener);
   }
 
   applyHostDocument(
@@ -1101,6 +1119,7 @@ export class DraftRuntimeRegistry {
   }
 
   close(draftId: string): void {
+    for (const listener of beforeCloseListeners) listener(draftId);
     const runtime = this.runtimes.get(draftId);
     if (runtime === undefined) return;
     runtime.close();

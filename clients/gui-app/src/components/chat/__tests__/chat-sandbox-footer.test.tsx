@@ -90,6 +90,7 @@ function lineOf(state: ChatSandboxState): ChatSandboxLine | null {
     reachable: false,
     ownedByViewer: true,
     environmentOwned: false,
+    startAsked: false,
   }).line;
 }
 
@@ -129,7 +130,7 @@ describe("<ChatSandboxFooter /> a resting sandbox", () => {
 
     expect(line?.place).toBe("slot");
     expect(line?.text).toBe("e2e-sbx-rest is suspended");
-    render(<ChatSandboxFooter line={line} />);
+    render(<ChatSandboxFooter line={line} typingStarts />);
     expect(screen.queryByRole("button", { name: "Add credits ↗" })).toBeNull();
     expect(screen.queryByText(/uses your credits/)).toBeNull();
   });
@@ -137,20 +138,26 @@ describe("<ChatSandboxFooter /> a resting sandbox", () => {
   it.each([
     [
       "suspended",
-      "e2e-sbx-rest is suspended · your next message resumes it · $0.21 an hour while awake · uses your credits",
+      "e2e-sbx-rest is suspended · resumes when you type · $0.21 an hour while awake · uses your credits",
+      "e2e-sbx-rest is suspended · $0.21 an hour while awake · uses your credits",
     ],
     [
       "stopped",
-      "e2e-sbx-rest is stopped · your next message starts it from a cold boot · $0.21 an hour while awake · uses your credits",
+      "e2e-sbx-rest is stopped · starts from a cold boot when you type · $0.21 an hour while awake · uses your credits",
+      "e2e-sbx-rest is stopped · $0.21 an hour while awake · uses your credits",
     ],
   ] as const)(
-    "says a %s sandbox wakes on the next message, what it costs and whose credits",
-    (state, line) => {
-      render(
-        <ChatSandboxFooter line={lineOf(resting(state, { team: false }))} />,
+    "says a %s sandbox starts on typing only over a message box, with what it costs and whose credits",
+    (state, typing, noBox) => {
+      const line = lineOf(resting(state, { team: false }));
+      const { unmount } = render(
+        <ChatSandboxFooter line={line} typingStarts />,
       );
 
-      expect(document.body.textContent).toContain(line);
+      expect(screen.getByRole("paragraph").textContent).toBe(typing);
+      unmount();
+      render(<ChatSandboxFooter line={line} typingStarts={false} />);
+      expect(screen.getByRole("paragraph").textContent).toBe(noBox);
     },
   );
 
@@ -173,7 +180,10 @@ describe("<ChatSandboxFooter /> a resting sandbox", () => {
         },
       };
       const { unmount } = render(
-        <ChatSandboxFooter line={lineOf({ ...base, sandbox: growing })} />,
+        <ChatSandboxFooter
+          line={lineOf({ ...base, sandbox: growing })}
+          typingStarts
+        />,
       );
 
       expect(document.body.textContent).toContain(
@@ -187,6 +197,7 @@ describe("<ChatSandboxFooter /> a resting sandbox", () => {
       render(
         <ChatSandboxFooter
           line={lineOf({ ...team, sandbox: { ...team.sandbox, ...growing } })}
+          typingStarts
         />,
       );
       expect(document.body.textContent).toContain(
@@ -204,6 +215,7 @@ describe("<ChatSandboxFooter /> a resting sandbox", () => {
             wakePayer: { userId: "priya", displayName: "Priya" },
           }),
         )}
+        typingStarts
       />,
     );
     expect(document.body.textContent).toContain("uses Acme's credits");
@@ -214,6 +226,7 @@ describe("<ChatSandboxFooter /> a resting sandbox", () => {
     render(
       <ChatSandboxFooter
         line={lineOf(resting("suspended", { team: true, wakePayer: null }))}
+        typingStarts
       />,
     );
     expect(document.body.textContent).toContain("uses Acme's credits");
@@ -221,16 +234,29 @@ describe("<ChatSandboxFooter /> a resting sandbox", () => {
     expect(document.body.textContent).not.toContain("Other members can use it");
   });
 
-  it("offers no action and no offline or clone wording: the next message is the wake", () => {
-    render(
-      <ChatSandboxFooter line={lineOf(resting("stopped", { team: false }))} />,
-    );
+  it.each([
+    ["suspended", "Resume", "resume"],
+    ["stopped", "Start", "start"],
+  ] as const)(
+    "offers %s sandbox one action, %s, and no offline or clone wording",
+    async (state, label, verb) => {
+      render(
+        <ChatSandboxFooter
+          line={lineOf(resting(state, { team: false }))}
+          typingStarts
+        />,
+      );
 
-    expect(screen.queryByRole("button")).toBeNull();
-    expect(document.body.textContent).not.toMatch(
-      /offline|clone|unreachable|destroyed/i,
-    );
-  });
+      expect(screen.getAllByRole("button")).toHaveLength(1);
+      expect(document.body.textContent).not.toMatch(
+        /offline|clone|unreachable|destroyed/i,
+      );
+      await userEvent.click(screen.getByRole("button", { name: label }));
+
+      expect(h.mutate.mock.calls).toEqual([[verb]]);
+      expect(h.verbSandboxId).toContain("sbx-r");
+    },
+  );
 });
 
 describe("<ChatSandboxFooter /> a frozen sandbox", () => {
@@ -245,8 +271,8 @@ describe("<ChatSandboxFooter /> a frozen sandbox", () => {
     };
   }
 
-  it("says the personal sandbox is frozen out of credits instead of promising the next message wakes it, and offers Add credits", () => {
-    render(<ChatSandboxFooter line={lineOf(frozen(false))} />);
+  it("says the personal sandbox is frozen out of credits instead of promising that typing starts it, and offers Add credits", () => {
+    render(<ChatSandboxFooter line={lineOf(frozen(false))} typingStarts />);
 
     const text = document.body.textContent;
     const stateLine = `${hostSandboxStateWord("suspended")} · ${HOST_FROZEN_WORD}`;
@@ -258,7 +284,7 @@ describe("<ChatSandboxFooter /> a frozen sandbox", () => {
     const removal = screen.getByText(clock);
     expect(removal.textContent).toBe(clock);
     expect(removal.textContent).not.toContain(" at ");
-    expect(text).not.toContain("your next message resumes it");
+    expect(text).not.toContain("when you type");
     expect(
       screen.queryByRole("link", { name: /add credits/i }) ??
         screen.queryByRole("button", { name: /add credits/i }),
@@ -274,6 +300,7 @@ describe("<ChatSandboxFooter /> a frozen sandbox", () => {
           ...base,
           sandbox: { ...base.sandbox, frozen: true, frozenAt: null },
         })}
+        typingStarts
       />,
     );
 
@@ -300,7 +327,7 @@ describe("<ChatSandboxFooter /> a frozen sandbox", () => {
         wakePayer: { userId: "priya", displayName: "Priya" },
       },
     };
-    render(<ChatSandboxFooter line={lineOf(state)} />);
+    render(<ChatSandboxFooter line={lineOf(state)} typingStarts />);
 
     const payerLine = sandboxFrozenCause({
       kind: "team",
@@ -323,7 +350,7 @@ describe("<ChatSandboxFooter /> a frozen sandbox", () => {
 
 describe("<ChatSandboxFooter /> an awake sandbox that cannot be reached", () => {
   it("says it is running but not connected, with the last contact, and offers Stop and Details", async () => {
-    render(<ChatSandboxFooter line={lineOf(unreachable(7))} />);
+    render(<ChatSandboxFooter line={lineOf(unreachable(7))} typingStarts />);
 
     expect(document.body.textContent).toContain(
       "e2e-sbx-live is running, but Traycer can’t connect · last contact 7 min ago",
@@ -343,7 +370,7 @@ describe("<ChatSandboxFooter /> an awake sandbox that cannot be reached", () => 
   });
 
   it("leaves the last contact out when none is known", () => {
-    render(<ChatSandboxFooter line={lineOf(unreachable(null))} />);
+    render(<ChatSandboxFooter line={lineOf(unreachable(null))} typingStarts />);
 
     const text = document.body.textContent;
     expect(text).toContain(
@@ -367,7 +394,9 @@ describe("<ChatSandboxFooter /> no footer line", () => {
         : unresolved,
     ],
   ] as const)("renders nothing for %s", (_case, state) => {
-    const { container } = render(<ChatSandboxFooter line={lineOf(state)} />);
+    const { container } = render(
+      <ChatSandboxFooter line={lineOf(state)} typingStarts />,
+    );
 
     expect(container.textContent).toBe("");
   });

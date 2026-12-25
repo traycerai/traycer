@@ -43,6 +43,7 @@ import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-sett
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { WaitingTriggers } from "./waiting-triggers";
+import { SavedSecrets } from "./saved-secrets";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   chatRecoveryDraftId,
@@ -380,12 +381,16 @@ import {
 } from "@traycer/protocol/common/registry";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
 import type { Attachment } from "@/lib/composer/types";
+import type { SendableContent } from "@/lib/composer/message-files";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
   collectAnnotationImageHashes,
   parseBrowserAnnotationRecords,
 } from "@/lib/browser-view/annotation/browser-annotation-record";
-import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
+import {
+  registerContentRootSource,
+  registerExtraImageRootSource,
+} from "@/lib/composer/landing-image-budget";
 import { notifyDraftTargetsGone } from "@/lib/drafts/draft-local-edits";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import { addWithFifoEviction } from "@/lib/bounded-set";
@@ -573,6 +578,7 @@ export type ChatStreamClientHandle = Pick<
       | "ultracodeProtocolSupported"
       | "deferredTriggerProtocolSupported"
       | "requestsProtocolSupported"
+      | "secretSavedProtocolSupported"
       // Optional, and absent reads as `null`, for the same reason.
       | "queuePauseReasonProtocolSupported"
       | "managedCommandsOpenOnlyProtocolSupported"
@@ -799,6 +805,15 @@ export function connectionChatAccessVerdict(
   return state.accessVerdictEpoch === state.connectionEpoch
     ? state.accessVerdict
     : PENDING_CHAT_ACCESS_VERDICT;
+}
+
+/** Whether a verdict ends a send, instead of leaving it to wait. */
+export function accessRefusesSend(verdict: ChatAccessVerdict): boolean {
+  return (
+    verdict.kind === "refused" &&
+    verdict.code !== "read-only-pool" &&
+    verdict.code !== "updating"
+  );
 }
 
 /**
@@ -1172,7 +1187,7 @@ export interface SubmitQueueEditInput {
   /** The editing session whose picked folders the edit carries. */
   readonly editSessionId: string;
   /** The document that goes on the wire in the `queueEdit` frame. */
-  readonly content: JsonContent;
+  readonly content: SendableContent;
   /** The composer's own document and annotation cards - what a hand-back returns. */
   readonly restore: ChatSendRestore;
   readonly settings: ChatRunSettings;
@@ -1536,7 +1551,7 @@ export interface UnacknowledgedDeliveryRestore {
 
 export interface EditUserMessageInput {
   readonly targetMessageId: string;
-  readonly content: JsonContent;
+  readonly content: SendableContent;
   readonly sender: UserMessageSender;
   readonly settings: ChatRunSettings;
   readonly revertFileChanges: boolean;
@@ -2797,6 +2812,21 @@ export interface ChatSessionState {
     input: SendChatSessionMessageInput,
   ) => SentChatMessageAction | null;
   /**
+   * Gives a seeded message that is not to be sent back to the composer, the way
+   * a refused send comes back.
+   */
+  returnSeededUserMessage: (input: {
+    readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
+    readonly draftDeliveries: readonly DesktopDraftDelivery[] | undefined;
+    readonly accountContext: AccountContext | undefined;
+    readonly messageId: string;
+    readonly clientActionId: string;
+    readonly content: JsonContent;
+    readonly sender: UserMessageSender;
+    readonly settings: ChatRunSettings;
+    readonly reason: string;
+  }) => void;
+  /**
    * Sends the initial handoff message reusing its pre-minted ids (shared with
    * the host turn-overlap idempotency gate). The driver's fallback `send`
    * path uses this when the host did not already start the turn from
@@ -2809,7 +2839,7 @@ export interface ChatSessionState {
     readonly accountContext?: AccountContext | undefined;
     readonly messageId: string;
     readonly clientActionId: string;
-    readonly content: JsonContent;
+    readonly content: SendableContent;
     readonly sender: UserMessageSender;
     readonly settings: ChatRunSettings;
     /**
@@ -3289,6 +3319,7 @@ interface StreamNotificationAttempt {
 
 export interface ChatSessionStoreHandle {
   readonly waitingTriggers?: WaitingTriggers;
+  readonly savedSecrets?: SavedSecrets;
   readonly epicId: string;
   readonly chatId: string;
   readonly servingHostId?: string;
@@ -4482,13 +4513,13 @@ registerExtraImageRootSource({
  * two answer different questions about the same records, and a reader of
  * either should not have to untangle which half it is looking at.
  */
-function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
-  const hashes: string[] = [];
+function pendingRestoreContents(): ReadonlyArray<JsonContent> {
+  const contents: JsonContent[] = [];
   for (const sessionStore of liveChatSessionStores) {
     const state = sessionStore.getState();
     for (const pending of Object.values(state.pendingActions)) {
       if (pending.restore !== null) {
-        hashes.push(...blobHashesFromContent(pending.restore.content));
+        contents.push(pending.restore.content);
       }
     }
     for (const message of state.pendingUserMessages) {
@@ -4498,21 +4529,19 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
       // Rooting a hash twice costs nothing; rooting one of them not at all
       // deletes bytes the other is still showing.
       if (message.restore !== null) {
-        hashes.push(...blobHashesFromContent(message.restore.content));
+        contents.push(message.restore.content);
       }
-      hashes.push(...blobHashesFromContent(message.content));
+      contents.push(message.content);
     }
     if (state.failedSendRestoration !== null) {
-      hashes.push(
-        ...blobHashesFromContent(state.failedSendRestoration.content),
-      );
+      contents.push(state.failedSendRestoration.content);
     }
     // Held across a cancel the host may still refuse, so the document has the
     // same custody gap as `failedSendRestoration`: the composer cleared on
     // dispatch and nothing else names these hashes until the ack lands.
     for (const entry of Object.values(state.pendingCancelRestorations)) {
       if (entry === undefined) continue;
-      hashes.push(...blobHashesFromContent(entry.restore.content));
+      contents.push(entry.restore.content);
     }
     // The same gap for an edited queued prompt: the composer cleared on
     // dispatch, and if the host refuses the edit this document is what comes
@@ -4520,8 +4549,8 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
     // returns and the one that went out.
     for (const entry of Object.values(state.queueEditRecords)) {
       if (entry === undefined) continue;
-      hashes.push(...blobHashesFromContent(entry.restore.content));
-      hashes.push(...blobHashesFromContent(entry.wireContent));
+      contents.push(entry.restore.content);
+      contents.push(entry.wireContent);
     }
     // A queued prompt is re-derived from THIS payload at drain time, so its
     // bytes have to outlive every slot above - and no other root names them,
@@ -4534,7 +4563,7 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
     // A drain releases host queue membership before it releases local bytes.
     for (const item of queueWithDrainingPrompts(state).items) {
       if (item.kind !== "prompt") continue;
-      hashes.push(...blobHashesFromContent(item.message.content));
+      contents.push(item.message.content);
     }
     // A recovery in flight owns bytes nothing else names: its action is
     // settled and gone from `pendingActions`, and a QUEUED send has no
@@ -4543,8 +4572,8 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
     // a document whose hashes resolve nowhere. BOTH documents: the wire one is
     // what the retry re-inlines, the restore one is what a hand-back returns.
     for (const recovery of Object.values(state.hashOnlyRecoveries)) {
-      hashes.push(...blobHashesFromContent(recovery.wireContent));
-      hashes.push(...blobHashesFromContent(recovery.restore.content));
+      contents.push(recovery.wireContent);
+      contents.push(recovery.restore.content);
     }
     // A LAST-COPY prompt is rooted by nothing else, for the same reason it
     // needed its own collector: the action is settled and gone, the echo is
@@ -4553,16 +4582,16 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
     // hashes resolve nowhere - which reads to the user as the image being
     // dropped, not as the send having failed.
     for (const prompt of Object.values(state.lastCopyPrompts)) {
-      hashes.push(...blobHashesFromContent(prompt.content));
+      contents.push(prompt.content);
     }
   }
   // Anything a disposal is still CAPTURING. The session's own roots go with it
   // synchronously, but the handoff reads images asynchronously afterwards, so
   // for that window these hashes are named by nothing at all.
   for (const capture of handoffCaptureRoots.values()) {
-    hashes.push(...blobHashesFromContent(capture.content));
+    contents.push(capture.content);
   }
-  return hashes;
+  return contents;
 }
 
 /**
@@ -4583,9 +4612,7 @@ interface HandoffCaptureRoot {
 
 const handoffCaptureRoots = new Map<string, HandoffCaptureRoot>();
 
-registerExtraImageRootSource({
-  hashes: collectPendingRestoreContentImageHashes,
-});
+registerContentRootSource({ contents: pendingRestoreContents });
 
 /** Live sessions this window has built; see `sessionGeneration`. */
 let chatSessionsBuilt = 0;
@@ -4651,8 +4678,8 @@ export function createChatSessionStoreWithNotificationDependencies(
   // A snapshot is authoritative for which interviews are still pending, so any
   // stored draft whose block has left the set is an orphan (its interview
   // resolved, possibly while this window was offline). Prune those keys;
-  // currently-pending drafts survive. Runs on every snapshot, so cold start and
-  // reconnect both reap orphans. One that the pool serves lists no question,
+  // currently-pending drafts survive. Runs on every accepted snapshot, so cold
+  // start and reconnect both reap orphans. One that the pool serves lists no question,
   // whether or not one is open.
   const pruneClosedQuestionDrafts = (frame: ChatSnapshotFrame): void => {
     if (servingHostId === POOL_HOST_ID) return;
@@ -4839,6 +4866,35 @@ export function createChatSessionStoreWithNotificationDependencies(
         ? streamClient
         : null,
   );
+  const savedSecrets = new SavedSecrets({
+    epicId: options.epicId,
+    chatId: options.chatId,
+    client: () =>
+      !disposed &&
+      store.getState().connectionStatus === "open" &&
+      streamClient?.secretSavedProtocolSupported?.() === true
+        ? streamClient
+        : null,
+    requestOpen: (requestId) =>
+      store
+        .getState()
+        .pendingRequests.some(
+          (request) => request.id === requestId && request.settlement === null,
+        ),
+    answeredByOther: (name) =>
+      store.setState((state) => ({
+        errorNotices: appendErrorNotice(
+          state.errorNotices,
+          {
+            code: "REQUEST_ALREADY_ANSWERED",
+            message: `${name} is saved. This request was already answered.`,
+            severity: "info",
+            clientActionId: null,
+          },
+          state.deliveredNoticeActionIds,
+        ),
+      })),
+  });
   // Assigned synchronously inside the `create()` initializer below, where the
   // delta buffer lives; read by the handle's surface-visibility rollup.
   let flushLease: StreamFlushLease | null = null;
@@ -5047,6 +5103,7 @@ export function createChatSessionStoreWithNotificationDependencies(
   const bumpConnectionEpoch = (): void => {
     triggerMayAct = false;
     waitingTriggers.reset();
+    savedSecrets.paused(false);
     connectionEpoch += 1;
     // No answer crosses a connection.
     retiredReads.clear();
@@ -5228,8 +5285,10 @@ export function createChatSessionStoreWithNotificationDependencies(
     if (status === "open") {
       flushAttention(get);
       waitingTriggers.open(continuity === "continued");
+      if (continuity === "continued") savedSecrets.resumed();
     } else {
       attendingSent = null;
+      savedSecrets.paused(continuity === "held");
       if (continuity === "held") waitingTriggers.hold();
       else waitingTriggers.reset();
     }
@@ -12582,6 +12641,36 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
     }
 
+    /** What the cards' controllers take from a snapshot the store holds. */
+    function noteCardSnapshot(
+      snapshot: ChatWindowedSnapshotFrame["snapshot"],
+      epoch: number,
+      accepted: boolean,
+    ): void {
+      noteTriggerSnapshot(snapshot, epoch, accepted);
+      if (accepted) {
+        savedSecrets.snapshot(snapshot.environmentSecretsUsable ?? null);
+      }
+    }
+
+    /** Whether the ack was a card controller's, which reports it itself. */
+    function acknowledgedByCard(frame: ChatActionAckFrame): boolean {
+      if (frame.action === "dismissWaitingTrigger") {
+        waitingTriggers.acknowledge(
+          frame.clientActionId,
+          frame.status === "accepted",
+          frame.code,
+        );
+        return true;
+      }
+      if (!savedSecrets.acknowledge(frame)) return false;
+      // The host sends a refusal's words again, as a notice of its own.
+      if (frame.status === "rejected") {
+        suppressNoticeAfterDispatch(frame.clientActionId);
+      }
+      return true;
+    }
+
     function noteTriggerCompletion(event: OpenRuntimeEvent): void {
       if (
         event.type === "tool_call.completed" &&
@@ -14467,7 +14556,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // would empty the panel on the next approval and leave it empty, with
           // the header still counting the files it can no longer list.
         });
-        noteTriggerSnapshot(
+        noteCardSnapshot(
           frame.snapshot,
           snapshotConnectionEpoch,
           snapshotAccepted,
@@ -15003,14 +15092,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
-        if (frame.action === "dismissWaitingTrigger") {
-          waitingTriggers.acknowledge(
-            frame.clientActionId,
-            frame.status === "accepted",
-            frame.code,
-          );
-          return;
-        }
+        if (acknowledgedByCard(frame)) return;
         noteSendAck(
           pendingActionForId(get().pendingActions, frame.clientActionId),
           frame.status,
@@ -17431,6 +17513,41 @@ export function createChatSessionStoreWithNotificationDependencies(
           return { currentComposerSettings: settings };
         });
       },
+      returnSeededUserMessage: (input) => {
+        const recovery: HashOnlyRecoveryState = {
+          sentAt: Date.now(),
+          lifetime: captureAccountWriteLifetime(),
+          clientActionId: input.clientActionId,
+          messageId: input.messageId,
+          wireContent: input.content,
+          restore: {
+            content: input.content,
+            browserAnnotations: input.browserAnnotations,
+            ...(input.draftDeliveries === undefined
+              ? {}
+              : { draftDeliveries: input.draftDeliveries }),
+          },
+          sender: input.sender,
+          settings: input.settings,
+          deliveryPolicy: "auto",
+          // The chat already runs in the folders it was created with.
+          worktreeIntent: null,
+          accountContext:
+            input.accountContext ??
+            useAccountContextStore.getState().accountContext,
+          sentFromHostId: sentFromHostIdSnapshot(),
+          pendingUserMessage: null,
+          hadOptimisticQueueRow: false,
+          reason: input.reason,
+        };
+        set((state) => ({
+          hashOnlyRecoveries: {
+            ...state.hashOnlyRecoveries,
+            [input.clientActionId]: recovery,
+          },
+        }));
+        abandonHashOnlyRecovery(recovery, input.reason, false);
+      },
       sendSeededUserMessage: (input) => {
         // Sends the first message using the handoff's PRE-MINTED ids (shared
         // with the optimistic seed and the host's turn-overlap idempotency
@@ -19140,6 +19257,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         unsubscribeSweptObserver();
         stickySweptByAction.clear();
         steersAwaitingAck.clear();
+        savedSecrets.dispose();
         disposed = true;
         liveChatSessionStores.delete(store);
         unsubscribeLiveCompletionAcknowledgements();
@@ -19336,6 +19454,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     userId: options.userId,
     sessionGeneration: chatSessionsBuilt,
     waitingTriggers,
+    savedSecrets,
     ...(poolSessionId === null ? {} : { poolOwnerUserId: expectedPoolOwner }),
     retainLiveView,
     store,
@@ -20989,7 +21108,7 @@ export function disposingForIdentityTeardown(run: () => void): void {
  * went red only when someone ran the file.
  */
 export interface SendChatSessionMessageInput {
-  readonly content: JsonContent;
+  readonly content: SendableContent;
   readonly sender: UserMessageSender;
   readonly settings: ChatRunSettings;
   readonly attachments: ReadonlyArray<Attachment>;

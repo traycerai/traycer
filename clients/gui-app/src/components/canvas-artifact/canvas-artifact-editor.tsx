@@ -25,6 +25,7 @@ import {
   type ReactFlowInstance,
   type Viewport,
 } from "@xyflow/react";
+import { shallow } from "zustand/shallow";
 import type {
   CanvasBoardMoveWire,
   CanvasDragItemWire,
@@ -72,7 +73,6 @@ import { CanvasToolbar, CanvasViewControls } from "./canvas-toolbar";
 import { CanvasDotGrid } from "./canvas-dot-grid";
 import { createCanvasSeenViewport } from "./canvas-seen-viewport";
 import { CanvasPageViews } from "./canvas-page-views";
-import { useCanvasSelectionStore } from "./canvas-selection-store";
 import { CanvasFullscreen } from "./canvas-fullscreen";
 import { useCanvasPresentation } from "./use-canvas-presentation";
 import { usePublishVisibleCanvasCounts } from "./use-publish-visible-canvas-counts";
@@ -724,8 +724,7 @@ function buildBoardFlowNode(input: {
   readonly local: NodeInteraction | undefined;
   readonly remoteDrag: CanvasDragItemWire | undefined;
   readonly editingDisabled: boolean;
-  readonly activeFullscreen: string | null;
-  readonly pageBoards: readonly (readonly [string, CanvasBoard])[];
+  readonly hidden: boolean;
   readonly live: boolean;
   readonly play: boolean;
 }): CanvasFlowNode {
@@ -743,15 +742,7 @@ function buildBoardFlowNode(input: {
     // its map entry would be immediately undone by layout repair.
     deletable: false,
     zIndex: input.index,
-    style: {
-      visibility: isBoardNodeHidden(
-        input.path,
-        input.activeFullscreen,
-        input.pageBoards,
-      )
-        ? "hidden"
-        : "visible",
-    },
+    style: { visibility: input.hidden ? "hidden" : "visible" },
     data: {
       path: input.path,
       board: input.board,
@@ -764,19 +755,23 @@ function buildBoardFlowNode(input: {
 
 function buildNoteFlowNode(input: {
   readonly path: string;
-  readonly placed: PlacedNote;
+  readonly note: CanvasNote;
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
   readonly zIndex: number;
   readonly local: NodeInteraction | undefined;
   readonly editingDisabled: boolean;
   readonly activeFullscreen: string | null;
 }): CanvasFlowNode {
-  const { note, frame } = input.placed;
+  const { note } = input;
   return {
     id: `note:${input.path}`,
     type: note.type ?? "sticky",
-    position: { x: frame.x, y: frame.y },
-    width: frame.w,
-    height: frame.h,
+    position: { x: input.x, y: input.y },
+    width: input.w,
+    height: input.h,
     measured: input.local?.measured,
     selected: !input.editingDisabled && (input.local?.selected ?? false),
     zIndex: input.zIndex,
@@ -798,6 +793,30 @@ function buildNoteFlowNode(input: {
       play: false,
     },
   };
+}
+
+/** Each board's or note's node as last built, with what it was built from. */
+type BuiltNodes = WeakMap<
+  CanvasBoard | CanvasNote,
+  { readonly input: object; readonly node: CanvasFlowNode }
+>;
+
+/**
+ * The node as last built, while nothing it is built from has changed. React
+ * Flow draws a node again for every new object, so a change to one board must
+ * leave the others theirs.
+ */
+function reuseNode<Input extends object>(
+  built: BuiltNodes,
+  item: CanvasBoard | CanvasNote,
+  input: Input,
+  build: (input: Input) => CanvasFlowNode,
+): CanvasFlowNode {
+  const last = built.get(item);
+  if (last !== undefined && shallow(last.input, input)) return last.node;
+  const node = build(input);
+  built.set(item, { input, node });
+  return node;
 }
 
 function CanvasWriteStatusBanner({
@@ -880,9 +899,6 @@ function CanvasEditorSurface({
   const [pageErrors, setPageErrors] = useState<
     Readonly<Record<string, CanvasPageError | null | undefined>>
   >({});
-  const elementSelection = useCanvasSelectionStore((state) =>
-    state.selection?.artifactId === artifactId ? state.selection : null,
-  );
   // Holding Space pans from any tool, as in design tools, without changing it.
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [editingNote, setEditingNote] = useState<string | null>(null);
@@ -1071,34 +1087,47 @@ function CanvasEditorSurface({
     placedNotes,
   });
   const selectEnabled = canvasSelectionEnabled(readOnly, activeTool);
+  const [builtNodes] = useState<BuiltNodes>(() => new WeakMap());
   const nodes = useMemo<CanvasFlowNode[]>(
     () => [
       ...renderedBoards.map(([path, board], index): CanvasFlowNode =>
-        buildBoardFlowNode({
-          path,
+        reuseNode(
+          builtNodes,
           board,
-          index,
-          local: interactions[`board:${path}`],
-          remoteDrag: remoteBoardDrags.get(path),
-          editingDisabled,
-          activeFullscreen,
-          pageBoards: items.boards,
-          live: liveBoards.has(path),
-          play: playingBoard === path,
-        }),
+          {
+            path,
+            board,
+            index,
+            local: interactions[`board:${path}`],
+            remoteDrag: remoteBoardDrags.get(path),
+            editingDisabled,
+            hidden: isBoardNodeHidden(path, activeFullscreen, items.boards),
+            live: liveBoards.has(path),
+            play: playingBoard === path,
+          },
+          buildBoardFlowNode,
+        ),
       ),
-      ...Array.from(placedNotes, ([path, placed]): CanvasFlowNode =>
-        buildNoteFlowNode({
-          path,
-          placed,
-          zIndex: items.boards.length + 1,
-          local: interactions[`note:${path}`],
-          editingDisabled,
-          activeFullscreen,
-        }),
+      ...Array.from(placedNotes, ([path, { note, frame }]): CanvasFlowNode =>
+        reuseNode(
+          builtNodes,
+          note,
+          {
+            path,
+            note,
+            // By value: every note is placed anew when one of them changes.
+            ...frame,
+            zIndex: items.boards.length + 1,
+            local: interactions[`note:${path}`],
+            editingDisabled,
+            activeFullscreen,
+          },
+          buildNoteFlowNode,
+        ),
       ),
     ],
     [
+      builtNodes,
       items,
       renderedBoards,
       interactions,
@@ -1121,8 +1150,14 @@ function CanvasEditorSurface({
       setInteractions((previous) => {
         const next = { ...previous };
         for (const change of changes) {
-          if (change.type === "select" && change.id !== playingNode)
-            next[change.id] = { ...next[change.id], selected: change.selected };
+          // React Flow has already marked its own copy of the board selected,
+          // and reads ours again only from a new node. So a refused selection
+          // is stored too: skipped, dragging the others would move the board.
+          if (change.type === "select")
+            next[change.id] = {
+              ...next[change.id],
+              selected: change.id !== playingNode && change.selected,
+            };
           // Resize positions have no dragging flag. Keep them until the resize
           // commits; measurement-only dimensions must not clear that origin.
           if (change.type === "position" && change.position !== undefined)
@@ -1244,7 +1279,15 @@ function CanvasEditorSurface({
       if (boardPage === page) startReveal({ kind: "point", x, y, zoom });
       else void flow?.setCenter(x, y, { zoom });
     },
-    [snapshot, flow, page, pageViews, cancelWheelSettlement, startReveal],
+    [
+      snapshot.boards,
+      snapshot.pages,
+      flow,
+      page,
+      pageViews,
+      cancelWheelSettlement,
+      startReveal,
+    ],
   );
   const stopPlay = useCallback((): void => {
     if (playingBoard === null) return;
@@ -1670,11 +1713,13 @@ function CanvasEditorSurface({
       },
       setNoteText: (id, text) => {
         if (viewOnly || activeStore.current !== store) return;
-        if (Object.hasOwn(snapshot.notes, id)) store.setNoteText(id, text);
+        if (Object.hasOwn(store.getLatestLayout().notes, id))
+          store.setNoteText(id, text);
       },
       removeNote: (id) => {
         if (viewOnly || activeStore.current !== store) return;
-        if (Object.hasOwn(snapshot.notes, id)) store.removeNotes([id]);
+        if (Object.hasOwn(store.getLatestLayout().notes, id))
+          store.removeNotes([id]);
       },
       updateNote: (id, patch) => {
         // The item as the store has it now: the bar pressed may be of a
@@ -1690,7 +1735,7 @@ function CanvasEditorSurface({
           setInkColor(patch.color);
       },
       growNoteHeight: (id, height) => {
-        if (Object.hasOwn(snapshot.notes, id))
+        if (Object.hasOwn(store.getLatestLayout().notes, id))
           store.updateNote(id, { h: height }, true);
       },
       editingNote: commenting ? null : editingNote,
@@ -1754,7 +1799,6 @@ function CanvasEditorSurface({
       readOnly,
       onAddError,
       store,
-      snapshot,
       viewOnly,
       editingNote,
       commenting,
@@ -1773,12 +1817,13 @@ function CanvasEditorSurface({
     setChosenPage(id);
     setInteractions({});
     if (id === page) return;
+    // Ends a running gesture first, so the page left keeps the view on screen.
+    cancelWheelSettlement();
     const shown = pageViews.switchTo(
       id,
       canvasPageItems(snapshot, id, boardFiles).boards,
-      viewport,
+      viewportRef.current,
     );
-    cancelWheelSettlement();
     setViewport(shown);
     setSettledViewport(shown);
   };
@@ -1833,7 +1878,8 @@ function CanvasEditorSurface({
       return;
     }
     const selectionHeld =
-      elementSelection !== null || nodes.some((node) => node.selected);
+      frameEvents?.holdsElement?.() === true ||
+      nodes.some((node) => node.selected);
     if (!selectionHeld && playingBoard !== null) {
       event.preventDefault();
       event.stopPropagation();

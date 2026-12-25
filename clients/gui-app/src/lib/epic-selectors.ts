@@ -60,7 +60,8 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import type { HostRpcRegistry } from "@/lib/host";
 import { displayTitle } from "@/lib/display-title";
 import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
-import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
+import { showsTask } from "@/stores/epics/open-epic/task-reload";
+import { publishedChatOwner } from "@/lib/chats/published-chat-owner";
 import { managedCommandTitle } from "@/lib/managed-commands/managed-command-copy";
 import { useManagedCommandOnHost } from "@/stores/managed-commands/managed-commands-for-chat";
 import {
@@ -669,6 +670,7 @@ function selectEpicSyncPillState(
     artifactSync: s.artifactSync ?? undefined,
     outboundSyncBlocked: s.outboundSyncBlocked,
     hasRefusedChanges: s.refusedChanges.length > 0,
+    reloading: s.reloading,
   });
 }
 
@@ -961,8 +963,17 @@ export function useEpicPermissionRole(): PermissionRole | null {
   return useMaybeEpicStore(actingPermissionRole, null);
 }
 
+/** Whether the task's records are current. What is drawn asks {@link useEpicShown}. */
 export function useEpicSnapshotLoaded(): boolean {
   return useMaybeEpicStore((s) => s.snapshotLoaded, false);
+}
+
+/**
+ * Whether the task's content belongs on screen, also while a task already
+ * shown loads again.
+ */
+export function useEpicShown(): boolean {
+  return useMaybeEpicStore(showsTask, false);
 }
 
 export function useEpicChatRecordListAuthoritative(): boolean {
@@ -1342,21 +1353,26 @@ export function epicNodeRefForNodeId(
   state: OpenEpicState,
   nodeId: string,
   fallbackHostId: string,
+  sessionHostId: string | null,
 ): EpicNodeRef | null {
   const record = epicTreeRecordForNodeId(state, nodeId, fallbackHostId);
   if (record === null || !isOpenableEpicNodeKind(record.type)) return null;
   const chat = record.type === "chat" ? state.chats.byId[nodeId] : null;
   const ownerUserId =
     chat === null
-      ? undefined
-      : teamSandboxOwnerIdentity(chat.hostId, chat.userId);
+      ? null
+      : publishedChatOwner(state, sessionHostId, {
+          chatId: chat.id,
+          hostId: chat.hostId,
+          userId: chat.userId,
+        });
   return {
     id: record.id,
     instanceId: uuidv4(),
     type: record.type,
     name: record.name,
     hostId: record.hostId,
-    ...(ownerUserId === undefined ? {} : { ownerUserId }),
+    ...(ownerUserId === null ? {} : { ownerUserId }),
   };
 }
 

@@ -15,6 +15,7 @@ import {
   createChatMutationTestState,
   tileSlashLookups,
   liveCloneFixture,
+  NO_CONNECTOR_ACCOUNT,
 } from "./chat-tile-queue-edit-captures";
 
 vi.mock(
@@ -73,6 +74,7 @@ vi.mock("@/lib/host", () => ({
       : {
           hostClient: liveCloneFixture.current.spine,
           directory: liveCloneFixture.current.directory,
+          auth: NO_CONNECTOR_ACCOUNT,
         },
   useOptionalHostClient: () => MOCK_HOST_CLIENT,
   useHostDirectory: () => MOCK_HOST_DIRECTORY,

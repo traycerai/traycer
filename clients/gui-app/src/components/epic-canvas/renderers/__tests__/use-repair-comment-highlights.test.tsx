@@ -165,7 +165,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     useEpicArtifactFragment: () => bodyFixture.fragment,
     useEpicCommentsHaveNoUsableRoom: () => false,
     useEpicPermissionRole: () => "owner",
-    useEpicSnapshotLoaded: () => true,
+    useEpicShown: () => true,
     useOpenEpicId: () => EPIC_ID,
   };
 });
