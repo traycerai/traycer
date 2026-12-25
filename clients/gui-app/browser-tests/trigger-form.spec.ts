@@ -768,7 +768,8 @@ for (const size of [WIDE, SMALL, PHONE])
           node.getBoundingClientRect().height /
           Number.parseFloat(getComputedStyle(node).lineHeight),
       );
-      expect(lines).toBeGreaterThan(1.5);
+      // The window holds the longest count on one line, a phone doesn't.
+      expect(lines > 1.5).toBe(size.touch);
       await expect(form.getByText("A priority filter is on")).toBeVisible();
       await event(form, "Incident reopened").click();
       await form.getByRole("button", { name: "Save" }).click();
