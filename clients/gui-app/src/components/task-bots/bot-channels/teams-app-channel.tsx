@@ -320,14 +320,14 @@ function StandingButtons(props: {
 /**
  * A phone's row has no room for "Open in Teams" beside a line that says no more
  * than the bot's name, so it goes behind the "⋯" there, as it does beside a
- * next step or a request.
+ * next step or a request. It stays in a row without a "⋯".
  */
 function opensInRow(
   { request, action, line }: TeamsRow,
   menuApp: ConnectedTeamsApp | null,
   phone: boolean,
 ): boolean {
-  if (request !== null || action !== null) return false;
+  if (request !== null || action !== null) return menuApp === null;
   return !phone || menuApp === null || line !== `@${menuApp.name}`;
 }
 

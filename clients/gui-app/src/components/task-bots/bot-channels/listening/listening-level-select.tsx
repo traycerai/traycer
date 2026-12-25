@@ -6,7 +6,7 @@ import {
   LEVEL_LABELS,
   levelChoices,
 } from "@/components/task-bots/bot-channels/listening/listening-levels";
-import { rowName } from "@/components/task-bots/bot-channels/listening/listening-names";
+import { fullRowName } from "@/components/task-bots/bot-channels/listening/listening-names";
 import {
   Select,
   SelectContent,
@@ -67,7 +67,7 @@ export function ListeningLevelSelect(props: {
       >
         <SelectTrigger
           size={phone ? "sm" : "xs"}
-          aria-label={`What it hears in ${rowName(row)}`}
+          aria-label={`What it hears in ${fullRowName(row)}`}
           // Not `disabled`, which would drop the focus of whoever just picked.
           aria-disabled={saving}
           className="shrink-0 pointer-coarse:min-h-11"

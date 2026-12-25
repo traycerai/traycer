@@ -178,6 +178,46 @@ for (const phone of [false, true])
     }
   });
 
+test("the count opens the channels under their teams", async ({ page }) => {
+  await open(page, "listening");
+  const panel = page.getByRole("dialog", { name: "Listening in Teams" });
+  await panel.getByRole("button", { name: "2 teams, 6 channels" }).click();
+
+  await expect(panel.getByRole("heading", { level: 3 })).toHaveText([
+    "Engineering",
+    "Marketing",
+  ]);
+});
+
+test("a long team name is cut before its channels' names", async ({ page }) => {
+  await open(page, "listening-long-team");
+  const panel = page.getByRole("dialog", { name: "Listening in Teams" });
+  const channels = ["Alerts", "Releases"].map((name) =>
+    panel.getByText(name, { exact: true }),
+  );
+  for (const channel of channels) await expect(channel).toBeVisible();
+  await page.waitForFunction(() => document.getAnimations().length === 0);
+
+  const cut = (node: Element) => node.scrollWidth > node.clientWidth;
+  const right = await panel.evaluate(
+    (node) => node.getBoundingClientRect().right,
+  );
+  for (const channel of channels) {
+    expect(await channel.evaluate(cut)).toBe(false);
+    // The team's name is the span before the separator's.
+    const team = channel.locator("xpath=preceding-sibling::span[2]");
+    expect(await team.evaluate(cut)).toBe(true);
+  }
+  const furthest = await panel.evaluate((root) =>
+    Math.max(
+      ...[...root.querySelectorAll("*")].map(
+        (node) => node.getBoundingClientRect().right,
+      ),
+    ),
+  );
+  expect(furthest).toBeLessThanOrEqual(right);
+});
+
 test("listening-set shows the channel on the Teams row and in the panel", async ({
   page,
 }) => {

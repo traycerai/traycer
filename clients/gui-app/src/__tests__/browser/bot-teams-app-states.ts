@@ -108,18 +108,19 @@ function place(
 
 const ALERTS_EVERYTHING = place({
   place: "T1:alerts",
-  name: "Engineering › Alerts",
+  group: "Engineering",
+  name: "Alerts",
   level: "everything",
   posts: { count: 214, more: false },
   setBy: { how: "set", name: "Priya Shah" },
 });
 const ALL_CHANNELS: readonly ConnectorPlaceRow[] = [
-  place({ place: "T1:alerts", name: "Engineering › Alerts" }),
-  place({ place: "T1:review", name: "Engineering › Code review" }),
-  place({ place: "T1:general", name: "Engineering › General" }),
-  place({ place: "T1:releases", name: "Engineering › Releases" }),
-  place({ place: "T2:general", name: "Marketing › General" }),
-  place({ place: "T2:launches", name: "Marketing › Launches" }),
+  place({ place: "T1:alerts", group: "Engineering", name: "Alerts" }),
+  place({ place: "T1:review", group: "Engineering", name: "Code review" }),
+  place({ place: "T1:general", group: "Engineering", name: "General" }),
+  place({ place: "T1:releases", group: "Engineering", name: "Releases" }),
+  place({ place: "T2:general", group: "Marketing", name: "General" }),
+  place({ place: "T2:launches", group: "Marketing", name: "Launches" }),
 ];
 
 function placesResponse(
@@ -154,6 +155,27 @@ const SET_LISTENING: TeamsPageListening = {
   open: true,
   set: placesResponse([ALERTS_EVERYTHING]),
   all: placesResponse([ALERTS_EVERYTHING, ...ALL_CHANNELS.slice(1)]),
+};
+const LONG_TEAM =
+  "Customer support and incident response for every region we sell in";
+/** Two channels of one team whose name is too long for the panel. */
+const LONG_TEAM_LISTENING: TeamsPageListening = {
+  ...DEFAULT_LISTENING,
+  open: true,
+  set: placesResponse([
+    place({
+      place: "T3:alerts",
+      group: LONG_TEAM,
+      name: "Alerts",
+      level: "everything",
+    }),
+    place({
+      place: "T3:releases",
+      group: LONG_TEAM,
+      name: "Releases",
+      level: "replies",
+    }),
+  ]),
 };
 const WHO_LISTENING: TeamsPageListening = {
   ...DEFAULT_LISTENING,
@@ -347,6 +369,10 @@ export const TEAMS_PAGE_STATES: Readonly<Record<string, TeamsPageState>> = {
   "listening-set": {
     ...shows(CONNECTED, { everythingIn: ["Engineering › Alerts"] }),
     listening: SET_LISTENING,
+  },
+  "listening-long-team": {
+    ...shows(CONNECTED, {}),
+    listening: LONG_TEAM_LISTENING,
   },
   "listening-who": {
     ...shows(CONNECTED, {}),
