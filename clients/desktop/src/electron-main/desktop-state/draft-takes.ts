@@ -10,6 +10,7 @@ import {
   parseMirroredDraftRow,
   type DraftRestoreExpectation,
 } from "@traycer-clients/shared/landing-send-operations";
+import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 
 export interface DraftTakeSlot {
   readonly draftId: string;
@@ -37,6 +38,68 @@ export function moveDraftPayload(
     origin: null,
     publication: null,
     supersedes: null,
+  });
+}
+
+/**
+ * Past every edit of the row that a window can still have on its way to its
+ * computer: the answer to one of those must not mark the message as sent.
+ */
+const RETURN_GENERATION_STEP = 1_000;
+
+/**
+ * A returned message beside what was `picked` in the box. It goes on in the
+ * pick's own row, with that row's place on its computer: a second draft of the
+ * box would leave the pick's empty one there, and whichever the computer lists
+ * last fills the box. Only an edit that has seen `editId` replaces it.
+ */
+export function returnBesidePick(
+  submitted: Readonly<Record<string, unknown>>,
+  picked: Readonly<Record<string, unknown>> & { readonly draftId: string },
+  editId: string,
+): string {
+  const {
+    accountFollowsDefault,
+    workspace,
+    keptWorkspace,
+    placedHost,
+    returnedSandbox,
+    ...message
+  } = submitted;
+  const settings = picked.settings ?? null;
+  const follows =
+    settings === null ? accountFollowsDefault : picked.accountFollowsDefault;
+  return JSON.stringify({
+    ...message,
+    settings: settings ?? message.settings,
+    // Folders set aside are the draft's too, so the two go together.
+    ...((picked.workspace ?? picked.keptWorkspace ?? null) === null
+      ? { workspace, keptWorkspace }
+      : { workspace: picked.workspace, keptWorkspace: picked.keptWorkspace }),
+    // Only one of them says where the draft goes; a held host is no pick.
+    ...(isFieldRecord(picked.placedHost) &&
+    picked.placedHost.chosenBy === "person"
+      ? { placedHost: picked.placedHost }
+      : {
+          placedHost:
+            placedHost ?? (returnedSandbox ? undefined : picked.placedHost),
+          returnedSandbox,
+        }),
+    ...(follows === undefined ? {} : { accountFollowsDefault: follows }),
+    selection: null,
+    draftId: picked.draftId,
+    draftEditId: editId,
+    ownerHostId: picked.ownerHostId ?? message.ownerHostId ?? null,
+    hostRevision: Number(picked.hostRevision) || 0,
+    syncedGeneration: Number(picked.syncedGeneration) || 0,
+    generation:
+      Math.max(
+        Number(picked.generation) || 0,
+        Number(message.generation) || 0,
+      ) + RETURN_GENERATION_STEP,
+    origin: picked.origin ?? null,
+    publication: picked.publication ?? null,
+    supersedes: picked.supersedes ?? null,
   });
 }
 

@@ -79,7 +79,7 @@ const LIT_CASES: ReadonlyArray<LitCase> = [
   {
     name: "sidebar: the Side field",
     surface: "sidebar",
-    snapshot: withArrangement({ sidebarSide: "right" }),
+    snapshot: withArrangement({ sidebarSide: "left" }),
   },
   {
     name: "sidebar: a button chosen by the task title",
@@ -123,7 +123,7 @@ const LIT_CASES: ReadonlyArray<LitCase> = [
   {
     name: "composer: a value change on Todo's size",
     surface: "composer",
-    snapshot: withOverrides({ todo: { size: "chip" } }),
+    snapshot: withOverrides({ todo: { size: "full" } }),
   },
   {
     name: "composer: reordering the dock (a Position move)",

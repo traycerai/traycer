@@ -173,7 +173,7 @@ import {
 } from "@/lib/composer/composer-seed-source";
 import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
-import { dropDeliveredNewBotPin } from "@/lib/composer/new-bot-pick";
+import { capturedTaskPin } from "@/lib/composer/new-bot-pick";
 import { toastRepointedStagingReset } from "@/lib/composer/repointed-staging-toast";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 import {
@@ -2174,16 +2174,15 @@ function finishWorkspaceSend(input: {
   readonly epicId: string;
   readonly draftId: string;
   readonly chatId: string;
-  /** The task's pin the draft still followed at Send: its bot used it up. */
-  readonly usedTaskPin: string | null;
+  /** Drops the task's pin the draft still followed at Send, if it did. */
+  readonly releaseTaskPin: (() => void) | null;
   readonly stagingKey: WorktreeStagingKey;
   readonly deferWorktreeProvisioning: boolean;
 }): void {
   const confirmed =
     (useChatDrafts.getState().get(input.draftId)?.destination ?? null) !== null;
   if (confirmed) {
-    if (input.usedTaskPin !== null)
-      dropDeliveredNewBotPin(input.epicId, input.usedTaskPin);
+    input.releaseTaskPin?.();
     useWorktreeIntentStagingStore.getState().clearForAllHosts(input.stagingKey);
     useSeededWorkspaceSnapshotStore.getState().clear(input.stagingKey);
     if (input.deferWorktreeProvisioning) {
@@ -2443,7 +2442,9 @@ function DraftEditor(props: {
     const release = slot.take("send");
     if (!release) return;
     const press = takePress();
-    const usedTaskPin = chosenBy === "rule" ? (rule?.taskPin ?? null) : null;
+    // A retry goes to its first press's host: a pin on another is for a later bot.
+    const usesTaskPin = chosenBy === "rule" && rule?.taskPin === activeHostId;
+    const releaseTaskPin = usesTaskPin ? capturedTaskPin(epicId) : null;
     if (rule !== null) {
       // Ends a sandbox start that would still place its sandbox here.
       announceSurfaceHostPick(newBotSurfaceKey(epicId));
@@ -2576,7 +2577,7 @@ function DraftEditor(props: {
             epicId,
             draftId: draft.id,
             chatId: current.chatId,
-            usedTaskPin,
+            releaseTaskPin,
             stagingKey,
             deferWorktreeProvisioning,
           });
