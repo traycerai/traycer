@@ -1645,6 +1645,19 @@ describe("useVoiceDictation and a call", () => {
     });
   }
 
+  /** A microphone that says when it is asked for and when it is let go. */
+  function watchedMicrophone(answer: Promise<void>) {
+    const asked = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    const stopTrack = vi.fn(() => released.resolve());
+    getUserMediaImpl = async () => {
+      asked.resolve();
+      await answer;
+      return { getTracks: () => [{ stop: stopTrack }] };
+    };
+    return { asked: asked.promise, released: released.promise, stopTrack };
+  }
+
   beforeEach(() => {
     useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
   });
@@ -1655,14 +1668,13 @@ describe("useVoiceDictation and a call", () => {
 
   it.each(["connecting", "live"] as const)(
     "does not open the microphone while a call is %s",
-    async (phase) => {
+    (phase) => {
       const { result } = renderDictation();
       startCall();
       act(() => {
         useVoiceSessionStore.setState({ phase });
         result.current.start();
       });
-      await flushAsync();
 
       expect(result.current.state).toBe("idle");
       expect(getUserMediaCalls).toBe(0);
@@ -1670,9 +1682,7 @@ describe("useVoiceDictation and a call", () => {
   );
 
   it("stops a recording when a call starts, and still delivers its words", async () => {
-    const stopTrack = vi.fn();
-    getUserMediaImpl = () =>
-      Promise.resolve({ getTracks: () => [{ stop: stopTrack }] });
+    const microphone = watchedMicrophone(Promise.resolve());
     const onText = vi.fn<(text: string) => void>();
     const { result } = renderHook(() =>
       useVoiceDictation({
@@ -1684,18 +1694,18 @@ describe("useVoiceDictation and a call", () => {
         }),
       }),
     );
-    act(() => {
+    await act(async () => {
       result.current.start();
+      await microphone.asked;
     });
-    await flushAsync();
     act(() => {
       lastSpeechClient().callbacks.onReady();
     });
     expect(result.current.state).toBe("recording");
 
     startCall();
+    await microphone.released;
 
-    expect(stopTrack).toHaveBeenCalled();
     expect(result.current.state).toBe("transcribing");
     act(() => {
       lastSpeechClient().callbacks.onTranscript({
@@ -1709,25 +1719,22 @@ describe("useVoiceDictation and a call", () => {
   });
 
   it("lets go of a capture still asking for the microphone when a call starts", async () => {
-    const answer = Promise.withResolvers<FakeMediaStream>();
-    getUserMediaImpl = () => answer.promise;
+    const answer = Promise.withResolvers<void>();
+    const microphone = watchedMicrophone(answer.promise);
     const { result } = renderDictation();
-    act(() => {
+    await act(async () => {
       result.current.start();
+      await microphone.asked;
     });
-    await flushAsync();
-    expect(getUserMediaCalls).toBe(1);
     expect(result.current.state).toBe("requesting");
 
     startCall();
 
     expect(result.current.state).toBe("idle");
-    const stopTrack = vi.fn();
-    act(() => {
-      answer.resolve({ getTracks: () => [{ stop: stopTrack }] });
+    await act(async () => {
+      answer.resolve();
+      await microphone.released;
     });
-    await flushAsync();
-    expect(stopTrack).toHaveBeenCalled();
     expect(result.current.state).toBe("idle");
   });
 });

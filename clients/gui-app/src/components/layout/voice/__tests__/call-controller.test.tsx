@@ -18,13 +18,20 @@ import {
   engines,
   events,
   okMint,
+  phase,
+  readAll,
+  spoken,
   openChat,
   openWindowed,
   answerRange,
   order,
   publish,
   rejectSend,
+  endTurn,
+  recordTurnEnd,
   runningTurn,
+  startTurn,
+  steerIn,
   say,
   sendBlocks,
   sentMessages,
@@ -40,8 +47,8 @@ import {
   world,
   type ChatRow,
   type ChatServer,
-  type SendFrame,
 } from "./call-controller-harness";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
@@ -54,45 +61,14 @@ import {
   callUnreachableLine,
 } from "@/lib/voice/call";
 import { CONFIRM_WINDOW_MS } from "@/lib/voice/scheduler";
+import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
 const UNREACHABLE = callUnreachableLine(BOT_NAME);
 const FAILURE = callFailureLine(BOT_NAME);
 
-function phase(): string {
-  return useVoiceSessionStore.getState().phase;
-}
-
-/** What was said to the voice, once the scheduler has had its quiet moment. */
-async function spoken(): Promise<ReadonlyArray<string>> {
-  await untilQuiet();
-  return appendedTexts();
-}
-
-/** The voice reads each line it was given, so the next one can follow. */
-async function readAll(): Promise<void> {
-  for (let read = 0; ; read += 1) {
-    await untilQuiet();
-    const next = appendedTexts().at(read);
-    if (next === undefined) return;
-    voiceSays(next.endsWith(".") ? next : `${next}.`);
-  }
-}
-
-/** The row the host keeps for a message it took. */
-function heldRow(sent: SendFrame): ChatRow {
-  return {
-    role: "user",
-    messageId: sent.messageId,
-    sender: sent.sender,
-    message: { kind: "user", content: sent.content, browserAnnotations: [] },
-    timestamp: 4,
-    sessionAnchor: null,
-  };
-}
-
 function turnRunning(server: ChatServer, turnId: string): void {
-  server.activeTurn = runningTurn(turnId);
+  server.activeTurn = runningTurn(turnId, "message-active");
   publish(server);
 }
 
@@ -113,10 +89,13 @@ function failedTurn(turnId: string): ChatRow {
   ]);
 }
 
-function turnFails(server: ChatServer, turnId: string): void {
+function turnFails(
+  server: ChatServer,
+  turnId: string,
+  userMessageId: string,
+): void {
   server.messages = [...server.messages, failedTurn(turnId)];
-  server.activeTurn = null;
-  publish(server);
+  endTurn(server, turnId, userMessageId, "failed");
 }
 
 beforeEach(setUpCall);
@@ -157,32 +136,6 @@ describe("one call in one chat", () => {
 
     expect(await spoken()).toEqual(["Deploy finished"]);
   });
-
-  it.each(["one frame", "two frames"])(
-    "speaks two replies arriving in %s before anything is said, in order",
-    async (frames) => {
-      await dialLive(CALL);
-      const server = chat(CALL.chatId);
-      const first = toPerson("block-a", "Compilation succeeded");
-      const second = toPerson("block-b", "Migration succeeded");
-
-      if (frames === "one frame") {
-        server.messages = [assistantRow("turn", [...first, ...second])];
-        publish(server);
-      } else {
-        server.messages = [assistantRow("turn", first)];
-        publish(server);
-        server.messages = [assistantRow("turn", [...first, ...second])];
-        publish(server);
-      }
-      await readAll();
-
-      expect(appendedTexts()).toEqual([
-        "Compilation succeeded",
-        "Migration succeeded",
-      ]);
-    },
-  );
 
   it("speaks only what the bot addressed to the person and that reached them", async () => {
     await dialLive(CALL);
@@ -341,34 +294,50 @@ describe("a send the chat cannot take", () => {
     await say("deploy it");
   }
 
-  async function lostWithTheConnection(): Promise<void> {
+  /** Said during a turn, so the app draws it as queued before the host has it. */
+  async function lostWithTheConnection(): Promise<ChatServer> {
     await dialLive(CALL);
     const server = chat(CALL.chatId);
-    // Said during a turn, the app draws it as queued before the host has it.
     turnRunning(server, "turn-1");
     await say("deploy it");
     disconnect(server);
     expect(track.enabled).toBe(true);
     openChat(server);
+    await settle();
+    return server;
+  }
+
+  async function refusedOnTheResend(): Promise<void> {
+    const server = await lostWithTheConnection();
+    rejectSend(server, sentMessages(server)[1]);
   }
 
   it.each([
-    { how: "the host refuses it", run: refusedByHost, sends: 1 },
+    { how: "the host refuses it", run: refusedByHost, sends: 1, unsent: 1 },
     {
-      how: "the connection goes before the host has it",
-      run: lostWithTheConnection,
-      sends: 1,
+      how: "the host refuses it on the resend",
+      run: refusedOnTheResend,
+      sends: 2,
+      unsent: 1,
     },
-    { how: "the connection is down", run: connectionDown, sends: 0 },
+    { how: "the connection is down", run: connectionDown, sends: 0, unsent: 1 },
   ])(
     "switches the microphone off, says why, and ends unreachable once said, when $how",
-    async ({ run, sends }) => {
+    async ({ run, sends, unsent }) => {
       await run();
 
       expect(track.enabled).toBe(false);
       await say("and then this");
       expect(await spoken()).toEqual([UNREACHABLE]);
-      expect(sentMessages(chat(CALL.chatId))).toHaveLength(sends);
+      const frames = sentMessages(chat(CALL.chatId));
+      expect(frames).toHaveLength(sends);
+      const kept = Object.keys(useUnsentMessageStore.getState().messages);
+      expect(kept).toHaveLength(unsent);
+      expect(kept).toEqual(
+        expect.arrayContaining(
+          frames.slice(0, 1).map((frame) => frame.messageId),
+        ),
+      );
       expect(phase()).toBe("live");
 
       voiceSays(UNREACHABLE);
@@ -379,18 +348,20 @@ describe("a send the chat cannot take", () => {
     },
   );
 
-  it("goes on when the chat a new connection shows holds the send the old one left unanswered", async () => {
-    await dialLive(CALL);
-    const server = chat(CALL.chatId);
-    await say("deploy it");
-    disconnect(server);
-    server.messages = [heldRow(sentMessages(server)[0])];
-    openChat(server);
+  it("stays live and waits for the reply when a send lost with its connection is accepted on the resend", async () => {
+    const server = await lostWithTheConnection();
+    const [first, again, ...more] = sentMessages(server);
+    expect(more).toEqual([]);
+    expect(again).toEqual(first);
 
-    await untilQuiet();
+    acceptSend(server, again);
+    steerIn(server, again);
 
+    // Nothing but the line for a turn that runs on: the words are still owed.
+    expect(await spoken()).toEqual([CALL_HOLD_LINE]);
+    expect(sentMessages(server)).toHaveLength(2);
+    expect(track.enabled).toBe(true);
     expect(phase()).toBe("live");
-    expect(appendedTexts()).toEqual([]);
   });
 
   it("ends unreachable when the line can never be confirmed said", async () => {
@@ -445,8 +416,9 @@ describe("holding the floor while the bot's turn runs", () => {
     await dialLive(CALL);
     await say("run the tests");
     const server = chat(CALL.chatId);
-    acceptSend(server, sentMessages(server)[0]);
-    turnRunning(server, "turn-1");
+    const [frame] = sentMessages(server);
+    acceptSend(server, frame);
+    startTurn(server, "turn-1", frame);
     return server;
   }
 
@@ -472,6 +444,7 @@ describe("holding the floor while the bot's turn runs", () => {
     expect(appendedTexts()).toEqual(["Green"]);
 
     await say("and lint");
+    steerIn(server, sentMessages(server)[1]);
     await advance(CALL_HOLD_DELAY_MS);
 
     expect(await spoken()).toEqual(["Green", CALL_HOLD_LINE]);
@@ -489,7 +462,7 @@ describe("holding the floor while the bot's turn runs", () => {
   it("says the failure line once when a turn that owed a reply ends in an error", async () => {
     const server = await askedAndRunning();
 
-    turnFails(server, "turn-1");
+    turnFails(server, "turn-1", sentMessages(server)[0].messageId);
     publish(server);
 
     expect(await spoken()).toEqual([FAILURE]);
@@ -499,7 +472,7 @@ describe("holding the floor while the bot's turn runs", () => {
     const server = await askedAndRunning();
     botSays(server, "partial", "Half done");
 
-    turnFails(server, "turn-1");
+    turnFails(server, "turn-1", sentMessages(server)[0].messageId);
     await readAll();
 
     expect(appendedTexts()).toEqual(["Half done"]);
@@ -508,6 +481,7 @@ describe("holding the floor while the bot's turn runs", () => {
   it("says no failure line for a turn that had failed before the dial", async () => {
     const server = chat(CALL.chatId);
     server.messages = [failedTurn("turn-old")];
+    recordTurnEnd(server, "turn-old", "message-old", "failed");
     await dialLive(CALL);
 
     botSays(server, "after", "Hello");
@@ -518,30 +492,57 @@ describe("holding the floor while the bot's turn runs", () => {
 });
 
 describe("words said while a turn runs", () => {
+  const RESTARTING: ChatRunSettings = { ...SETTINGS, model: "claude-opus" };
+
+  function steering(steersByDefault: boolean): void {
+    act(() =>
+      useVoiceSessionStore.getState().setSteersByDefault(steersByDefault),
+    );
+  }
+
   it.each([
     {
-      settings: "unchanged",
+      how: "Enter steers",
+      steers: true,
       next: SETTINGS,
       policy: "after_safe_point",
     },
+    { how: "Enter queues", steers: false, next: SETTINGS, policy: "auto" },
     {
-      settings: "changed so a steer would end the turn",
-      next: { ...SETTINGS, model: "claude-opus" },
+      how: "Enter steers but the settings would end the turn",
+      steers: true,
+      next: RESTARTING,
       policy: "auto",
     },
-  ])(
-    "steers them into the turn only when the settings are $settings",
-    async ({ next, policy }) => {
-      const server = chat(CALL.chatId);
-      server.activeTurn = runningTurn("turn-1");
-      server.settings = next;
-      await dialLive(CALL);
+  ])("places them by the box's rule when $how", async (row) => {
+    const server = chat(CALL.chatId);
+    server.activeTurn = runningTurn("turn-1", "message-active");
+    server.settings = row.next;
+    await dialLive(CALL);
+    steering(row.steers);
 
-      await say("also the docs");
+    await say("also the docs");
 
-      expect(sentMessages(server)).toMatchObject([{ deliveryPolicy: policy }]);
-    },
-  );
+    expect(sentMessages(server)).toMatchObject([
+      { deliveryPolicy: row.policy },
+    ]);
+  });
+
+  it("reads the box's rule as each utterance is sent", async () => {
+    const server = chat(CALL.chatId);
+    server.activeTurn = runningTurn("turn-1", "message-active");
+    await dialLive(CALL);
+
+    steering(true);
+    await say("also the docs");
+    steering(false);
+    await say("and the changelog");
+
+    expect(sentMessages(server)).toMatchObject([
+      { deliveryPolicy: "after_safe_point" },
+      { deliveryPolicy: "auto" },
+    ]);
+  });
 });
 
 describe("the call's controls and lifetime", () => {

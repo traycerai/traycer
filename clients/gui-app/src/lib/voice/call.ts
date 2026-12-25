@@ -26,14 +26,14 @@ export function callFailureLine(botTitle: string): string {
  * the call then ends.
  */
 export function callUnreachableLine(botTitle: string): string {
-  return `${botTitle} can't be reached right now. What you just said wasn't sent.`;
+  return `${botTitle} can't be reached right now.`;
 }
 
 /**
  * What ends a call by voice: an utterance that is only one of these, whatever
  * its case and punctuation. It is never sent.
  */
-export const CALL_END_PHRASES: ReadonlyArray<string> = [
+const CALL_END_PHRASES: ReadonlyArray<string> = [
   "end call",
   "end the call",
   "hang up",

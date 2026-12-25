@@ -9,23 +9,9 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("the in-call voice notice", () => {
-  it("names the voice that was asked for and the one the call uses, from the store, while the call is live", () => {
-    useVoiceSessionStore.setState({
-      phase: "live",
-      voiceNotice: { kind: "fallback", saved: "cedar", voice: "marin" },
-    });
-    render(<CallVoiceNotice />);
-
-    expect(
-      screen.getByText("Cedar is unavailable. This call uses Marin."),
-    ).toBeTruthy();
-  });
-
-  it("says a legacy connection uses the default voice", () => {
-    useVoiceSessionStore.setState({
-      phase: "connecting",
-      voiceNotice: { kind: "legacy" },
-    });
+  it("says the voice may change on a connection that keeps none", () => {
+    useVoiceSessionStore.setState({ phase: "connecting" });
+    useVoiceSessionStore.getState().setVoiceMayChange();
     render(<CallVoiceNotice />);
 
     expect(

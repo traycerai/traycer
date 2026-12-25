@@ -1,0 +1,646 @@
+/**
+ * What a call keeps of the person's words when it cannot send them, what it
+ * takes as new, and which of the person's messages are still owed a reply.
+ */
+import {
+  advance,
+  assistantRow,
+  botSays,
+  CALL,
+  chat,
+  dial,
+  dialLive,
+  disconnect,
+  endCall,
+  endTurn,
+  engine,
+  appendedTexts,
+  callbacksOf,
+  okMint,
+  openChat,
+  openWindowed,
+  order,
+  phase,
+  publish,
+  readAll,
+  recordTurnEnd,
+  rejectSend,
+  acceptSend,
+  runningTurn,
+  say,
+  sendEvents,
+  sentMessages,
+  sentTexts,
+  SETTINGS,
+  setUpCall,
+  settle,
+  speak,
+  spoken,
+  startTurn,
+  tearDownCall,
+  toPerson,
+  track,
+  untilQuiet,
+  userRow,
+  voiceSays,
+  world,
+  type ChatServer,
+  type SendFrame,
+} from "./call-controller-harness";
+import { act } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { VoiceSessionMintFetchResult } from "@traycer-clients/shared/host-client/voice-sessions";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import type { RuntimeEvent } from "@traycer/protocol/host/agent/gui/agent-runtime";
+import { installChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
+import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
+import {
+  __resetEpicParkingForTests,
+  isEpicParked,
+} from "@/lib/epics/epic-parking";
+import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
+import {
+  CALL_HOLD_DELAY_MS,
+  CALL_HOLD_LINE,
+  callFailureLine,
+  callUnreachableLine,
+} from "@/lib/voice/call";
+import {
+  __resetAgentActivityStoreForTests,
+  __setAgentActivityPlaneAnsweringForTests,
+} from "@/stores/agent-activity-store";
+import { DEFAULT_CHAT_IDLE_TTL_MS } from "@/stores/chats/session-registry";
+import {
+  createChatSessionStore,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
+import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
+import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-profile";
+import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
+
+const UNREACHABLE = callUnreachableLine("CI bot");
+const FAILURE = callFailureLine("CI bot");
+
+function unsent() {
+  return Object.values(useUnsentMessageStore.getState().messages);
+}
+
+function textsOf(
+  messages: ReadonlyArray<{ readonly content: SendFrame["content"] }>,
+): ReadonlyArray<string> {
+  return messages.map((message) => JSON.stringify(message.content));
+}
+
+/** Holds the call in its dial until the returned function lets it through. */
+function holdDial(): () => Promise<void> {
+  let answer: (result: VoiceSessionMintFetchResult) => void = () => undefined;
+  world().mint.mockImplementationOnce(
+    () =>
+      new Promise<VoiceSessionMintFetchResult>((resolve) => {
+        answer = resolve;
+      }),
+  );
+  return async () => {
+    answer(okMint("vs1"));
+    await settle();
+  };
+}
+
+/** Another session of the same chat takes the registry's place. */
+async function replaceSession(server: ChatServer): Promise<void> {
+  const before = server.callbacks;
+  server.autoOpen = false;
+  act(() => {
+    installChatOpenExpectation(
+      CALL,
+      { ownerUserId: "user-1", publicId: null },
+      "chat",
+    );
+  });
+  await settle();
+  expect(server.callbacks).not.toBe(before);
+}
+
+function session() {
+  return getChatSessionRegistry().peek(CALL.epicId, CALL.chatId, CALL.hostId);
+}
+
+function closeForGood(server: ChatServer): void {
+  act(() =>
+    callbacksOf(server).onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "CHAT_INVALID",
+          reason: "The chat could not be read.",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      },
+      null,
+      null,
+    ),
+  );
+}
+
+beforeEach(setUpCall);
+afterEach(tearDownCall);
+
+describe("the chat under a call", () => {
+  it("sends on the session that replaced the one it dialled with, and keeps that one open", async () => {
+    await dialLive(CALL);
+    const server = chat(CALL.chatId);
+    await replaceSession(server);
+    openChat(server);
+    const replacement = session();
+
+    await say("on the new stream");
+
+    expect(sentTexts(server)).toEqual(["on the new stream"]);
+    expect(
+      Object.keys(replacement?.store.getState().pendingActions ?? {}),
+    ).toHaveLength(1);
+
+    acceptSend(server, sentMessages(server)[0]);
+    await advance(DEFAULT_CHAT_IDLE_TTL_MS + 1_000);
+
+    expect(session()).toBe(replacement);
+  });
+
+  it("takes its own hold on a session another surface opens in place of an ended one", async () => {
+    await dialLive(CALL);
+    const registry = getChatSessionRegistry();
+    const ended = session();
+    let other: ChatSessionStoreHandle | null = null;
+
+    act(() => {
+      registry.disposeForEpic(CALL.epicId);
+      other = registry.acquire({ ...CALL, scopeKey: "another-surface" }, () =>
+        createChatSessionStore({
+          ...CALL,
+          environment: CHAT_STORE_TEST_ENVIRONMENT,
+          userId: "user-1",
+          onAuthError: null,
+          onProviderAuthError: null,
+          wakeTransport: null,
+          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+          streamClientFactory: () => ({
+            sendAction: () => undefined,
+            sameTurnSteeringProtocolSupported: () => true,
+            draftBlobBridgeSupported: () => true,
+            requestTranscriptRange: () => undefined,
+            requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
+            close: () => undefined,
+          }),
+        }),
+      );
+    });
+    await settle();
+    act(() => {
+      if (other === null) throw new Error("no other surface");
+      registry.releaseHandle(CALL.epicId, CALL.chatId, CALL.hostId, other);
+    });
+    await advance(DEFAULT_CHAT_IDLE_TTL_MS + 1_000);
+
+    expect(session()).not.toBeNull();
+    expect(session()).not.toBe(ended);
+  });
+
+  it.each([
+    { how: "its stream closes for good", take: closeForGood },
+    {
+      how: "the registry ends it with nothing in its place",
+      take: () =>
+        act(() => getChatSessionRegistry().disposeForEpic(CALL.epicId)),
+    },
+  ])(
+    "ends a call where nobody is speaking as unreachable when $how",
+    async ({ take }) => {
+      await dialLive(CALL);
+      await settle();
+
+      take(chat(CALL.chatId));
+
+      expect(track.enabled).toBe(false);
+      expect(await spoken()).toEqual([UNREACHABLE]);
+      voiceSays(UNREACHABLE);
+      await untilQuiet();
+
+      expect(phase()).toBe("idle");
+      expect(useVoiceSessionStore.getState().endReason).toBe("unreachable");
+      expect(engine().close).toHaveBeenCalled();
+      expect(order).toContain("end-route");
+    },
+  );
+});
+
+describe("parking the task of a call", () => {
+  const ELSEWHERE = { ...CALL, epicId: "epic-elsewhere", chatId: "chat-far" };
+
+  beforeEach(() => {
+    __setAgentActivityPlaneAnsweringForTests();
+  });
+
+  afterEach(() => {
+    __resetEpicParkingForTests();
+    __resetAgentActivityStoreForTests();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  /** Opens the task's tab, hides the task, and lets the park window pass. */
+  async function hideTask(epicId: string): Promise<void> {
+    act(() => {
+      useEpicCanvasStore
+        .getState()
+        .openEpicTabWithId(`tab-${epicId}`, epicId, epicId);
+      __syncEpicParkingOpenTabsForTests();
+      setEpicSurfaceVisibility(epicId, "view", false);
+    });
+    await advance(PARK_HIDDEN_EPIC_AFTER_MS * 3);
+  }
+
+  function held(target: typeof CALL): boolean {
+    return (
+      getChatSessionRegistry().peek(
+        target.epicId,
+        target.chatId,
+        target.hostId,
+      ) !== null
+    );
+  }
+
+  it("keeps the task and its quiet chat while the call runs, and parks it once the call ends", async () => {
+    await dialLive(CALL);
+
+    await hideTask(CALL.epicId);
+
+    expect(isEpicParked(CALL.epicId)).toBe(false);
+    expect(held(CALL)).toBe(true);
+
+    await endCall();
+
+    expect(isEpicParked(CALL.epicId)).toBe(true);
+    expect(held(CALL)).toBe(false);
+  });
+
+  it("holds nothing of another task, whose idle chat parks during the call", async () => {
+    await dialLive(ELSEWHERE);
+    await endCall();
+    await dialLive(CALL);
+    expect(held(ELSEWHERE)).toBe(true);
+
+    await hideTask(ELSEWHERE.epicId);
+
+    expect(isEpicParked(ELSEWHERE.epicId)).toBe(true);
+    expect(held(ELSEWHERE)).toBe(false);
+  });
+});
+
+describe("words the voice acknowledged before the chat could take them", () => {
+  /** Says `words`, then ends the call with the chat still not loaded. */
+  async function endedBeforeTheChatLoaded(
+    words: ReadonlyArray<string>,
+    open: string | null,
+  ): Promise<ChatServer> {
+    const goLive = holdDial();
+    await dial(CALL);
+    const server = chat(CALL.chatId);
+    disconnect(server);
+    await goLive();
+    for (const said of words) await say(said);
+    if (open !== null) speak(open);
+
+    await endCall();
+
+    expect(phase()).toBe("idle");
+    expect(useVoiceSessionStore.getState().endReason).toBeNull();
+    expect(appendedTexts()).toEqual([]);
+    expect(sentMessages(server)).toEqual([]);
+    return server;
+  }
+
+  it("keeps them as Not sent, sends them once when the chat is back, and drops the copy when taken", async () => {
+    const server = await endedBeforeTheChatLoaded(["deploy it"], null);
+    expect(unsent()).toMatchObject([{ spoken: true, settings: SETTINGS }]);
+
+    openChat(server);
+
+    expect(sentTexts(server)).toEqual(["deploy it"]);
+    expect(unsent()).toHaveLength(1);
+    acceptSend(server, sentMessages(server)[0]);
+    expect(unsent()).toEqual([]);
+    disconnect(server);
+    openChat(server);
+    expect(sentTexts(server)).toEqual(["deploy it"]);
+  });
+
+  it("leaves them Not sent with the reason when the host refuses them", async () => {
+    const server = await endedBeforeTheChatLoaded(["deploy it"], null);
+    openChat(server);
+
+    rejectSend(server, sentMessages(server)[0]);
+
+    expect(unsent()).toMatchObject([{ spoken: true, reason: "Refused" }]);
+  });
+
+  it("sends every utterance and what was still open, in order", async () => {
+    const server = await endedBeforeTheChatLoaded(["first", "second"], "third");
+
+    openChat(server);
+
+    expect(sentTexts(server)).toEqual(["first", "second", "third"]);
+  });
+
+  it("still has them as Not sent when the chat never comes back", async () => {
+    await endedBeforeTheChatLoaded(["deploy it"], null);
+
+    act(() => getChatSessionRegistry().disposeForEpic(CALL.epicId));
+
+    expect(unsent()).toHaveLength(1);
+    expect(textsOf(unsent())[0]).toContain("deploy it");
+  });
+
+  it("keeps a sentence still open when the call began closing as unreachable", async () => {
+    await dialLive(CALL);
+    const server = chat(CALL.chatId);
+    speak("and the docs");
+    closeForGood(server);
+
+    voiceSays("Okay.");
+    await settle();
+    await untilQuiet();
+    voiceSays(UNREACHABLE);
+    await untilQuiet();
+
+    expect(phase()).toBe("idle");
+    expect(sentMessages(server)).toEqual([]);
+    expect(unsent()).toHaveLength(1);
+    expect(textsOf(unsent())[0]).toContain("and the docs");
+  });
+});
+
+describe("what is new to the call", () => {
+  it("reads only the reply written while the stream was down since the dial", async () => {
+    const server = chat(CALL.chatId);
+    server.messages = [assistantRow("old", toPerson("block-old", "Yesterday"))];
+    const goLive = holdDial();
+    await dial(CALL);
+    disconnect(server);
+    await goLive();
+    server.messages = [
+      ...server.messages,
+      assistantRow("new", toPerson("block-new", "Deploy finished")),
+    ];
+
+    openChat(server);
+    await readAll();
+    publish(server);
+    await untilQuiet();
+
+    expect(appendedTexts()).toEqual(["Deploy finished"]);
+  });
+
+  it("reads nothing of an older tail that replaces everything the call knows", async () => {
+    const server = chat(CALL.chatId);
+    server.autoOpen = false;
+    await dialLive(CALL);
+    openWindowed(
+      server,
+      [assistantRow("newest", toPerson("block-newest", "Latest"))],
+      2,
+    );
+
+    openWindowed(
+      server,
+      [assistantRow("older", toPerson("block-older", "Ancient history"))],
+      1,
+    );
+    await untilQuiet();
+
+    expect(appendedTexts()).toEqual([]);
+  });
+
+  it("reads only what follows its own first message in a chat that was empty", async () => {
+    await dialLive(CALL);
+    const server = chat(CALL.chatId);
+    await say("deploy it");
+    const [frame] = sentMessages(server);
+    disconnect(server);
+    server.messages = [
+      assistantRow("older", toPerson("block-older", "Ancient history")),
+      userRow(frame),
+      assistantRow("new", toPerson("block-new", "Deploy finished")),
+    ];
+
+    openChat(server);
+    await readAll();
+
+    expect(appendedTexts()).toEqual(["Deploy finished"]);
+  });
+});
+
+describe("what is owed, message by message", () => {
+  it("waits on each message from the turn that takes it, and fails only that one", async () => {
+    await dialLive(CALL);
+    const server = chat(CALL.chatId);
+    await say("first");
+    const [first] = sentMessages(server);
+    acceptSend(server, first);
+    startTurn(server, "turn-1", first);
+    await say("second");
+    const second = sentMessages(server)[1];
+    acceptSend(server, second);
+    botSays(server, "one", "Done with the first");
+    await readAll();
+    await advance(CALL_HOLD_DELAY_MS * 2);
+    expect(appendedTexts()).toEqual(["Done with the first"]);
+
+    endTurn(server, "turn-1", first.messageId, "completed");
+    startTurn(server, "turn-2", second);
+    await advance(CALL_HOLD_DELAY_MS - 1);
+    expect(appendedTexts()).toHaveLength(1);
+    await advance(1);
+    await untilQuiet();
+    expect(appendedTexts()).toEqual(["Done with the first", CALL_HOLD_LINE]);
+    voiceSays(CALL_HOLD_LINE);
+    endTurn(server, "turn-2", second.messageId, "failed");
+    publish(server);
+    await untilQuiet();
+
+    expect(appendedTexts()).toEqual([
+      "Done with the first",
+      CALL_HOLD_LINE,
+      FAILURE,
+    ]);
+  });
+
+  async function askedAndRunning(): Promise<{
+    readonly server: ChatServer;
+    readonly frame: SendFrame;
+  }> {
+    await dialLive(CALL);
+    await say("run the tests");
+    const server = chat(CALL.chatId);
+    const [frame] = sentMessages(server);
+    acceptSend(server, frame);
+    startTurn(server, "turn-1", frame);
+    return { server, frame };
+  }
+
+  it.each([
+    { end: "completed" as const, heard: [FAILURE] },
+    { end: "stopped" as const, heard: [] },
+  ])(
+    "says $heard when a turn that said nothing to the person is $end",
+    async ({ end, heard }) => {
+      const { server, frame } = await askedAndRunning();
+
+      endTurn(server, "turn-1", frame.messageId, end);
+      await advance(CALL_HOLD_DELAY_MS * 2);
+
+      expect(appendedTexts()).toEqual(heard);
+    },
+  );
+
+  it("says no failure when a steer restarts the turn and the next one replies", async () => {
+    const { server, frame } = await askedAndRunning();
+    await say("and lint");
+    const steered = sentMessages(server)[1];
+    acceptSend(server, steered);
+
+    recordTurnEnd(server, "turn-1", frame.messageId, "handed on");
+    server.messages = [...server.messages, userRow(steered)];
+    server.activeTurn = runningTurn("turn-2", steered.messageId);
+    publish(server);
+    botSays(server, "both", "Both done");
+    endTurn(server, "turn-2", steered.messageId, "completed");
+    await readAll();
+
+    expect(appendedTexts()).toEqual(["Both done"]);
+  });
+
+  it("still owes a message that stands after the reply", async () => {
+    const { server, frame } = await askedAndRunning();
+    await say("and lint");
+    const steered = sentMessages(server)[1];
+    acceptSend(server, steered);
+
+    server.messages = [
+      ...server.messages,
+      assistantRow("partial", toPerson("block-partial", "Tests passed")),
+      userRow(steered),
+    ];
+    publish(server);
+    endTurn(server, "turn-1", frame.messageId, "completed");
+    await readAll();
+
+    expect(appendedTexts()).toEqual(["Tests passed", FAILURE]);
+  });
+
+  it.each([
+    { how: "shows the message", shown: true },
+    { how: "does not have the message", shown: false },
+  ])(
+    "settles a send from a replaced session when the new one $how",
+    async ({ shown }) => {
+      await dialLive(CALL);
+      const server = chat(CALL.chatId);
+      await say("deploy it");
+      const [frame] = sentMessages(server);
+      await replaceSession(server);
+      if (shown) server.messages = [userRow(frame)];
+
+      openChat(server);
+      await advance(CALL_HOLD_DELAY_MS * 2);
+
+      expect(appendedTexts()).toEqual(shown ? [] : [UNREACHABLE]);
+      expect(track.enabled).toBe(shown);
+      expect(phase()).toBe("live");
+    },
+  );
+});
+
+describe("replies as they are written", () => {
+  function write(
+    server: ChatServer,
+    events: ReadonlyArray<RuntimeEvent>,
+  ): void {
+    for (const event of events) {
+      callbacksOf(server).onBlockDelta({
+        kind: "blockDelta",
+        hasBinaryPayload: false,
+        epicId: CALL.epicId,
+        chatId: server.chatId,
+        event,
+      });
+    }
+  }
+
+  it("reads each reply of one flush in order, a nested one too, and none again when the turn becomes a row", async () => {
+    await dialLive(CALL);
+    const server = chat(CALL.chatId);
+    server.activeTurn = runningTurn("turn-1", "message-active");
+    publish(server);
+    const blocks: ReadonlyArray<RuntimeEvent> = [
+      {
+        type: "subagent.started",
+        blockId: "a-subagent",
+        timestamp: 2,
+        name: "Helper",
+      },
+      ...sendEvents(
+        {
+          blockId: "block-a",
+          parentBlockId: null,
+          text: "Compilation succeeded",
+          receiverAgentId: COURIER_PERSON_RECIPIENT,
+        },
+        "reached",
+      ),
+      ...sendEvents(
+        {
+          blockId: "block-b",
+          parentBlockId: "a-subagent",
+          text: "Migration succeeded",
+          receiverAgentId: COURIER_PERSON_RECIPIENT,
+        },
+        "reached",
+      ),
+    ];
+
+    act(() => write(server, blocks));
+    await readAll();
+    expect(appendedTexts()).toEqual([
+      "Compilation succeeded",
+      "Migration succeeded",
+    ]);
+    server.messages = [
+      assistantRow("turn-1", [
+        ...toPerson("block-a", "Compilation succeeded"),
+        ...toPerson("block-b", "Migration succeeded"),
+      ]),
+    ];
+    server.activeTurn = null;
+    act(() =>
+      callbacksOf(server).onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: CALL.epicId,
+        chatId: server.chatId,
+        runStatus: "idle",
+        activeTurn: null,
+      }),
+    );
+    publish(server);
+    await untilQuiet();
+
+    expect(appendedTexts()).toHaveLength(2);
+  });
+});

@@ -31,8 +31,45 @@ import {
   useVoiceSessionStore,
   type CallTarget,
 } from "@/stores/voice/voice-session-store";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import type {
+  UseVoiceDictation,
+  VoiceDictationState,
+} from "@/hooks/composer/use-voice-dictation";
 
 const layout = vi.hoisted(() => ({ phone: false, keyboardUp: false }));
+
+/** The box's recorder: `set` is what a hotkey or a press would change. */
+const recorder = vi.hoisted(() => ({
+  set: (_state: VoiceDictationState): void => undefined,
+}));
+
+vi.mock("@/hooks/composer/use-dictation-availability", () => ({
+  useDictationAvailability: () => ({ ready: true, preparing: null }),
+}));
+
+vi.mock("@/hooks/composer/use-voice-dictation", async () => {
+  const { useState } = await import("react");
+  return {
+    useVoiceDictation: (): UseVoiceDictation => {
+      const [state, setState] = useState<VoiceDictationState>("idle");
+      recorder.set = setState;
+      const stop = (): void => setState("idle");
+      return {
+        state,
+        sessionOpen: state !== "idle",
+        errorMessage: null,
+        failureClass: null,
+        permissionDenied: false,
+        start: () => setState("recording"),
+        stop,
+        toggle: stop,
+        cancel: stop,
+        getStream: () => null,
+      };
+    },
+  };
+});
 
 // The phone's row reads the theme, which the tile's harness does not provide.
 vi.mock("@/providers/use-resolved-theme", () => ({
@@ -170,6 +207,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanUpQueueEditTileTest();
   taskRecords.teardown();
+  setCourierDetailedView(CHAT_ARTIFACT.id, false);
   useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
   start.mockReset();
   end.mockReset();
@@ -232,7 +270,7 @@ describe("Call beside Send", () => {
 
     act(take);
 
-    await waitFor(() => expect(callButton()).toBeNull());
+    expect(callButton()).toBeNull();
   });
 
   it("calls this chat by the bot's name", async () => {
@@ -346,6 +384,38 @@ describe("The call bar", () => {
     expect(toolbarItems()).toEqual(idleItems);
   });
 
+  it("gives the line's place to a recording's controls, and takes it back after", async () => {
+    await openTile("bot");
+    dial(TARGET);
+    act(() => voice().sessionEnded("credits"));
+    expect(screen.getByTestId("voice-outcome")).not.toBeNull();
+
+    act(() => recorder.set("recording"));
+
+    expect(screen.queryByTestId("voice-outcome")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Cancel voice input" }),
+    ).not.toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Stop and insert transcript" }),
+    );
+
+    expect(screen.getByTestId("voice-outcome-dismiss")).not.toBeNull();
+  });
+
+  it("places speech as Enter in the box does, following the view while the call runs", async () => {
+    await openTile("bot");
+    dial(TARGET);
+    connect();
+    expect(voice().steersByDefault).toBe(true);
+
+    act(() => setCourierDetailedView(CHAT_ARTIFACT.id, true));
+    expect(voice().steersByDefault).toBe(false);
+    act(() => setCourierDetailedView(CHAT_ARTIFACT.id, false));
+
+    expect(voice().steersByDefault).toBe(true);
+  });
+
   it("leaves this chat's row alone while a call placed from another chat runs", async () => {
     await openTile("bot");
     const idleItems = toolbarItems();
@@ -377,6 +447,27 @@ describe("The call on a phone", () => {
     expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
     expect(callButton()).toBeNull();
   });
+
+  it.each([
+    { keyboard: "up", keyboardUp: true, lines: 0 },
+    { keyboard: "down", keyboardUp: false, lines: 1 },
+  ])(
+    "draws $lines outcome lines after a call with the keyboard $keyboard",
+    async ({ keyboardUp, lines }) => {
+      layout.keyboardUp = keyboardUp;
+      await openTile("bot");
+      dial(TARGET);
+
+      act(() => voice().sessionEnded("credits"));
+
+      expect(screen.queryAllByTestId("voice-outcome")).toHaveLength(lines);
+      expect(screen.queryAllByTestId("voice-outcome-dismiss")).toHaveLength(
+        lines,
+      );
+      expect(screen.queryByRole("button", { name: "End" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
+    },
+  );
 
   it("shows only End and Send beside the field while the keyboard is up", async () => {
     layout.keyboardUp = true;

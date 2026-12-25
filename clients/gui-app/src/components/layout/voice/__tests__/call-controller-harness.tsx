@@ -17,7 +17,10 @@ import type { VoiceSessionMintFetchResult } from "@traycer-clients/shared/host-c
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import { snapshot } from "@/stores/chats/__tests__/held-records-host-fixture";
+import {
+  snapshot,
+  userMessage,
+} from "@/stores/chats/__tests__/held-records-host-fixture";
 import { composerDisplayPlainText } from "@/lib/composer/composer-display-plain-text";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type {
@@ -31,6 +34,7 @@ import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subs
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
+import type { RuntimeEvent } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { AuthService } from "@/lib/auth/auth-service";
 import { __resetChatOpenExpectationsForTests } from "@/lib/chats/chat-open-expectations";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
@@ -48,6 +52,7 @@ import { OUTPUT_HANGOVER_WITHOUT_LEVEL_MS } from "@/lib/voice/scheduler";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import {
   useVoiceSessionStore,
   type CallTarget,
@@ -355,7 +360,11 @@ export function disconnect(server: ChatServer): void {
   );
 }
 
-export function runningTurn(turnId: string): ChatActiveTurn {
+/** A turn the bot runs, started by the message `userMessageId`. */
+export function runningTurn(
+  turnId: string,
+  userMessageId: string,
+): ChatActiveTurn {
   return {
     agentMode: "regular",
     sameTurnSteeringSupported: true,
@@ -364,7 +373,7 @@ export function runningTurn(turnId: string): ChatActiveTurn {
     harnessId: SETTINGS.harnessId,
     model: SETTINGS.model,
     profileId: null,
-    userMessageId: "message-active",
+    userMessageId,
     startedAt: 1,
     updatedAt: 1,
     reasoningEffort: SETTINGS.reasoningEffort,
@@ -374,6 +383,48 @@ export function runningTurn(turnId: string): ChatActiveTurn {
 
 const TOOL = "mcp__traycer_a2a__traycer_send_message";
 
+/** The events of one stamped send, completed or refused. */
+export function sendEvents(
+  send: {
+    readonly blockId: string;
+    readonly parentBlockId: string | null;
+    readonly text: string;
+    readonly receiverAgentId: string;
+  },
+  outcome: "reached" | "refused",
+): ReadonlyArray<RuntimeEvent> {
+  const { blockId, parentBlockId, text, receiverAgentId } = send;
+  const agentMessageSend = {
+    receiverAgentId,
+    message: text,
+    responseId: null,
+    expectReply: false,
+  };
+  const call = { blockId, parentBlockId, toolName: TOOL, agentMessageSend };
+  return [
+    {
+      ...call,
+      type: "tool_call.started",
+      timestamp: 2,
+      input: { receiverAgentId, message: text },
+    },
+    outcome === "reached"
+      ? {
+          ...call,
+          type: "tool_call.completed",
+          timestamp: 3,
+          imageResults: [],
+        }
+      : {
+          ...call,
+          type: "tool_call.errored",
+          timestamp: 3,
+          error: "Refused",
+          terminationReason: "error",
+        },
+  ];
+}
+
 /** The blocks of one stamped send, completed or refused. */
 export function sendBlocks(
   blockId: string,
@@ -381,41 +432,10 @@ export function sendBlocks(
   receiverAgentId: string,
   outcome: "reached" | "refused",
 ): AssistantRow["blocks"] {
-  const agentMessageSend = {
-    receiverAgentId,
-    message: text,
-    responseId: null,
-    expectReply: false,
-  };
-  const started = accumulateEvent([], {
-    type: "tool_call.started",
-    blockId,
-    timestamp: 2,
-    toolName: TOOL,
-    input: { receiverAgentId, message: text },
-    agentMessageSend,
-  });
-  return accumulateEvent(
-    started,
-    outcome === "reached"
-      ? {
-          type: "tool_call.completed",
-          blockId,
-          timestamp: 3,
-          toolName: TOOL,
-          agentMessageSend,
-          imageResults: [],
-        }
-      : {
-          type: "tool_call.errored",
-          blockId,
-          timestamp: 3,
-          toolName: TOOL,
-          error: "Refused",
-          terminationReason: "error",
-          agentMessageSend,
-        },
-  );
+  return sendEvents(
+    { blockId, parentBlockId: null, text, receiverAgentId },
+    outcome,
+  ).reduce<AssistantRow["blocks"]>(accumulateEvent, []);
 }
 
 /** One thing the bot says to the person. */
@@ -459,6 +479,79 @@ export function botSays(server: ChatServer, id: string, text: string): void {
     ...server.messages,
     assistantRow(id, toPerson(`block-${id}`, text)),
   ];
+  publish(server);
+}
+
+/** The row a host puts in the transcript for the person's sent message. */
+export function userRow(frame: SendFrame): ChatRow {
+  return userMessage(frame.messageId, 2);
+}
+
+/** The host starts the turn of a sent message: its row, then the turn. */
+export function startTurn(
+  server: ChatServer,
+  turnId: string,
+  frame: SendFrame,
+): void {
+  server.messages = [...server.messages, userRow(frame)];
+  server.activeTurn = runningTurn(turnId, frame.messageId);
+  publish(server);
+}
+
+/** The host steers a sent message into the turn that runs. */
+export function steerIn(server: ChatServer, frame: SendFrame): void {
+  server.messages = [...server.messages, userRow(frame)];
+  publish(server);
+}
+
+export type TurnEnd = "completed" | "failed" | "stopped" | "handed on";
+
+const END_EVENTS: Readonly<
+  Record<TurnEnd, Pick<Snapshot["chat"]["events"][number], "type" | "severity">>
+> = {
+  completed: { type: "turn.completed", severity: "info" },
+  failed: { type: "turn.interrupted", severity: "error" },
+  stopped: { type: "turn.stopped", severity: "info" },
+  "handed on": { type: "turn.interrupted", severity: "info" },
+};
+
+/**
+ * The host's event for the end of the turn `userMessageId` started. No frame
+ * carries it until the next publish.
+ */
+export function recordTurnEnd(
+  server: ChatServer,
+  turnId: string,
+  userMessageId: string,
+  end: TurnEnd,
+): void {
+  server.events = [
+    ...server.events,
+    {
+      eventId: `event-${turnId}-${end}`,
+      ...END_EVENTS[end],
+      timestamp: 4,
+      clientActionId: null,
+      actor: null,
+      message: null,
+      turnId,
+      messageId: userMessageId,
+      queueItemId: null,
+      approvalId: null,
+      blockId: null,
+      metadata: null,
+    },
+  ];
+}
+
+export function endTurn(
+  server: ChatServer,
+  turnId: string,
+  userMessageId: string,
+  end: TurnEnd,
+): void {
+  recordTurnEnd(server, turnId, userMessageId, end);
+  server.activeTurn = null;
   publish(server);
 }
 
@@ -719,6 +812,7 @@ export function tearDownCall(): void {
   disposeAllChatSessions();
   __resetChatOpenExpectationsForTests();
   __setChatStreamClientFactoryForTests(null);
+  useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
   world().auth.dispose();
   current = null;
   useAuthStore.getState().setSignedOut();
@@ -821,4 +915,24 @@ export function remoteSpeaking(speaking: boolean): void {
   const level = fake.level;
   if (level === null) throw new Error("no level watch was started");
   act(() => level.speaking(speaking));
+}
+
+export function phase(): string {
+  return useVoiceSessionStore.getState().phase;
+}
+
+/** What was said to the voice, once the scheduler has had its quiet moment. */
+export async function spoken(): Promise<ReadonlyArray<string>> {
+  await untilQuiet();
+  return appendedTexts();
+}
+
+/** The voice reads each line it was given, so the next one can follow. */
+export async function readAll(): Promise<void> {
+  for (let read = 0; ; read += 1) {
+    await untilQuiet();
+    const next = appendedTexts().at(read);
+    if (next === undefined) return;
+    voiceSays(next.endsWith(".") ? next : `${next}.`);
+  }
 }

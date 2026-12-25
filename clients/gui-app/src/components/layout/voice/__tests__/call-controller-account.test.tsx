@@ -23,6 +23,7 @@ import type { VoiceSessionMintFetchResult } from "@traycer-clients/shared/host-c
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type { ExternalSession } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
 function call() {
@@ -86,6 +87,7 @@ describe("whose call it is", () => {
 
     expect(call()).toMatchObject({ phase: "idle", endReason: "account" });
     expect(sentMessages(server)).toEqual([]);
+    expect(useUnsentMessageStore.getState().messages).toEqual({});
     expect(world().endRoute).not.toHaveBeenCalled();
     expect(engine().close).toHaveBeenCalled();
   });
@@ -108,6 +110,7 @@ describe("whose call it is", () => {
     expect(call().phase).toBe("idle");
     expect(reasons).toContain("session-changed");
     expect(sentMessages(chat(CALL.chatId))).toEqual([]);
+    expect(useUnsentMessageStore.getState().messages).toEqual({});
   });
 
   it("holds words said while the sign-in is suspended, and sends them once, in order, when it is live again", async () => {
@@ -124,6 +127,21 @@ describe("whose call it is", () => {
       "first thing",
       "second thing",
     ]);
+  });
+
+  it("keeps the waiting words as Not sent when the call is ended while the sign-in is suspended", async () => {
+    await dialLive(CALL);
+    await suspendSignIn();
+    await say("waiting words");
+    speak("open words");
+
+    await endCall();
+
+    expect(call().phase).toBe("idle");
+    expect(sentMessages(chat(CALL.chatId))).toEqual([]);
+    expect(
+      Object.values(useUnsentMessageStore.getState().messages),
+    ).toMatchObject([{ spoken: true }, { spoken: true }]);
   });
 
   it("refuses as session-changed a dial whose sign-in is retired while its mint is out, and mints no more", async () => {

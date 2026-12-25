@@ -1288,8 +1288,9 @@ export function reconcileSnapshotChange(
       }
       // Nothing to restore and nothing lost: the send stays pending and no
       // statement is owed. Except a person's reaction this snapshot shows the
-      // host never took (`lostPersonReaction`).
-      if (pending.restore === null) {
+      // host never took (`lostPersonReaction`), and a spoken message, which is
+      // settled like the composer's own.
+      if (!isComposedOrSpoken(pending)) {
         return lostPersonReaction(pending, input)
           ? withoutLostPersonReaction(
               next,
@@ -1317,8 +1318,9 @@ export function reconcileSnapshotChange(
       }
       // The host takes a message id once, so a message it may already have is
       // safe to send again. Its first loss does that; the next one leaves the
-      // message in the chat as "Not sent".
-      if (pending.wireContent !== null) {
+      // message in the chat as "Not sent". A send with nothing to hand back can
+      // only go this way.
+      if (pending.wireContent !== null || pending.restore === null) {
         const lost = next.lostSends ?? NO_LOST_SENDS;
         if (pending.resent !== true) {
           const resent: PendingChatAction = {
@@ -1529,6 +1531,11 @@ function withoutLostPersonReaction(
       },
     ],
   };
+}
+
+/** Whether a send that is lost is owed to the person: typed, or said on a call. */
+export function isComposedOrSpoken(send: PendingChatAction): boolean {
+  return send.restore !== null || send.spoken === true;
 }
 
 function fromEarlierConnection(

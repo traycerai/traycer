@@ -494,6 +494,136 @@ describe("Edit", () => {
   });
 });
 
+describe("a spoken send", () => {
+  /** Words said on a call: the message box never held them. */
+  function sendSpoken(): string {
+    harness.handle.store.getState().sendMessage({
+      content: sendable(WIRE),
+      sender: { type: "user", userId: "user-1" },
+      settings: SETTINGS,
+      attachments: [],
+      deliveryPolicy: "auto",
+      restore: null,
+      spoken: true,
+    });
+    return lastSend().messageId;
+  }
+
+  function expectUnsentAndNothingElse(
+    messageId: string,
+    reason: string | null,
+  ): void {
+    expect(offerFor(mountUnsent(true), messageId).reason).toBe(reason);
+    const state = harness.handle.store.getState();
+    expect(state.pendingActions).toEqual({});
+    expect(state.pendingUserMessages).toEqual([]);
+    expect(state.failedSendRestoration).toBeNull();
+    expect(state.errorNotices).toEqual([]);
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
+      readComposerDraftSnapshot({ ...ADDRESS, chatId: "untouched" }).content,
+    );
+  }
+
+  it("goes out once more after a reconnect, and leaves nothing behind once accepted", () => {
+    sendSpoken();
+    const [first] = sends();
+    reconnect();
+    expect(sends()).toEqual([first, first]);
+
+    answer("accepted", null);
+
+    expect(harness.handle.store.getState().pendingActions).toEqual({});
+    expect(useUnsentMessageStore.getState().messages).toEqual({});
+  });
+
+  it.each([
+    { when: "the first time", drop: () => undefined, sent: 1 },
+    { when: "on the resend", drop: reconnect, sent: 2 },
+  ])(
+    "stays in the chat as unsent when refused $when, with nothing for the message box",
+    ({ drop, sent }) => {
+      const messageId = sendSpoken();
+      drop();
+      answer("rejected", "The folder is gone.");
+
+      expectUnsentAndNothingElse(messageId, "The folder is gone.");
+      expect(sends()).toHaveLength(sent);
+    },
+  );
+
+  it("stays spoken through a Retry that is lost and one that is refused", async () => {
+    const messageId = sendSpoken();
+    answer("rejected", "The folder is gone.");
+
+    await retry(mountUnsent(true), messageId);
+    reconnect();
+    expectUnsentAndNothingElse(messageId, null);
+
+    await retry(mountUnsent(true), messageId);
+    answer("rejected", "Still gone.");
+
+    expectUnsentAndNothingElse(messageId, "Still gone.");
+    expect(sends().map((frame) => frame.messageId)).toEqual([
+      messageId,
+      messageId,
+      messageId,
+    ]);
+    expect(useUnsentMessageStore.getState().messages[messageId].spoken).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    { state: "has not answered", answered: false, kept: 1 },
+    { state: "accepted", answered: true, kept: 0 },
+  ])(
+    "keeps a send the host $state, when its session ends, as $kept unsent",
+    ({ answered, kept }) => {
+      const messageId = sendSpoken();
+      if (answered) answer("accepted", null);
+
+      act(() => harness.handle.dispose());
+
+      expect(Object.keys(useUnsentMessageStore.getState().messages)).toEqual(
+        [messageId].slice(0, kept),
+      );
+    },
+  );
+
+  it("does not send words kept while the chat was away once the person deleted them", () => {
+    act(() =>
+      harness.callbacks().onConnectionStatus("reconnecting", null, null, null),
+    );
+    harness.handle.store.getState().keepSpokenMessage({
+      content: sendable(WIRE),
+      sender: { type: "user", userId: "user-1" },
+      settings: SETTINGS,
+      attachments: [],
+      deliveryPolicy: "auto",
+      restore: null,
+      spoken: true,
+    });
+    const [messageId] = Object.keys(useUnsentMessageStore.getState().messages);
+    const hook = mountUnsent(false);
+
+    act(() => offerFor(hook, messageId).remove());
+    snapshot({ status: "idle", items: [] });
+
+    expect(sends()).toEqual([]);
+  });
+
+  it("opens the words said in the message box on Edit", () => {
+    const messageId = sendSpoken();
+    answer("rejected", "The folder is gone.");
+    const hook = mountUnsent(true);
+
+    act(() => offerFor(hook, messageId).edit());
+
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(WIRE);
+    expect(hook.result.current.ids).toEqual([]);
+  });
+});
+
 describe("the unsent row", () => {
   it("shows the reason and its three actions, and Delete removes it", async () => {
     const messageId = send();

@@ -34,7 +34,7 @@ import type {
 } from "@/lib/auth/auth-service";
 import { useAuthService } from "@/lib/host";
 import { appLogger, describeLogError } from "@/lib/logger";
-import { useChatSessionHandleForContainer } from "@/lib/registries/chat-session-registry";
+import { useFollowedChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { watchAudioLevel, type AudioLevelWatch } from "@/lib/voice/audio-level";
 import {
   CALL_HOLD_DELAY_MS,
@@ -356,13 +356,22 @@ export function CallController(): ReactNode {
    */
   const voicePlanRef = useRef<CallVoicePlan>({ kind: "legacy" });
   /**
-   * The call is closing on a refused send: the microphone is off, nothing
-   * more is sent, and the unreachable line is being said before the end.
+   * The call is closing because its chat is out of reach: the microphone is
+   * off, nothing more is sent, and that is being said before the end.
    */
   const closingRef = useRef(false);
   const pumpRef = useRef<() => void>(() => undefined);
   const unreachableRef = useRef<() => void>(() => undefined);
   const endRef = useRef<(reason: VoiceEndReason) => void>(() => undefined);
+
+  const speakerOf = useCallback(
+    (userId: string): CallSpeaker => ({
+      userId,
+      steersByDefault: useVoiceSessionStore.getState().steersByDefault,
+      clampSettings: clampSettingsRef.current,
+    }),
+    [],
+  );
 
   const pump = useCallback(() => {
     const chat = conversationRef.current;
@@ -386,13 +395,12 @@ export function CallController(): ReactNode {
       }
       const said = outboxRef.current.shift();
       if (said === undefined) return;
-      const clampSettings = clampSettingsRef.current;
-      if (!chat.send(said, { userId, clampSettings })) {
+      if (!chat.send(said, speakerOf(userId))) {
         unreachableRef.current();
         return;
       }
     }
-  }, [auth]);
+  }, [auth, speakerOf]);
   useEffect(() => {
     pumpRef.current = pump;
   }, [pump]);
@@ -405,7 +413,7 @@ export function CallController(): ReactNode {
       onTurnFailed: () => {
         sayLine("failed", callFailureLine(calledName()), null);
       },
-      onSendRefused: () => unreachableRef.current(),
+      onUnreachable: () => unreachableRef.current(),
     });
     conversationRef.current = opened;
     setConversation(opened);
@@ -493,8 +501,7 @@ export function CallController(): ReactNode {
 
   /**
    * What the microphone carries, switched locally with no network wait:
-   * nothing while the person muted it, or while the call closes on a refused
-   * send.
+   * nothing while the person muted it, or while the call closes.
    */
   const applyCapture = useCallback(() => {
     const { muted } = useVoiceSessionStore.getState();
@@ -550,36 +557,31 @@ export function CallController(): ReactNode {
   /**
    * What a call that ends leaves unsent, sent as its last words: what still
    * waited, then what was said since the last boundary, unless that is
-   * nothing or only an end phrase. They go only under the sign-in they were
-   * said under, whatever ended the call: once it is gone, or another account
-   * holds the window, none are sent, since the words were another person's.
+   * nothing or only an end phrase. Whatever cannot go now, its chat keeps as
+   * "Not sent". Once the sign-in they were said under is gone, or another
+   * account holds the window, none are sent or kept: the words were another
+   * person's.
    */
   const sendLastWords = useCallback((): void => {
     const chat = conversationRef.current;
     const authority = callAuthorityRef.current;
     const userId = callAccountRef.current;
     if (chat === null || authority === null || userId === null) return;
-    if (
-      signedInAccount() !== userId ||
-      !auth.isVoiceCallAuthorityLive(authority)
-    ) {
-      return;
-    }
+    const standing = auth.voiceCallStanding(authority);
+    if (standing === "retired" || signedInAccount() !== userId) return;
+    // The call hears nothing more, so no word of it can hold up the end.
+    chat.close();
     const store = useVoiceSessionStore.getState();
     const open = store.takeOpenSpanTo(store.inputHeard);
     const words = [...outboxRef.current];
     if (open !== null && !isCallEndPhrase(open)) words.push(open);
     outboxRef.current = [];
-    const clampSettings = clampSettingsRef.current;
-    const taken = words.every(
-      (said) => chat.takesWords() && chat.send(said, { userId, clampSettings }),
-    );
-    if (!taken) {
-      appLogger.warn("[voice] the call's last words were not all sent", {
-        words: words.length,
-      });
+    const speaker = speakerOf(userId);
+    for (const said of words) {
+      if (standing === "live") chat.send(said, speaker);
+      else chat.keep(said, speaker);
     }
-  }, [auth]);
+  }, [auth, speakerOf]);
 
   /**
    * Everything local a call leaves: capture first, then playback, timers,
@@ -685,15 +687,13 @@ export function CallController(): ReactNode {
     return () => subscription.dispose();
   }, [auth]);
 
-  // A refused send ends the call: the microphone goes off at once, nothing
+  // A chat out of reach ends the call: the microphone goes off at once, nothing
   // more is sent, and the call ends once the voice has said why (or given up
-  // saying it).
+  // saying it). What was said by then goes as the call's last words.
   useEffect(() => {
     unreachableRef.current = () => {
       if (closingRef.current) return;
       closingRef.current = true;
-      outboxRef.current = [];
-      useVoiceSessionStore.getState().dropOpenSpan();
       applyCapture();
       const token = useVoiceSessionStore.getState().sessionToken;
       sayLine("unreachable", callUnreachableLine(calledName()), () => {
@@ -702,9 +702,8 @@ export function CallController(): ReactNode {
       });
     };
     utteranceRef.current = (said) => {
-      if (closingRef.current) return;
       if (isCallEndPhrase(said)) {
-        endRef.current("ended");
+        if (!closingRef.current) endRef.current("ended");
         return;
       }
       outboxRef.current.push(said);
@@ -722,23 +721,6 @@ export function CallController(): ReactNode {
         ? "connection"
         : "session-changed",
     [auth],
-  );
-
-  /**
-   * The call's voice, confirmed by a session's answer: every renewal asks for
-   * exactly it from now on, and a saved voice the server replaced with its
-   * default is said.
-   */
-  const freezeCallVoice = useCallback(
-    (voice: string, replaced: string | null) => {
-      voicePlanRef.current = { kind: "frozen", voice };
-      const store = useVoiceSessionStore.getState();
-      store.setAttestedVoice(voice);
-      if (replaced !== null) {
-        store.setVoiceNotice({ kind: "fallback", saved: replaced, voice });
-      }
-    },
-    [],
   );
 
   /**
@@ -840,7 +822,11 @@ export function CallController(): ReactNode {
                   );
                 }
                 if (confirmation.kind === "confirmed") {
-                  freezeCallVoice(confirmation.voice, confirmation.replaced);
+                  // Every renewal asks for exactly this voice from now on.
+                  voicePlanRef.current = {
+                    kind: "frozen",
+                    voice: confirmation.voice,
+                  };
                 }
                 // Without a line a sentence can match, no utterance would ever
                 // close: a session that names none cannot carry a call, and
@@ -913,7 +899,7 @@ export function CallController(): ReactNode {
           },
           events: {
             onInputTranscriptDelta: (text) => {
-              if (!owns() || closingRef.current) return;
+              if (!owns()) return;
               const current = useVoiceSessionStore.getState();
               current.appendInput(text);
               current.pushCaptionLine({ direction: "input", text });
@@ -1028,7 +1014,6 @@ export function CallController(): ReactNode {
       endRoute,
       ensureSpeech,
       finishLocal,
-      freezeCallVoice,
       lostSessionReason,
       mintAsync,
       queryClient,
@@ -1176,9 +1161,9 @@ export function CallController(): ReactNode {
       voicePlanRef.current =
         capability === null
           ? { kind: "legacy" }
-          : { kind: "initial", saved: null, capability };
+          : { kind: "initial", capability };
       if (capability === null) {
-        useVoiceSessionStore.getState().setVoiceNotice({ kind: "legacy" });
+        useVoiceSessionStore.getState().setVoiceMayChange();
       }
       return null;
     },
@@ -1415,7 +1400,7 @@ function isPermissionRefusal(error: unknown): boolean {
 
 /**
  * Keeps the called chat's session for as long as the call runs, wherever the
- * person goes, and follows it to the one that replaces it.
+ * person goes, and hands the call the one that replaces it, or that none does.
  */
 function CallSession(props: {
   readonly focus: CallTarget;
@@ -1424,7 +1409,7 @@ function CallSession(props: {
 }): null {
   const { conversation, clampSettingsRef } = props;
   const { epicId, chatId, hostId } = props.focus;
-  const handle = useChatSessionHandleForContainer(epicId, chatId, hostId, true);
+  const session = useFollowedChatSessionHandle(epicId, chatId, hostId);
   const harnesses = useGuiHarnessesQueryForClient(
     useHostClientForHostId(hostId),
     { enabled: true, subscribed: true },
@@ -1448,9 +1433,9 @@ function CallSession(props: {
       };
     };
   }, [clampSettingsRef, harnesses, harnessesLine]);
-  useEffect(
-    () => (handle === null ? undefined : conversation.attach(handle.store)),
-    [conversation, handle],
-  );
+  useEffect(() => {
+    if (session === null) conversation.lose();
+    else conversation.attach(session.store);
+  }, [conversation, session]);
   return null;
 }

@@ -1,21 +1,22 @@
 import type { StoreApi } from "zustand";
 import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
-import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
-import { isRetryFeedbackCode } from "@traycer/protocol/host/agent/gui/retry-feedback";
 import type {
   ChatQueueDeliveryPolicy,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import type {
+  OpenChatEvent,
   OpenContentBlock,
   OpenMessage,
 } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { decideSteerSettings } from "@/lib/chats/decide-steer-settings";
 import { resolveSubmitDeliveryPolicy } from "@/lib/chats/resolve-steer-submit";
 import { NO_FILES, sendableContent } from "@/lib/composer/message-files";
-import type { ChatSessionState } from "@/stores/chats/chat-session-store";
-import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
+import type {
+  ChatSessionState,
+  SendChatSessionMessageInput,
+} from "@/stores/chats/chat-session-store";
 import { isTailHydrated } from "@/stores/chats/transcript-window";
 
 /** What a call hears of the chat it is in. */
@@ -24,12 +25,12 @@ export interface CallConversationListener {
   readonly onReady: () => void;
   /** The bot said something to the person since the call went live. */
   readonly onReply: (reply: CallReply) => void;
-  /** Whether the bot's turn runs with something said on the call unanswered. */
+  /** Whether the bot's turn runs with something it took from the call unanswered. */
   readonly onWaiting: (waiting: boolean) => void;
-  /** The turn ended with an error, and what was said on the call has no reply. */
+  /** A turn failed or finished with no reply to something it took from the call. */
   readonly onTurnFailed: () => void;
-  /** The host did not take something said on the call, or never got it. */
-  readonly onSendRefused: () => void;
+  /** Something said on the call did not go through, or the chat is gone for good. */
+  readonly onUnreachable: () => void;
 }
 
 export interface CallReply {
@@ -41,6 +42,8 @@ export interface CallReply {
 /** What a send takes from the call, beside the words. */
 export interface CallSpeaker {
   readonly userId: string;
+  /** Whether Enter in the chat's message box steers a running turn, or queues. */
+  readonly steersByDefault: boolean;
   /** The chat's settings as a message typed in it would carry them. */
   readonly clampSettings: (
     settings: ChatRunSettings,
@@ -55,203 +58,258 @@ export interface CallSpeaker {
  * replaced session repeats nothing and skips nothing.
  */
 export interface CallConversation {
-  /** Reads and sends through `store` until the returned function runs. */
-  readonly attach: (store: ChatStore) => () => void;
+  /** Reads and sends through `store` from now on, in place of any before it. */
+  readonly attach: (store: ChatStore) => void;
+  /** The chat's session has ended and nothing took its place. */
+  readonly lose: () => void;
   /** The call is live: what the chat holds now is history. */
   readonly begin: () => void;
   /** Whether words said now can go; `false` waits for `onReady`. */
   readonly takesWords: () => boolean;
-  /** Sends `said` into the chat; `false` when the chat did not take it. */
+  /** Sends `said` into the chat; `false` when it could only be kept there. */
   readonly send: (said: string, speaker: CallSpeaker) => boolean;
+  /** Leaves `said` in the chat as "Not sent", without sending it now. */
+  readonly keep: (said: string, speaker: CallSpeaker) => void;
   /** The call is over: nothing more is heard, whatever the chat goes on to say. */
   readonly close: () => void;
 }
 
 type ChatStore = Pick<StoreApi<ChatSessionState>, "getState" | "subscribe">;
 
-/** Something in a row that a call acts on once. */
-type Finding =
-  | { readonly kind: "reply"; readonly reply: CallReply }
-  | { readonly kind: "error"; readonly blockId: string };
-
-/** A message of the chat, or the turn being written. */
 interface Row {
-  readonly key: string;
-  readonly findings: ReadonlyArray<Finding>;
+  /** The message's id; `null` for the one being written, the last row. */
+  readonly id: string | null;
+  readonly replies: ReadonlyArray<CallReply>;
 }
 
 /** The transcript a look was taken from; `null` before the first look. */
 interface LookedAt {
   readonly store: ChatStore;
   readonly baselineEpoch: number;
-  readonly hydrationSequence: number;
 }
 
 interface WatchedSend {
   readonly clientActionId: string;
   readonly messageId: string;
-  /** The connection it went out on. */
-  readonly connectionEpoch: number;
+  /** The session it went out on, the only one with a record of it. */
+  readonly store: ChatStore;
 }
 
 export function createCallConversation(
   listener: CallConversationListener,
 ): CallConversation {
   let store: ChatStore | null = null;
-  /** From the call going live to its end; nothing is heard outside it. */
-  let live = false;
+  let unsubscribe = (): void => undefined;
+  /** Nothing is heard before the call is live, or after it is over. */
+  let phase: "dialling" | "live" | "over" = "dialling";
+  let lost = false;
   let lookedAt: LookedAt | null = null;
-  /** Every row seen so far, so a rebuilt transcript shows where news begins. */
-  const knownRows = new Set<string>();
+  /** Every message seen, by id. */
+  const known = new Set<string>();
   const heard = new Set<string>();
-  const findingsByMessage = new WeakMap<OpenMessage, ReadonlyArray<Finding>>();
+  const repliesByMessage = new WeakMap<OpenMessage, ReadonlyArray<CallReply>>();
+  /** Every message sent from the call. */
+  const sent = new Set<string>();
   let unansweredSends: ReadonlyArray<WatchedSend> = [];
-  /** The messages said on the call that no reply has followed yet. */
-  const owed = new Set<string>();
-  let turnId: string | null = null;
-  let turnErrored = false;
-  let waiting = false;
+  /** Sent, and not in the conversation yet: on its way, or queued. */
+  const waitingToStart = new Set<string>();
+  /**
+   * In the conversation with no reply after it yet, with the turn that took
+   * it; `null` while none runs.
+   */
+  const unanswered = new Map<string, string | null>();
+  let events: ReadonlyArray<OpenChatEvent> = [];
+  const seenEvents = new Set<string>();
+  /** The turn the bot is now waited on in. */
+  let waitingIn: string | null = null;
   let ready = false;
+  /** The chat's settings in the session before this one, until this one has them. */
+  let lastSettings: ChatRunSettings | null = null;
 
   const rowsOf = (state: ChatSessionState): ReadonlyArray<Row> => {
     const rows = state.messages.map((message): Row => {
-      const cached = findingsByMessage.get(message);
-      const findings =
+      const cached = repliesByMessage.get(message);
+      const replies =
         cached ??
-        (message.role === "assistant" ? findingsIn(message.blocks) : []);
-      if (cached === undefined) findingsByMessage.set(message, findings);
-      return { key: rowKey(message), findings };
+        (message.role === "assistant" ? repliesIn(message.blocks) : []);
+      if (cached === undefined) repliesByMessage.set(message, replies);
+      return { id: message.messageId, replies };
     });
-    const running = state.liveAssistantMessage;
-    if (running === null) return rows;
-    const findings = findingsIn(running.blocks);
-    return [...rows, { key: running.turnId, findings }];
+    const written = state.liveAssistantMessage;
+    return written === null
+      ? rows
+      : [...rows, { id: null, replies: repliesIn(written.blocks) }];
+  };
+
+  const isKnown = ({ id }: Row): boolean => id !== null && known.has(id);
+
+  /**
+   * Where a new message can stand: after the last one the call has seen, or,
+   * with none of those left, after the first it sent. `null` when neither is
+   * here, so nothing tells what is new from history.
+   */
+  const newsStart = (rows: ReadonlyArray<Row>): number | null => {
+    const seen = rows.findLastIndex(isKnown);
+    const after =
+      seen >= 0
+        ? seen
+        : rows.findIndex(({ id }) => id !== null && sent.has(id));
+    return after < 0 ? null : after + 1;
   };
 
   /**
-   * What has arrived since the last look, oldest first. Between two looks at
-   * one transcript everything unheard is news. When the transcript was
-   * rebuilt (another session or connection) or older rows were loaded into
-   * it, only what stands from the last known row on is.
+   * The replies that have come since the last look, oldest first, each
+   * settling what was said before it. A reply is new only in a message the
+   * call already knew or after one: one that stands before them, or in a
+   * transcript with nothing the call knows, is history.
    */
-  const takeNews = (
-    state: ChatSessionState,
-    from: ChatStore,
-  ): ReadonlyArray<Finding> => {
-    if (
-      !state.snapshotLoaded ||
-      state.transcriptBaselineEpoch !== state.connectionEpoch
-    ) {
-      return [];
-    }
-    const previous = lookedAt;
-    const rebuilt =
-      previous === null ||
-      previous.store !== from ||
-      previous.baselineEpoch !== state.transcriptBaselineEpoch;
-    if (rebuilt && !holdsNewestRows(state)) return [];
-    const rows = rowsOf(state);
-    const loaded =
-      previous?.hydrationSequence !== state.transcriptHydrationSequence;
-    const first = previous === null;
-    lookedAt = {
-      store: from,
-      baselineEpoch: state.transcriptBaselineEpoch,
-      hydrationSequence: state.transcriptHydrationSequence,
-    };
-    const newsFrom = rebuilt || loaded ? newsStart(rows, knownRows) : 0;
-    const news: Finding[] = [];
-    rows.forEach((row, index) => {
-      knownRows.add(row.key);
-      for (const finding of row.findings) {
-        const id = findingId(finding);
-        if (heard.has(id)) continue;
-        heard.add(id);
-        if (!first && index >= newsFrom) news.push(finding);
-      }
+  const takeReplies = (
+    rows: ReadonlyArray<Row>,
+    sameTranscript: boolean,
+  ): ReadonlyArray<CallReply> => {
+    const start = sameTranscript && known.size === 0 ? 0 : newsStart(rows);
+    const news = rows.flatMap((row, index) => {
+      const isNew = isKnown(row) || (start !== null && index >= start);
+      const fresh = row.replies.filter(({ blockId }) => !heard.has(blockId));
+      if (!isNew || fresh.length === 0) return [];
+      settleBefore(rows, index);
+      return fresh;
     });
+    remember(rows);
     return news;
   };
 
-  /** Settles the sends whose fate is now known; whether the host lacks one. */
-  const settleSends = (state: ChatSessionState): boolean => {
+  const remember = (rows: ReadonlyArray<Row>): void => {
+    for (const { id, replies } of rows) {
+      if (id !== null) known.add(id);
+      for (const { blockId } of replies) heard.add(blockId);
+    }
+  };
+
+  /** What was said and is no longer among the rows stood before them all. */
+  const settleBefore = (rows: ReadonlyArray<Row>, reply: number): void => {
+    for (const messageId of unanswered.keys()) {
+      if (rows.findIndex((row) => row.id === messageId) < reply) {
+        unanswered.delete(messageId);
+      }
+    }
+  };
+
+  /** What was said is owed a reply from when it stands in the conversation. */
+  const followSaid = (rows: ReadonlyArray<Row>): void => {
+    for (const { id } of rows) {
+      if (id !== null && waitingToStart.delete(id)) unanswered.set(id, null);
+    }
+  };
+
+  /**
+   * Settles the sends the host has answered: whether one did not go through.
+   * One whose connection went is still the session's, which sends it again.
+   * Another session has no record of it, and shows it or not once it loads.
+   */
+  const settleSends = (from: ChatStore, state: ChatSessionState): boolean => {
     let refused = false;
     unansweredSends = unansweredSends.filter((send) => {
       if (Object.hasOwn(state.acceptedActions, send.clientActionId)) {
         return false;
       }
-      if (
-        Object.hasOwn(state.pendingActions, send.clientActionId) &&
-        !answerIsLost(state, send)
-      ) {
+      if (Object.hasOwn(state.pendingActions, send.clientActionId)) return true;
+      if (send.store !== from && !(showsNow(state) && holdsNewestRows(state))) {
         return true;
       }
       if (holdsMessage(state, send.messageId)) return false;
-      owed.delete(send.messageId);
+      waitingToStart.delete(send.messageId);
       refused = true;
       return false;
     });
     return refused;
   };
 
-  /** Follows the turn; whether it failed with something on the call unanswered. */
-  const followTurn = (state: ChatSessionState): boolean => {
-    const previous = turnId;
-    turnId = state.activeTurn?.turnId ?? null;
+  /**
+   * Settles what each ended turn had taken: whether one failed, or finished,
+   * with something said on the call unanswered. What a Stop ended is not owed
+   * a reply. What another interrupt ended is the next turn's: a message
+   * steered in ends a turn that way.
+   */
+  const followEnds = (state: ChatSessionState): boolean => {
+    if (state.events === events) return false;
+    events = state.events;
     let failed = false;
     for (const event of state.events) {
-      if (event.type !== "send.failed" || event.messageId === null) continue;
-      if (owed.delete(event.messageId)) failed = true;
-    }
-    if (previous === null || previous === turnId) return failed;
-    failed = failed || (turnErrored && owed.size > 0);
-    turnErrored = false;
-    // What the ended turn had taken is settled; what still waits for a turn,
-    // or started this one, is still owed a reply.
-    const startedBy = state.activeTurn?.userMessageId ?? null;
-    for (const messageId of owed) {
-      if (messageId !== startedBy && transcriptHolds(state, messageId)) {
-        owed.delete(messageId);
+      if (seenEvents.has(event.eventId)) continue;
+      seenEvents.add(event.eventId);
+      const ending = endingOf(event);
+      if (ending === null) continue;
+      const { messageId } = event;
+      if (ending === "failed" && messageId !== null) {
+        failed = waitingToStart.delete(messageId) || failed;
+      }
+      for (const [said, turnId] of unanswered) {
+        if (
+          said !== messageId &&
+          (turnId === null || turnId !== event.turnId)
+        ) {
+          continue;
+        }
+        if (ending === "handed on") {
+          unanswered.set(said, null);
+          continue;
+        }
+        unanswered.delete(said);
+        failed = failed || ending !== "stopped";
       }
     }
     return failed;
   };
-
-  /** The replies among the news, oldest first; each settles what was owed one. */
-  const takeReplies = (
-    news: ReadonlyArray<Finding>,
-  ): ReadonlyArray<CallReply> =>
-    news.flatMap((finding): CallReply[] => {
-      turnErrored = finding.kind === "error";
-      if (finding.kind === "error") return [];
-      owed.clear();
-      return [finding.reply];
-    });
 
   /** Whether a wait ended, and whether one began, since the last look. */
   const followWait = (
     state: ChatSessionState,
     replied: boolean,
   ): { readonly ended: boolean; readonly began: boolean } => {
-    const now =
-      owed.size > 0 &&
-      state.runStatus === "running" &&
-      state.activeTurn !== null;
+    const turn = state.activeTurn;
+    const running =
+      turn?.status === "starting" || turn?.status === "running"
+        ? turn.turnId
+        : null;
+    for (const [said, takenBy] of unanswered) {
+      if (takenBy === null) unanswered.set(said, running);
+    }
+    const before = waitingIn;
+    waitingIn = [...unanswered.values()].includes(running) ? running : null;
     // A wait that a reply ended and another message began in one look is a new
     // wait: it is heard to end first.
-    const ended = waiting && (!now || replied);
-    const began = now && (!waiting || ended);
-    waiting = now;
-    return { ended, began };
+    const ended = before !== null && (before !== waitingIn || replied);
+    return { ended, began: waitingIn !== null && (before === null || ended) };
+  };
+
+  /** What the chat, as its own connection shows it, says since the last look. */
+  const readChat = (
+    from: ChatStore,
+    state: ChatSessionState,
+  ): {
+    readonly replies: ReadonlyArray<CallReply>;
+    readonly failed: boolean;
+  } => {
+    const sameTranscript =
+      lookedAt?.store === from &&
+      lookedAt.baselineEpoch === state.transcriptBaselineEpoch;
+    if (!showsNow(state) || (!sameTranscript && !holdsNewestRows(state))) {
+      return { replies: [], failed: false };
+    }
+    lookedAt = { store: from, baselineEpoch: state.transcriptBaselineEpoch };
+    const rows = rowsOf(state);
+    followSaid(rows);
+    const replies = takeReplies(rows, sameTranscript);
+    return { replies, failed: followEnds(state) };
   };
 
   const look = (): void => {
     const from = store;
-    if (from === null || !live) return;
+    if (from === null || phase !== "live") return;
     const state = from.getState();
-    const refused = settleSends(state);
-    const replies = takeReplies(takeNews(state, from));
-    const failed = followTurn(state);
+    const refused = settleSends(from, state);
+    const { replies, failed } = readChat(from, state);
     const wait = followWait(state, replies.length > 0);
     const wasReady = ready;
     ready = takesWords();
@@ -261,85 +319,111 @@ export function createCallConversation(
     for (const reply of replies) listener.onReply(reply);
     if (wait.began) listener.onWaiting(true);
     if (failed) listener.onTurnFailed();
-    if (refused) listener.onSendRefused();
+    if (refused || lost || state.connectionStatus === "closed") {
+      listener.onUnreachable();
+    }
     if (ready && !wasReady) listener.onReady();
   };
 
-  const takesWords = (): boolean => {
-    if (store === null || !live) return false;
-    // A session that closed before it ever loaded will not load: the send is
-    // made, and refused, rather than held for good.
-    return (
-      lookedAt?.store === store ||
-      store.getState().connectionStatus === "closed"
+  const takesWords = (): boolean =>
+    store !== null && phase === "live" && lookedAt?.store === store;
+
+  const settingsIn = (state: ChatSessionState): ChatRunSettings | null =>
+    state.currentComposerSettings ?? state.chat?.settings ?? lastSettings;
+
+  /** `said` as the chat's own message box would send it; `null` without settings. */
+  const messageOf = (
+    state: ChatSessionState,
+    said: string,
+    speaker: CallSpeaker,
+  ): SendChatSessionMessageInput | null => {
+    const chosen = settingsIn(state);
+    const content = sendableContent(plainTextPromptContent(said), NO_FILES);
+    if (chosen === null || content === null) return null;
+    const settings = speaker.clampSettings(
+      chosen,
+      state.autoPermissionModeProtocolSupported,
     );
+    return {
+      content,
+      sender: { type: "user", userId: speaker.userId },
+      settings,
+      attachments: [],
+      deliveryPolicy: spokenDeliveryPolicy(
+        state,
+        settings,
+        speaker.steersByDefault,
+      ),
+      restore: null,
+      spoken: true,
+    };
   };
 
   return {
     attach: (next) => {
+      if (phase === "over" || next === store) return;
+      unsubscribe();
+      if (store !== null) lastSettings = settingsIn(store.getState());
       store = next;
+      lost = false;
       ready = false;
-      // Another session has no record of these, so nothing would answer them.
-      unansweredSends = [];
-      const unsubscribe = next.subscribe(look);
+      unsubscribe = next.subscribe(look);
       look();
-      return () => {
-        unsubscribe();
-        if (store !== next) return;
-        store = null;
-        ready = false;
-      };
+    },
+    lose: () => {
+      lost = true;
+      look();
     },
     begin: () => {
-      live = true;
+      if (phase !== "dialling") return;
+      phase = "live";
+      const state = store?.getState();
+      if (state !== undefined && holdsNewestRows(state)) {
+        remember(rowsOf(state));
+      }
       look();
     },
     takesWords,
     send: (said, speaker) => {
       if (store === null) return false;
       const state = store.getState();
-      const chosen = state.currentComposerSettings ?? state.chat?.settings;
-      const content = sendableContent(plainTextPromptContent(said), NO_FILES);
-      if (chosen === undefined || chosen === null || content === null) {
+      const message = messageOf(state, said, speaker);
+      if (message === null) return false;
+      const action = state.sendMessage(message);
+      if (action === null) {
+        state.keepSpokenMessage(message);
         return false;
       }
-      const settings = speaker.clampSettings(
-        chosen,
-        state.autoPermissionModeProtocolSupported,
-      );
-      const sent = state.sendMessage({
-        content,
-        sender: { type: "user", userId: speaker.userId },
-        settings,
-        attachments: [],
-        deliveryPolicy: spokenDeliveryPolicy(state, settings),
-        restore: null,
-      });
-      if (sent === null) return false;
-      owed.add(sent.messageId);
-      unansweredSends = [
-        ...unansweredSends,
-        { ...sent, connectionEpoch: state.connectionEpoch },
-      ];
+      sent.add(action.messageId);
+      waitingToStart.add(action.messageId);
+      unansweredSends = [...unansweredSends, { ...action, store }];
       // The answer can already be in, and the turn can already run.
       look();
       return true;
     },
+    keep: (said, speaker) => {
+      const state = store?.getState();
+      if (state === undefined) return;
+      const message = messageOf(state, said, speaker);
+      if (message !== null) state.keepSpokenMessage(message);
+    },
     close: () => {
-      live = false;
+      phase = "over";
+      unsubscribe();
     },
   };
 }
 
 /**
- * How words said on the call go in while a turn runs: steered into it, as a
- * typed message in a bot's chat is, unless the settings it now has would end
- * that turn. A typed message can ask about that first and a spoken one cannot,
- * so it waits for the turn after.
+ * How words said on the call go in while a turn runs: as Enter in the chat's
+ * message box places a typed message, except that one whose settings would end
+ * that turn waits for the turn after. A typed message can ask about that first
+ * and a spoken one cannot.
  */
 function spokenDeliveryPolicy(
   state: ChatSessionState,
   settings: ChatRunSettings,
+  steersByDefault: boolean,
 ): ChatQueueDeliveryPolicy {
   const decision = decideSteerSettings(state.activeTurn, settings);
   if (decision.kind === "interrupt_restart") return "auto";
@@ -348,57 +432,46 @@ function spokenDeliveryPolicy(
     activeTurnStatus: state.activeTurn?.status ?? null,
     steerEnabled: true,
     steerProtocolSupported: state.steerProtocolSupported,
-    steerByDefault: true,
+    steerByDefault: steersByDefault,
   });
 }
 
-function rowKey(message: OpenMessage): string {
-  return message.role === "assistant"
-    ? (message.turnId ?? message.messageId)
-    : message.messageId;
+/** How an event of the chat ends a turn, or a message that never had one. */
+function endingOf(
+  event: OpenChatEvent,
+): "failed" | "finished" | "stopped" | "handed on" | null {
+  switch (event.type) {
+    case "send.failed":
+      return "failed";
+    case "turn.completed":
+      return "finished";
+    case "turn.stopped":
+      return "stopped";
+    case "turn.interrupted":
+      return event.severity === "error" ? "failed" : "handed on";
+    default:
+      return null;
+  }
 }
 
-function findingId(finding: Finding): string {
-  return finding.kind === "reply" ? finding.reply.blockId : finding.blockId;
-}
-
-function findingsIn(
+function repliesIn(
   blocks: ReadonlyArray<OpenContentBlock>,
-): ReadonlyArray<Finding> {
-  return blocks.flatMap((block): Finding[] => {
-    const { blockId } = block;
-    if (block.type === "tool_call") {
-      const message = personMessageOf(block);
-      return message?.reached === true
-        ? [{ kind: "reply", reply: { blockId, text: message.text } }]
-        : [];
-    }
-    return endsTurnInError(block) ? [{ kind: "error", blockId }] : [];
+): ReadonlyArray<CallReply> {
+  return blocks.flatMap((block): CallReply[] => {
+    if (block.type !== "tool_call") return [];
+    const message = personMessageOf(block);
+    return message?.reached === true
+      ? [{ blockId: block.blockId, text: message.text }]
+      : [];
   });
 }
 
-/** An error of the turn itself: not a retry's note, nor a helper's own error. */
-function endsTurnInError(block: OpenContentBlock): boolean {
+/** Whether the chat shows what the connection it now has says it holds. */
+function showsNow(state: ChatSessionState): boolean {
   return (
-    block.type === "error" &&
-    (block.parentBlockId ?? null) === null &&
-    !isRetryFeedbackCode(block.code) &&
-    block.code !== QUEUE_PAUSED_AFTER_ERROR_CODE
+    state.snapshotLoaded &&
+    state.transcriptBaselineEpoch === state.connectionEpoch
   );
-}
-
-/**
- * Where news begins in a transcript that was rebuilt or grew at its start: at
- * the last known row, from the first message of its turn, since a turn that
- * went on can have said more in any of them. All of it is news when no row of
- * it is known.
- */
-function newsStart(
-  rows: ReadonlyArray<Row>,
-  known: ReadonlySet<string>,
-): number {
-  const last = rows.findLast((row) => known.has(row.key));
-  return last === undefined ? 0 : rows.findIndex((row) => row.key === last.key);
 }
 
 /** Whether the rows held reach the chat's end, so a missing one is truly absent. */
@@ -406,33 +479,11 @@ function holdsNewestRows(state: ChatSessionState): boolean {
   return isTailHydrated(state.transcriptWindow);
 }
 
-function transcriptHolds(state: ChatSessionState, messageId: string): boolean {
-  return state.messages.some((message) => message.messageId === messageId);
-}
-
-/**
- * Whether a send's connection went before the host answered it, and the chat
- * as the next connection shows it can tell whether the host has it. The
- * session keeps such a send pending for good: it has no composer copy.
- */
-function answerIsLost(state: ChatSessionState, send: WatchedSend): boolean {
-  return (
-    send.connectionEpoch < state.connectionEpoch &&
-    state.transcriptBaselineEpoch === state.connectionEpoch &&
-    holdsNewestRows(state) &&
-    state.messageDelivery?.messageId !== send.messageId
-  );
-}
-
-/** Whether the host has the message: a row this app drew for it does not count. */
 function holdsMessage(state: ChatSessionState, messageId: string): boolean {
   return (
-    transcriptHolds(state, messageId) ||
+    state.messages.some((message) => message.messageId === messageId) ||
     state.queue.items.some(
-      (item) =>
-        item.kind === "prompt" &&
-        item.messageId === messageId &&
-        !isOptimisticQueuedItem(item),
+      (item) => item.kind === "prompt" && item.messageId === messageId,
     )
   );
 }

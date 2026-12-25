@@ -213,17 +213,6 @@ describe("what the person said", () => {
     expect(store.takeOpenSpanTo(18)).toBe("four");
   });
 
-  it("dropOpenSpan lets what was said go, and a later take is not shifted by it", () => {
-    const store = useVoiceSessionStore.getState();
-    store.appendInput("never mind");
-    store.dropOpenSpan();
-    expect(useVoiceSessionStore.getState().openSpan).toBe("");
-
-    store.appendInput("go ahead now");
-
-    expect(store.takeOpenSpanTo(18)).toBe("go ahead");
-  });
-
   it.each([
     [
       "a new call begins",

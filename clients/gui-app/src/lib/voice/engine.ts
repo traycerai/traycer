@@ -100,9 +100,6 @@ export interface VoiceEngine {
   close(): Promise<void>;
 }
 
-/** A factory, so the controller picks an engine without naming its module. */
-export type VoiceEngineFactory = () => VoiceEngine;
-
 export class VoiceEngineError extends Error {
   constructor(
     readonly code:

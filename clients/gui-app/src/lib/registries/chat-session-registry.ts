@@ -262,6 +262,9 @@ export function getChatSessionRegistry(): ChatSessionRegistry {
   return registry;
 }
 
+/** The mounted `useFollowedChatSessionHandle`s, each a hold on its epic. */
+const follows = new Set<{ readonly epicId: string }>();
+
 // The cross-plane wiring for a park verdict, both halves anchored HERE because
 // this module is downstream of both: it already imports `epic-parking`, which
 // imports the open-epic registry, so it can reach either without closing a
@@ -273,7 +276,11 @@ export function getChatSessionRegistry(): ChatSessionRegistry {
 // registry's signal, which an epic with no session entry never emits, so
 // without this the refusal is permanent for exactly the epics whose chats
 // caused it.
-setEpicChatWorkProbe((epicId) => registry.unsettledWorkForEpic(epicId));
+setEpicChatWorkProbe((epicId) => {
+  const chats = registry.unsettledWorkForEpic(epicId);
+  const followed = [...follows].some((follow) => follow.epicId === epicId);
+  return { ...chats, unsettled: chats.unsettled || followed };
+});
 
 /**
  * Evicts any cached `CHAT_NOT_VISIBLE` session for `(epicId, chatId, hostId)`
@@ -1513,6 +1520,38 @@ export function useChatSessionHandleForContainer(
       runtime,
     ).binding?.handle ?? null
   );
+}
+
+/**
+ * The chat's session as the registry holds it now, kept open for as long as
+ * the caller is mounted: until then its epic is not parked, however quiet the
+ * chat is. It moves to the session that takes an ended one's place, and is
+ * `null` while there is none.
+ */
+export function useFollowedChatSessionHandle(
+  epicId: string,
+  chatId: string,
+  hostId: string,
+): ChatSessionStoreHandle | null {
+  const runtime = useChatSessionRuntime();
+  const { binding, reacquire } = usePrimaryChatSessionBinding(
+    { epicId, chatId, hostId, enabled: true, fatalCloseNotification: "silent" },
+    runtime,
+  );
+  const leased = binding?.handle ?? null;
+  const current = useExistingChatSessionHandle(epicId, chatId, hostId);
+  useEffect(() => {
+    if (leased !== null && current !== null && leased !== current) reacquire();
+  }, [current, leased, reacquire]);
+  useEffect(() => {
+    const follow = { epicId };
+    follows.add(follow);
+    return () => {
+      follows.delete(follow);
+      retryDeferredEpicParks();
+    };
+  }, [epicId]);
+  return current;
 }
 
 export interface AcquiredChatSessionBinding {

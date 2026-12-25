@@ -117,6 +117,7 @@ import {
   deadSendAccountClauses,
   displacedRestorationNotice,
   EMPTY_DEAD_SEND_ACCOUNT,
+  isComposedOrSpoken,
   worktreeSweepFor,
   type DeadSendAccount,
   type WorktreeSweepAccount,
@@ -1317,6 +1318,8 @@ export interface PendingChatAction {
    * as "Not sent" (`unsent-message-store`).
    */
   readonly resent?: true;
+  /** See {@link SendChatSessionMessageInput.spoken}. */
+  readonly spoken?: true;
   /**
    * Queue row targeted by a queue mutation - edit, cancel, reorder, steer,
    * abort-steer, settings update - and `null` for every other action. The
@@ -2825,6 +2828,11 @@ export interface ChatSessionState {
     input: SendChatSessionMessageInput,
   ) => SentChatMessageAction | null;
   /**
+   * Leaves a message said on a call in the chat as "Not sent". One said while
+   * the chat is away goes out by itself, once, when the chat is back.
+   */
+  keepSpokenMessage: (input: SendChatSessionMessageInput) => void;
+  /**
    * Sends a "Not sent" message again as it first went out, with `content` its
    * document and image bytes. It stays saved until the host has it. Answers
    * whether it went out.
@@ -4142,7 +4150,8 @@ export function messageDeliveryIsFrom(
 }
 
 /**
- * Whether a refusal or loss leaves this send in the chat as "Not sent". Not
+ * Whether a refusal leaves this send in the chat as "Not sent": one that has
+ * gone out before, or a spoken one, which has no composer to go back to. Not
  * one the host's delivery view names: that view hands its message back.
  */
 function staysUnsent(
@@ -4150,7 +4159,7 @@ function staysUnsent(
   delivery: ChatMessageDeliveryV169 | null,
 ): boolean {
   return (
-    pending.resent === true &&
+    (pending.resent === true || pending.spoken === true) &&
     !messageDeliveryNames(delivery, pending.messageId)
   );
 }
@@ -4177,14 +4186,14 @@ function rejectionReturnsPick(
 
 /**
  * What a send needs to go out again as it first did, or `null` for one that
- * has no composer copy or whose sign-in has ended.
+ * is neither the composer's nor spoken, or whose sign-in has ended.
  */
 function resendableContent(send: PendingChatAction) {
   const { messageId, restore, wireContent, sender, settings, accountContext } =
     send;
   if (
     messageId === null ||
-    restore === null ||
+    !isComposedOrSpoken(send) ||
     wireContent === null ||
     sender === null ||
     settings === null ||
@@ -7289,6 +7298,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // A message sent again goes out with its image bytes.
           hashOnlyRetry: input.resent,
           ...(input.resent ? { resent: true } : {}),
+          ...(input.spoken === true ? { spoken: true } : {}),
           // The document that actually went on the wire, which is NOT
           // `restore.content`: the composer appends annotation crop atoms
           // and converts slash commands AFTER capturing the restore
@@ -7374,10 +7384,14 @@ export function createChatSessionStoreWithNotificationDependencies(
         sender: message.sender,
         settings: message.settings,
         deliveryPolicy: message.deliveryPolicy,
-        restore: {
-          content: message.restoreContent,
-          browserAnnotations: message.browserAnnotations,
-        },
+        ...(message.spoken === true
+          ? { spoken: true, restore: null }
+          : {
+              restore: {
+                content: message.restoreContent,
+                browserAnnotations: message.browserAnnotations,
+              },
+            }),
         accountContext: message.accountContext,
         sentFromHostId: message.sentFromHostId,
         worktreeIntent: unsentFolders(message, options.hostId),
@@ -7403,6 +7417,34 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (saved) observeDesktopChatDraftSends(chatDraftScope, [send.messageId]);
     };
 
+    /** What was said while the chat was away, by message id. */
+    const spokenWhileAway = new Map<string, SendableContent>();
+    const keepSpokenMessage = (input: SendChatSessionMessageInput): void => {
+      const messageId = uuidv4();
+      keepUnsent({
+        messageId,
+        content: input.content,
+        spoken: true,
+        restoreContent: input.content,
+        browserAnnotations: [],
+        sender: input.sender,
+        settings: input.settings,
+        accountContext: useAccountContextStore.getState().accountContext,
+        sentFromHostId: sentFromHostIdSnapshot(),
+        deliveryPolicy: input.deliveryPolicy,
+        worktreeIntent: null,
+        sentAt: Date.now(),
+        reason: null,
+      });
+      if (!canSendAction(get)) spokenWhileAway.set(messageId, input.content);
+    };
+    const sendSpokenWhileAway = (): void => {
+      for (const [messageId, content] of spokenWhileAway) {
+        retryUnsent(messageId, content);
+      }
+      spokenWhileAway.clear();
+    };
+
     const keepUnsentSend = (
       send: PendingChatAction,
       reason: string | null,
@@ -7412,9 +7454,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       const { restore, wireContent, ...sentWith } = content;
       keepUnsent({
         ...sentWith,
+        ...(send.spoken === true ? { spoken: true } : {}),
         content: wireContent,
-        restoreContent: restore.content,
-        browserAnnotations: restore.browserAnnotations,
+        restoreContent: restore?.content ?? wireContent,
+        browserAnnotations: restoreAnnotationsOf(restore),
         worktreeIntent: send.restoreWorktreeIntent,
         sentAt: send.createdAt,
         reason,
@@ -7449,6 +7492,22 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     /**
+     * A spoken send the host has not answered when this session ends. It has
+     * no composer to go back to, so its chat keeps it.
+     */
+    const keepUnansweredSpeech = (): void => {
+      const { pendingActions, messageDelivery } = get();
+      for (const send of Object.values(pendingActions)) {
+        if (
+          send.spoken === true &&
+          !messageDeliveryNames(messageDelivery, send.messageId)
+        ) {
+          keepUnsentSend(send, null);
+        }
+      }
+    };
+
+    /**
      * Keeps what was lost twice, and sends the rest again, under the same action and
      * message ids: the host answers one it already settled from its record and
      * runs one it never saw. The action is already pending on this connection,
@@ -7473,7 +7532,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           clientActionId: send.clientActionId,
           content: wireContent,
           worktreeIntent: send.restoreWorktreeIntent,
-          browserAnnotations: [...restore.browserAnnotations],
+          browserAnnotations: [...restoreAnnotationsOf(restore)],
         });
         armUnconfirmedSendDeadline({ set, get }, send.clientActionId);
       }
@@ -8355,6 +8414,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       reviewResumedDraftTakes();
       returnReconciledDraftSends(returnedDraftSends);
       settleLostSends(lostSends);
+      sendSpokenWhileAway();
       returnReconciledQueueEdits(queueEditSettlement.settlements);
       // The retransmit itself, after the records are re-stamped. The same
       // frame the action first went out as - same client action id, so the
@@ -17773,6 +17833,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         return sent;
       },
 
+      keepSpokenMessage,
       retryUnsentMessage: retryUnsent,
       setCurrentComposerSettings: (settings) => {
         set((state) => {
@@ -19524,7 +19585,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         // `identityTeardownInProgress`. The prompt is dropped with the
         // outgoing account rather than written where the next one would find
         // it.
-        if (!identityTeardownInProgress) handOffUnrecordedPromptToStash();
+        if (!identityTeardownInProgress) {
+          handOffUnrecordedPromptToStash();
+          keepUnansweredSpeech();
+        }
         clearSuppressedNotices();
         unsubscribeSweptObserver();
         stickySweptByAction.clear();
@@ -21392,6 +21456,12 @@ export interface SendChatSessionMessageInput {
    * the composer's next message.
    */
   readonly restore: ChatSendRestore | null;
+  /**
+   * The words were said on a call. They were never in the composer, so
+   * `restore` is `null` and nothing goes back there: a spoken message that
+   * cannot be delivered stays in the chat as "Not sent".
+   */
+  readonly spoken?: true;
 }
 
 /**

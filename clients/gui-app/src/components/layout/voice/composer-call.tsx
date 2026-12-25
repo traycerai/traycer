@@ -1,6 +1,7 @@
-import { use, type ReactNode } from "react";
+import { use, useLayoutEffect, type ReactNode } from "react";
 import { Captions, Mic, MicOff, Phone } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
+import { useCourierChatSkin } from "@/components/courier/use-courier-chat";
 import { ToolbarIconButton } from "@/components/home/toolbar/toolbar-buttons";
 import { CallVoiceNotice } from "@/components/layout/voice/call-voice-notice";
 import { ComposerCallContext } from "@/components/layout/voice/composer-call-context";
@@ -58,18 +59,33 @@ function TargetCallButton(props: { readonly target: CallTarget }): ReactNode {
 }
 
 /**
+ * Tells the call how Enter in its box places a message, which is how it places
+ * what is said. The person can switch the chat's view while the call runs, and
+ * the last answer holds when they leave the chat.
+ */
+function CallPlacement(props: { readonly target: CallTarget }): null {
+  const steersByDefault = useCourierChatSkin(props.target.chatId);
+  useLayoutEffect(() => {
+    useVoiceSessionStore.getState().setSteersByDefault(steersByDefault);
+  }, [steersByDefault]);
+  return null;
+}
+
+/**
  * The toolbar row of a box whose call runs or has just ended, with the box's
  * own Send at its end. `compact` is the one row beside the field while a
- * phone's keyboard is up: End, and nothing that needs room.
+ * phone's keyboard is up: End of a running call, and nothing that needs room.
  */
 export function ComposerCallRow(props: {
   readonly compact: boolean;
   readonly send: ReactNode;
 }): ReactNode {
   const { compact, send } = props;
+  const target = use(ComposerCallContext);
   const running = useVoiceSessionStore((state) => state.phase !== "idle");
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
+      {running && target !== null ? <CallPlacement target={target} /> : null}
       {compact ? null : (
         <>
           <CallVoiceNotice />
@@ -77,8 +93,7 @@ export function ComposerCallRow(props: {
         </>
       )}
       <div className="flex min-w-0 items-center gap-2">
-        {running ? <CallBar compact={compact} /> : null}
-        {running || compact ? null : <VoiceOutcomeLine />}
+        {running ? <CallBar compact={compact} /> : <VoiceOutcomeLine />}
         {send}
       </div>
     </div>

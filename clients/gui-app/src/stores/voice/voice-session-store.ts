@@ -71,19 +71,6 @@ export type VoiceRefusal =
    */
   | "calls-unavailable";
 
-/**
- * What the call says about its voice while it runs: the saved voice is not
- * offered, so the default speaks (`fallback`); or the connection offers no
- * choice of voice, so nothing about it is promised (`legacy`).
- */
-export type CallVoiceNotice =
-  | {
-      readonly kind: "fallback";
-      readonly saved: string;
-      readonly voice: string;
-    }
-  | { readonly kind: "legacy" };
-
 export type VoiceAvailability =
   /** The server has not said yet: Call waits. */
   | "unknown"
@@ -159,14 +146,16 @@ export interface VoiceSessionState {
   readonly captionLines: ReadonlyArray<CaptionLine>;
   readonly muted: boolean;
   readonly driver: VoiceSessionDriver | null;
-  /** What the call in progress says about its voice; `null` with nothing to say. */
-  readonly voiceNotice: CallVoiceNotice | null;
   /**
-   * The voice the server confirmed for the call in progress, which every
-   * renewal keeps; `null` before the first confirmation and for the whole of
-   * a call on a connection that offers no choice of voice.
+   * The connection offers no choice of voice, so nothing keeps the voice of
+   * the call in progress the same when its session is renewed.
    */
-  readonly attestedVoice: string | null;
+  readonly voiceMayChange: boolean;
+  /**
+   * Whether Enter in the message box the call was placed from steers a running
+   * turn, or queues, as that box last said.
+   */
+  readonly steersByDefault: boolean;
   /**
    * The sign-in now current, as an opaque count: it moves only when the
    * signed-in identity is retired (a confirmed sign-out or a switch of
@@ -182,8 +171,8 @@ export interface VoiceSessionState {
   readonly lastCallSignIn: number;
 
   readonly setAvailability: (availability: VoiceAvailability) => void;
-  readonly setVoiceNotice: (notice: CallVoiceNotice | null) => void;
-  readonly setAttestedVoice: (voice: string) => void;
+  readonly setVoiceMayChange: () => void;
+  readonly setSteersByDefault: (steersByDefault: boolean) => void;
   /** A new call begins with `focus`: a new token and a new engine generation. */
   readonly sessionConnecting: (focus: CallTarget, title: string) => void;
   /** The engine is being replaced under the same call: a new generation only. */
@@ -203,8 +192,6 @@ export interface VoiceSessionState {
    * `inputHeard` reading); `null` with nothing said there.
    */
   readonly takeOpenSpanTo: (position: number) => string | null;
-  /** Lets what was said since the last boundary go. */
-  readonly dropOpenSpan: () => void;
   readonly setActivity: (activity: SpeechActivity) => void;
   readonly setCaptions: (on: boolean) => void;
   readonly pushCaptionLine: (line: CaptionDelta) => void;
@@ -248,8 +235,7 @@ function idleSession(state: VoiceSessionState): Partial<VoiceSessionState> {
     activity: CLEAR_ACTIVITY,
     captionLines: NO_CAPTIONS,
     muted: false,
-    voiceNotice: null,
-    attestedVoice: null,
+    voiceMayChange: false,
   };
 }
 
@@ -272,14 +258,14 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
   captionLines: NO_CAPTIONS,
   muted: false,
   driver: null,
-  voiceNotice: null,
-  attestedVoice: null,
+  voiceMayChange: false,
+  steersByDefault: false,
   signIn: 0,
   lastCallSignIn: 0,
 
   setAvailability: (availability) => set({ availability }),
-  setVoiceNotice: (voiceNotice) => set({ voiceNotice }),
-  setAttestedVoice: (attestedVoice) => set({ attestedVoice }),
+  setVoiceMayChange: () => set({ voiceMayChange: true }),
+  setSteersByDefault: (steersByDefault) => set({ steersByDefault }),
   sessionConnecting: (focus, title) =>
     set({
       phase: "connecting",
@@ -294,8 +280,7 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
       openSpanStart: 0,
       sessionToken: get().sessionToken + 1,
       engineGeneration: get().engineGeneration + 1,
-      voiceNotice: null,
-      attestedVoice: null,
+      voiceMayChange: false,
       lastCallSignIn: get().signIn,
     }),
   engineReplacing: () =>
@@ -344,10 +329,6 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
     const said = openSpan.slice(0, length).trim();
     set({ openSpan: openSpan.slice(length), openSpanStart: position });
     return said.length === 0 ? null : said;
-  },
-  dropOpenSpan: () => {
-    if (get().openSpan.length === 0) return;
-    set({ openSpan: "", openSpanStart: get().inputHeard });
   },
   setActivity: (activity) => {
     const current = get().activity;

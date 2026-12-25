@@ -196,7 +196,7 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
     />
   );
   // The same for a call placed from this box, with Send kept in it.
-  const callShown = useComposerCallShown();
+  const callShown = useComposerCallShown(recordingDictation !== null, focusRow);
   if (callShown) {
     return (
       <div

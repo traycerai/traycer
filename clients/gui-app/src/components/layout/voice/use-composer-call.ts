@@ -15,18 +15,23 @@ import {
 
 /**
  * Whether this message box draws the call in place of its toolbar row: while
- * the call placed from it runs, and until the line about how it went is
- * dismissed.
+ * the call placed from it runs, and then until the line about how it went is
+ * dismissed. That line never takes the place of a recording's controls, or of
+ * the one row beside the field while a phone's keyboard is up.
  */
-export function useComposerCallShown(): boolean {
+export function useComposerCallShown(
+  recording: boolean,
+  focusRow: boolean,
+): boolean {
   const target = use(ComposerCallContext);
   return useVoiceSessionStore(
     (state) =>
       target !== null &&
       callPlacedFrom(state, target) &&
       (state.phase !== "idle" ||
-        state.endReason !== null ||
-        state.refusal !== null),
+        (!recording &&
+          !focusRow &&
+          (state.endReason !== null || state.refusal !== null))),
   );
 }
 
