@@ -233,6 +233,9 @@ async function mountComposer(options: MountOptions): Promise<{
   const editor = await screen.findByTestId("composer-editor");
   await waitFor(() => expect(editorOf(editor).isInitialized).toBe(true));
   typeInto(editor, "hello");
+  // Whether focus that reaches Send counts as the keyboard's depends on where
+  // it was, and the box takes its own only later.
+  act(() => editor.focus());
   return {
     editor,
     setSendOff: (sendOff) => {
@@ -266,6 +269,35 @@ function tap(target: HTMLElement): void {
   act(() => target.focus());
   fireEvent.pointerUp(target, touch);
   fireEvent.click(target, { detail: 1 });
+}
+
+/** Send with the wrapper its tooltip opens from. */
+function sendWrapper(): Element {
+  const wrapper = send().closest("[data-send-off]");
+  if (wrapper === null) throw new Error("Send is not off");
+  return wrapper;
+}
+
+function hoverSend(): void {
+  fireEvent.pointerEnter(send(), { pointerType: "mouse" });
+  fireEvent.pointerMove(send(), { pointerType: "mouse" });
+}
+
+/** The pointer leaves Send and moves on, well clear of its tooltip. */
+function leaveSend(): void {
+  fireEvent.pointerLeave(sendWrapper(), { pointerType: "mouse" });
+  fireEvent.pointerMove(document.body, {
+    pointerType: "mouse",
+    clientX: 500,
+    clientY: 500,
+  });
+}
+
+/** Enter on a focused button, which clicks it unless the key is refused. */
+function pressEnterOnSend(repeat: boolean): void {
+  if (fireEvent.keyDown(send(), { key: "Enter", repeat })) {
+    fireEvent.click(send(), { detail: 0 });
+  }
 }
 
 function advance(ms: number): void {
@@ -318,6 +350,74 @@ describe('a send refused while Send is off, with sendDisabledNotice="tooltip"', 
     expect(tooltipText()).toBe(HINT);
     advance(1);
     expect(tooltipText()).toBeNull();
+  });
+
+  it("keeps the tooltip past 4 s under a pointer that pressed Send, until it leaves", async () => {
+    await mountComposer(idle);
+    vi.useFakeTimers();
+    hoverSend();
+    fireEvent.pointerDown(send(), { pointerType: "mouse" });
+    fireEvent.pointerUp(send(), { pointerType: "mouse" });
+    fireEvent.click(send(), { detail: 1 });
+
+    advance(4_000);
+
+    expect(tooltipText()).toBe(HINT);
+    expect(spokenRegions()).toHaveLength(0);
+    leaveSend();
+    expect(tooltipText()).toBeNull();
+  });
+
+  it.each([
+    ["the pointer", hoverSend],
+    [
+      "keyboard focus",
+      () => {
+        act(() => send().focus());
+      },
+    ],
+  ])(
+    "stays open after an ask that %s reached Send during",
+    async (_name, reach) => {
+      const { editor } = await mountComposer(idle);
+      vi.useFakeTimers();
+      pressEnter(editor);
+      advance(1_000);
+
+      reach();
+      advance(3_000);
+
+      expect(spokenRegions()).toHaveLength(0);
+      expect(tooltipText()).toBe(HINT);
+    },
+  );
+
+  it("closes itself again once the pointer and the focus have left Send", async () => {
+    const { editor } = await mountComposer(idle);
+    vi.useFakeTimers();
+    hoverSend();
+    leaveSend();
+    act(() => send().focus());
+    act(() => send().blur());
+
+    pressEnter(editor);
+    advance(4_000);
+
+    expect(tooltipText()).toBeNull();
+  });
+
+  it("asks once for an Enter held on a focused Send", async () => {
+    await mountComposer(idle);
+    vi.useFakeTimers();
+    act(() => send().focus());
+    pressEnterOnSend(false);
+    expect(spokenRegions()).toHaveLength(1);
+
+    advance(3_000);
+    pressEnterOnSend(true);
+    advance(1_000);
+
+    expect(spokenRegions()).toHaveLength(0);
   });
 
   it("opens again on an Enter soon after Escape closed it", async () => {

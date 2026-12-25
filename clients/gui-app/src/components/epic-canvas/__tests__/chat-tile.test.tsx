@@ -3,6 +3,7 @@ import { HIDDEN_FLUSH_INTERVAL_MS } from "@/stores/chats/stream-flush-coordinato
 import { resetPendingHydrationRestoreForTesting } from "@/stores/chats/chat-tab-pending-hydration-restore";
 import { resetReadingPositionServiceForTests } from "@/lib/reading-position";
 import { REVEAL_PAINT_HOLD_CAP_MS } from "@/components/epic-canvas/renderers/chat-tile-reveal-paint-hold";
+import { CHAT_LOAD_DEADLINE_MS } from "@/components/epic-canvas/renderers/chat-pre-content";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import * as courierChatModule from "@/components/courier/use-courier-chat";
 import * as chatCloneModule from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
@@ -22722,7 +22723,7 @@ describe("<ChatTile />", () => {
     }
 
     /** A move onto this tile's host, whose session has no snapshot yet. */
-    function renderDestinationMidMove(): void {
+    function renderDestinationMidMove() {
       chatHarness.installDeferred();
       beginChatLiveMove({
         ...move("host-source", HOST_ID),
@@ -22730,7 +22731,7 @@ describe("<ChatTile />", () => {
         carriedTranscriptWindow: null,
         retry: null,
       });
-      renderChatTile();
+      return renderChatTile();
     }
 
     /** Send refused: `aria-disabled` when it carries a hint, `disabled` without. */
@@ -23097,6 +23098,52 @@ describe("<ChatTile />", () => {
         });
       },
     );
+
+    it("opens the list when a second try waits past the deadline while its host goes offline", async () => {
+      advanceElapsedTimeWithListClock();
+      directoryListTestState.entries = [remoteEntry(HOST_ID, null)];
+      openThisChatTab();
+      const rendered = renderDestinationMidMove();
+      await screen.findByTestId("chat-live-move-status");
+      closeForFailedMove();
+      const retry = vi.fn(() => {
+        beginChatLiveMove({
+          ...move("host-source", HOST_ID),
+          carriedMessages: null,
+          carriedTranscriptWindow: null,
+          retry,
+        });
+      });
+      act(() => {
+        failChatLiveMove({
+          ...move("host-source", HOST_ID),
+          errorMessage: null,
+          retry,
+        });
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+
+      directoryListTestState.entries = [offline(remoteEntry(HOST_ID, null))];
+      rendered.rerender(
+        chatTileTestTree(rendered.queryClient, true, CHAT_ARTIFACT),
+      );
+      await advanceLegendListTime(CHAT_LOAD_DEADLINE_MS + 1);
+
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
+      expect(
+        useChangeHostDialogStore.getState().byTabId[CHAT_TILE_TAB_ID]?.chat,
+      ).toMatchObject({
+        chatId: CHAT_ARTIFACT.id,
+        sourceHostId: "host-source",
+      });
+    });
 
     it("asks to move to the computer picked in the message box's own computer control", async () => {
       const target = computer("host-target", "Studio");

@@ -29,25 +29,22 @@ export function useChatMovePreContentSession(
     return { ...session, changeHost: null };
   }
   const onRetry = liveMove.retry ?? session.onRetry;
+  const changeHost =
+    liveMove.retry === null
+      ? null
+      : () =>
+          openChangeHost({
+            chat: { ...chat, sourceHostId: liveMove.sourceHostId },
+            name: "",
+            pickedHostId: null,
+          });
   return isEarlierMoveClose(liveMove, hostId, fatalClose.code)
     ? {
         fatalClose: null,
         connectionStatus: "reconnecting",
         retries: session.retries,
         onRetry,
-        changeHost: null,
+        changeHost,
       }
-    : {
-        ...session,
-        onRetry,
-        changeHost:
-          liveMove.retry === null
-            ? null
-            : () =>
-                openChangeHost({
-                  chat: { ...chat, sourceHostId: liveMove.sourceHostId },
-                  name: "",
-                  pickedHostId: null,
-                }),
-      };
+    : { ...session, onRetry, changeHost };
 }
