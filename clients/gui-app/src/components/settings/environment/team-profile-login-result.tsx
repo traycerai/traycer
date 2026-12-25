@@ -297,11 +297,11 @@ function TeamNamedLoginResult(props: {
   };
   const saveColor = async (): Promise<void> => {
     if (profile === null || saving) return;
-    const color = props.controls?.accentColor;
+    const color = props.controls?.pickedColor ?? null;
     if (
       props.already ||
       props.restored ||
-      color === undefined ||
+      color === null ||
       profile.accentColor === color
     ) {
       confirmLive();

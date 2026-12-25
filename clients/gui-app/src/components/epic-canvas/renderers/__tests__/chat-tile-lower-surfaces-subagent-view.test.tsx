@@ -547,7 +547,18 @@ describe("a chat whose stated kind is agent", () => {
   it.each([
     { who: "its owner", isViewer: false, isCopy: false, shown: true },
     { who: "a viewer", isViewer: true, isCopy: false, shown: true },
-    { who: "a copy's viewer", isViewer: true, isCopy: true, shown: false },
+    {
+      who: "a copy's viewer with nothing last known",
+      isViewer: true,
+      isCopy: true,
+      shown: false,
+    },
+    {
+      who: "a copy's viewer with its last known row",
+      isViewer: true,
+      isCopy: true,
+      shown: true,
+    },
   ])(
     "says where the worker runs to $who: $shown",
     ({ isViewer, isCopy, shown }) => {
@@ -558,7 +569,9 @@ describe("a chat whose stated kind is agent", () => {
           access={{ ...base.access, isCopy }}
           composer={{
             ...base.composer,
-            workspaceControls: <div data-testid="workspace-controls-stub" />,
+            workspaceControls: shown ? (
+              <div data-testid="workspace-controls-stub" />
+            ) : null,
           }}
         />,
       );

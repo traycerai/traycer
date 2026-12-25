@@ -265,6 +265,9 @@ const DRAW_HELD_CSS_TEXT = [
 
 interface PlacementRecord {
   readonly owner: symbol;
+  /** As the tile published it. */
+  readonly published: BrowserGuestTilePlacement;
+  /** As applied: not presented while a cover hides the tile. */
   readonly placement: BrowserGuestTilePlacement;
 }
 
@@ -587,19 +590,73 @@ export function setBrowserGuestTilePlacement(
   owner: symbol,
   placement: BrowserGuestTilePlacement,
 ): void {
-  placements.set(placement.registrationId, { owner, placement });
+  const applied = appliedPlacement(placement);
+  placements.set(placement.registrationId, {
+    owner,
+    published: placement,
+    placement: applied,
+  });
+  drawPlacement(applied);
+}
+
+function drawPlacement(placement: BrowserGuestTilePlacement): void {
   const guest = guests.get(placement.registrationId);
-  if (guest !== undefined) {
-    // The request and its frame must enter layout together. An older publisher
-    // cannot resize the guest while React is still rendering the new frame.
-    if (
-      placement.presented &&
-      guest.pendingViewport !== null &&
-      placement.viewport?.requestId !== guest.viewportRequest?.requestId
-    )
-      return;
-    applyGuestPresentation(guest, placement);
-    observeViewportLayout(guest);
+  if (guest === undefined) return;
+  // The request and its frame must enter layout together. An older publisher
+  // cannot resize the guest while React is still rendering the new frame.
+  if (
+    placement.presented &&
+    guest.pendingViewport !== null &&
+    placement.viewport?.requestId !== guest.viewportRequest?.requestId
+  )
+    return;
+  applyGuestPresentation(guest, placement);
+  observeViewportLayout(guest);
+}
+
+const tileCovers = new Set<Element>();
+
+/**
+ * Hides the pages of the tiles inside `container` until the returned function
+ * is called, as if those tiles were not on screen. A page is drawn above the
+ * whole app, so a cover the app draws inside its tile would be under it,
+ * whatever its z-index, and the page would keep the pointer. The page stays
+ * loaded, parked as a page whose tile is not shown.
+ */
+export function coverBrowserGuestTiles(container: Element): () => void {
+  tileCovers.add(container);
+  reapplyCoveredPlacements();
+  return () => {
+    tileCovers.delete(container);
+    reapplyCoveredPlacements();
+  };
+}
+
+function appliedPlacement(
+  published: BrowserGuestTilePlacement,
+): BrowserGuestTilePlacement {
+  if (!published.presented || !isTileCovered(published.registrationId)) {
+    return published;
+  }
+  return { ...published, presented: false };
+}
+
+function isTileCovered(registrationId: string): boolean {
+  if (tileCovers.size === 0) return false;
+  const surface = document.querySelector(
+    `[${BROWSER_GUEST_TILE_ATTRIBUTE}="${cssEscape(registrationId)}"]`,
+  );
+  if (surface === null) return false;
+  for (const cover of tileCovers) if (cover.contains(surface)) return true;
+  return false;
+}
+
+function reapplyCoveredPlacements(): void {
+  for (const [registrationId, record] of placements) {
+    const placement = appliedPlacement(record.published);
+    if (placement.presented === record.placement.presented) continue;
+    placements.set(registrationId, { ...record, placement });
+    drawPlacement(placement);
   }
 }
 

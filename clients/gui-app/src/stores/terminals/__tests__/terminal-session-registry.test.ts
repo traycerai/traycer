@@ -15,6 +15,11 @@ import {
   TerminalSessionRegistry,
 } from "@/stores/terminals/terminal-session-registry";
 import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import {
   DESKTOP_RETENTION_PROFILE,
   MOBILE_RETENTION_PROFILE,
   setRetentionProfile,
@@ -882,5 +887,41 @@ describe("TerminalSessionRegistry", () => {
       expect(entry.closeCount()).toBe(1);
       expect(registry.get(`terminal-${index + 1}`)).toBe(entry.handle);
     });
+  });
+});
+
+describe("TerminalSessionRegistry on a sandbox host", () => {
+  const SANDBOX_HOST = "sbx-host";
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    installHostDirectoryRows([sandboxHostEntry(SANDBOX_HOST, null)]);
+  });
+
+  afterEach(() => {
+    resetHostDirectoryRows();
+    setRetentionProfile(DESKTOP_RETENTION_PROFILE);
+    vi.useRealTimers();
+  });
+
+  it("keeps a released running terminal on a sandbox as cache until the linger window expires", () => {
+    const registry = new TerminalSessionRegistry();
+    const owned = createHandle();
+    registry.acquire(
+      "terminal-1",
+      () => owned.handle,
+      SANDBOX_HOST,
+      "presentation",
+    );
+
+    registry.release("terminal-1", owned.handle, true);
+
+    expect(owned.viewers()).toEqual(["presentation", "cache"]);
+    expect(registry.get("terminal-1")).toBe(owned.handle);
+    vi.advanceTimersByTime(PLAIN_TERMINAL_RELEASE_LINGER_MS - 1);
+    expect(registry.get("terminal-1")).toBe(owned.handle);
+    vi.advanceTimersByTime(1);
+    expect(registry.get("terminal-1")).toBeNull();
+    expect(owned.closeCount()).toBe(2);
   });
 });

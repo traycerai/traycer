@@ -36,7 +36,12 @@ import { plainHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory
 import { resetHostServiceWriteLatchesForTest } from "@/components/settings/panels/host-service-write-latch-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
-import { type OverviewHostFixture } from "@/components/settings/panels/__tests__/host-overview-test-support";
+import {
+  hostInstallRecord as installRecord,
+  hostStagedRecord as stagedRecord,
+  managedHostInstallation as managedInstallation,
+  type OverviewHostFixture,
+} from "@/components/settings/panels/__tests__/host-overview-test-support";
 import {
   useHostOverviewUpdates,
   type HostOverviewUpdatesState,
@@ -385,11 +390,9 @@ export function rowFor(
   return row;
 }
 
-export {
-  hostInstallRecord as installRecord,
-  hostStagedRecord as stagedRecord,
-  managedHostInstallation as managedInstallation,
-} from "@/components/settings/panels/__tests__/host-overview-test-support";
+// Not `export … from`: Vitest runs that line before this file's `vi.mock`
+// calls, and every module it loads would keep the real `sonner`.
+export { installRecord, stagedRecord, managedInstallation };
 
 export function managedInstallationWithCli(
   install: HostInstallRecord,

@@ -8,6 +8,7 @@ import {
 } from "@/lib/chats/chat-tab-ownership";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
 import { useChatTileComposing } from "@/components/chat/composer/composer-composition";
+import { useChatTileKeepsScreen } from "@/lib/chats/chat-tile-flag";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { tabRemoval, useArtifactTabAnswer } from "./use-artifact-tab-answer";
@@ -583,22 +584,6 @@ export const TabGroupView = memo(function TabGroupView(
         : tabs.find((t) => t.instanceId === activeInstanceId);
     return explicit ?? tabs[0];
   }, [pane.activeTabId, pane.tabInstanceIds, tabs]);
-  // Keep-alive mounting policy: pinned terminals ∪ LRU(cap 3) of recently
-  // active tabs, with the active tab as the LRU head (so at most 3
-  // non-terminal bodies are mounted, INCLUDING the active one), ∪ the pane's
-  // retained chats; a hidden pane collapses the LRU to active-only
-  // (+terminals, +chats). See use-mounted-pane-tabs.ts.
-  const paneVisible = usePaneVisible();
-  const mountedTabIds = useMountedPaneTabs({
-    activeTabId: activeTab?.instanceId ?? null,
-    pane,
-    tabs,
-    paneVisible,
-  });
-  const mountedTabs = useMemo(
-    () => tabs.filter((tab) => mountedTabIds.has(tab.instanceId)),
-    [tabs, mountedTabIds],
-  );
 
   return (
     <div className="relative h-full min-h-0 w-full bg-canvas">
@@ -651,53 +636,15 @@ export const TabGroupView = memo(function TabGroupView(
                   />
                 </div>
               ) : null}
-              {activeTab !== null
-                ? mountedTabs.map((tab) => {
-                    const selected = activeTab.instanceId === tab.instanceId;
-                    // Hidden terminals, retained chats, and HTML tabs conceal
-                    // via `visibility` so the concealed body keeps its box -
-                    // xterm needs its dimensions, a chat reflowed at zero width
-                    // republishes bogus item sizes, and Chromium drops an
-                    // iframe's scroll position under `display:none`. Hidden
-                    // LRU keep-alives use `display:none` so concealed heavy
-                    // bodies cost no layout or paint.
-                    const keepsBox = concealsWithoutCollapsing(tab);
-                    return (
-                      <div
-                        key={tab.instanceId}
-                        data-testid="pane-tab-layer"
-                        data-tab-instance-id={tab.instanceId}
-                        data-selected={selected ? "true" : "false"}
-                        tabIndex={-1}
-                        className={cn(
-                          "absolute inset-0 min-h-0",
-                          selected && "visible pointer-events-auto",
-                          !selected &&
-                            keepsBox &&
-                            "invisible pointer-events-none",
-                          !selected && !keepsBox && "hidden",
-                        )}
-                        aria-hidden={selected ? undefined : true}
-                        inert={
-                          readOnly
-                            ? !isMarkdownArtifactKind(tab.type)
-                            : undefined
-                        }
-                      >
-                        <TabBodySelectedContext.Provider value={selected}>
-                          <ActiveTabBody
-                            activeTab={tab}
-                            epicId={epicId}
-                            groupId={pane.id}
-                            tabId={tabId}
-                            selected={selected}
-                            globallyActive={globallyActive}
-                          />
-                        </TabBodySelectedContext.Provider>
-                      </div>
-                    );
-                  })
-                : null}
+              <PaneTabBodies
+                activeTab={activeTab}
+                epicId={epicId}
+                globallyActive={globallyActive}
+                pane={pane}
+                readOnly={readOnly}
+                tabId={tabId}
+                tabs={tabs}
+              />
               <div inert={readOnly}>
                 <PaneDropZone
                   paneId={pane.id}
@@ -713,6 +660,83 @@ export const TabGroupView = memo(function TabGroupView(
     </div>
   );
 });
+
+interface PaneTabBodiesProps {
+  readonly activeTab: EpicCanvasTileRef | null;
+  readonly epicId: string;
+  readonly globallyActive: boolean;
+  readonly pane: TilePane;
+  readonly readOnly: boolean;
+  readonly tabId: string;
+  readonly tabs: ReadonlyArray<EpicCanvasTileRef>;
+}
+
+/**
+ * The pane's mounted tab bodies. Its own component because the policy asks
+ * whether the pane is shown, and asked in the pane it would draw the tab strip
+ * in every task switch. Mounted for the pane's whole life, empty or not: the
+ * policy's history of recent tabs lives here.
+ */
+function PaneTabBodies(props: PaneTabBodiesProps): ReactNode {
+  const { activeTab, epicId, globallyActive, pane, readOnly, tabId, tabs } =
+    props;
+  // Keep-alive mounting policy: pinned terminals ∪ LRU(cap 3) of recently
+  // active tabs, with the active tab as the LRU head (so at most 3
+  // non-terminal bodies are mounted, INCLUDING the active one), ∪ the pane's
+  // retained chats; a hidden pane collapses the LRU to active-only
+  // (+terminals, +chats). See use-mounted-pane-tabs.ts.
+  const paneVisible = usePaneVisible();
+  const mountedTabIds = useMountedPaneTabs({
+    activeTabId: activeTab?.instanceId ?? null,
+    pane,
+    tabs,
+    paneVisible,
+  });
+  const mountedTabs = useMemo(
+    () => tabs.filter((tab) => mountedTabIds.has(tab.instanceId)),
+    [tabs, mountedTabIds],
+  );
+  if (activeTab === null) return null;
+  return mountedTabs.map((tab) => {
+    const selected = activeTab.instanceId === tab.instanceId;
+    // Hidden terminals, retained chats, and HTML tabs conceal
+    // via `visibility` so the concealed body keeps its box -
+    // xterm needs its dimensions, a chat reflowed at zero width
+    // republishes bogus item sizes, and Chromium drops an
+    // iframe's scroll position under `display:none`. Hidden
+    // LRU keep-alives use `display:none` so concealed heavy
+    // bodies cost no layout or paint.
+    const keepsBox = concealsWithoutCollapsing(tab);
+    return (
+      <div
+        key={tab.instanceId}
+        data-testid="pane-tab-layer"
+        data-tab-instance-id={tab.instanceId}
+        data-selected={selected ? "true" : "false"}
+        tabIndex={-1}
+        className={cn(
+          "absolute inset-0 min-h-0",
+          selected && "visible pointer-events-auto",
+          !selected && keepsBox && "invisible pointer-events-none",
+          !selected && !keepsBox && "hidden",
+        )}
+        aria-hidden={selected ? undefined : true}
+        inert={readOnly ? !isMarkdownArtifactKind(tab.type) : undefined}
+      >
+        <TabBodySelectedContext.Provider value={selected}>
+          <ActiveTabBody
+            activeTab={tab}
+            epicId={epicId}
+            groupId={pane.id}
+            tabId={tabId}
+            selected={selected}
+            globallyActive={globallyActive}
+          />
+        </TabBodySelectedContext.Provider>
+      </div>
+    );
+  });
+}
 
 export interface ActiveTabBodyProps {
   readonly activeTab: EpicCanvasTileRef;
@@ -2190,6 +2214,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
   const tabServing = useChatTabServing(activeTab, epicId);
   const identity = useFallbackIdentity(args, tabServing.servingUnreachable);
   const holdingForLiveMove = useTabLiveMoveHold(activeTab, epicId);
+  const liveTileKeepsScreen = useChatTileKeepsScreen(activeTab.instanceId);
   const suppressNotVisibleForMove = useMovedChatRedirectOnNotVisible({
     activeTab,
     epicId,
@@ -2252,6 +2277,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
     isChat,
     isSameHost,
     holdingForLiveMove,
+    liveTileKeepsScreen,
     suppressNotVisibleForMove,
     servingHostId,
     handshake,
@@ -2288,6 +2314,7 @@ function decidePublishedFallback(input: {
   readonly isChat: boolean;
   readonly isSameHost: boolean;
   readonly holdingForLiveMove: boolean;
+  readonly liveTileKeepsScreen: boolean;
   readonly suppressNotVisibleForMove: boolean;
   readonly servingHostId: string | null;
   readonly handshake: PoolChatStreamHandshake | null;
@@ -2301,7 +2328,8 @@ function decidePublishedFallback(input: {
   return resolveChatFallbackDecision({
     isChat: input.isChat,
     isSameHost: input.isSameHost,
-    hostUnreachable: allowFallback && identity.hostUnreachable,
+    hostUnreachable:
+      allowFallback && identity.hostUnreachable && !input.liveTileKeepsScreen,
     poolReady: input.servingHostId === POOL_HOST_ID || input.handshake !== null,
     confirmedAbsent:
       identity.confirmedAbsent &&
