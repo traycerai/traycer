@@ -485,6 +485,34 @@ test.describe("the old page over an edited board's new one", () => {
   });
 });
 
+// Only a real browser lays a list out, so only here can it be scrolled, and the
+// replacement scroll it before it takes the screen.
+test("a list scrolled inside a board keeps its place when the board's file is rewritten", async ({
+  page,
+}) => {
+  await serveBoardsFromPage(
+    page,
+    `<ul style="flex:none;height:120px;margin:0;overflow:auto">${"<li>row</li>".repeat(60)}</ul>`,
+  );
+  await loadCanvas(page);
+  const list = board(page, "A").locator("ul");
+  await list.evaluate(
+    (element) =>
+      new Promise<void>((resolve) => {
+        element.addEventListener("scroll", () => resolve(), { once: true });
+        element.scrollTop = 200;
+      }),
+  );
+
+  await page.evaluate(() =>
+    (window as ProbeWindow).__playProbe?.rewriteBoardA(),
+  );
+
+  // The frame named "A" shows the new heading only once it has the screen.
+  await expect(board(page, "A").locator('[data-tid="name"]')).toHaveText("A2");
+  expect(await list.evaluate((element) => element.scrollTop)).toBe(200);
+});
+
 // A board's frame replaced while it holds the keyboard (its file rewritten
 // while shown, as an agent's edit does) leaves nothing focused; full view
 // still hears the arrows and Escape. The old frame gives the keyboard up at
