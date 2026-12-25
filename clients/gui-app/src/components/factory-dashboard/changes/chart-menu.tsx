@@ -73,7 +73,7 @@ function ChartMenu(props: {
 }): ReactNode {
   const { actions, asTable, formField, onAsTableChange } = props;
   const asked = useRef(false);
-  const { lastChange, onChange, onHide, onPin, widget } = actions;
+  const { lastChange, onChange, onHide, widget } = actions;
   const viewAsTable = drawsBars(widget) ? onAsTableChange : null;
   const arranges =
     actions.onResize !== null ||
@@ -126,19 +126,7 @@ function ChartMenu(props: {
             Change this chart
           </DropdownMenuItem>
         )}
-        {onPin === null ? null : (
-          <DropdownMenuItem disabled={onPin.pinned} onSelect={onPin.pin}>
-            {onPin.pinned ? "Pinned to Overview" : "Pin to Overview"}
-          </DropdownMenuItem>
-        )}
-        {onHide === null ? null : (
-          <ConfirmMenuItem
-            label="Hide"
-            confirmLabel="Click again to hide"
-            testId="dashboard-hide-chart"
-            onConfirm={onHide}
-          />
-        )}
+        <PinAndHide actions={actions} />
         {viewAsTable === null ? null : (
           <DropdownMenuItem onSelect={() => viewAsTable(!asTable)}>
             {asTable ? "View as chart" : "View as table"}
@@ -158,6 +146,30 @@ function ChartMenu(props: {
   );
 }
 
+function PinAndHide(props: { readonly actions: ChartMenuActions }): ReactNode {
+  const { onHide, onPin, saving } = props.actions;
+  return (
+    <>
+      {onPin === null ? null : (
+        <DropdownMenuItem
+          disabled={onPin.pinned || saving}
+          onSelect={onPin.pin}
+        >
+          {onPin.pinned ? "Pinned to Overview" : "Pin to Overview"}
+        </DropdownMenuItem>
+      )}
+      {onHide === null ? null : (
+        <ConfirmMenuItem
+          label="Hide"
+          confirmLabel="Click again to hide"
+          testId="dashboard-hide-chart"
+          onConfirm={saving ? null : onHide}
+        />
+      )}
+    </>
+  );
+}
+
 function drawsBars(widget: ChartMenuActions["widget"]): boolean {
   return widget.visualization === "timeseries" || widget.source === "summary";
 }
@@ -171,19 +183,20 @@ function LastChange(props: { readonly change: ChartLastChange }): ReactNode {
 function ArrangeChart(props: {
   readonly actions: ChartMenuActions;
 }): ReactNode {
-  const { onMoveEarlier, onMoveLater, onResize, widget } = props.actions;
+  const { onMoveEarlier, onMoveLater, onResize, saving, widget } =
+    props.actions;
   return (
     <DropdownMenuSub>
       <DropdownMenuSubTrigger>Move or resize</DropdownMenuSubTrigger>
       <DropdownMenuSubContent>
         <DropdownMenuItem
-          disabled={onMoveEarlier === null}
+          disabled={onMoveEarlier === null || saving}
           onSelect={() => onMoveEarlier?.()}
         >
           Move earlier
         </DropdownMenuItem>
         <DropdownMenuItem
-          disabled={onMoveLater === null}
+          disabled={onMoveLater === null || saving}
           onSelect={() => onMoveLater?.()}
         >
           Move later
@@ -201,7 +214,11 @@ function ArrangeChart(props: {
               }}
             >
               {SPANS.map(({ label, span }) => (
-                <DropdownMenuRadioItem key={span} value={String(span)}>
+                <DropdownMenuRadioItem
+                  key={span}
+                  value={String(span)}
+                  disabled={saving}
+                >
                   {label}
                 </DropdownMenuRadioItem>
               ))}

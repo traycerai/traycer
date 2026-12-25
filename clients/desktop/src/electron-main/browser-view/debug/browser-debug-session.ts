@@ -304,6 +304,7 @@ export class BrowserDebugSession {
       onBindingCalled: (listener) => this.onBindingCalled(listener),
       cancelTouch: (sessionId) => this.touchFrames.sendCancel(sessionId),
       isEmbedPinchFree: () => this.touchFrames.isEmbedPinchFree(),
+      hasEmbedKept: () => this.touchFrames.hasEmbedKept(),
       onRenewed: (listener) => this.onRenewed(listener),
       now: () => Date.now(),
     });
@@ -1184,6 +1185,10 @@ export class BrowserDebugSession {
     };
     // The command itself: a long press knows its finger's start by it.
     const rawTouchInput: DesktopTouchInput = command;
+    const caughtUp = await this.touchZoom.catchUpBefore(
+      rawTouchInput.type,
+      ensureSendable,
+    );
     const owedPlace = await this.zoomedDrag.placeOwedBefore(rawTouchInput);
     // Without it the step itself still goes: a lift left out keeps the finger.
     if (owedPlace !== null && this.touchFrames.hasActiveContacts())
@@ -1290,9 +1295,9 @@ export class BrowserDebugSession {
       this.embedZoom(),
     );
     if (gesturePre.consumedByLongPress || dragStep.stoppedGlide) {
-      return {};
+      return caughtUp;
     }
-    return await this.touchZoom.afterTouchDispatched(
+    const outcome = await this.touchZoom.afterTouchDispatched(
       touchInput,
       plan,
       command.timestamp,
@@ -1300,6 +1305,7 @@ export class BrowserDebugSession {
       appliedDensityScale,
       this.isPhoneLayoutHeld(),
     );
+    return { ...caughtUp, ...outcome };
   }
 
   /**

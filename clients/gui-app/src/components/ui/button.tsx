@@ -105,6 +105,9 @@ const buttonVariants = cva(
         // needing a `dark:` twin, and hover stays quieter than the pressed
         // and expanded states exactly as it was.
         ghost: `hover:bg-foreground/5 hover:text-foreground active:press-scrim ${ON_STATE}`,
+        // `ghost` for a menu row that opens a place: the row of the place the
+        // person is in (`aria-current="page"`) takes the on state.
+        "nav-row": `hover:bg-foreground/5 hover:text-foreground active:press-scrim aria-[current=page]:bg-foreground/8 aria-[current=page]:text-foreground dark:aria-[current=page]:bg-foreground/15`,
         // `ghost` with a quiet label: the toolbar / row-action button that
         // recedes until you point at it. This was written out at ~150 call
         // sites as `variant="ghost" className="text-muted-foreground

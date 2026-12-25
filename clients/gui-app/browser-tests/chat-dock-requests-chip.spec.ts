@@ -68,7 +68,7 @@ test.describe("open requests chip in the dock pill at 1280px", () => {
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
   for (const view of ["bots", "detailed"] as const) {
-    for (const preset of ["compact", "default"] as const) {
+    for (const preset of ["compact", "detailed"] as const) {
       test(`shows words in the first pill segment, opens its 3-row list in the frame, and closes on Escape (${view}, ${preset})`, async ({
         page,
       }) => {
@@ -607,7 +607,7 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
   test.describe("B3: opening the list and expanding a child card keep chip, list, and composer in the viewport", () => {
     for (const scenario of [
       { name: "Compact at 600px high", height: 600, preset: "compact" },
-      { name: "Default at 650px high", height: 650, preset: "default" },
+      { name: "Detailed at 650px high", height: 650, preset: "detailed" },
     ] as const) {
       test(`B3: ${scenario.name}`, async ({ page }) => {
         await page.setViewportSize({ width: 1280, height: scenario.height });

@@ -43,10 +43,7 @@ import { MobileHistoryRowMarks } from "@/components/epics/mobile/mobile-history-
 import { MobileHistoryRowMenu } from "@/components/epics/mobile/mobile-history-row-menu";
 import { MobileHistoryRowTray } from "@/components/epics/mobile/mobile-history-row-tray";
 import { OrganizationDot } from "@/components/organization/organization-metadata";
-import {
-  useOrganization,
-  useTaskOrganization,
-} from "@/hooks/organization/organization-context";
+import { useTaskOrganization } from "@/hooks/organization/organization-context";
 import { teamTaskLabel } from "@/lib/epics/team-task-owner";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMobileHistoryRowGestures } from "@/components/epics/mobile/use-mobile-history-row-gestures";
@@ -70,7 +67,6 @@ export interface MobileHistoryRowProps {
   readonly isTrayOpen: boolean;
   readonly isPinPending: boolean;
   readonly onTrayOpenChange: (epicId: string, open: boolean) => void;
-  readonly onMenuOpen: (epicId: string) => void;
   readonly onToggleSelection: (id: string) => void;
   readonly onRequestDelete: (ids: ReadonlyArray<string>) => void;
   readonly onSetPinned: (epicId: string, pinned: boolean) => void;
@@ -251,7 +247,6 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
             isRenaming={isRenaming}
             titleBusy={titleBusy}
             isPinPending={isPinPending}
-            onMenuOpen={() => props.onMenuOpen(item.epicId)}
             onTogglePinned={() => {
               // The pin flips optimistically, so a second one landing inside
               // the mutation's window would toggle it straight back.
@@ -311,7 +306,6 @@ function RowActions(props: {
   readonly isRenaming: boolean;
   readonly titleBusy: boolean;
   readonly isPinPending: boolean;
-  readonly onMenuOpen: () => void;
   readonly onTogglePinned: () => void;
   readonly onRename: () => void;
   readonly onSelect: () => void;
@@ -323,8 +317,7 @@ function RowActions(props: {
   const [menu, setMenu] = useState({ open: false, fromTray: false });
   const changeMenu = (open: boolean, fromTray: boolean) => {
     setMenu({ open, fromTray });
-    if (open) props.onMenuOpen();
-    else swipe.close();
+    if (!open) swipe.close();
   };
   return (
     <>
@@ -456,12 +449,10 @@ function RowDetails(props: {
   readonly query: string;
 }): ReactNode {
   const { item, query } = props;
-  const userId = useOrganization()?.userId ?? null;
   const organization = useTaskOrganization(item.epicId, item.organization);
   const label = historyRowLabel(
     organization?.labels ?? [],
     props.filteredLabels,
-    userId,
   );
   const match = historySearchMatch(item, query);
   // The match names the repository already.

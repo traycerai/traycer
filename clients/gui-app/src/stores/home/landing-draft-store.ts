@@ -3243,17 +3243,18 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
 
       restoreDraftWorkspaceForHost: (id, hostId) => {
         const remembered = readLandingDraftWorkspaceSnapshotForHost(hostId);
-        set((state) =>
-          updateDraftWorkspace(
+        const ontoComputer = hostId !== null && !isSandboxHostId(hostId);
+        set((state) => {
+          const moved = updateDraftWorkspace(
             state,
             id,
             () => remembered ?? emptyLandingDraftWorkspaceSnapshot(),
             remembered === null,
-          ),
-        );
-        // Folders set aside for a computer end with a move to one.
-        if (hostId !== null && !isSandboxHostId(hostId))
-          set((state) => updateDraftPlacement(state, id, {}));
+          );
+          // Folders set aside for a computer end with a move to one. One write:
+          // a save that fails between two would leave them to be put back.
+          return ontoComputer ? updateDraftPlacement(moved, id, {}) : moved;
+        });
       },
 
       settleDraftPlacement: (id, { hostId, byRule }) => {
@@ -3262,26 +3263,28 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
         if (draft === undefined || readHostDirectoryEntry(hostId) === null)
           return;
         const next = placedDraftFolders(draft, hostId, byRule);
-        set((state) =>
-          updateDraftPlacement(state, id, {
+        set((state) => {
+          const placed = updateDraftPlacement(state, id, {
             ...(byRule ? { ruleHostId: hostId } : {}),
             ...(next.kept === null ? {} : { keptWorkspace: next.kept }),
-          }),
-        );
-        if (next.workspace === draft.workspace) return;
-        // Not an edit: `landingDocumentWorkspace` stays the same, and a draft
-        // counted as edited here would win over newer text from its host.
-        set((state) => ({
-          drafts: state.drafts.map((d) =>
-            d.id === id
-              ? {
-                  ...d,
-                  workspace: next.workspace,
-                  workspaceSeedPending: next.pending,
-                }
-              : d,
-          ),
-        }));
+          });
+          if (next.workspace === draft.workspace) return placed;
+          // Not an edit: `landingDocumentWorkspace` stays the same, and a draft
+          // counted as edited here would win over newer text from its host.
+          // One write with the placement: a save that fails between two would
+          // leave the folders both set aside and in use.
+          return {
+            drafts: placed.drafts.map((d) =>
+              d.id === id
+                ? {
+                    ...d,
+                    workspace: next.workspace,
+                    workspaceSeedPending: next.pending,
+                  }
+                : d,
+            ),
+          };
+        });
       },
 
       addDraftResolvedFolders: (id, folders) => {
@@ -4153,13 +4156,13 @@ export function emptyLandingDraftWorkspaceSnapshot(): LandingDraftWorkspaceSnaps
 }
 
 function updateDraftWorkspace(
-  state: LandingDraftStoreState,
+  state: Pick<LandingDraftStoreState, "drafts">,
   id: string,
   update: (
     workspace: LandingDraftWorkspaceSnapshot,
   ) => LandingDraftWorkspaceSnapshot,
   seedPendingOnChange: boolean,
-): LandingDraftStoreState | Pick<LandingDraftStoreState, "drafts"> {
+): Pick<LandingDraftStoreState, "drafts"> {
   const draft = state.drafts.find((d) => d.id === id);
   if (draft === undefined) return state;
   const nextWorkspace = update(draft.workspace);
@@ -4180,10 +4183,10 @@ function updateDraftWorkspace(
 
 /** Replaces where the rule put the draft. Not an edit: nothing is published. */
 function updateDraftPlacement(
-  state: LandingDraftStoreState,
+  state: Pick<LandingDraftStoreState, "drafts">,
   id: string,
   placement: PlacementFields,
-): LandingDraftStoreState | Pick<LandingDraftStoreState, "drafts"> {
+): Pick<LandingDraftStoreState, "drafts"> {
   const draft = state.drafts.find((d) => d.id === id);
   if (
     draft === undefined ||

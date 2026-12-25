@@ -589,6 +589,7 @@ describe("readProfileRecordsViaHttp", () => {
     ).resolves.toEqual({
       kind: "ok",
       list: {
+        environmentRevision: null,
         profileSyncEnabled: false,
         providers: [],
         removedProfiles: [],
@@ -621,6 +622,7 @@ describe("readProfileRecordsViaHttp", () => {
     ).resolves.toEqual({
       kind: "ok",
       list: {
+        environmentRevision: "12",
         profileSyncEnabled: true,
         providerKeys: [],
         removedProfiles: [],

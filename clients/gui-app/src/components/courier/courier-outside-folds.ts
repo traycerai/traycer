@@ -255,6 +255,7 @@ function drawGroup(
     events,
     label: group[0].label,
     count: messages.length,
+    written: group.some(({ event }) => !isExternalNoteLine(event.model)),
     open,
   };
   if (!open) {

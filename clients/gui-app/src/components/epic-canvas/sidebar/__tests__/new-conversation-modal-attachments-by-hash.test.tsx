@@ -2098,6 +2098,8 @@ describe("new-conversation modal: the first message's files", () => {
             unread: [],
           });
         }
+        if (method === "drafts.readFile")
+          return Promise.resolve({ ok: false, reason: "missing" });
         stored = true;
         return Promise.resolve({ ok: true });
       },
