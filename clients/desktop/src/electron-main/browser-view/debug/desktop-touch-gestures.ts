@@ -314,11 +314,17 @@ function desktopTouchGestureSource(): string {
       return null;
     }
   };
+  // A box's height before any transform. offsetHeight rounds it to a whole pixel.
+  const layoutHeight = (control, style) => {
+    const around = style.boxSizing === "border-box" ? [] : [style.borderTopWidth, style.paddingTop, style.paddingBottom, style.borderBottomWidth];
+    const height = around.reduce((sum, side) => sum + (parseFloat(side) || 0), parseFloat(style.height));
+    return Math.abs(height - control.offsetHeight) <= 1 ? height : control.offsetHeight;
+  };
   const controlCaret = (element, offset, atStart) => {
     if (element.type === "password") return null;
     const style = getComputedStyle(element);
     const bounds = element.getBoundingClientRect();
-    const scale = element.offsetHeight > 0 ? bounds.height / element.offsetHeight : 0;
+    const height = layoutHeight(element, style), scale = height > 0 ? bounds.height / height : 0;
     if (!(scale > 0) || !Number.isFinite(scale)) return null;
     const padLeft = parseFloat(style.paddingLeft) || 0, padTop = parseFloat(style.paddingTop) || 0;
     const padRight = parseFloat(style.paddingRight) || 0, padBottom = parseFloat(style.paddingBottom) || 0;
@@ -326,10 +332,11 @@ function desktopTouchGestureSource(): string {
     const before = element.value.slice(0, offset);
     let x, top, covered = false;
     if (element.localName === "input") {
-      // Not clientLeft: in Chrome 159 a one-line field's holds the padding too.
-      x = (parseFloat(style.borderLeftWidth) || 0) + padLeft + measure(style, before) - element.scrollLeft;
+      // Not clientLeft: it is rounded, and in Chrome 159 a one-line field's holds the padding too.
+      const [borderTop, borderBottom, borderLeft] = [style.borderTopWidth, style.borderBottomWidth, style.borderLeftWidth].map((side) => parseFloat(side) || 0);
+      x = borderLeft + padLeft + measure(style, before) - element.scrollLeft;
       // The text is in the middle even of less room than its line takes.
-      top = element.clientTop + padTop + (element.clientHeight - padTop - padBottom - line) / 2;
+      top = borderTop + padTop + (height - borderTop - borderBottom - padTop - padBottom - line) / 2;
     } else {
       const width = element.clientWidth - padLeft - padRight;
       if (!(width > 0)) return null;
@@ -385,8 +392,7 @@ function desktopTouchGestureSource(): string {
   // first or last letter selected that shows. Null when the browser cannot say.
   const drawnCaret = (control, start, end, atStart, isMixed) => {
     const style = getComputedStyle(control), bounds = control.getBoundingClientRect(), value = control.value;
-    const scale = bounds.height / control.offsetHeight;
-    const line = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) || 16) * 1.2;
+    const height = layoutHeight(control, style), scale = bounds.height / height;
     // This runs in every frame: a long run of signs that show nothing ends it.
     const MOST_ASKS = 12;
     let asks = 0;
@@ -404,14 +410,14 @@ function desktopTouchGestureSource(): string {
     // The room above a row's letters. Chrome rounds it down to a pixel of its
     // screen, whose size the page isn't told, so it is read off a row whose
     // place the box gives: a field's only one, a text area's first with text.
-    const roomAbove = (letter) => {
+    const roomAbove = (letter, line) => {
       const room = (line - letter.height / scale) / 2;
       const above = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.paddingTop) || 0);
       let known = letter, down = above;
       if (control.localName === "input") {
         // A field's row is in the middle of the room inside its padding.
         const below = (parseFloat(style.borderBottomWidth) || 0) + (parseFloat(style.paddingBottom) || 0);
-        down += (control.offsetHeight - above - below - line) / 2;
+        down += (height - above - below - line) / 2;
       } else {
         const from = /^\n*/.exec(value)[0].length;
         down += from * line - control.scrollTop;
@@ -466,6 +472,8 @@ function desktopTouchGestureSource(): string {
         if (value[at] === "\n") rowsBelow += 1;
         letter = letterAt(at);
       }
+      // With a normal line height a row is as high as its letters.
+      const line = parseFloat(style.lineHeight) || letter.height / scale;
       let left;
       if (rowsBelow > 0) {
         const share = { left: 0, center: 0.5, right: 1, end: fromRight ? 0 : 1 }[style.textAlign] ?? (fromRight ? 1 : 0);
@@ -476,7 +484,12 @@ function desktopTouchGestureSource(): string {
         if (isLeftward === null) return null;
         left = isLeftward === (atStart && !onBreak) ? letter.right : letter.left;
       }
-      return { left, top: letter.top + (rowsBelow * line - roomAbove(letter)) * scale, width: 0, height: line * scale };
+      const leftEdge = bounds.left + control.clientLeft * scale, rightEdge = leftEdge + control.clientWidth * scale;
+      // Chrome paints a selected break as wide as a space, up to the box's edge.
+      if (onBreak && !atStart && !isMixed) left = Math.max(left, Math.min(left + (measure(style, " ") + (parseFloat(style.letterSpacing) || 0)) * scale, rightEdge));
+      // In Chrome 159 the spaces where a row wraps go on past the box's edge, unseen.
+      if (/\s/.test(value[at]) && control.localName === "textarea" && !/^(pre|nowrap)$/.test(style.whiteSpace)) left = Math.min(Math.max(left, leftEdge), rightEdge);
+      return { left, top: letter.top + (rowsBelow * line - roomAbove(letter, line)) * scale, width: 0, height: line * scale };
     } catch {
       return null;
     }
@@ -505,11 +518,10 @@ function desktopTouchGestureSource(): string {
     if (!controlSelection || controlSelection.control !== control || controlSelection.key !== key || controlSelection.value !== control.value) {
       const { value } = control;
       const isMixed = style.direction === "rtl" || RIGHT_TO_LEFT.test(value);
-      // A one-line field can hold its text at either side or in the middle, and spaced out, and dots are not as wide
-      // as their letters. Of mixed text, a box or a text that sets its direction in part keeps the places above.
-      const drawn = !!control.createValueRange && control.type !== "password" && (style.webkitTextSecurity !== "none" || (isMixed
-        ? !/override/.test(style.unicodeBidi) && !/[\x1C-\x1E\x85\u2029\u202A-\u202E\u2066-\u2069]/.test(value)
-        : control.localName === "input"));
+      // Only the drawn letters tell where text stands that is centered, spaced out, behind tabs or shown as dots, and
+      // where a row far down is. Of mixed text, a box or a text that sets its direction in part keeps the places above.
+      const drawn = !!control.createValueRange && control.type !== "password" && (style.webkitTextSecurity !== "none" || !isMixed ||
+        (!/override/.test(style.unicodeBidi) && !/[\x1C-\x1E\x85\u2029\u202A-\u202E\u2066-\u2069]/.test(value)));
       controlSelection = {
         control, key, value, isMixed,
         first: controlCaret(control, start, true), last: controlCaret(control, end, false),

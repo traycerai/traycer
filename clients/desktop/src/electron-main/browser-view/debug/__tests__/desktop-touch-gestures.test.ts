@@ -105,6 +105,9 @@ class FakeNode {
     unicodeBidi: "normal",
     webkitTextSecurity: "none",
     lineHeight: `${ROW_HEIGHT}px`,
+    letterSpacing: "normal",
+    boxSizing: "content-box",
+    height: "auto",
   };
   rect: FakeRect = { left: 0, top: 0, width: 390, height: 844 };
   href = "";
@@ -765,6 +768,9 @@ class TouchGesturesVmHarness {
         textAlign: el.style.textAlign,
         unicodeBidi: el.style.unicodeBidi,
         webkitTextSecurity: el.style.webkitTextSecurity,
+        letterSpacing: el.style.letterSpacing,
+        boxSizing: el.style.boxSizing,
+        height: el.style.height,
       }),
       addEventListener: (
         type: string,
@@ -3635,7 +3641,7 @@ describe("DesktopTouchGestures", () => {
     release();
   });
 
-  describe("selection handles in a text box with right-to-left text, by its letters", () => {
+  describe("selection handles in a text box, by its letters", () => {
     /** The harness's text box, and a point on the first unit selected. */
     function textBox(
       value: string,
@@ -4016,15 +4022,15 @@ describe("DesktopTouchGestures", () => {
       release();
     });
 
-    it("asks for no letters of left-to-right English text", async () => {
+    it("reads left-to-right English text off its letters", async () => {
       vi.useFakeTimers();
       const { harness, box, press } = textBox("alpha beta", false, [6, 10]);
       const letters = drawLetters(box, [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]]);
 
       const release = await pressSelection(harness, [6, 10], press);
 
-      expect(selections(harness).at(-1)).toEqual(handles(78, 100, 110, 100));
-      expect(letters.asked()).toBe(0);
+      expect(selections(harness).at(-1)).toEqual(handles(68, 100, 100, 100));
+      expect(letters.asked()).toBeGreaterThan(0);
       release();
     });
 
@@ -4231,10 +4237,10 @@ describe("DesktopTouchGestures", () => {
       {
         name: "shows dots",
         change: { webkitTextSecurity: "disc" },
-        value: "abc",
-        drawing: [[0, 1, 2]],
-        usual: handles(30, 100, 54, 100),
-        changed: handles(20, 100, 44, 100),
+        value: "\u05d0\u05d1\u05d2",
+        drawing: [[2, 1, 0]],
+        usual: handles(44, 100, 20, 100),
+        changed: handles(36, 100, 28, 100),
       },
     ] as const)(
       "follows a selected box that $name, and back",
@@ -4310,7 +4316,7 @@ describe("DesktopTouchGestures", () => {
       release();
     });
 
-    it("rounds the room above the letters to a whole px where the line height is normal", async () => {
+    it("takes the letters' own top and height where the line height is normal", async () => {
       vi.useFakeTimers();
       const { harness, box, press } = textBox(
         "\u05d0\u05d1\u05d2",
@@ -4318,8 +4324,6 @@ describe("DesktopTouchGestures", () => {
         [0, 3],
       );
       box.style.lineHeight = "normal";
-      // The line is taken as 19.2 px, so there are 1.6 px above these letters,
-      // within 1 px of where they lie below the box's first row.
       drawLettersOfSize(box, [[2, 1, 0]], {
         below: 5 / 3,
         height: 16,
@@ -4328,10 +4332,308 @@ describe("DesktopTouchGestures", () => {
 
       const release = await pressSelection(harness, [0, 3], press);
 
-      const y = expect.closeTo(100 + 2 / 3, 5);
+      const handle = {
+        y: expect.closeTo(100 + 5 / 3, 5),
+        height: expect.closeTo(16, 5),
+      };
       expect(selections(harness).at(-1)).toMatchObject({
-        start: { y },
-        end: { y },
+        start: handle,
+        end: handle,
+      });
+      release();
+    });
+
+    it("puts the handles of left-to-right text at its letters, not where counting puts them", async () => {
+      vi.useFakeTimers();
+      const { harness, box, press } = textBox("hello", false, [0, 5]);
+      box.style.textAlign = "center";
+      drawLetters(box, [[null, null, null, null, null, 0, 1, 2, 3, 4]]);
+
+      const release = await pressSelection(harness, [0, 5], press);
+
+      expect(selections(harness).at(-1)).toEqual(handles(60, 100, 100, 100));
+      release();
+    });
+
+    it("puts the handles of a far left-to-right row where it is drawn", async () => {
+      vi.useFakeTimers();
+      const value = `a${"\n".repeat(100)}ab`;
+      const { harness, box, press } = textBox(value, false, [101, 103]);
+      // Scrolled so that row 100 is the box's second.
+      box.scrollTop = 99 * ROW_HEIGHT;
+      drawLettersOfSize(box, [[0], ...Array(99).fill([]), [101, 102]], {
+        ...LETTERS_OF_A_3X_SCREEN,
+        pitch: ROW_HEIGHT - 0.004,
+      });
+
+      const release = await pressSelection(harness, [101, 103], {
+        x: press.x,
+        y: 130,
+      });
+
+      const y = expect.closeTo(119.6, 5);
+      expect(selections(harness).at(-1)).toEqual(handles(20, y, 36, y));
+      release();
+    });
+
+    it.each([
+      {
+        name: "a space past the last letter",
+        value: "ab\ncd",
+        selected: [0, 3],
+        drawing: [
+          [0, 1],
+          [3, 4],
+        ],
+        style: {},
+        expected: handles(20, 100, 44, 100),
+      },
+      {
+        name: "a space and its letter spacing past the last letter",
+        value: "ab\ncd",
+        selected: [0, 3],
+        drawing: [
+          [0, 1],
+          [3, 4],
+        ],
+        style: { letterSpacing: "3px" },
+        expected: handles(20, 100, 47, 100),
+      },
+      {
+        name: "no further than the box's edge",
+        value: "ab\ncd",
+        selected: [0, 3],
+        // The last letter ends 2 px short of the edge.
+        drawing: [
+          [...Array<null>(23).fill(null), 0, 1],
+          [3, 4],
+        ],
+        style: {},
+        expected: handles(204, 100, 222, 100),
+      },
+      {
+        name: "a space past where an empty row begins",
+        value: "ab\n\ncd",
+        selected: [0, 4],
+        drawing: [[0, 1], [], [4, 5]],
+        style: {},
+        expected: handles(20, 100, 38, 120),
+      },
+      {
+        name: "no space for the start handle",
+        value: "ab\ncd",
+        selected: [2, 5],
+        drawing: [
+          [0, 1],
+          [3, 4],
+        ],
+        style: {},
+        expected: handles(36, 100, 36, 120),
+      },
+      {
+        name: "no space in a box with right-to-left letters",
+        value: "\u05d0\u05d1\n\u05d2\u05d3",
+        selected: [0, 3],
+        drawing: [
+          [1, 0],
+          [4, 3],
+        ],
+        style: {},
+        expected: handles(36, 100, 20, 100),
+      },
+    ] as const)(
+      "ends a selected line break with $name",
+      async ({ value, selected, drawing, style, expected }) => {
+        vi.useFakeTimers();
+        const { harness, box, press } = textBox(value, false, selected);
+        Object.assign(box.style, style);
+        drawLetters(box, drawing);
+
+        const release = await pressSelection(harness, selected, press);
+
+        expect(selections(harness).at(-1)).toEqual(expected);
+        release();
+      },
+    );
+
+    /** A field 23.5 px high, which `offsetHeight` rounds to 24, drawn `by` times as large. */
+    function unevenField(
+      sizing: { readonly boxSizing: string; readonly height: string },
+      by: number,
+    ) {
+      const page = textBox("abc", false, [0, 3]);
+      page.box.localName = "input";
+      Object.assign(page.box.style, sizing, {
+        borderTopWidth: "1px",
+        paddingTop: "2px",
+        paddingBottom: "2px",
+        borderBottomWidth: "1px",
+        lineHeight: "16px",
+      });
+      page.box.rect = { ...page.box.rect, height: 23.5 * by };
+      page.box.offsetHeight = 24;
+      return page;
+    }
+
+    it.each([
+      { boxSizing: "border-box", height: "23.5px", by: 1 },
+      { boxSizing: "content-box", height: "17.5px", by: 1 },
+      { boxSizing: "border-box", height: "23.5px", by: 1.2 },
+      { boxSizing: "content-box", height: "17.5px", by: 1.2 },
+    ])(
+      "gives the handles of a $boxSizing field of 23.5 px, drawn $by times as large, their exact top and height",
+      async ({ boxSizing, height, by }) => {
+        vi.useFakeTimers();
+        const { harness, box, press } = unevenField({ boxSizing, height }, by);
+        drawLettersOfSize(box, [[0, 1, 2]], {
+          below: 4.75 * by,
+          height: 14 * by,
+          pitch: ROW_HEIGHT,
+        });
+
+        const release = await pressSelection(harness, [0, 3], press);
+
+        const handle = {
+          y: expect.closeTo(100 + 3.75 * by, 5),
+          height: expect.closeTo(16 * by, 5),
+        };
+        expect(selections(harness).at(-1)).toMatchObject({
+          start: handle,
+          end: handle,
+        });
+        release();
+      },
+    );
+
+    it("gives the counted handles of a field of 23.5 px their exact height", async () => {
+      vi.useFakeTimers();
+      const { harness, press } = unevenField(
+        { boxSizing: "border-box", height: "23.5px" },
+        1,
+      );
+
+      const release = await pressSelection(harness, [0, 3], press);
+
+      const handle = { height: expect.closeTo(16, 5) };
+      expect(selections(harness).at(-1)).toMatchObject({
+        start: handle,
+        end: handle,
+      });
+      release();
+    });
+
+    it.each([
+      {
+        name: "holds a selected space that ends past the right edge at that edge",
+        value: "ab cd",
+        rightToLeft: false,
+        selected: [0, 3],
+        style: {},
+        // The space ends 13 px past the edge.
+        inner: { clientLeft: 2, clientWidth: 193 },
+        drawing: [[...Array<null>(23).fill(null), 0, 1, 2]],
+        expected: handles(204, 100, 215, 100),
+      },
+      {
+        name: "holds a selected space that ends past the left edge of a right-to-left box",
+        value: "\u05d0\u05d1 \u05d2\u05d3",
+        rightToLeft: true,
+        selected: [0, 3],
+        style: {},
+        inner: { clientLeft: 13, clientWidth: 200 },
+        drawing: [[2, 1, 0]],
+        expected: handles(44, 100, 33, 100),
+      },
+      {
+        name: "leaves a selected space past the edge of a box that doesn't wrap",
+        value: "ab cd",
+        rightToLeft: false,
+        selected: [0, 3],
+        style: { whiteSpace: "pre" },
+        inner: { clientLeft: 2, clientWidth: 193 },
+        drawing: [[...Array<null>(23).fill(null), 0, 1, 2]],
+        expected: handles(204, 100, 228, 100),
+      },
+      {
+        name: "leaves a letter that isn't a space past the edge",
+        value: "abc",
+        rightToLeft: false,
+        selected: [0, 3],
+        style: {},
+        inner: { clientLeft: 2, clientWidth: 193 },
+        drawing: [[...Array<null>(23).fill(null), 0, 1, 2]],
+        expected: handles(204, 100, 228, 100),
+      },
+      {
+        name: "doesn't pull a selected break back to the edge from a line that ends past it",
+        value: "ab\ncd",
+        rightToLeft: false,
+        selected: [0, 3],
+        style: { whiteSpace: "pre" },
+        inner: { clientLeft: 2, clientWidth: 200 },
+        drawing: [
+          [...Array<null>(25).fill(null), 0, 1],
+          [3, 4],
+        ],
+        expected: handles(220, 100, 236, 100),
+      },
+    ] as const)(
+      "$name",
+      async ({
+        value,
+        rightToLeft,
+        selected,
+        style,
+        inner,
+        drawing,
+        expected,
+      }) => {
+        vi.useFakeTimers();
+        const { harness, box, press } = textBox(value, rightToLeft, selected);
+        Object.assign(box.style, style);
+        Object.assign(box, inner);
+        drawLetters(box, drawing);
+
+        const release = await pressSelection(harness, selected, press);
+
+        expect(selections(harness).at(-1)).toEqual(expected);
+        release();
+      },
+    );
+
+    it("measures the place of a one-line field past borders of 1.5 px exactly", async () => {
+      vi.useFakeTimers();
+      const { harness, box, press } = textBox("abc", false, [0, 3]);
+      box.localName = "input";
+      Object.assign(box.style, {
+        borderTopWidth: "1.5px",
+        borderBottomWidth: "1.5px",
+        borderLeftWidth: "1.5px",
+        paddingTop: "3.3px",
+        paddingBottom: "9.7px",
+        lineHeight: "16px",
+        boxSizing: "border-box",
+        height: "40.5px",
+      });
+      box.rect = { ...box.rect, height: 40.5 };
+      // What Chrome rounds to whole pixels.
+      Object.assign(box, {
+        offsetHeight: 41,
+        clientTop: 2,
+        clientLeft: 2,
+        clientHeight: 38,
+      });
+
+      const release = await pressSelection(harness, [0, 3], press);
+
+      // The row is in the middle of the room inside borders and padding.
+      const handle = {
+        y: expect.closeTo(100 + 1.5 + 3.3 + (40.5 - 3 - 13 - 16) / 2, 5),
+        height: expect.closeTo(16, 5),
+      };
+      expect(selections(harness).at(-1)).toMatchObject({
+        start: { x: expect.closeTo(29.5, 5), ...handle },
+        end: { x: expect.closeTo(53.5, 5), ...handle },
       });
       release();
     });
