@@ -1,5 +1,6 @@
 import {
   drawnExternalEvent,
+  externalEventKind,
   factsLine,
   incidentService,
   userMessageShownSentAt,
@@ -28,14 +29,24 @@ export interface CourierIncidents {
   readonly service: string | null;
   /** Every incident's message, the counted ones too. */
   readonly messageIds: ReadonlySet<string>;
+  readonly news: ReadonlyArray<IncidentNews>;
+}
+
+/** What was known of an incident at a time. */
+export interface IncidentNews {
+  /** The same for all that is told of one incident. */
+  readonly incident: string;
+  readonly at: number;
+  readonly resolved: boolean;
 }
 
 /** How many incidents the card names. One more than these makes it one card. */
 const SHOWN_INCIDENTS = 3;
 /** A longer pause than this between two incidents starts a new card. */
 const LONGEST_PAUSE_MS = 10 * 60 * 1000;
-/** How a computer words `incident.triggered`, the first fact of the event. */
+/** How a computer words `incident.triggered` and `incident.resolved`. */
 const TRIGGERED = "Incident triggered";
+const RESOLVED = "Incident resolved";
 
 const cards = new WeakMap<object, CourierIncidents>();
 /** Each run's row by its first row, held while the same rows make the run. */
@@ -47,6 +58,40 @@ const heldRuns = new WeakMap<
 /** The incidents a row draws in one card, or `null` for any other row. */
 export function courierIncidentsOf(row: ChatMessage): CourierIncidents | null {
   return cards.get(row) ?? null;
+}
+
+/** What a row tells of PagerDuty's incidents: of several, where it is their card. */
+export function incidentNewsOf(row: ChatMessage): ReadonlyArray<IncidentNews> {
+  const card = courierIncidentsOf(row);
+  if (card !== null) return card.news;
+  if (row.externalMessage?.sender.provider !== "pagerduty") return [];
+  const event = drawnExternalEvent(row);
+  return [
+    {
+      incident: event?.url ?? event?.reference ?? row.id,
+      at: userMessageShownSentAt(row),
+      resolved: event !== null && externalEventKind(event) === RESOLVED,
+    },
+  ];
+}
+
+/** The incidents of which the newest thing `rows` tell is that they are resolved. */
+export function resolvedIncidents(
+  rows: ReadonlyArray<ChatMessage>,
+): ReadonlySet<string> {
+  const newest = new Map<string, IncidentNews>();
+  for (const news of rows.flatMap(incidentNewsOf)) {
+    const known = newest.get(news.incident);
+    // An older one can come in late, after the incident was reopened.
+    if (known === undefined || news.at >= known.at) {
+      newest.set(news.incident, news);
+    }
+  }
+  return new Set(
+    [...newest.values()].flatMap(({ incident, resolved }) =>
+      resolved ? [incident] : [],
+    ),
+  );
 }
 
 /**
@@ -79,7 +124,8 @@ export function joinIncidentsAcrossRows(
 function newIncidentOf(row: ChatMessage): ExternalEvent | null {
   if (row.externalMessage?.sender.provider !== "pagerduty") return null;
   const event = drawnExternalEvent(row);
-  return event?.facts[0] === TRIGGERED &&
+  return event !== null &&
+    externalEventKind(event) === TRIGGERED &&
     hasRenderableMessageTime(userMessageShownSentAt(row))
     ? event
     : null;
@@ -104,36 +150,16 @@ function rowOf(run: ReadonlyArray<ChatMessage>): ChatMessage {
   )
     return held.row;
   // A segments array of its own, which the list compares.
-  const row = {
-    ...first,
-    segments: [...first.segments],
-    externalMessage: cardMessage(run),
-  };
+  const row = { ...first, segments: [...first.segments] };
   cards.set(row, {
     shown: run.slice(0, SHOWN_INCIDENTS).flatMap(incidentOf),
     more: moreLine(run.slice(SHOWN_INCIDENTS)),
     service: oneServiceOf(run),
     messageIds: new Set(run.map((message) => message.id)),
+    news: run.flatMap(incidentNewsOf),
   });
   heldRuns.set(first, { run, row });
   return row;
-}
-
-/**
- * The first incident's message as the card carries it: ended, so that it folds
- * away, only when the work on every incident of the card is over.
- */
-function cardMessage(
-  run: ReadonlyArray<ChatMessage>,
-): ChatMessage["externalMessage"] {
-  const message = run[0].externalMessage;
-  if (
-    message === undefined ||
-    run.every((row) => row.externalMessage?.ended === true)
-  )
-    return message;
-  const { ended: _ended, ...going } = message;
-  return going;
 }
 
 function oneServiceOf(run: ReadonlyArray<ChatMessage>): string | null {
