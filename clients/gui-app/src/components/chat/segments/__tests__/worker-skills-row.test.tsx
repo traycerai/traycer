@@ -455,7 +455,13 @@ describe("what a row of workers' skill changes says", () => {
   );
 
   it.each<
-    readonly [string, readonly WorkerSkillChange[], readonly string[], string]
+    readonly [
+      string,
+      readonly WorkerSkillChange[],
+      Decision,
+      readonly string[],
+      string,
+    ]
   >([
     [
       "leaves out a worker that only decided what another on the row proposed",
@@ -464,19 +470,36 @@ describe("what a row of workers' skill changes says", () => {
         updated("links", 2, "drafts"),
         decision("tidy", 3, "notes"),
       ],
+      "accepted",
+      ["Reword steps notes minute 1", "Check links drafts minute 2"],
+      "Reword steps",
+    ],
+    [
+      "leaves out a worker that only declined what was live here at once",
+      [
+        madeBy(
+          "reword",
+          1,
+          change({ skillId: "notes", version: "notes-proposed" }),
+        ),
+        updated("links", 2, "drafts"),
+        decision("tidy", 3, "notes"),
+      ],
+      "declined",
       ["Reword steps notes minute 1", "Check links drafts minute 2"],
       "Reword steps",
     ],
     [
       "counts a worker that only decided, where the proposal is not on the row",
       [updated("links", 2, "drafts"), decision("tidy", 3, "notes")],
+      "accepted",
       ["Check links drafts minute 2", "Tidy folders notes minute 3"],
       "Tidy folders",
     ],
-  ])("%s", async (_what, changes, listed, besideNotes) => {
+  ])("%s", async (_what, changes, as, listed, besideNotes) => {
     const user = userEvent.setup();
     const shell = new SkillStoreShell();
-    decideInStore(shell, 3, "notes", "accepted");
+    decideInStore(shell, 3, "notes", as);
     const harness = await mountDetailed(shell, turnWith([], changes));
 
     await whenHistoryDrawn(shell, harness);
