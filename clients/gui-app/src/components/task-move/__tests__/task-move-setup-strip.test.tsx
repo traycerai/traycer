@@ -92,8 +92,15 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({ openTile: harness.openTile }),
 }));
 vi.mock("@/hooks/use-epic-store", () => ({ useMaybeEpicStore: () => null }));
-vi.mock("@/lib/registries/epic-session-registry", () => ({
-  getOpenEpicRegistry: () => ({ peek: () => null }),
+// The task's bot rows reach the session controller, which subscribes at load.
+vi.mock("@/lib/registries/epic-session-registry", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/registries/epic-session-registry")
+  >()),
+  getOpenEpicRegistry: () => ({
+    peek: () => null,
+    subscribe: () => () => undefined,
+  }),
 }));
 vi.mock("@/lib/settings-navigation", () => ({
   navigateToSettingsSection: harness.navigate,

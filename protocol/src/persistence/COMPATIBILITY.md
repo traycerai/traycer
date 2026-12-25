@@ -1038,7 +1038,7 @@ text or question block may carry `answersEvent` too. An external message may car
 the `event` a trigger brought, `ended`, and its `writer` (what the server and
 the bot's team say about the person who wrote it). A request stamp may carry `change`,
 `listening` and `answersEvent`, a settlement `byName`, a connector proposal
-`channel`, and a trigger proposal `to` and `heldBecause`.
+`channel` or `place`, and a trigger proposal `to` and `heldBecause`.
 
 `chat.subscribe` 1.71 carries them. Every line through 1.70 keeps its frozen
 tool, text and question leaves, blocks and events, and outbound projection

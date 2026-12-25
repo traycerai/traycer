@@ -30,11 +30,11 @@ import {
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import {
-  holdTileSurfaceLiveFrame,
   holdTileSurfacePaint,
   publishTileSurfaceEnvironment,
   resetTileSurfaceEnvironmentRegistryForTesting,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import { holdTileSurfaceLiveFrame } from "@/components/epic-canvas/surface-host/tile-surface-holds";
 import {
   remeasureTileSurfaceGeometry,
   resetTileSurfaceGeometryCoordinatorForTesting,

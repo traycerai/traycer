@@ -83,6 +83,8 @@ import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-co
 import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-handoff-driver";
 import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 // Pins 9c/9d drive the REAL toast layer, which speaks through sonner; the
 // toasts themselves are not under test, their delivery bookkeeping is.
@@ -127,6 +129,7 @@ function HandoffAndToasts(props: {
     // resend never runs and the getter is not called. `false` is the
     // conservative answer for a mount that is only present to own the
     // restore/state decision these cases are about.
+    supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => false,
     isQueueEditOpen: () => false,
   });
@@ -447,7 +450,7 @@ function sendChatTestMessage(
   handle: ChatSessionStoreHandle,
 ): SentChatMessageAction {
   const sent = handle.store.getState().sendMessage({
-    content: SEND_CONTENT,
+    content: sendable(SEND_CONTENT),
     sender: SEND_SENDER,
     settings: SEND_SETTINGS,
     attachments: buildAttachmentsFromJSONContent(SEND_CONTENT),
@@ -535,7 +538,7 @@ function sendHashOnlyChatTestMessage(
   handle: ChatSessionStoreHandle,
 ): SentChatMessageAction {
   const sent = handle.store.getState().sendMessage({
-    content: HASH_ONLY_SEND_CONTENT,
+    content: sendable(HASH_ONLY_SEND_CONTENT),
     sender: SEND_SENDER,
     settings: SEND_SETTINGS,
     attachments: buildAttachmentsFromJSONContent(HASH_ONLY_SEND_CONTENT),
