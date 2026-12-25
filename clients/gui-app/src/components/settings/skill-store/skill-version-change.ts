@@ -111,10 +111,9 @@ export function useComparedChangesReadAhead(
   const queryClient = useQueryClient();
   const readAhead = async (entry: ComparedVersions): Promise<void> => {
     const readVersion = (version: string): Promise<SkillVersion> =>
-      queryClient.ensureQueryData({
-        ...skillVersionQueryOptions(viewer, environmentId, skillId, version),
-        retry: false,
-      });
+      queryClient.ensureQueryData(
+        skillVersionQueryOptions(viewer, environmentId, skillId, version),
+      );
     const [before, after] = await Promise.all([
       entry.beforeVersion === null ? null : readVersion(entry.beforeVersion),
       readVersion(entry.version),
@@ -126,15 +125,9 @@ export function useComparedChangesReadAhead(
         file === null || file === undefined
           ? []
           : [
-              queryClient.ensureQueryData({
-                ...skillFileTextQueryOptions(
-                  viewer,
-                  environmentId,
-                  skillId,
-                  file,
-                ),
-                retry: false,
-              }),
+              queryClient.ensureQueryData(
+                skillFileTextQueryOptions(viewer, environmentId, skillId, file),
+              ),
             ],
       ),
     );
