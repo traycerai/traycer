@@ -58,6 +58,11 @@ import {
 } from "@/lib/composer/__tests__/file-drop-fixtures";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
@@ -1249,7 +1254,9 @@ describe("landing composer: a file dropped while a sandbox is staged", () => {
     mocks.placementClient = putOnlyRequester(mocks.putBlob);
     mocks.putBlob.mockResolvedValue({ ok: true });
     mocks.resolveDroppedFilePaths.mockResolvedValue([REPORT_PATH]);
+    installHostDirectoryRows([sandboxHostEntry("host-test", null)]);
   });
+  afterEach(resetHostDirectoryRows);
 
   it("is typed as a path, and not uploaded, when nothing is staged", async () => {
     render(<KeyedLandingComposerHarness />);
@@ -1270,23 +1277,21 @@ describe("landing composer: a file dropped while a sandbox is staged", () => {
       target: stagedExistingTarget("sandbox-host"),
     },
   ])(
-    "is uploaded as an attachment, with no path typed, when $staged is staged",
+    "is attached once this device keeps it, with no path typed and no upload, when $staged is staged",
     async ({ target }) => {
       render(<KeyedLandingComposerHarness />);
       await waitForEditorReady();
       stageOnLandingSurface(target);
 
       dropReport();
+      await waitFor(() => expect(setGates.size).toBe(1));
+      expect(attachedFileNames(editorDocument())).toEqual([]);
+      for (const gate of setGates.values()) gate.release();
       await waitForPasteToSettle();
 
       expect(typedPathSpans(editorDocument())).toEqual([]);
       expect(attachedFileNames(editorDocument())).toEqual(["report.pdf"]);
-      expect(mocks.putBlob).toHaveBeenCalledTimes(1);
-      expect(mocks.putBlob.mock.calls[0][1]).toMatchObject({
-        kind: "file",
-        fileName: "report.pdf",
-        mediaType: "application/pdf",
-      });
+      expect(mocks.putBlob).not.toHaveBeenCalled();
     },
   );
 });
@@ -1399,11 +1404,11 @@ describe("attachment work and dictation keep their draft open on this device", (
     });
   });
 
-  it("holds a dropped file through its read and upload on the staged sandbox route, attaches it once, and keeps it in the saved drafts", async () => {
+  it("holds a dropped file through its read and its store write while a sandbox is staged, attaches it once, and keeps it in the saved drafts", async () => {
     mocks.localHostId = "host-test";
-    mocks.placementClient = putOnlyRequester(mocks.putBlob);
-    mocks.putBlob.mockResolvedValue({ ok: true });
     mocks.resolveDroppedFilePaths.mockResolvedValue([REPORT_PATH]);
+    const body = new TextEncoder().encode("pdf body");
+    const hash = await sha256Hex(body);
     const read = Promise.withResolvers<ArrayBuffer>();
     const report = pdfFile("report.pdf");
     Object.defineProperty(report, "arrayBuffer", { value: () => read.promise });
@@ -1420,12 +1425,17 @@ describe("attachment work and dictation keep their draft open on this device", (
         });
       },
       finish: async () => {
-        read.resolve(new TextEncoder().encode("pdf body").buffer);
-        await waitFor(() => expect(mocks.putBlob).toHaveBeenCalledTimes(1));
+        read.resolve(body.buffer);
+        await waitFor(() => expect(setGates.has(hash)).toBe(true));
+        // Still held at the store write, after the read is over.
+        expectHeldOpen(first);
+        await act(async () => {
+          setGates.get(hash)?.release();
+          await Promise.resolve();
+        });
       },
-      landed: (content) => JSON.stringify(content).includes("report.pdf"),
+      landed: (content) => attachedFileNames(content).join() === "report.pdf",
     });
-    expect(mocks.putBlob).toHaveBeenCalledTimes(1);
   });
 
   it("holds a dropped path while it resolves, then types it into the draft and the saved drafts", async () => {
