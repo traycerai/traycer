@@ -868,6 +868,64 @@ describe("connector return authorization destinations", () => {
   });
 });
 
+describe("connector return for bots' own Teams apps", () => {
+  const teams = {
+    ...baseSelection,
+    catalogueId: "teams",
+    teamsApproval: "full",
+  } as const;
+
+  it("names an approval only on a Teams events selection", () => {
+    for (const teamsApproval of ["full", "submit", "sign_in"]) {
+      const selection = { ...teams, teamsApproval };
+      expect(connectorReturnSelectionSchema.parse(selection)).toEqual(
+        selection,
+      );
+    }
+    for (const refused of [
+      { ...teams, teamsApproval: "each" },
+      { ...teams, catalogueId: "linear" },
+      {
+        ...teams,
+        part: "tools",
+        offer: { tools: "disconnected", events: "disconnected" },
+        actionSnapshot: {
+          tools: {
+            serverId: SERVER_ID,
+            updatedAt: "2026-12-23T00:00:00.000Z",
+          },
+          install: null,
+        },
+        serverId: SERVER_ID,
+      },
+    ])
+      expect(connectorReturnSelectionSchema.safeParse(refused).success).toBe(
+        false,
+      );
+  });
+
+  it("reads the capability as absent when the server is older or says something unknown", () => {
+    const older = {
+      version: 1,
+      providers: ["teams"],
+      fixedMcpCatalogueIds: [],
+    };
+    for (const teamsOwnApps of [undefined, false, { v: 2 }])
+      expect(
+        connectorReturnCapabilitiesReaderSchema.parse({
+          ...older,
+          teamsOwnApps,
+        }).teamsOwnApps,
+      ).toBeUndefined();
+    expect(
+      connectorReturnCapabilitiesReaderSchema.parse({
+        ...older,
+        teamsOwnApps: true,
+      }).teamsOwnApps,
+    ).toBe(true);
+  });
+});
+
 describe("connector return admin approval link", () => {
   const refusal = { kind: "refused", code: "service_permission", reason: null };
 
