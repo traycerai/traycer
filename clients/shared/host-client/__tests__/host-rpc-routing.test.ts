@@ -320,7 +320,7 @@ describe("host RPC routing table", () => {
     expect(hostRpcRouteOf("not.a.method")).toBeNull();
   });
 
-  it("routes the four pool-only streams and the team guide to the pool", () => {
+  it("routes the four pool-only streams, the team guide and a computer's drafts to the pool", () => {
     const poolOnly = [
       ...Object.entries(HOST_UNARY_RPC_ROUTES),
       ...Object.entries(HOST_STREAM_RPC_ROUTES),
@@ -330,6 +330,9 @@ describe("host RPC routing table", () => {
       .sort();
     expect(poolOnly).toEqual([
       "chat.serving.subscribe",
+      "drafts.deleteForHost",
+      "drafts.listForHost",
+      "drafts.saveForHost",
       "environment.chats.subscribe",
       "environment.communicationGraph.subscribe",
       "environment.configuration.guide.get",
@@ -342,7 +345,7 @@ describe("host RPC routing table", () => {
         ...Object.entries(HOST_UNARY_RPC_ROUTES),
         ...Object.entries(HOST_STREAM_RPC_ROUTES),
       ].filter(([, route]) => route === "account-wide"),
-    ).toHaveLength(47);
+    ).toHaveLength(49);
   });
 
   it("reads the local History contribution from the host that holds it", () => {
@@ -386,7 +389,7 @@ describe("decideHostRpcDispatch", () => {
     } = accountWideManifestFixtures();
     const fixtures = [released151, released154, current];
     expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 18]);
-    expect(accountWideMethods).toHaveLength(47);
+    expect(accountWideMethods).toHaveLength(49);
     expect(
       fixtures.map(
         (fixture) =>
@@ -1218,6 +1221,25 @@ describe("hostRpcServingTierHostId", () => {
         hostRpcServingTierHostId(
           "environment.list",
           caller,
+          POOL_PLAN,
+          null,
+          NO_SERVING_PEER_DECISION,
+          null,
+        ),
+      ).toBe(POOL_HOST_ID);
+    }
+  });
+
+  it("names the pool for a person's drafts for a computer, also when the caller's computer is another one", () => {
+    for (const method of [
+      "drafts.listForHost",
+      "drafts.saveForHost",
+      "drafts.deleteForHost",
+    ]) {
+      expect(
+        hostRpcServingTierHostId(
+          method,
+          teamSandboxEntry.hostId,
           POOL_PLAN,
           null,
           NO_SERVING_PEER_DECISION,

@@ -19,6 +19,7 @@ import { SECRETS_NO_ANSWER_MESSAGE } from "@traycer-clients/shared/environment/e
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { SandboxSecretDelivery } from "@traycer/protocol/host/sandbox-secrets-human-routes";
+import { useSavedSecretComputers } from "@/components/settings/secrets/secret-computers";
 import { SecretInlineAccessEditor } from "@/components/settings/secrets/secret-inline-access-editor";
 import { SecretInlineDeletePanel } from "@/components/settings/secrets/secret-inline-delete-panel";
 import {
@@ -61,6 +62,8 @@ import {
   type SecretAccessFields,
 } from "@/hooks/environment/team/use-environment-secret-access";
 import { useSecretMcpServerNames } from "@/hooks/environment/team/use-mcp-servers";
+import { useSecretsEnvironment } from "@/hooks/environment/use-environment-secrets-calls";
+import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import { failedWriteLine } from "@/lib/environment/environment-cloud-calls";
 import type { HostRpcRegistry } from "@/lib/host";
 import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-copy";
@@ -82,6 +85,8 @@ type RowPanel = null | "access" | "replace" | "delete";
 
 /** A row's box among the secrets selected to remove together. */
 export interface SecretRowSelection {
+  /** The list is being selected from: a press on the row ticks it. */
+  readonly selecting: boolean;
   readonly selected: boolean;
   /** Why the last Remove of the selected secrets left this one. */
   readonly line: string | null;
@@ -416,7 +421,10 @@ function pendingLabel(
   return holder === "limits" ? SECRET_APPLYING_LABEL : null;
 }
 
-/** The row's one line: its box, name, state, date and "⋯". */
+/**
+ * The row's one line: its box, name, state, date and "⋯". A press on it opens
+ * the row, and ticks it while the list is being selected from.
+ */
 function RowHeader(props: {
   readonly secret: ListedSecret;
   readonly selection: SecretRowSelection | null;
@@ -436,18 +444,23 @@ function RowHeader(props: {
         <SecretsListRowSelect
           name={name}
           checked={removable ? selection.selected : false}
-          disabled={!removable}
+          canSelect={removable}
+          selecting={selection.selecting}
           onToggle={() => selection.onToggle(secretId)}
         />
       )}
       <SecretsListRowOpener
         name={name}
-        code
-        muted={false}
         expanded={props.expanded}
         disabled={props.disabled}
-        ariaLabel={`Details for ${name}`}
-        pendingFocus={false}
+        tick={
+          selection?.selecting === true
+            ? {
+                canSelect: removable,
+                onToggle: () => selection.onToggle(secretId),
+              }
+            : null
+        }
         testId="secret-row-name"
         onToggle={props.onToggle}
       />
@@ -473,7 +486,6 @@ function UnknownModeRow(props: {
   return (
     <SecretsListRow
       tinted={false}
-      className={undefined}
       attributes={rowAttributes(row.secret, "unknown", false)}
     >
       <RowHeader
@@ -552,6 +564,8 @@ function NotRemovedLine(props: {
 function RowUnderLines(props: {
   readonly expanded: boolean;
   readonly line: string | null;
+  /** Why the environment's computers don't get the key; null when they do. */
+  readonly sandboxesOnly: string | null;
   readonly replacements: number;
   readonly error: string | null;
   readonly selection: SecretRowSelection | null;
@@ -581,6 +595,14 @@ function RowUnderLines(props: {
             data-testid="secret-row-usage"
           >
             {props.line}
+          </p>
+        ) : null}
+        {expanded && props.sandboxesOnly !== null ? (
+          <p
+            className="max-w-[72ch] text-ui-sm text-muted-foreground"
+            data-testid="secret-row-sandboxes-only"
+          >
+            {props.sandboxesOnly}
           </p>
         ) : null}
         {expanded && props.replacements > 0 ? (
@@ -639,6 +661,7 @@ function KeyRow(props: {
 }): ReactNode {
   const { row, access } = props;
   const { secret } = row;
+  const computers = useSavedSecretComputers(secret.secretId);
   const [panel, setPanel] = useState<RowPanel>(null);
   const [expanded, setExpanded] = useState(false);
   // Each accepted replace remounts the rotation status under the opened row.
@@ -661,8 +684,11 @@ function KeyRow(props: {
     reads: false,
   });
   const remove = useSecretRemove();
-  const accessSave = useEnvironmentSecretAccessSaveMutation(row.client);
-  const replace = useInlineSecretReplace(row.client);
+  const { environmentId } = useSecretsEnvironment(
+    usePoolTierHostClient(row.client),
+  );
+  const accessSave = useEnvironmentSecretAccessSaveMutation(environmentId);
+  const replace = useInlineSecretReplace(environmentId);
   // A fixed key's opened line names its connectors; Remove names them for both.
   const servers = useSecretMcpServerNames(
     actions,
@@ -814,13 +840,15 @@ function KeyRow(props: {
   };
 
   const replaced = replacements + row.replacedFromAdd;
-  const expandable = model.openedLine !== null || replaced > 0;
+  const expandable =
+    model.openedLine !== null ||
+    computers.sandboxesOnly !== null ||
+    replaced > 0;
   const opened = expanded || panel !== null;
   const submitLocked = busy || !writable;
   return (
     <SecretsListRow
       tinted={opened}
-      className={undefined}
       attributes={rowAttributes(secret, access.accessMode, row.removing)}
     >
       <RowHeader
@@ -872,6 +900,7 @@ function KeyRow(props: {
         <RowUnderLines
           expanded={expanded}
           line={model.openedLine}
+          sandboxesOnly={computers.sandboxesOnly}
           replacements={replaced}
           error={accessError}
           selection={row.selection}
@@ -909,6 +938,7 @@ function KeyRow(props: {
             isPending={write.holder === "replace"}
             locked={submitLocked}
             problem={replacing.problem}
+            audience={computers.audience}
             onClearProblem={() =>
               setReplacing((prior) => ({ ...prior, problem: null }))
             }
@@ -945,6 +975,7 @@ function KeyRow(props: {
               row.configurationName,
               access.accessMode,
             )}
+            computersLines={computers.removeLines}
             usedBy={secretRemoveConnectorsLine(servers)}
             onOpenConnectors={() => {
               closePanel();

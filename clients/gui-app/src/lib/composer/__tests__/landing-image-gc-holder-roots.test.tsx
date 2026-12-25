@@ -10,6 +10,11 @@ import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import {
+  docOfFileNodes,
+  fileNodeAttrs,
+} from "@/lib/composer/__tests__/file-attachment-fixtures";
+import type { PendingSandboxSend } from "@/stores/sandboxes/pending-sandbox-send-store";
 
 /**
  * W-2: EVERY RENDERER HOLDER OF HASH-ONLY CONTENT THAT CAN OUTLIVE A DRAFT
@@ -127,6 +132,7 @@ interface Modules {
 async function loadModules(): Promise<Modules> {
   vi.resetModules();
   idbData.clear();
+  localStorage.clear();
   Reflect.deleteProperty(globalThis, "runnerHost");
   const idb = await import("idb-keyval");
   vi.mocked(idb.set).mockImplementation((key, value) => {
@@ -532,4 +538,192 @@ describe("landing image GC: a CANCEL awaiting its ack roots its images", () => {
 
     expect(await m.store.imageHashKeys()).not.toContain(hash);
   });
+});
+
+/**
+ * Puts a file named by `content` under one holder, and answers how that holder
+ * lets it go.
+ */
+type HoldFile = (m: Modules, content: JsonContent) => Promise<() => void>;
+
+const FILE_HOLDERS: ReadonlyArray<{
+  readonly holder: string;
+  readonly hold: HoldFile;
+}> = [
+  {
+    holder: "a landing draft",
+    hold: async (_m, content) => {
+      const landing = await import("@/stores/home/landing-draft-store");
+      landing.useLandingDraftStore.setState({
+        drafts: [
+          {
+            id: "landing-1",
+            content,
+            selection: null,
+            lastTouchedAt: 1,
+            settings: null,
+            workspace: landing.emptyLandingDraftWorkspaceSnapshot(),
+            ...landing.freshLandingMirrorState(),
+          },
+        ],
+      });
+      return () => landing.useLandingDraftStore.setState({ drafts: [] });
+    },
+  },
+  {
+    holder: "a live runtime",
+    hold: async (_m, content) => {
+      const { draftRuntimeRegistry } =
+        await import("@/stores/home/draft-runtime-registry");
+      const landing = await import("@/stores/home/landing-draft-store");
+      landing.useLandingDraftStore.setState({
+        drafts: [
+          {
+            id: "live",
+            content: { type: "doc", content: [{ type: "paragraph" }] },
+            selection: null,
+            lastTouchedAt: 1,
+            settings: null,
+            workspace: landing.emptyLandingDraftWorkspaceSnapshot(),
+            ...landing.freshLandingMirrorState(),
+          },
+        ],
+      });
+      const runtime = draftRuntimeRegistry.getOrHydrate("live");
+      if (runtime === null) throw new Error("expected a live draft runtime");
+      runtime.setSnapshot(content, null);
+      return () => {
+        draftRuntimeRegistry.resetForTesting();
+        landing.useLandingDraftStore.setState({ drafts: [] });
+      };
+    },
+  },
+  {
+    holder: "a chat draft",
+    hold: async (_m, content) => {
+      const { useComposerDraftStore } =
+        await import("@/stores/composer/composer-draft-store");
+      await import("@/lib/drafts/draft-mirror-coordinator");
+      useComposerDraftStore
+        .getState()
+        .setSnapshot({ epicId: EPIC_ID, chatId: CHAT_ID }, content, null);
+      return () => useComposerDraftStore.setState({ drafts: {} });
+    },
+  },
+  {
+    holder: "a new-chat draft",
+    hold: async (_m, content) => {
+      const { useNewConversationModalStore } =
+        await import("@/stores/epics/new-conversation-modal-store");
+      await import("@/lib/drafts/draft-mirror-coordinator");
+      useNewConversationModalStore.getState().setContent(EPIC_ID, content);
+      return () =>
+        useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
+    },
+  },
+  {
+    holder: "a pending send's restore",
+    hold: (m, content) => {
+      const harness = createHarness(m.session);
+      emitSnapshot(harness);
+      const sent = harness.handle.store.getState().sendMessage({
+        content,
+        sender: { type: "user", userId: OWNER_ID },
+        settings: SETTINGS,
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore: { content, browserAnnotations: [] },
+      });
+      expect(sent).not.toBeNull();
+      return Promise.resolve(() => harness.handle.dispose());
+    },
+  },
+  {
+    holder: "a queued message",
+    hold: (m, content) => {
+      const harness = createHarness(m.session);
+      emitSnapshot(harness);
+      emitQueue(harness, [queuedPromptItem("q1", content)]);
+      return Promise.resolve(() => harness.handle.dispose());
+    },
+  },
+  {
+    holder: "a held sandbox message, until it is delivered",
+    hold: async (_m, content) => {
+      const { usePendingSandboxSendStore } =
+        await import("@/stores/sandboxes/pending-sandbox-send-store");
+      const send: PendingSandboxSend = {
+        id: "send-1",
+        userId: OWNER_ID,
+        epicId: EPIC_ID,
+        request: { kind: "message", chatId: CHAT_ID },
+        content,
+        text: "look",
+        settings: SETTINGS,
+        createdAt: 1,
+        epicConfirmed: true,
+        delivery: null,
+      };
+      usePendingSandboxSendStore.getState().add(send);
+      return () =>
+        usePendingSandboxSendStore.getState().add({
+          ...send,
+          delivery: {
+            chatId: CHAT_ID,
+            hostId: "host-a",
+            sandboxId: "sandbox-1",
+            readySeconds: 1,
+          },
+        });
+    },
+  },
+  {
+    holder: "an unconsumed opening message",
+    hold: async (_m, content) => {
+      const handoff = await import("@/stores/epics/initial-chat-handoff-store");
+      const key = { hostId: "host-a", userId: OWNER_ID, epicId: EPIC_ID };
+      handoff.useInitialChatHandoffStore.getState().register({
+        ...key,
+        chatId: CHAT_ID,
+        content,
+        settings: SETTINGS,
+        worktreeIntent: null,
+        placement: null,
+        opensNewTask: false,
+        messageId: "message-1",
+        clientActionId: "action-1",
+        createdAt: 1,
+      });
+      return () => handoff.useInitialChatHandoffStore.getState().consume(key);
+    },
+  },
+];
+
+describe("landing image GC: what keeps an attached file", () => {
+  it.each(FILE_HOLDERS)(
+    "keeps a file only $holder names, and takes it once nothing does",
+    async ({ hold }) => {
+      const m = await loadModules();
+      const bytes = bytesOf([11, 12, 13]);
+      const hash = await m.store.sha256Hex(bytes);
+      const write = m.store.startDraftFileWrite();
+      await write.put(hash, bytes);
+      const release = await hold(
+        m,
+        docOfFileNodes([fileNodeAttrs({ hash, size: bytes.byteLength })]),
+      );
+      write.end();
+
+      // The sweep also keeps any hash this window's storage mentions; emptied,
+      // the holder is the only thing left that names the file.
+      localStorage.clear();
+      await m.gc.reconcile();
+      expect(await m.store.imageHashKeys()).toContain(hash);
+
+      release();
+      localStorage.clear();
+      await m.gc.reconcile();
+      expect(await m.store.imageHashKeys()).not.toContain(hash);
+    },
+  );
 });

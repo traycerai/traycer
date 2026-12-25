@@ -18,7 +18,7 @@ const destinationPatternsInputSchema = lazySchema(() =>
   z.array(z.string().min(1).max(255)).max(16),
 );
 
-const SANDBOX_SECRET_ACCESS_MODES = ["fixed", "environment"] as const;
+export const SANDBOX_SECRET_ACCESS_MODES = ["fixed", "environment"] as const;
 export type SandboxSecretAccessMode =
   (typeof SANDBOX_SECRET_ACCESS_MODES)[number];
 
@@ -35,13 +35,14 @@ export const SANDBOX_SECRET_COMPUTER_RELEASES = [
   "not_a_variable",
   "reserved_name",
 ] as const;
-export type SandboxSecretComputerRelease =
-  (typeof SANDBOX_SECRET_COMPUTER_RELEASES)[number];
 
 /** Any word but `released` is a reason: one this build doesn't know reads as `withheld`. */
 const computerReleaseSchema = lazySchema(() =>
   z.enum([...SANDBOX_SECRET_COMPUTER_RELEASES, "withheld"]).catch("withheld"),
 );
+export type SandboxSecretComputerRelease = z.infer<
+  typeof computerReleaseSchema
+>;
 
 /**
  * A computer that received a value saved under the secret's name, also one
@@ -50,7 +51,7 @@ const computerReleaseSchema = lazySchema(() =>
 const computerReceiptSchema = lazySchema(() =>
   z.object({
     hostId: z.string().min(1),
-    /** Null when the computer has no name or no longer exists. */
+    /** Null when the computer has no name or has left the environment. */
     name: z.string().nullable(),
     /** It received the value the secret has now, not only an earlier one. */
     current: z.boolean(),
@@ -58,12 +59,32 @@ const computerReceiptSchema = lazySchema(() =>
 );
 
 /**
- * `GET .../secrets?include=access,computers`, read for each live secret's
- * access fields and what computers get of it. Not strict: a row carries more
- * than this reads.
- *
- * A server that doesn't know `computers`, or doesn't give secrets to
- * computers, leaves both of its fields out.
+ * What `?include=computers` adds to a listed secret: what the environment's
+ * computers get of it. A server that doesn't know `computers`, or doesn't give
+ * secrets to computers, leaves both fields out.
+ */
+export const sandboxSecretComputersSchema = lazySchema(() =>
+  z.object({
+    /** Left out for a secret with its own path to computers, such as a provider key. */
+    computerRelease: computerReleaseSchema.optional(),
+    /**
+     * Left out for a person who can't change the secret; `[]` when none did.
+     * One this build can't read is left out too: it doesn't cost the list, and
+     * "none" would be wrong.
+     */
+    receivedByComputers: z
+      .array(computerReceiptSchema)
+      .optional()
+      .catch(undefined),
+  }),
+);
+export type SandboxSecretComputers = z.infer<
+  typeof sandboxSecretComputersSchema
+>;
+
+/**
+ * `GET .../secrets?include=access`, read for each live secret's access fields.
+ * Not strict: a row carries more than this reads.
  */
 export const sandboxSecretsAccessListSchema = lazySchema(() =>
   z.object({
@@ -73,10 +94,6 @@ export const sandboxSecretsAccessListSchema = lazySchema(() =>
         accessMode: z.enum(SANDBOX_SECRET_ACCESS_MODES).optional(),
         destinationPatterns: z.array(z.string()).optional(),
         accessRevision: revisionSchema.optional(),
-        /** Left out for a secret with its own path to computers, such as a provider key. */
-        computerRelease: computerReleaseSchema.optional(),
-        /** Left out for a person who can't change the secret; `[]` when none did. */
-        receivedByComputers: z.array(computerReceiptSchema).optional(),
       }),
     ),
   }),
@@ -91,7 +108,8 @@ export type SandboxSecretsAccessList = z.infer<
  * `environmentSecretsEnabled`, sent only to `?include=enabled`, is whether the
  * server saves environment keys at all, whoever asks.
  * `environmentSecretsReachComputers`, sent only to `?include=computers`, is
- * whether it gives secrets to computers. An older server leaves either out.
+ * whether it gives secrets to computers. An older server leaves either out,
+ * and an older app refuses the whole answer when one comes unasked.
  */
 export const sandboxSecretsCapabilitiesResponseSchema = lazySchema(() =>
   z.strictObject({

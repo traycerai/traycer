@@ -58,6 +58,13 @@ import {
   type ChatMigrationResult,
 } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import {
+  forgetListedSandboxStates,
+  recordListedSandboxStates,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { offlineSandboxHost } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
   entryOf,
@@ -179,6 +186,11 @@ interface TestState {
   nodeRecency: Readonly<Record<string, number>>;
   /** The host directory rows `readHostDirectoryEntry` answers; absent = unlisted. */
   hostDirectory: Readonly<Record<string, HostDirectoryEntry>>;
+  /**
+   * Whether the build has Traycer cloud's pool, and with it a host list the
+   * landing can ask how a chat's owner is read.
+   */
+  poolBuilt: boolean;
   /** The node the task remembers as last focused (`useEpicLastFocusedArtifactId`). */
   lastFocusedNodeId: string | null;
   /**
@@ -194,6 +206,7 @@ interface TestState {
   openEpicState: Omit<TaskChatCensusState, "chats"> & {
     chats: TaskChatCensusState["chats"];
     readonly chatRecordRefs: Pick<ChatRecordRefs, "byKey">;
+    readonly chatRecordHeads: OpenEpicState["chatRecordHeads"];
     readonly setLastFocusedArtifactId: Mock;
     readonly setLastFocusedThreadId: Mock;
   };
@@ -239,6 +252,7 @@ const testState = vi.hoisted<TestState>(() => ({
   cloudChatKinds: {},
   nodeRecency: {},
   hostDirectory: {},
+  poolBuilt: false,
   lastFocusedNodeId: null,
   cloudAuthorized: true,
   canvasStore: {
@@ -257,6 +271,7 @@ const testState = vi.hoisted<TestState>(() => ({
     setLastFocusedThreadId: vi.fn(),
     chats: { byId: {}, allIds: [] },
     chatRecordRefs: { byKey: {} },
+    chatRecordHeads: {},
     artifacts: { byId: {}, allIds: [] },
     deletedArtifacts: { byId: {}, allIds: [] },
     chatMigration: {
@@ -443,6 +458,25 @@ vi.mock(
   },
 );
 
+vi.mock(
+  "@traycer-clients/shared/host-client/host-rpc-routing",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-rpc-routing")
+      >();
+    const routing =
+      await import("@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures");
+    return {
+      ...actual,
+      readProcessHostRpcTierPlan: () =>
+        testState.poolBuilt
+          ? actual.createHostRpcTierPlan(routing.poolEntry)
+          : actual.NO_POOL_HOST_RPC_TIER_PLAN,
+    };
+  },
+);
+
 vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
   useEpicSessionHostClient: () => null,
 }));
@@ -468,7 +502,18 @@ vi.mock("@/lib/epic-auto-open", async (importOriginal) => {
 // other seam in this provider-less suite.
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
-  return { ...actual, useHostClient: () => null };
+  const binding = {
+    directory: {
+      findById: (hostId: string) => testState.hostDirectory[hostId] ?? null,
+      hasConcludedDiscovery: () => true,
+      hasFailedDiscovery: () => false,
+    },
+  };
+  return {
+    ...actual,
+    useHostClient: () => null,
+    useHostBinding: () => (testState.poolBuilt ? binding : null),
+  };
 });
 
 vi.mock("@/hooks/environment/use-environment-arms", async (importOriginal) => ({
@@ -687,11 +732,14 @@ function resetStores(): void {
     closedTilePayloadsByTabId: {},
     pendingCreateArtifactIds: new Set<string>(),
   });
+  testState.poolBuilt = false;
+  forgetListedSandboxStates();
   testState.openEpicState.setLastFocusedArtifactId.mockClear();
   testState.openEpicState.setLastFocusedThreadId.mockClear();
   testState.openEpicState = {
     ...testState.openEpicState,
     chats: { byId: {}, allIds: [] },
+    chatRecordHeads: {},
     chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
     ordinaryTeamCensusHostId: null,
     chatRecords: { byId: {}, allIds: [] },
@@ -3246,6 +3294,105 @@ describe("useEpicRouteSynchronization", () => {
       testState.cloudCollaboratorChatIds = new Set(["newer-chat"]);
       hook.rerender(intent);
       expect(openedTileRefs()).toMatchObject([copy]);
+    });
+  });
+
+  /**
+   * The person's own sandbox just after a wake: the sandbox list already says
+   * awake, the host list still says offline.
+   */
+  function holdWokenSandbox(): string {
+    const owner = offlineSandboxHost("own-sandbox");
+    testState.poolBuilt = true;
+    testState.sessionHostId = POOL_HOST_ID;
+    testState.hostDirectory = { [owner.hostId]: owner };
+    recordListedSandboxStates([
+      sandboxSummaryFixture({ hostId: owner.hostId, state: "awake" }),
+    ]);
+    return owner.hostId;
+  }
+
+  it.each([
+    { publication: "a published", published: true },
+    { publication: "an unpublished", published: false },
+  ])(
+    "lands $publication bot's record on a woken sandbox in the matching tile",
+    async ({ published }) => {
+      await withRealCanvas(
+        "Pool-served bots",
+        async ({ store, tabId, mount }) => {
+          const hostId = holdWokenSandbox();
+          testState.records = [];
+          act(() => {
+            store.getState().ensureEmptyPaneInTab(tabId);
+          });
+          const seededPaneId = activePaneIdOf(store, tabId);
+          const hook = mount(routeIntent(tabId, seededPaneId, undefined));
+          await act(async () => {
+            await Promise.resolve();
+          });
+
+          holdTaskChats([{ ...settledBotChat("bot-1"), hostId }]);
+          testState.openEpicState = {
+            ...testState.openEpicState,
+            chatRecordHeads: published
+              ? {
+                  [chatRecordKey("user-1", hostId, "bot-1")]: {
+                    headSha256: "a".repeat(64),
+                    throughRecordSeq: 1,
+                    publishedAt: 1,
+                  },
+                }
+              : {},
+          };
+          testState.records = [{ ...landingRecord("bot-1", "chat"), hostId }];
+          hook.rerender(routeIntent(tabId, seededPaneId, undefined));
+
+          expect(botsPaneChatIds(store, tabId)).toEqual([
+            published ? "bot-1" : `published-chat:${EPIC_ID}:user-1:bot-1`,
+          ]);
+          expect(
+            Object.values(
+              store.getState().canvasByTabId[tabId]?.tilesByInstanceId ?? {},
+            ),
+          ).toContainEqual(
+            expect.objectContaining(
+              published
+                ? { type: "chat", hostId, ownerUserId: "user-1" }
+                : { type: "published-chat", ownerHostId: hostId },
+            ),
+          );
+        },
+      );
+    },
+  );
+
+  it("lands on a woken sandbox's chat from the cloud's list in the chat tile", async () => {
+    await withRealCanvas("Pool-served task", async ({ tabId, mount }) => {
+      const hostId = holdWokenSandbox();
+      testState.useRealResolver = true;
+      testState.cloudChatListAnswered = false;
+      testState.records = [landingRecord("spec-1", "spec")];
+      testState.cloudChatKinds = { "own-1": { chatKind: "bot" } };
+      const intent = routeIntent(tabId, undefined, undefined);
+      const hook = mount(intent);
+
+      hook.rerender({
+        ...intent,
+        poolChats: [
+          {
+            ...cloudRow("own-1", true),
+            ownerHostId: hostId,
+            headSha256: "a".repeat(64),
+          },
+        ],
+      });
+
+      await waitFor(() => {
+        expect(openedTileRefs()).toMatchObject([
+          { id: "own-1", type: "chat", hostId, ownerUserId: "user-1" },
+        ]);
+      });
     });
   });
 

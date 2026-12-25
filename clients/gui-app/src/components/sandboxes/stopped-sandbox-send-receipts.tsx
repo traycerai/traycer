@@ -61,6 +61,7 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 
 import {
   stoppedReceiptPicks,
@@ -276,6 +277,7 @@ const RECEIPT_VIEWER = {
   canEdit: false,
   ownedByViewer: false,
   environmentOwned: false,
+  startAsked: false,
 } as const;
 
 /** Capture the host-bound mutation here; a background toast renders outside that provider. */
@@ -319,6 +321,7 @@ function StoppedReceiptOwner(props: {
         : null,
     busy: pending,
     onRetry: start,
+    onDetails: () => requestSandboxPage(receipt.sandboxId, null),
   });
   const startSandbox = useMemo(
     () =>

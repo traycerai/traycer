@@ -19,6 +19,7 @@ import {
   type IRemoteSession,
 } from "@traycer-clients/shared/host-transport/remote/index";
 import type { RequestIdProvider } from "@traycer-clients/shared/host-transport/ws-rpc-client";
+import type { AwakeChatSandboxes } from "@/lib/host/awake-chat-sandboxes";
 import { confirmRowWhenHidden } from "@/lib/host/hidden-window-row-confirm";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { buildRawHostMessengerForTarget } from "@/lib/host/host-messenger";
@@ -42,6 +43,7 @@ interface WantedWatch {
 interface ReturnWatchOptions<Registry extends VersionedRpcRegistry> {
   readonly kernel: SelectionEvidenceKernel;
   readonly directory: HostDirectoryService;
+  readonly awakeChatSandboxes: AwakeChatSandboxes;
   readonly requestContextProvider: RequestContextProvider;
   readonly registry: Registry;
   readonly auth: StreamAuthRevalidator;
@@ -52,9 +54,11 @@ interface ReturnWatchOptions<Registry extends VersionedRpcRegistry> {
 
 /**
  * Holds one reference on the remote session of each computer the selection
- * names in `returnWatchHostIds`, and of each listed computer whose lease is
- * dead `offline` while its row reads reachable, so that a computer coming
- * back is heard.
+ * names in `returnWatchHostIds`, of each listed computer whose lease is
+ * dead `offline` while its row reads reachable, and of each awake sandbox with
+ * a chat open here, so that a computer coming back is heard. The sandbox's
+ * chat may show the cloud's copy, which dials nothing, and this app may not
+ * have seen it wake.
  *
  * Only a live session proves a computer back: a phone or browser lease is
  * `ready` only with one in the page, and a session nobody holds closes after
@@ -113,8 +117,8 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       userId,
     })?.remoteTransport?.session ?? null;
 
-  // Named by the selection, or read unreachable off a dead lease (below);
-  // listed remote, and dialable.
+  // Named by the selection, an awake sandbox with a chat open here, or read
+  // unreachable off a dead lease (below); listed remote, and dialable.
   const wantedWatches = (
     context: RequestContext,
   ): ReadonlyMap<string, WantedWatch> => {
@@ -122,7 +126,10 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     const wanted = new Map<string, WantedWatch>();
     const snapshot = options.kernel.snapshot();
     const offline = new Set<string>();
-    const watched = new Set(snapshot.returnWatchHostIds ?? []);
+    const watched = new Set([
+      ...(snapshot.returnWatchHostIds ?? []),
+      ...options.awakeChatSandboxes.read(),
+    ]);
     // A computer whose lease is dead `offline` while its row still reads
     // reachable reads unreachable to every surface bound to it
     // (`useHostReachability`), and those surfaces dial nothing meanwhile.
@@ -211,6 +218,9 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
   const directory = options.directory.onChange(() => {
     update(true);
   });
+  const awakeChatSandboxes = options.awakeChatSandboxes.subscribe(() => {
+    update(false);
+  });
   update(false);
 
   return {
@@ -219,6 +229,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       selection.dispose();
       readiness();
       directory.dispose();
+      awakeChatSandboxes();
       update(false);
     },
   };

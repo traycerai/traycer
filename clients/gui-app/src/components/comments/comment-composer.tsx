@@ -106,8 +106,9 @@ export interface CommentComposerHandle {
   isDirty(): boolean;
   /** The document as typed so far, for a destination other than Submit. */
   getContent(): JsonContent;
-  /** Imperatively focus the editor (used after Submit so the user can keep
-   *  typing in the next reply slot without click-fishing). */
+  /** Imperatively focus the editor, with the caret where it was (used after
+   *  Submit so the user can keep typing in the next reply slot without
+   *  click-fishing, and after a press that leaves the box open). */
   focus(): void;
 }
 
@@ -457,10 +458,14 @@ export function CommentComposer(props: CommentComposerProps) {
         setHasUserEdits(false);
       },
       focus() {
-        editor?.commands.focus("end");
+        // A composer that is opening is about to take the keyboard by itself.
+        // Asked as well, it would take it twice, the second time from whatever
+        // was given it in between.
+        if (editor === null || (focusOnMount && !editor.isInitialized)) return;
+        editor.commands.focus();
       },
     }),
-    [editor],
+    [editor, focusOnMount],
   );
 
   if (editor === null) return null;

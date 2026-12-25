@@ -9,6 +9,7 @@ import {
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
+  CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
@@ -74,6 +75,7 @@ import {
   chatSubscribeV167,
   chatSubscribeV168,
   chatSubscribeV169,
+  chatSubscribeV170,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -395,6 +397,7 @@ import {
   agentActivitySubscribeV12,
   agentActivitySubscribeV13,
   agentActivitySubscribeV14,
+  agentActivitySubscribeV15,
 } from "@traycer/protocol/host/agent/activity";
 import {
   agentGuiGetPlanV10,
@@ -530,8 +533,10 @@ import {
   commentsListThreadsV11,
   commentsListThreadsV12,
   commentsListThreadsV13,
+  commentsListThreadsV14,
   commentsListThreadsUpgradeV11ToV12,
   commentsListThreadsUpgradeV12ToV13,
+  commentsListThreadsUpgradeV13ToV14,
   commentsListThreadsUpgradeV10ToV11,
   commentsSetThreadStatusV10,
 } from "@traycer/protocol/host/comments/contracts";
@@ -807,6 +812,7 @@ import {
   draftsListUpgradeV21ToV22,
   draftsListDowngradeV22ToV10,
   draftsMutateWholeV10,
+  draftsFindFilesV10,
   draftsPutBlobUpgradeV10ToV11,
   draftsPutBlobUpgradeV11ToV12,
   draftsPutBlobV10,
@@ -824,12 +830,20 @@ import {
   draftsUpsertDowngradeV20ToV10,
 } from "@traycer/protocol/host/drafts/contracts";
 import {
+  draftsDeleteForHostV10,
+  draftsListForHostV10,
+  draftsSaveForHostV10,
+} from "@traycer/protocol/host/drafts/for-host";
+import {
   chatLocateRowV10,
   chatReadAccumulatedFileChangeV10,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
   hostSandboxResourcesV10,
+  hostSandboxUsageSummaryDowngradeV20ToV10,
+  hostSandboxUsageSummaryUpgradeV10ToV20,
   hostSandboxUsageSummaryV10,
+  hostSandboxUsageSummaryV20,
   hostUsageSummaryDowngradeV20ToV10,
   hostUsageSummaryDowngradeV30ToV10,
   hostUsageSummaryDowngradeV30ToV20,
@@ -847,14 +861,31 @@ import {
   hostUsageSummaryV30,
 } from "@traycer/protocol/host/usage-analytics/contracts";
 import {
+  hostFactoryDashboardCopyLayoutV10,
+  hostFactoryDashboardEditV10,
+  hostFactoryDashboardGetDowngradeV20ToV10,
+  hostFactoryDashboardGetUpgradeV10ToV20,
   hostFactoryDashboardGetV10,
+  hostFactoryDashboardGetV20,
+  hostFactoryDashboardLayoutDefaultV10,
+  hostFactoryDashboardRequestV10,
+  hostFactoryDashboardResetDowngradeV20ToV10,
+  hostFactoryDashboardResetUpgradeV10ToV20,
   hostFactoryDashboardResetV10,
+  hostFactoryDashboardResetV20,
+  hostFactoryDashboardUndoV10,
   hostFactoryMetricsCustomV10,
   hostFactoryMetricsPublishV10,
   hostFactoryMetricsV10,
+  hostWorkAgentsV10,
   hostWorkItemsAttentionV10,
+  hostWorkItemsListDowngradeV20ToV10,
+  hostWorkItemsListUpgradeV10ToV20,
   hostWorkItemsListV10,
+  hostWorkItemsListV20,
+  hostWorkItemsReadUpgradeV10ToV11,
   hostWorkItemsReadV10,
+  hostWorkItemsReadV11,
 } from "@traycer/protocol/host/factory-dashboard/contracts";
 import {
   hostGetRateLimitUsageV10,
@@ -947,9 +978,11 @@ import {
   epicCreateCommentThreadV12,
   epicCreateCommentThreadV13,
   epicCreateCommentThreadV14,
+  epicCreateCommentThreadV15,
   epicCreateCommentThreadUpgradeV11ToV12,
   epicCreateCommentThreadUpgradeV12ToV13,
   epicCreateCommentThreadUpgradeV13ToV14,
+  epicCreateCommentThreadUpgradeV14ToV15,
   epicCreateCommentThreadUpgradeV10ToV11,
   epicCreateV10,
   epicCreateV11,
@@ -1033,8 +1066,10 @@ import {
   epicListCommentThreadsV11,
   epicListCommentThreadsV12,
   epicListCommentThreadsV13,
+  epicListCommentThreadsV14,
   epicListCommentThreadsUpgradeV11ToV12,
   epicListCommentThreadsUpgradeV12ToV13,
+  epicListCommentThreadsUpgradeV13ToV14,
   epicListCommentThreadsUpgradeV10ToV11,
   epicReadChatAttachmentUpgradeV10ToV11,
   epicReadChatAttachmentV10,
@@ -1133,6 +1168,7 @@ import {
   epicStateSubscribeV15,
   epicStateSubscribeV16,
   epicStateSubscribeV17,
+  epicStateSubscribeV18,
   epicStateSubscribeV20,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscribe";
@@ -1198,6 +1234,7 @@ import {
 } from "@traycer/protocol/host/git-asset-stream";
 import { hostTunnelOpenV10 } from "@traycer/protocol/host/tunnel-stream";
 import { loopbackTunnelOpenForSessionV10 } from "@traycer/protocol/host/loopback-tunnel";
+import { pageEgressOpenForSessionV10 } from "@traycer/protocol/host/page-egress";
 import {
   nativeCaptureOpenV10,
   nativeCaptureOpenV11,
@@ -8570,112 +8607,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // The Task and Factory dashboard: optional like `host.usage.sandboxSummary`
-  // below. An older host lacks them and the client hides the work widgets.
-  "host.factory.metrics": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostFactoryMetricsV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.factory.metrics.publish": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostFactoryMetricsPublishV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.factory.metrics.custom": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostFactoryMetricsCustomV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.factory.dashboard.get": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostFactoryDashboardGetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.factory.dashboard.reset": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostFactoryDashboardResetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.work.items.list": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostWorkItemsListV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.work.items.attention": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostWorkItemsAttentionV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.work.items.read": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostWorkItemsReadV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "host.usage.sandboxResources": {
     degrade: { kind: "unsupported" },
     1: {
@@ -8683,19 +8614,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: hostSandboxResourcesV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.usage.sandboxSummary": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostSandboxUsageSummaryV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -9045,7 +8963,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "comments.listThreads": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: commentsListThreadsV10,
@@ -9069,6 +8987,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: commentsListThreadsV13,
           upgradeFromPreviousVersion: commentsListThreadsUpgradeV12ToV13,
           responseGrowthProjectionGated: true,
+        },
+        4: {
+          contract: commentsListThreadsV14,
+          upgradeFromPreviousVersion: commentsListThreadsUpgradeV13ToV14,
         },
       },
       downgradePathsFromLatest: {},
@@ -9222,9 +9144,9 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // Continue a removed team sandbox's chat on this sandbox host. Off-floor: a
-  // personal host, or one that predates it, does not advertise it, and the
-  // client offers Clone instead.
+  // Move a chat to this host from another host of its environment, or from a
+  // computer in no environment. Off-floor: the client does not offer a host
+  // known to lack it as a destination.
   "chat.continueHere": {
     degrade: { kind: "unsupported" },
     1: {
@@ -11089,7 +11011,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.createCommentThread": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: epicCreateCommentThreadV10,
@@ -11117,6 +11039,12 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         4: {
           contract: epicCreateCommentThreadV14,
           upgradeFromPreviousVersion: epicCreateCommentThreadUpgradeV13ToV14,
+        },
+        // 1.5 adds the drawn item a point is on. An older host drops it and
+        // saves a comment on the spot, so the app needs no check.
+        5: {
+          contract: epicCreateCommentThreadV15,
+          upgradeFromPreviousVersion: epicCreateCommentThreadUpgradeV14ToV15,
         },
       },
       downgradePathsFromLatest: {},
@@ -11216,7 +11144,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.listCommentThreads": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: epicListCommentThreadsV10,
@@ -11238,6 +11166,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListCommentThreadsV13,
           upgradeFromPreviousVersion: epicListCommentThreadsUpgradeV12ToV13,
           responseGrowthProjectionGated: true,
+        },
+        4: {
+          contract: epicListCommentThreadsV14,
+          upgradeFromPreviousVersion: epicListCommentThreadsUpgradeV13ToV14,
         },
       },
       downgradePathsFromLatest: {},
@@ -14787,6 +14719,39 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
  * methods outside the released floor.
  */
 const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
+  "drafts.listForHost": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: draftsListForHostV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "drafts.saveForHost": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: draftsSaveForHostV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "drafts.deleteForHost": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: draftsDeleteForHostV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "drafts.mutateWhole": {
     degrade: { kind: "unsupported" },
     1: {
@@ -14940,6 +14905,19 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
         1: {
           contract: draftsReadBlobV11,
           upgradeFromPreviousVersion: draftsReadBlobUpgradeV10ToV11,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "drafts.findFiles": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: draftsFindFilesV10,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -15988,6 +15966,267 @@ const HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION = {
 } as const;
 
 /**
+ * A fifth cut for the TS7056 declaration-emit reason given on
+ * `HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION`: the base literal crossed the
+ * ceiling when the task dashboard opened `@2` lines. These are the task and
+ * factory dashboard's methods, all optional: an older host lacks them and the
+ * client hides what they answer.
+ */
+const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
+  "host.factory.metrics": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryMetricsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.metrics.publish": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryMetricsPublishV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.metrics.custom": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryMetricsCustomV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.get": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardGetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    // Every tab. `@1` stays the Work tab alone, without the new sources.
+    2: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardGetV20,
+          upgradeFromPreviousVersion: hostFactoryDashboardGetUpgradeV10ToV20,
+        },
+      },
+      downgradePathsFromLatest: {
+        1: hostFactoryDashboardGetDowngradeV20ToV10,
+      },
+    },
+  },
+  "host.factory.dashboard.reset": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardResetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    // A MAJOR: the request is `.strict()`. `@1` resets the Work tab.
+    2: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardResetV20,
+          upgradeFromPreviousVersion: hostFactoryDashboardResetUpgradeV10ToV20,
+        },
+      },
+      downgradePathsFromLatest: {
+        1: hostFactoryDashboardResetDowngradeV20ToV10,
+      },
+    },
+  },
+  "host.work.items.list": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostWorkItemsListV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    // A MAJOR: the request is `.strict()`. The downgrade refuses a new filter.
+    2: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostWorkItemsListV20,
+          upgradeFromPreviousVersion: hostWorkItemsListUpgradeV10ToV20,
+        },
+      },
+      downgradePathsFromLatest: {
+        1: hostWorkItemsListDowngradeV20ToV10,
+      },
+    },
+  },
+  "host.work.items.attention": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostWorkItemsAttentionV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.work.items.read": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 1,
+      versions: {
+        0: {
+          contract: hostWorkItemsReadV10,
+          upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostWorkItemsReadV11,
+          upgradeFromPreviousVersion: hostWorkItemsReadUpgradeV10ToV11,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.edit": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardEditV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.undo": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardUndoV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.request": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardRequestV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.copyLayout": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardCopyLayoutV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.layoutDefault": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardLayoutDefaultV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.work.agents": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostWorkAgentsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.usage.sandboxSummary": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostSandboxUsageSummaryV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    // A MAJOR: the request is `.strict()`. The downgrade refuses a page by time awake.
+    2: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostSandboxUsageSummaryV20,
+          upgradeFromPreviousVersion: hostSandboxUsageSummaryUpgradeV10ToV20,
+        },
+      },
+      downgradePathsFromLatest: {
+        1: hostSandboxUsageSummaryDowngradeV20ToV10,
+      },
+    },
+  },
+} as const;
+
+/**
  * A fourth cut for the TS7056 declaration-emit reason given on
  * `HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION`: the base literal crossed the
  * ceiling again when the Kimi rate-limit arm opened a new major on the three
@@ -16444,6 +16683,19 @@ type DuplicateHostRpcMethodNames =
       keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
     >
   | Extract<
+      keyof typeof HOST_RPC_DASHBOARD_REGISTRY_DEFINITION,
+      | keyof typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION
+      | keyof HostRpcEnvironmentRedesignMethods
+      | keyof HostRpcEnvironmentMethods
+      | keyof HostRpcBaseMethods
+      | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
+      | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
+      | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
+      | keyof typeof HOST_RPC_NOTIFICATION_METHODS
+      | keyof typeof HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION
+      | keyof typeof HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION
+    >
+  | Extract<
       keyof typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION,
       | keyof HostRpcEnvironmentRedesignMethods
       | keyof HostRpcEnvironmentMethods
@@ -16560,6 +16812,7 @@ type HostRpcRegistryDefinition = HostRpcBaseMethods &
   typeof HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION &
   typeof HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION &
   typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION &
+  typeof HOST_RPC_DASHBOARD_REGISTRY_DEFINITION &
   HostRpcNotificationMethodMap &
   Record<AssertNever<DuplicateHostRpcMethodNames>, never>;
 
@@ -16575,6 +16828,7 @@ const HOST_RPC_REGISTRY_DEFINITION: HostRpcRegistryDefinition = {
   ...HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION,
   ...HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION,
   ...HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION,
+  ...HOST_RPC_DASHBOARD_REGISTRY_DEFINITION,
   ...HOST_RPC_NOTIFICATION_METHODS,
 };
 
@@ -16926,7 +17180,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // released floor (`released-floor.ts`), which is fail-closed on the name set.
   "epic.state.subscribe": {
     1: {
-      latestMinor: 7,
+      latestMinor: 8,
       versions: {
         0: {
           contract: epicStateSubscribeV10,
@@ -16952,6 +17206,8 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         // 1.7's tickets and stories gain the cancelled status; the host sends
         // a pre-1.7 subscriber complete instead.
         7: { contract: epicStateSubscribeV17 },
+        // 1.8's thread rows gain the drawn item a comment is on.
+        8: { contract: epicStateSubscribeV18 },
       },
     },
     // `@2` drops the artifact rows and tombstones, which ride
@@ -17437,6 +17693,19 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
   },
+  // The rest of such a tab's traffic, out through its computer. Offered only
+  // by a computer whose own gateway governs what leaves it; rationale in
+  // `page-egress.ts`'s file-level doc.
+  "pageEgress.openForSession": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: pageEgressOpenForSessionV10,
+        },
+      },
+    },
+  },
   // Binary JPEG frames of one desktop-app tab, desktop to host on the local
   // link. Not a `browser.*` name: that namespace is frozen to its two
   // streams. Rationale in `browser/native-capture.ts`'s file-level doc.
@@ -17519,7 +17788,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // registered verbatim so a newer client bridges down to an older host.
   "agent.activity.subscribe": {
     1: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: agentActivitySubscribeV10,
@@ -17535,6 +17804,9 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         },
         4: {
           contract: agentActivitySubscribeV14,
+        },
+        5: {
+          contract: agentActivitySubscribeV15,
         },
       },
     },
@@ -17936,7 +18208,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -18237,6 +18509,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.69: the delivery names the opening's sender (`senderUserId`, stripped below).
         [CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR]: {
           contract: chatSubscribeV169,
+        },
+        // @1.70: a secret request answered by the app's own save (`requestSecretSaved`), and the snapshot's `environmentSecretsUsable` (stripped below).
+        [CHAT_SUBSCRIBE_SECRET_SAVED_MINOR]: {
+          contract: chatSubscribeV170,
         },
       },
     },

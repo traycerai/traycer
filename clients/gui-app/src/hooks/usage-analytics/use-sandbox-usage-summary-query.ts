@@ -98,7 +98,7 @@ export function useTaskSandboxUsage(input: {
       owner: null,
       timezone: getViewerTimeZone(),
       windowDays,
-      page: { limit: TASK_SANDBOX_PAGE_ROWS, cursor: null },
+      page: { limit: TASK_SANDBOX_PAGE_ROWS, cursor: null, sortBy: "charge" },
       sandboxId: null,
     }),
     [epicId, windowDays],
@@ -114,7 +114,7 @@ export function useTaskSandboxUsage(input: {
     params,
     pageRequest: (cursor) => ({
       ...params,
-      page: { limit: TASK_SANDBOX_PAGE_ROWS, cursor },
+      page: { limit: TASK_SANDBOX_PAGE_ROWS, cursor, sortBy: "charge" },
     }),
     nextCursor: (page) => page.nextCursor,
     checkPage: refuseUnavailableLaterPage,

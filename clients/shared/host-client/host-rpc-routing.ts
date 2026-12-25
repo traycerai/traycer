@@ -12,7 +12,11 @@ import {
   type HostDirectoryEntry,
   type PoolHostDirectoryEntry,
 } from "./host-directory";
-import { isRemoteHostDirectoryEntry } from "./remote-fetcher";
+import {
+  isRemoteHostDirectoryEntry,
+  type RemoteHostDirectoryEntry,
+  type RemoteHostSandboxFacts,
+} from "./remote-fetcher";
 import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-stream-version-registry";
 
 /**
@@ -41,7 +45,9 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   (`epic.getChatTitle`), the notification cloud feed
  *   (`host.notifications.cloudFeed.subscribe`), `environment.list` and
  *   `environment.binding.read`, `organization.*`, `autoPolicy.*` and
- *   `chatAutoArchive.*` (the account's auto-archive policy), a
+ *   `chatAutoArchive.*` (the account's auto-archive policy), a dashboard's
+ *   layout in a person's other tasks (`host.factory.dashboard.copyLayout`,
+ *   `.layoutDefault`), which a team's computer may not write, a
  *   configuration's own cloud state (its records, secrets, members, host
  *   list, history, plans and skills: what
  *   its Settings pages read and edit, so they work with no host running it; a
@@ -58,8 +64,9 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   (`environment.chats.subscribe`, `.plainTerminals.subscribe`,
  *   `.communicationGraph.subscribe`) and the chat serving witness
  *   (`chat.serving.subscribe`), the server's published fact. Also a team's
- *   agent guide (`environment.configuration.guide.*`), so it works with no
- *   computer of the team running. Always the pool in a build with one.
+ *   agent guide (`environment.configuration.guide.*`) and a person's drafts
+ *   for a team's computer (`drafts.*ForHost`), so both work with no computer
+ *   of the team running. Always the pool in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor method `host.status`.
@@ -543,6 +550,19 @@ export function isTeamSandboxHostDirectoryEntry(
   );
 }
 
+/** Whether `entry` is a sandbox a person owns alone. */
+export function isPersonalSandboxHostDirectoryEntry(
+  entry: HostDirectoryEntry,
+): entry is RemoteHostDirectoryEntry & {
+  readonly sandbox: RemoteHostSandboxFacts;
+} {
+  return (
+    isRemoteHostDirectoryEntry(entry) &&
+    entry.sandbox !== null &&
+    entry.sandbox.ownerTeamId === null
+  );
+}
+
 /**
  * Whether `entry` is a machine: a host that is neither a sandbox nor the pool.
  * A machine holds its chats' records itself, and the serving witness answers
@@ -716,12 +736,18 @@ export const HOST_UNARY_RPC_ROUTES = {
   // published rows whose computer has no live session.
   "drafts.delete": "addressed-peer",
   "drafts.deleteChecked": "target-host",
+  // A person's drafts for a team's computer live in their cloud rows only.
+  "drafts.deleteForHost": "pool-only",
+  // Asked of the computer a message is about to go to, about that computer.
+  "drafts.findFiles": "target-host",
   "drafts.list": "addressed-peer",
+  "drafts.listForHost": "pool-only",
   // A whole draft lives only in its cloud row; callers address the pool.
   "drafts.mutateWhole": "addressed-peer",
   "drafts.putBlob": "addressed-peer",
   "drafts.readBlob": "addressed-peer",
   "drafts.retract": "target-host",
+  "drafts.saveForHost": "pool-only",
   "drafts.upsert": "addressed-peer",
   "editor.openPaths": "target-host",
   // A named host's binding from the account's records: the Settings host
@@ -929,8 +955,13 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.communicationGraph.readPairPage": "addressed-peer",
   "host.doctor": "target-host",
   "host.effectiveSettings.read": "target-host",
+  "host.factory.dashboard.copyLayout": "account-wide",
+  "host.factory.dashboard.edit": "target-host",
   "host.factory.dashboard.get": "target-host",
+  "host.factory.dashboard.layoutDefault": "account-wide",
+  "host.factory.dashboard.request": "target-host",
   "host.factory.dashboard.reset": "target-host",
+  "host.factory.dashboard.undo": "target-host",
   "host.factory.metrics": "target-host",
   "host.factory.metrics.custom": "target-host",
   "host.factory.metrics.publish": "target-host",
@@ -978,6 +1009,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.usage.sandboxResources": "addressed-peer",
   "host.usage.sandboxSummary": "addressed-peer",
   "host.usage.summary": "addressed-peer",
+  "host.work.agents": "target-host",
   "host.work.items.attention": "target-host",
   "host.work.items.list": "target-host",
   "host.work.items.read": "target-host",
@@ -1180,6 +1212,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "nativeCapture.open": "target-host",
   "notifications.subscribe": "target-host",
   "organization.subscribe": "account-wide",
+  "pageEgress.openForSession": "target-host",
   "pr.subscribeDetail": "target-host",
   "pr.subscribeListForEpic": "target-host",
   "providers.changed": "target-host",

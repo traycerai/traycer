@@ -849,15 +849,21 @@ rows go. A listed sandbox defaults to Personal while it runs Personal, without
 a Local status read. The stored default belongs to the window host it was derived for;
 a host change makes readers unresolved immediately, before upkeep runs.
 An explicit choice still takes precedence.
-A pending Settings host entry waits for a reachable computer's failed status
-read before asking for bindings. A completed handshake that explicitly lacks
-`environment.status` keeps the legacy entry path, without a status retry; an
-unnegotiated method still waits. It keeps “Finding your hosts…” with “Try again” after a
-failed attempt; that action retries the target status. An error holds the entry
-through a retry with cached data. An offline target keeps the existing
-binding path and offers no status retry; its observer reads again when the
-route returns. Unresolved picks ignore Personal membership results, including
-cached hosts.
+A pending Settings host entry opens on the account's word when that settles
+where the host belongs: the binding names a configuration, and that
+configuration's own host list has the host by the rule the Hosts page lists it
+by. A host that does not answer then opens as it does from that page. When the
+two do not place it, the entry waits for a reachable host's own status, which
+alone can say that it runs its own settings; a host that has said so is never
+placed by the account. A build without a pool has no such answer from the
+account and asks for bindings only after the status. A completed handshake that
+explicitly lacks `environment.status` keeps the legacy entry path, without a
+status retry; an unnegotiated method still waits. It keeps “Finding your hosts…”
+with “Try again” after a failed attempt; that action retries the target status
+and reads the account's answers again. An error holds the entry through a retry
+with cached data. An offline target keeps the existing binding path and offers
+no status retry; its observer reads again when the route returns. Unresolved
+picks ignore Personal membership results, including cached hosts.
 
 The Environment dropdown uses `useEnvironmentPick()`, and `PersonalPageFrame`
 decides each Environment page's source, one rule per pick. A team and
@@ -1010,16 +1016,23 @@ Account; the rest is the app itself.
 - **Account** - Sessions, Link mobile app, Usage, Credits, and Delete
   account on mobile. Read through the window's own host, never
   through the picker. The list is headed **Signed-in sessions**, with "Browser,
-  desktop, CLI, extension, and host access for this account." A row's heading
-  is **This session** or **Session**. The client kind is an outline badge
-  (**Web**, **Desktop**, **CLI**, **Extension**, **Mobile app**, **Host**, or
-  **Unknown client**), and a revoked row adds **Signed out**. The next line
+  desktop, CLI, extension, host, and sandbox access for this account." A row's
+  heading is **This session** or **Session**. The client kind is an outline
+  badge (**Web**, **Desktop**, **CLI**, **Extension**, **Mobile app**,
+  **Host**, **Sandbox**, or **Unknown client**), and a revoked row adds
+  **Signed out**. The next line
   joins the display label, platform, **App** version and location with slashes,
   or reads **Session details unavailable** when none of those are present. The
   timeline is **Created** {relative} · **Last seen** {relative}, **Signed out**
   {relative}, or **Signing out**. The icon is decorative. **Sign out** is on
-  the row; **Sign out everywhere** is on the list. Above the list, **GitHub for
-  bots and sandboxes** shows the person's own linked GitHub login with
+  the row; **Sign out everywhere** is on the list. A **Sandbox** row is one of
+  the person's own sandboxes while it is awake: signing it out stops it, so its
+  row goes, and a sandbox in use stays awake and says so. Signing out
+  everywhere stops each of them first, one in use too, ending its running
+  work, which the verification dialog says, and signs out even when a stop
+  fails: a toast then names the sandboxes that may still be running, the
+  person's own that are only being created or waking among them. Above the
+  list, **GitHub for bots and sandboxes** shows the person's own linked GitHub login with
   **Unlink**, the same on every environment and only while they are linked.
 - **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
   `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
@@ -1085,22 +1098,25 @@ Sandboxes (`sandboxes`) has three tabs. The page opens on the list, **Your
 sandboxes** or **{team}'s sandboxes**, whose badge counts every listed row. A
 link to a row, or a search result on a tab, selects its tab first
 (`panels/sandboxes-tab-state.ts`); a link to the retired Machine setup selects
-**Setup**. A notification about a setup with no chat to open opens **Setup**,
-at the newest build of the system that failed or at the proposal's **Review**,
-and one about a setup the person no longer has opens the list
+**Setup**. A notification about a setup with no chat to open opens **Setup**, at
+the newest build of the system that failed or at the proposal's **Review**, and
+one about a setup the person no longer has opens the list
 (`hooks/sandboxes/use-apply-requested-sandboxes-configuration.ts`). Every tab
 stays mounted, so a row's result and an unsaved edit survive a look at another
 tab; picking another configuration or leaving the page drops them. The tab, the
-segment, the filter and the search are kept for the session, each
-configuration's its own (`stores/sandboxes/sandboxes-page-store.ts`). So is the
-page, until the list no longer reaches it: the last page then takes its place
-for good. **Nothing running** can therefore reopen on page 1, since its rows
-match only once their hosts have answered. A host picker's **Manage sandboxes in
-Settings** opens the list whichever tab was last used, with the rest kept. A dot
-on **Setup** says a script there is unsaved. On **Defaults**, editors see the
-**Size**, **Suspend when idle for** and **Destroy when asleep for** rows with
-**Save defaults**; viewers see the same rows read-only. Viewers see the named
-editors and admins, with loading, failure and retry states, plus **Members**.
+segment, the filter, the search, the open row and the ticked rows are kept for
+the session, each configuration's its own
+(`stores/sandboxes/sandboxes-page-store.ts`). So is the page, until the list no
+longer reaches it: the last page then takes its place for good. **Nothing
+running** can therefore reopen on page 1, since its rows match only once their
+hosts have answered; until then the open row and the ticks wait. A row left open
+takes the person to the page it is on now, or is folded in where it no longer
+matches. A host picker's **Manage sandboxes in Settings** opens the list
+whichever tab was last used, with the rest kept. A dot on **Setup** says a
+script there is unsaved. On **Defaults**, editors see the **Size**, **Suspend
+when idle for** and **Destroy when asleep for** rows with **Save defaults**;
+viewers see the same rows read-only. Viewers see the named editors and admins,
+with loading, failure and retry states, plus **Members**.
 
 Above the list, a strip answers what is awake and what it costs (an empty
 Personal list that cost nothing today has none): **Awake now**; **Costing**, the
@@ -1111,75 +1127,149 @@ row has no known price, and **—** over **Billed by the hour while awake** when
 none has one. Awake means one thing on the page (`sandboxRowAwake`): awake,
 resuming or starting, not out of credits and not waiting for a machine. The
 strip, the **Awake** segment and the order all use it, and **Asleep** is every
-other row. The counts cover the whole list whatever the filter hides, so a
-hidden row still reads its host and publishes what it found
+other row. The counts cover the whole list whatever the filter hides, so every
+row publishes what its host last said
 (`stores/sandboxes/sandbox-row-facts-store.ts`). Kind and Started by are behind
-the Filter button. **Destroy all idle** is offered on **Asleep** and takes the
-suspended and stopped sandboxes shown, on every page.
+the Filter button.
 
 The list is paged in tens (`panels/sandboxes-list-page.ts`), with the pager
 drawn once there is a second page. Every row of the configuration stays mounted
 whatever the page and the filter: one that is not shown draws nothing, and keeps
-its host read, its unfinished action, its failure and its open dialog. A row
-the person is acting on (a dialog open, or an action not settled) keeps its
-place, and stays even when that action ends its match with the filter; the
-others sort and filter around it (`lib/sandboxes/sandbox-row-placement.ts`). It
-takes its sorted place once the action settles, and the person's own change of
-filter lets go of it at once. A new segment, filter or search opens page 1;
-picking the current one again changes nothing. A page that empties gives way to
-the last one for good, under every filter, so a row that joins later does not
-move the person on. Changing page with the pager brings the top of the list
-into view. A link to a row clears the segment, the filter and the search, then
-opens the row's page. An Automations row that has not started yet is first on
-page 1.
+what its host last said, its unfinished action, its failure and its open dialog.
+A row the person is acting on (folded out, its menu or a dialog open, or an
+action not settled) keeps its place, and stays even when that action ends its
+match with the filter; the others sort and filter around it
+(`lib/sandboxes/sandbox-row-placement.ts`). It takes its sorted place once it is
+folded in and the action settles, and the person's own change of filter lets go
+of it at once. A new segment, filter or search opens page 1 with no row open,
+and so does going to another page; picking the current one again changes
+nothing. A page that empties gives way to the last one for good, under every
+filter, so a row that joins later does not move the person on. Changing page
+with the pager brings the top of the list into view. A link to a row clears the
+segment, the filter and the search, then goes to the row's page and folds it
+out. An Automations row that has not started yet is first on page 1.
 
-Each row gives the full name its own wrapping line, then starter and keeper. The
-next line is **{Linux|Windows} · {n} vCPU · {memory}**, then **{rate} an hour
-while awake** when a price is known, and **created by {agent}** or
-**created by {agent} for {task}** on an agent sandbox. A personal Automations
-row ends with its rate and **uses your credits** when it has a price, **no
-charge** when the server gives it none, and no cost before its first shell
-starts it. A resting clock appends
-**storage uses your credits** on Personal, or **storage uses {team}'s
-credits** on a team: the team's credits pay for a team sandbox whoever wakes
-it. A frozen team row says **{team}'s credits ran out.**, and its primary is
-**Add credits** for the team's Admin and **Resume** for everyone else.
-**Give it another {period}** is offered on a resting row inside its warning
-lead and precedes the primary action. **Details** stays inline. Setup failures
-show **Retry applying** (or **Repair setup** on an older host), applicable
-**Open terminal** and **Stop** controls, **Choose another host**, and
-**Details** once; remaining secondary actions stay in **More**. Rows show
-starter and keeper, agent/task purpose, session counts and names, and setup
-evidence with support references. **Details** retains lifecycle status, settings
-diagnostics, history and export. Keep states who pays while it is awake (you,
-or the team) once. A team
-pod's row reads **{name} (Pod {n})**, numbered from the environment's pod list;
-when that label is another row's too, or the pod list does not name the pod,
-the end of its sandbox ID tells colliding labels apart across the whole list.
-Search matches the label shown, and the row, **More**, Stop and Destroy use it,
-the typed confirmation included. A member the team read confirms gets **Stop**
-on an awake pod, **Start** on a released one and **Destroy** where the host
-card offers it, after **Rename** in **More**; the server still checks each. A
-pod's Stop asks first, in Settings and on its host card: running shells stop,
+A row reads its host live only while it is in use: drawn with the list's tab
+selected, folded out, its menu or a dialog open, or an action not settled
+(`hooks/sandboxes/use-sandbox-row-host-read.ts`). Every other awake row takes
+turns (`lib/sandboxes/host-read-turns.ts`). Four hosts at a time are asked once
+for `host.status`, never for `environment.status`, which only a drawn row shows.
+Hosts with no answer yet go first, each as soon as a place is free, so the count
+under **Awake with nothing running** is soon complete. A host is asked again
+five minutes after its last turn, or later in a long list: its place then stays
+taken until its connection has closed, so these rows hold about four connections
+open. One that has not answered in 20 seconds gives its place up and is not
+counted as having nothing running. Between turns a row counts by its last
+answer, until its sandbox changes state; then it is asked again. The turns stop
+while the list is not on screen: the window hidden, another app tab in front, or
+**Setup** or **Defaults** selected. A resting sandbox is never read. The Destroy
+confirmation reads each sandbox it names itself.
+
+Whoever's role can edit the configuration, whatever computer the window is on,
+has a tick box on every row whose menu offers **Destroy**, awake ones included;
+Automations rows and a row that is resuming, starting or waiting for a machine
+have none (`panels/sandboxes-selection.ts`). The box beside the search takes the
+current page only, and ticks on other pages stay. A tick goes once its row is on
+no page or cannot be ticked, so none is ever hidden. A tick and an open row do
+not touch each other: the box never folds its row, and the row never ticks its
+box. While any row is ticked, a bar at the foot of the list counts them and holds
+**Destroy {n}** and **Clear**, which hands the focus to the box beside the
+search. A row that is scrolled to stops above the bar.
+
+**Destroy {n}** opens one confirmation for all of them
+(`components/hosts/sandbox-destroy-selected-dialog.tsx`), listing each with what
+it is doing now. While sessions run on any of them, it says how many end and
+asks for the word **destroy** once; where it cannot tell, it asks and states no
+number. Sessions kept in a suspended sandbox are not running, so nothing is
+asked for one. A sandbox is destroyed awake only if the confirmation showed it
+awake at the press, **Retry** included: one that was suspended, stopped or failed
+when it opened, or is at the press, is destroyed only if it still rests, and one
+shown out of credits only if it still is. Any other is left as it is and listed
+as skipped, with the reason. The list is read again while a long batch runs, so
+no sandbox goes on an old answer. One that has left the list is not sent, and
+counts as gone. **Retry** sends the failed ones again. The confirmation closes
+once every one is gone, and stays while any was skipped or failed, with the
+first of those scrolled into view as the batch ends.
+
+Every row is one line on the list's shared subgrid (`panels/sandbox-row-layout.tsx`):
+its tick box where the list has them, a state dot, the name over what the
+sandbox is for, what it is doing over what happens next (a capped share of the
+row), its cost (sized to its content across the rows with a cap), and **⋯**.
+What it is for is the task's title, else **Created by {agent}**; a team's row
+leads with who started it. An awake row says how many sessions run and when it
+suspends, a sleeping one how it rests and when it is removed, and a row that
+needs the person names the problem, with a failure's support reference below it
+(`sandboxRowStatus` in `lib/sandboxes/sandbox-row-lines.ts`). The cost is the
+hourly price while awake and today's cost otherwise. Below the list width where
+a 20-character name, idle rule and cost range fit on one line, what it is for
+has a line of its own under the name, and the two status lines become one under
+that.
+
+Pressing a row folds it out in place, one row at a time
+(`panels/sandbox-row-quick-look.tsx`), unless the press selects text on it; its
+name is the button for the keyboard and assistive technology. A row that needs
+the person says why in one sentence (`lib/sandboxes/sandbox-row-need.ts`), for a
+failed action the reason the server gave where the app has words for it, over the
+first item of its **⋯** menu, where that item is the fix. Any other row lists the
+sessions on it, three at first, with **Show all {n}**: the named ones, then each
+one without a name by its kind. **More in Hosts** is on the right of
+every fold-out: it opens the sandbox's page, **Hosts › Overview**, for its
+status, settings diagnostics, history and export, or says why there is none, and
+**Sandboxes** there leads back to the same open row. That page opens at its top,
+and coming back from it scrolls once, just enough to show the row, whose name
+takes the focus unless something else has it. Any other way to either page
+leaves the scrolling as it is. An Automations row that has not started yet does
+not fold out.
+
+A row's actions are in the **⋯** menu (`panels/sandbox-row-menu.tsx`), the
+state's main one first and **Destroy** last. **Give it another {period}** leads
+on a resting row inside its warning lead, **Retry applying** (or **Repair
+setup** on an older host) after a failed setup, with **Choose another host**
+after **Stop**, and **Add credits** on a frozen row for whoever can add them,
+**Resume** for everyone else. A row waiting for a machine offers only
+**Cancel**. While an action is in flight the row names it and **⋯** opens
+nothing. One that failed reads **Couldn't {verb}**, and **Retry {verb}** leads
+the menu, while the sandbox rests in the state it was pressed from, or was
+headed for when it was pressed on the way; while the sandbox is moving the row
+shows the movement instead, and once it comes to rest in any other state, or a
+later action goes through, the row drops the failure for good. Each failure is
+judged on its own, so an older one that still holds shows again, in the row and
+its fold-out alike. The chat, the Hosts card and the composer keep theirs. Where
+the action was refused for credits this person can add, **Add credits** leads
+until it is pressed for that refusal, and then follows the Retry; where the
+refusal is over their seat's payment, it follows from the start. A dialog opened
+from a row's menu returns focus to that row's **⋯** when it closes without the
+row leaving, one opened by the fix in its fold-out returns it to the row, and
+the one from **More in Hosts** returns it to that link. A state with nothing to
+offer has no **⋯**. Keep states who pays while it is awake (you, or the team)
+once.
+
+A team pod's row reads **{name} (Pod {n})**, numbered from the environment's pod
+list; when that label is another row's too, or the pod list does not name the
+pod, the end of its sandbox ID tells colliding labels apart across the whole
+list. Search matches the label shown, and the row, its menu, Stop and Destroy
+use it, the typed confirmation included. A member the team read confirms gets
+**Stop** on an awake pod, **Start** on a released one and **Destroy** where the
+host card offers it, after **Rename** in the menu; the server still checks each.
+A pod's Stop asks first, in Settings and on its host card: running shells stop,
 files are kept, and the next shell starts it again. Its Destroy says running
-shells end while its row or its host reports it awake, starting or resuming,
-or while its host has no answer; it says nothing is running only when both
-report it at rest. A pod's failed Stop or
-Destroy shows only where that action is offered now, and its **Retry** asks
-for the confirmation again. The host card's confirmations close once it no
-longer offers them. A size option carries its hourly rate
-(`from` unless the catalogue prices that shape exactly), and the sheet states
-the suspended and stopped rates beside the selection. The defaults size
-control is the operating system, the resources and that rate. Each of its
+shells end while its row or its host reports it awake, starting or resuming, or
+while its host has no answer; it says nothing is running only when both report
+it at rest. A pod's failed Stop or Destroy shows only where that action is
+offered now, and its **Retry** asks for the confirmation again. The host card's
+confirmations close once it no longer offers them. A size option carries its
+hourly rate (`from` unless the catalogue prices that shape exactly), and the
+sheet states the suspended and stopped rates beside the selection. The defaults
+size control is the operating system, the resources and that rate. Each of its
 options has what the size grows to under it. **never** is a unit of **Destroy
 when asleep for**, here and in a row's **Idle settings…**; an empty number is
-refused. The out-of-credits chat
-footer keeps the lifecycle state beside **Out of credits**, then the list's
-whose-credits sentence and a dated **Will be removed on** line above **Resume** or **Add
-credits**. Blocking lifecycle overlays on other tiles hide the underlying body
-without unmounting it, so its status and buttons do not show through and
-terminal history returns on wake. Their frozen state also keeps the lifecycle
-word beside **Out of credits** and gives a future removal date.
+refused. The out-of-credits chat footer keeps the lifecycle state beside **Out
+of credits**, then the list's whose-credits sentence and a dated **Will be
+removed on** line above **Resume** or **Add credits**. Blocking lifecycle
+overlays on other tiles hide the underlying body without unmounting it, so its
+status and buttons do not show through and terminal history returns on wake.
+Their frozen state also keeps the lifecycle word beside **Out of credits** and
+gives a future removal date.
 
 The composer's expanded sandbox settings failure shows each applicable remedy
 inline: Retry applying, Repair setup, Open terminal, Stop, the host choice,
@@ -1273,10 +1363,13 @@ its button. A bot's **Browse** in its settings and **Skills** in its row's menu
 (`hooks/skill-store/use-open-bot-skills.ts`) open the bot's own table in place
 of the list: the same table with only what reaches the bot, "Inherited from"
 for "Who gets it", and the way back to the whole list above it, which is then
-as the person left it (`useSkillTables`). Add skill pressed there starts on the
-bot and comes back to its table. The page follows the environment picked in the
-sidebar and reads its lists again every three minutes while it is on screen,
-when the window gets the focus, and when a skill is opened.
+as the person left it (`useSkillTables`). The page is that of the environment
+the bot runs in. Where that is Personal though its task is a team's, a line
+above the table says that the bot runs on the person's own computer or sandbox
+(`RunsOnLine`). Add skill pressed there starts on the bot and comes back to its
+table. The page follows the environment picked in the sidebar and reads its
+lists again every three minutes while it is on screen, when the window gets the
+focus, and when a skill is opened.
 
 A team's viewer reads all of it and changes nothing by hand. What every other
 member may use is off for them (`skill-store/viewer-lock.ts`), by their seat in
@@ -1401,8 +1494,8 @@ a secret, and the page
 has no subtitle, which would say it twice. A failed read shows only "Couldn't
 read Personal's secrets." with Retry, never the empty state. A team's empty
 state reads "Values and logins Acme's agents use, on its sandboxes without being
-seen." A removed secret keeps a row until it is destroyed (`list@1.1`'s
-`removed`): "Removing · no longer usable · waiting for dev-box to delete its
+seen." On the released form a removed secret keeps a row until it is destroyed
+(`list@1.1`'s `removed`): "Removing · no longer usable · waiting for dev-box to delete its
 copy · Retry", or "waiting for 2 hosts to delete their copies". A failed cleanup
 reads "dev-box couldn't delete its copy". Retry on the row, Secrets Details and
 the single-secret drawer uses Remove again on the current version. While host
@@ -1454,24 +1547,56 @@ leaves them without a credential; any that need one stop working until you pick
 another secret on MCP servers."), whose "MCP servers" opens that page
 (`secretUsedByLine`).
 
+**Secrets on computers.** While the capabilities answer says
+`environmentSecretsReachComputers` (`useSecretsReachComputers`), a secret that is
+one value also goes to the environment's computers, and the page's list says of
+each secret whether it does and which computers received it
+(`secrets/secret-computers.ts`). With the field
+missing or false, or no answer known, as after a failed read, nothing on the
+page speaks of computers and every sentence above stands. Turned on: the
+sentence under a value being saved or replaced ends "Programs on your computers
+can read it.", or a team's "Anyone who can run work on one of its computers can
+read it.", in both forms, unless the secret stays on sandboxes; for one not
+saved yet it goes on ", unless its name changes how programs run or where they
+send requests.", as the server keeps such a name from computers. A secret that
+stays says why, "Sandboxes only: this name changes how programs run or where
+they send requests.", on its row, or in the opened row of the environment form;
+Remove adds "Computers stop getting it. A program already running may still have
+it, so also replace it at the service it belongs to." and "2 computers have
+received this value: studio and build-box.", which the leak steps name too; the
+empty and team texts name computers; and the page ends with a line on Cursor
+agents. A connector's secret pick follows the same answer for a team's saved
+secret.
+
 **What Secrets asks for.** One list answers every reader of
 `environment.secrets.list` (`clients/shared/environment/configuration-secrets.ts`).
 It leaves out who holds each secret and each removal's per-host progress
-(`omit=holders,removal_targets`), and adds failed cleanups and value dates
-(`include=cleanup_failure,version_dates`); the access read asks
-`include=access&omit=holders,removed`. An older server ignores a name it doesn't
-know and answers in full, and the page draws the same from both. Where the
-environment takes keys by name and value, no live row reads its versions and no
-closed removed row polls; only a fixed key asks for more, the connector servers,
-in one read the page shares. Replace compares against the list's
-`currentVersionId`, a fixed key is dated by `currentVersionCreatedAt`, else
-`updatedAt`, and Remove reads the key's versions as its panel opens, to pin the
-value it confirms. The released form, which also draws when the capabilities
-read fails, still reads every row's versions. Removed keys are drawn from the
-list and counted in hosts by `removal.targetCounts`, else by `targets`. Opening
-one reads its versions, polled while it stays open, for the names of the
-sandboxes still holding a copy; until that read answers, the row keeps the
-list's count. A write's re-read starts at the server's answer, and the form or
+(`omit=holders,removal_targets`), and adds each key's type and limits, failed
+cleanups, what computers get of each secret and value dates
+(`include=access,cleanup_failure,computers,version_dates`). An older server ignores a name it doesn't know and answers in full, and the page
+draws the same from both. A second read of the limits alone
+(`include=access&omit=holders,removed`) starts when Domain limits opens, or when
+a delivery failed and its Retry needs the newest ones; the answer with the
+higher `accessRevision` counts.
+
+The page opens once. It shows one loading state until the list and the
+environment's capabilities have both answered, then every row in its final
+form. A read that fails, or has not answered within 15 s, shows the failure with
+Retry instead. The released form draws only for an environment whose server
+answered that it doesn't take keys by name and value, and for a computer that
+keeps its own secrets; a failed capabilities read never brings it up. The form
+is chosen once a visit, so a later answer never replaces the page under a
+draft.
+
+Where the environment takes keys by name and value, no live row reads its
+versions, and only a fixed key asks for more, the connector servers, in one read
+the page shares. Replace compares against the list's `currentVersionId`, a fixed
+key is dated by `currentVersionCreatedAt`, else `updatedAt`, and Remove reads
+the key's versions as its panel opens, to pin the value it confirms. A removed
+key leaves the page, and its name is free again; the server finishes its cleanup
+unseen. The released form still reads every row's versions.
+
+A write's re-read starts at the server's answer, and the form or
 panel moves on at that answer too, refused or not: the hand-over to the
 computers is started beside it and never waited for. Only Retry cleanup waits
 for it, since the computers' own copies are what it clears. A Remove or an Add whose
@@ -1488,30 +1613,46 @@ confirm STRIPE_KEY was saved. Try again." Any other change left unanswered reads
 
 **Removing several secrets.** Where the environment takes keys by name and value
 and its capabilities answer `bulkRemove` (asked with
-`include=enabled,bulk_remove`), a person who may change keys selects rows and
+`include=enabled,bulk_remove,computers`), a person who may change keys selects rows and
 removes them together (`secrets/use-secrets-selection.ts`,
-`secrets/use-secrets-remove.ts`). Anywhere else the page draws no box. A row's
-box is disabled while its mode is unknown, one of its writes is in flight, it is
-being removed, or GitHub manages the key. Select all sits beside Add secret. The
-bar ("3 selected", Clear, Remove 3 secrets) comes after the list and sticks to
-the foot of the scroller, so no row moves for it. The selection is the page's
-own: it drops keys the list no longer names, survives a failed read, and ends
-with the page or with the right to change keys. One confirmation names the keys
-under the cost of each type, and the connectors that use any; what it names and
-the versions it sends are fixed as it opens. It sends `POST …/secrets/remove`,
-at most `bulkRemove.max` keys to a request, the next only once the list has been
-read after one that may have landed. A confirmed run finishes: leaving the page
-neither stops it nor drops a request not sent yet, and the environment takes no
-second run meanwhile. The run and what it left are the window's, by environment
-and for one sign-in (`secrets-remove-runs-store.ts`), so the page opened again
-shows what staying would have, with no toast. A removed key leaves with the read
-after its request. One that stays is selected again with why under its row, or
-over its open panel: "Not removed: its value changed.", or what its own Remove
-would say. An accepted write of that key drops the line. A lost answer reads the
-list too: a key it still names reads "Couldn't confirm STRIPE_KEY was removed.
-Try again.", and one gone from it leaves the selection. Only a row the list drew
-can be selected, so a key is never taken for removed by a list that never named
-it. Focus goes from the bar to Select all, else to the first row left.
+`secrets/use-secrets-remove.ts`). Anywhere else the page draws no box and keeps
+no place for one.
+
+At rest a row's box (`controls/selection-checkbox.tsx`) shows under the
+pointer, on keyboard focus, or while it is ticked, in a place kept for it, so no
+row moves. Select, beside Add secret, starts selecting; so does ticking a box,
+and on touch Select is the only way in. While selecting, every box shows,
+fainter on a row that can't be removed; a press anywhere on a row's line ticks
+or unticks it instead of opening it, "⋯" still opens its menu, and the header
+holds Select all and Cancel in place of Select and Add secret. A row can't be
+removed while its mode is unknown, one of its writes is in flight, it is being
+removed, or GitHub manages the key.
+
+Selecting ends with Cancel, the bar's Clear, a confirmed Remove that took every
+selected key, an emptied list, the page, or the right to change keys. A selected
+key the Remove did not take, as while one of its writes is in flight, stays
+selected. Unticking the last key stays in it, and Escape does nothing. The bar
+("3 selected", Clear, Remove 3 secrets) comes after the list and sticks to the
+foot of the scroller, so no row moves for it. The selection drops keys the list
+no longer names and survives a failed read.
+
+One confirmation names the keys under the cost of each type, and the connectors
+that use any; what it names and the versions it sends are fixed as it opens. It
+sends `POST …/secrets/remove`, at most `bulkRemove.max` keys to a request, the
+next only once the list has been read after one that may have landed. A
+confirmed run finishes: leaving the page neither stops it nor drops a request
+not sent yet, and the environment takes no second run meanwhile. The run and
+what it left are the window's, by environment and for one sign-in
+(`secrets-remove-runs-store.ts`), so the page opened again shows what staying
+would have, with no toast. A removed key leaves with the read after its request.
+One that stays is selected again, which starts selecting again, with why under
+its row, or over its open panel: "Not removed: its value changed.", or what its
+own Remove would say. An accepted write of that key drops the line. A lost
+answer reads the list too: a key it still names reads "Couldn't confirm
+STRIPE_KEY was removed. Try again.", and one gone from it leaves the selection.
+Only a row the list drew can be selected, so a key is never taken for removed by
+a list that never named it. Focus goes from the bar to the header's Select or
+Select all, else to the first row left.
 
 **Environment ▸ Retrospective sheet and Stop using Personal.** On a 1.1
 host, Overview shows `Shared by an earlier version` / `This computer stopped
@@ -1773,7 +1914,7 @@ of the person's access leave the selection as it is (`EnvironmentPickUpkeep`,
 selection the account's host lists no longer name is dropped on every
 configuration.
 Named entry points share `carryViewedHostIntoSettingsScope`: hold the target
-pending, resolve its Local row or confirm Personal/team membership, then set
+pending, confirm Personal/team membership or resolve its Local row, then set
 the environment pick and its host selection.
 Membership, discovery and Personal's computer lists use the unscoped
 `useHostScopeFor(WINDOW_HOST_SELECTION)` beneath that selection.
@@ -1874,9 +2015,9 @@ buttons, "Start a sandbox" and "Connect a computer"
   listed;
 - the tour's "Choose your agents" shows them in place of its status line.
 
-Here "Start a sandbox" starts a Personal sandbox and opens its Details
-drawer when ready. In a message box, a Personal or team sandbox is placed
-on the requesting surface instead.
+Here "Start a sandbox" starts a Personal sandbox and opens its Overview
+when ready, except in the tour, where Settings cannot open. In a message box,
+a Personal or team sandbox is placed on the requesting surface instead.
 "Back to {name}" is drawn only while a computer serves the app. With none,
 `returnToActive` lands on the first listed computer, which is the card
 already shown. The status bar's, the usage popover's and the resource
@@ -6222,9 +6363,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
     plus a tri-state toolbar select-all toggle (`WorktreeSelectAllToggle`,
     scoped to currently-visible selectable rows) instead of a permanent
     header row. Selecting rows never inserts chrome above the list; a
-    contextual selection bar (`WorktreeSelectionActionBar`) floats over the
-    bottom of the list, out of flow, so entering or leaving selection never
-    shifts rows under the cursor. If any selected row is still `Checking`,
+    contextual selection bar (`controls/selection-action-bar.tsx`, shared with
+    Sandboxes) floats over the bottom of the list, out of flow, so entering or
+    leaving selection never shifts rows under the cursor. If any selected row is still `Checking`,
     bulk delete is disabled with a count of how many are still pending. The
     bulk confirmation (`WorktreeBulkDeleteDialog` /
     `summarizeBulkWorktreeDelete`) aggregates the selected rows by class
@@ -6330,8 +6471,10 @@ set-state-in-effect` forbids the effect form, and an effect would also
   included: the ones named to this viewer, three at first. It reads the page's
   own `host.status`. Then a sandbox's **Activity**: its last operation if that
   failed, with its support reference, and its history, newest first, four at
-  first. While the account's host list shows a sandbox offline, as it does once
-  suspended, its Overview reads only the cloud and sends its host nothing. The
+  first. On every host the environment, **Settings for {host}** and the rest
+  follow these; only this computer's upgrade card stays above them. While the
+  account's host list shows a sandbox offline, as it does once suspended, its
+  Overview reads only the cloud and sends its host nothing. The
   page asks no other host the account lists as offline for a previous account's
   settings either, so that notice waits until the list shows the host reachable.
   Neither holds for a host this app is connected to, expects back from a restart
@@ -6340,6 +6483,16 @@ set-state-in-effect` forbids the effect form, and an effect would also
   it, and this computer is always asked. A sandbox's More menu adds **Keep this
   sandbox** on an agent's sandbox and **Copy diagnostics** on every one, a
   sandbox waiting for capacity included.
+  **More in Hosts** on a Sandboxes row, and every **Details** of a sandbox in a
+  chat, the composer or an agent's hover card, ask for this page
+  (`requestSandboxPage`), and only the row's leaves a way back.
+  `SandboxPageRequestHost`, at the app root, asks the resolver a named entry uses
+  (`useHostEntryResolution`), so what it opens the page never abandons. What the
+  account answered before the press may miss a sandbox that has just joined its
+  configuration, so it is read again before it decides anything. While there is
+  no page to open, a dialog says so: the sandbox is being looked up, still
+  starting (the page opens by itself), being destroyed, gone, failed before it
+  had a page, or could not be read.
   On a sandbox, Secrets keeps grants, readiness and network
   events, and **Manage** opens that environment's Secrets page.
   Overview mounts a computer's inventory on open, so the names read starts

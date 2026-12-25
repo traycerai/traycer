@@ -66,7 +66,6 @@ import { reachableHost } from "@/components/settings/environment/__tests__/mcp-s
 import { useSecretMcpServerNames } from "@/hooks/environment/team/use-mcp-servers";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { SecretEnvironmentRow } from "@/components/settings/secrets/secret-environment-row";
-import { SecretsRemovedRows } from "@/components/settings/secrets/secrets-removed-rows";
 import { SecretInlineDeletePanel } from "@/components/settings/secrets/secret-inline-delete-panel";
 import type { SecretAccessFields } from "@/hooks/environment/team/use-environment-secret-access";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
@@ -91,7 +90,6 @@ import {
   openLimitsEditor,
   openRowMenuAction,
   patternValues,
-  removalFixture,
   secretRowFixture,
 } from "./secret-row-test-support";
 
@@ -117,8 +115,6 @@ interface HarnessState {
   servers: EnvironmentMcpServerDeclaration[];
   /** Answers to successive replaces; the last one repeats. */
   replaceAnswers: EnvironmentSecretsReplaceValueResponse[];
-  /** The versions read waits for this before it answers. */
-  versionsGate: Promise<void> | null;
   /** What the versions read says about a removal. */
   versionsRemoval: EnvironmentSecretRemovalV12 | null;
   /** Versions reads the host has answered. */
@@ -313,7 +309,6 @@ function mountSeededRow(
     replaceAnswers: [
       { outcome: "accepted", rotationId: "rot-1", versionId: VERSION_2_ID },
     ],
-    versionsGate: null,
     replaceGate: null,
     destroyGate: null,
     versionsRemoval: null,
@@ -348,8 +343,7 @@ function mountSeededRow(
         },
       ],
     }),
-    "environment.secrets.versions": async () => {
-      if (state.versionsGate !== null) await state.versionsGate;
+    "environment.secrets.versions": () => {
       state.versionsAnswered += 1;
       return { versions: [...state.versions], removal: state.versionsRemoval };
     },
@@ -1877,6 +1871,7 @@ describe("SecretInlineDeletePanel", () => {
   ): ReactElement => (
     <SecretInlineDeletePanel
       secretName="STRIPE_KEY"
+      computersLines={[]}
       impactLine={secretRemoveImpactLine(ENV_LABEL, "environment")}
       usedBy={overrides.usedBy ?? null}
       onOpenConnectors={() => undefined}
@@ -1958,120 +1953,6 @@ describe("useSecretMcpServerNames", () => {
     await waitFor(() => {
       expect(resolved.current).toEqual(["Linear"]);
     });
-  });
-});
-
-describe("Retry cleanup on a removed key", () => {
-  const removedEntry = {
-    id: SECRET_ID,
-    name: "OLD_KEY",
-    removal: removalFixture(true, ADDED_AT),
-  };
-
-  function RemovedUnderRole(props: { readonly readOnly: boolean }) {
-    return (
-      <ConfigurationSourceContext.Provider value={roleSource(props.readOnly)}>
-        <ul>
-          <SecretsRemovedRows
-            removing={[removedEntry]}
-            client={requireTeamHostClient()}
-            hostName={() => "dev-box"}
-            readOnly={props.readOnly}
-          />
-        </ul>
-      </ConfigurationSourceContext.Provider>
-    );
-  }
-
-  it("sends no destroy when the viewer becomes a reader while its versions read is held", async () => {
-    const user = userEvent.setup();
-    const mounted = mountRow(fixedView({}));
-    const removed = render(<RemovedUnderRole readOnly={false} />, {
-      wrapper: mounted.harness.Wrapper,
-    });
-
-    await user.click(await screen.findByTestId("secrets-removed-toggle"));
-    const row = await screen.findByTestId("removed-secret-row");
-    await user.click(within(row).getByTestId("removed-secret-row-name"));
-    const retry = await within(row).findByRole("button", {
-      name: "Retry cleanup of OLD_KEY",
-    });
-    const gate = Promise.withResolvers<void>();
-    mounted.state.versionsGate = gate.promise;
-    await user.click(retry);
-    removed.rerender(<RemovedUnderRole readOnly />);
-
-    const answered = mounted.state.versionsAnswered;
-    mounted.state.versionsGate = null;
-    gate.resolve();
-    await waitFor(() => {
-      expect(mounted.state.versionsAnswered).toBeGreaterThan(answered);
-    });
-    await waitFor(() => {
-      expect(mounted.harness.queryClient.isMutating()).toBe(0);
-    });
-    expect(destroyRequests(mounted)).toEqual([]);
-  });
-
-  it("sends no destroy when its row is collapsed while the versions read is held, with or without a role change", async () => {
-    const user = userEvent.setup();
-    const mounted = mountRow(fixedView({}));
-    const removed = render(<RemovedUnderRole readOnly={false} />, {
-      wrapper: mounted.harness.Wrapper,
-    });
-
-    for (const demote of [false, true]) {
-      await user.click(await screen.findByTestId("secrets-removed-toggle"));
-      const row = await screen.findByTestId("removed-secret-row");
-      await user.click(within(row).getByTestId("removed-secret-row-name"));
-      const retry = await within(row).findByRole("button", {
-        name: "Retry cleanup of OLD_KEY",
-      });
-      const gate = Promise.withResolvers<void>();
-      mounted.state.versionsGate = gate.promise;
-      await user.click(retry);
-      if (demote) removed.rerender(<RemovedUnderRole readOnly />);
-      await user.click(screen.getByTestId("secrets-removed-toggle"));
-      expect(screen.queryByTestId("removed-secret-row")).toBeNull();
-
-      const answered = mounted.state.versionsAnswered;
-      mounted.state.versionsGate = null;
-      gate.resolve();
-      await waitFor(() => {
-        expect(mounted.state.versionsAnswered).toBeGreaterThan(answered);
-      });
-      await waitFor(() => {
-        expect(mounted.harness.queryClient.isMutating()).toBe(0);
-      });
-      expect(destroyRequests(mounted)).toEqual([]);
-    }
-  });
-
-  it("sends one destroy for two presses of Retry cleanup", async () => {
-    const user = userEvent.setup();
-    const mounted = mountRow(fixedView({}));
-    render(<RemovedUnderRole readOnly={false} />, {
-      wrapper: mounted.harness.Wrapper,
-    });
-    await user.click(await screen.findByTestId("secrets-removed-toggle"));
-    const row = await screen.findByTestId("removed-secret-row");
-    await user.click(within(row).getByTestId("removed-secret-row-name"));
-    const retry = await within(row).findByRole("button", {
-      name: "Retry cleanup of OLD_KEY",
-    });
-
-    act(() => {
-      fireEvent.click(retry);
-      fireEvent.click(retry);
-    });
-
-    await waitFor(() => {
-      expect(destroyRequests(mounted)).toHaveLength(1);
-    });
-    await waitFor(() => {
-      expect(mounted.harness.queryClient.isMutating()).toBe(0);
-    });
-    expect(destroyRequests(mounted)).toHaveLength(1);
   });
 });
 

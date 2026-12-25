@@ -48,7 +48,10 @@ import {
   providerRow,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
+import type {
+  ChatBoxSandbox,
+  RestingChatSandbox,
+} from "@/lib/sandboxes/chat-sandbox-state";
 
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -64,6 +67,8 @@ const answers = vi.hoisted(() => ({
   cloudTraycerModels: undefined as ReadonlyArray<unknown> | undefined,
   openedTiles: [] as TileOpenIntent[],
   tabHostId: "serving-host",
+  /** Whether the provider switch in the routing cards takes a press. */
+  fallbackCanAct: null as boolean | null,
   submit: null as {
     readonly sendDisabled: boolean;
     readonly sendDisabledHint: string | null;
@@ -263,6 +268,7 @@ vi.mock("@/hooks/composer/use-composer-paste", async (importOriginal) => ({
     onDragLeave: () => undefined,
     attachImageFiles: () => undefined,
     attachFiles: () => undefined,
+    resumeFileUpload: null,
     dragOverlayVariant: null,
     isIngestingImages: false,
     isResolvingFilePaths: false,
@@ -300,7 +306,10 @@ vi.mock("../use-task-profile-rate-limit-switch", () => ({
   }),
 }));
 vi.mock("@/components/chat/fallback/chat-composer-fallback-banners", () => ({
-  ChatComposerFallbackBanners: () => null,
+  ChatComposerFallbackBanners: (props: { readonly canAct: boolean }) => {
+    answers.fallbackCanAct = props.canAct;
+    return null;
+  },
 }));
 vi.mock("../chat-composer-banner-portal", () => ({
   ChatComposerBannerPortal: () => null,
@@ -323,13 +332,17 @@ import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state"
 import { registerChatCloneOpener } from "@/lib/chats/chat-clone-registry";
 import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import { queryKeys } from "@/lib/query-keys";
+import { sandboxSendRefusal } from "@/lib/sandboxes/chat-sandbox-state";
 import {
   installHostDirectoryRows,
   resetHostDirectoryRows,
   sandboxHostEntry,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 import { ChatComposer } from "../chat-composer";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
@@ -394,13 +407,14 @@ beforeEach(() => {
   answers.cloudTraycerModels = CLOUD_TRAYCER_MODELS;
   answers.openedTiles = [];
   answers.tabHostId = "serving-host";
+  answers.fallbackCanAct = null;
   answers.submit = null;
 });
 
 afterEach(() => {
   cleanup();
   useAuthStore.getState().setSignedOut();
-  useSandboxDetailsStore.setState({ sandboxId: null });
+  clearSandboxPageRequest();
   useComposerDraftStore.getState().clearDraft(epic1Chat("chat-p3"));
   resetHostDirectoryRows();
 });
@@ -461,7 +475,7 @@ function mountComposerWith(
 
 function mountComposerOn(
   settings: ChatRunSettings,
-  restingSandbox: RestingChatSandbox | null,
+  restingSandbox: ChatBoxSandbox | null,
   onSubmitMessage: () => boolean,
   inertForHostChange: boolean,
 ) {
@@ -501,6 +515,10 @@ function mountComposerOn(
       topSpacing="normal"
       topSlot={null}
       restingSandbox={restingSandbox}
+      sandboxSendRefusal={sandboxSendRefusal(
+        restingSandbox ?? undefined,
+        "none",
+      )}
     />
   );
   render(
@@ -594,7 +612,11 @@ describe("the composer of a resting sandbox's chat, served by another host", () 
     mountComposer(seed("traycer"));
 
     clickNoticeButton("Details");
-    expect(useSandboxDetailsStore.getState().sandboxId).toBe("sbx-p3");
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "sbx-p3",
+      created: null,
+      returnTo: null,
+    });
     clickNoticeButton("Open terminal instead");
     expect(answers.openedTiles[0]).toMatchObject({
       node: { type: "terminal", hostId: "p3-host" },
@@ -715,6 +737,36 @@ function accountProfile(input: {
     accentColor: null,
   };
 }
+
+describe("the composer of a chat whose sandbox is on its way", () => {
+  const WAITING: ChatBoxSandbox = {
+    kind: "waiting",
+    sandbox: { ...RESTING.sandbox, state: "resuming" },
+    configuration: RESTING.configuration,
+    until: "awake",
+  };
+
+  it.each([
+    ["resting", RESTING, true],
+    ["resuming", WAITING, false],
+  ] as const)(
+    "lets the provider switch act over a %s sandbox only while it rests",
+    (_state, box, canAct) => {
+      mountComposerOn(seed("codex"), box, () => true, false);
+
+      expect(answers.fallbackCanAct).toBe(canAct);
+    },
+  );
+
+  it("turns Send off with the sandbox's reason while it wakes", () => {
+    mountComposerOn(seed("codex"), WAITING, () => true, false);
+
+    expect(submitted().sendDisabled).toBe(true);
+    expect(submitted().sendDisabledHint).toBe(
+      "You can send once e2e-sbx-p3 is awake.",
+    );
+  });
+});
 
 describe("an existing chat on the Terminal account", () => {
   it("stays on Terminal when exactly one profile is signed in", () => {

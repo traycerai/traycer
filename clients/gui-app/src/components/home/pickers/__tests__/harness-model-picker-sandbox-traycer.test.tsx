@@ -336,6 +336,7 @@ import {
   resetActiveModelPickerForTests,
 } from "@/lib/commands/active-model-picker-registry";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { AsleepSandboxContext } from "@/lib/host/asleep-sandbox-context";
 
 const HOST_ID = "host-a";
 
@@ -621,6 +622,57 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
       ),
     ).toBeTruthy();
   });
+
+  it.each([
+    {
+      box: "sleeps",
+      nextMessageWakes: true,
+      sentence:
+        "Models are listed once this sandbox is running. Your next message wakes it.",
+    },
+    {
+      box: "is already waking",
+      nextMessageWakes: false,
+      sentence: "Models are listed once this sandbox is running.",
+    },
+  ])(
+    "says when a sandbox that $box lists its models, and why refresh is off",
+    async ({ nextMessageWakes, sentence }) => {
+      // Seen a moment ago, so still dialable.
+      mocks.harnesses = [];
+      mocks.catalogHarnesses = [];
+
+      render(
+        <AsleepSandboxContext
+          value={{
+            hostId: SANDBOX_HOST_ID,
+            name: "test-box",
+            listsFromIt: true,
+            nextMessageWakes,
+          }}
+        >
+          <SurfaceActivityProvider active>
+            <TooltipProvider delayDuration={0}>
+              <SandboxComposerPicker
+                hostId={SANDBOX_HOST_ID}
+                target="resting"
+                pick={CLAUDE_PICK}
+              />
+            </TooltipProvider>
+          </SurfaceActivityProvider>
+        </AsleepSandboxContext>,
+      );
+      fireEvent.click(
+        await screen.findByRole("button", { name: /^claude-opus/ }),
+      );
+      await screen.findByRole("textbox", { name: /^Search/ });
+
+      expect(screen.getByText(sentence)).toBeTruthy();
+      const refresh = screen.getByRole("button", { name: /refresh/i });
+      expect(refresh.getAttribute("aria-label")).toContain(sentence);
+      expect(refresh.hasAttribute("disabled")).toBe(true);
+    },
+  );
 
   it("keeps the models and their refresh on a connected computer that runs an older Traycer", async () => {
     listOldMac();

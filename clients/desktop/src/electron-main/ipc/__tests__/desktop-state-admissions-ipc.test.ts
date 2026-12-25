@@ -185,11 +185,17 @@ class RecordingBridge {
     ): IpcWindowRecord | null => {
       const windowId = this.windows.get(webContentsId);
       if (windowId === undefined) return null;
-      return { windowId, webContentsId, window: WINDOW };
+      return { windowId, webContentsId, window: WINDOW, initialRoute: null };
     },
     getRecordById: (windowId: string): IpcWindowRecord | null => {
       for (const [webContentsId, id] of this.windows) {
-        if (id === windowId) return { windowId, webContentsId, window: WINDOW };
+        if (id === windowId)
+          return {
+            windowId,
+            webContentsId,
+            window: WINDOW,
+            initialRoute: null,
+          };
       }
       return null;
     },

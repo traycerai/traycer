@@ -73,6 +73,7 @@ import type { ComposerEditorIncarnation } from "@/lib/composer/composer-editor-i
 import {
   attachFileAttachment,
   refuseFileAttachment,
+  resumeFileAttachmentUpload,
   showEditAttachRefusedToast,
   showFileTooLargeToast,
   showHostOutdatedForFilesToast,
@@ -85,6 +86,8 @@ import {
   type FileAttachmentUploadTarget,
   type FileInsertion,
   type FileNodeSettle,
+  type FileUploadGate,
+  type ResumeFileUpload,
   type PutFileBlob,
   type PutFileBlobVariables,
 } from "@/lib/composer/file-attachment-upload";
@@ -92,6 +95,7 @@ import type { UseMutationResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
 import { usePutFileBlob } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import {
   appliedClearCount,
   subscribeAppliedClear,
@@ -402,6 +406,8 @@ export interface UseComposerPasteResult {
    * host. A no-op on a surface that has no file route (`fileAttach: null`).
    */
   attachFiles: (files: ReadonlyArray<File>) => void;
+  /** For the editor's file chips (`FileUploadResumeContext`). */
+  resumeFileUpload: ResumeFileUpload | null;
   /**
    * Run a caller-provided async image job under the SAME pending accounting as
    * `attachImageFiles` (so it counts toward `isIngestingImages`/submit gating)
@@ -1152,6 +1158,8 @@ export function useComposerPasteEvents<Attrs>(args: {
               uploadAdmission,
             });
             if (placed === "over-cap") overCap.push(file.name);
+            // The device kept a file that no draft names.
+            if (placed !== "inserted") scheduleLandingImageReconcile();
           } catch {
             if (
               !draftMirrorWriteIsCurrent(writeSignal) ||
@@ -1452,6 +1460,25 @@ export function useComposerPasteEvents<Attrs>(args: {
     [dispatchFileTransfer, endDrag],
   );
 
+  const hostReady = useReactiveHostReadiness(
+    fileAttach?.target?.client ?? null,
+  ).canExecute;
+  const resumeFileUpload = useMemo<ResumeFileUpload | null>(() => {
+    if (fileAttach === null || fileAttach.saveLocal !== undefined) return null;
+    const { target, put, settle, uploadAdmission } = fileAttach;
+    if (target === null || !hostReady) return null;
+    return (attrs) => {
+      void resumeFileAttachmentUpload({
+        attrs,
+        target,
+        put,
+        settle,
+        press: takeWritePress(),
+        uploadAdmission: uploadAdmission?.(),
+      });
+    };
+  }, [fileAttach, hostReady, takeWritePress]);
+
   const overlayVariant = drag.overlayVariant;
   return {
     onPaste,
@@ -1462,6 +1489,7 @@ export function useComposerPasteEvents<Attrs>(args: {
     attachImageFiles,
     attachHeldTransfer,
     attachFiles,
+    resumeFileUpload,
     runPendingImageJob: trackPendingImageJob,
     isDraggingFiles: drag.isDragging,
     dragOverlayVariant:
@@ -1828,17 +1856,19 @@ export function useComposerFileRoute(input: {
   >;
   readonly settleDraft: FileNodeSettle;
   readonly uploadAdmission?: (() => Promise<boolean>) | undefined;
+  readonly gate?: FileUploadGate | undefined;
 }): ComposerFileRoute {
-  const { hostId, client, settleDraft, uploadAdmission } = input;
+  const { hostId, client, settleDraft, uploadAdmission, gate } = input;
   const put = usePutFileBlob(input.putFileBlob);
   return useMemo(
     () => ({
-      target: hostId === null || client === null ? null : { hostId, client },
+      target:
+        hostId === null || client === null ? null : { hostId, client, gate },
       put,
       settleDraft,
       uploadAdmission,
     }),
-    [client, hostId, put, settleDraft, uploadAdmission],
+    [client, gate, hostId, put, settleDraft, uploadAdmission],
   );
 }
 

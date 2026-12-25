@@ -502,13 +502,16 @@ async function zoomedEmbedTab(verdicts: ReadonlyMap<number, "outer" | "page">) {
       return String(params["functionDeclaration"]).includes("fingerX")
         ? {
             result: {
-              value: verdicts.get(Number(params["objectId"])) ?? "top",
+              value: {
+                verdict: verdicts.get(Number(params["objectId"])) ?? "top",
+                isOnSlider: false,
+              },
             },
           }
         : { result: { objectId: "hosts" } };
     if (method === "Runtime.getProperties")
       return { result: [{ name: "0", value: { objectId: "root" } }] };
-    if (expression.includes(".turn().then"))
+    if (expression.includes("moveHeard.then"))
       return { result: { value: false } };
     return expression.includes("?.pinchPolicy(")
       ? { result: { value: { allowed: true, minScale: 1, maxScale: 5 } } }

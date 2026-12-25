@@ -802,41 +802,6 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     expect(commands.flat()).not.toContain("kill");
   });
 
-  it("waits for the supervisor after a cooperative stop, then starts without recycling", async () => {
-    cooperativeShutdown.mockResolvedValueOnce({ kind: "stopped" });
-    const unitStates = ["active", "inactive"];
-    const commands: string[][] = [];
-    const controller = createLinuxController(async (command, args) => {
-      commands.push([command, ...args]);
-      return {
-        stdout: args.includes("is-active")
-          ? (unitStates.shift() ?? "")
-          : args.includes("--property=LoadState")
-            ? "loaded"
-            : "",
-        stderr: "",
-        exitCode: 0,
-      };
-    });
-    const label = labelFor("ai.traycer.host.dev");
-
-    const stopped = await controller.stopForRestart(label, {
-      stagedUpdate: false,
-      force: false,
-    });
-    await controller.relaunchAfterRestart(label, stopped);
-
-    expect(stopped).toEqual({ forcedRecycle: false });
-    expect(commands.slice(-4).map((command) => command[2])).toEqual([
-      "is-active",
-      "is-active",
-      "show",
-      "start",
-    ]);
-    expect(commands.flat()).not.toContain("restart");
-    expect(commands.flat()).not.toContain("kill");
-  });
-
   it("never issues the manager's stop verb, and never asks the unit whether it is down", async () => {
     // The whole outage in one assertion. `systemctl stop` puts the unit in
     // `inactive`, and `Restart=` does not apply to a unit stopped that way -

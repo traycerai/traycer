@@ -1,4 +1,4 @@
-import type { KeyboardEventHandler, ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { Check, Minus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -17,11 +17,12 @@ export function SelectAllToggle(props: {
    * swaps to "Deselect all" when the bulk scope is fully selected.
    */
   readonly actionLabel?: string;
-  /** Settings › Secrets hands focus here while Enter may still be held. */
-  readonly onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
   /** Optional keyboard hint shown after the label (Sweep: `A`). */
   readonly shortcut?: string;
+  /** For a list whose Clear hands the focus back here. */
+  readonly buttonRef?: Ref<HTMLButtonElement>;
 }): ReactNode {
+  const { buttonRef } = props;
   const allSelected =
     props.selectableCount > 0 && props.selectedCount === props.selectableCount;
   const indeterminate =
@@ -42,6 +43,7 @@ export function SelectAllToggle(props: {
     >
       <span className="inline-flex">
         <Button
+          ref={buttonRef}
           type="button"
           variant="outline"
           size="xs"
@@ -51,7 +53,6 @@ export function SelectAllToggle(props: {
           data-testid={props.testId}
           disabled={props.disabled || props.selectableCount === 0}
           onClick={props.onToggle}
-          onKeyDown={props.onKeyDown}
           // The checked fill (`mixed` included) is `outline`'s own
           // `aria-checked:` state, keyed off the attribute already set above.
           className="h-7"

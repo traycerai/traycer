@@ -346,6 +346,8 @@ export class BrowserDebugSession {
       readViewportMetrics: (sessionId) =>
         this.touchFrames.readViewportMetrics(sessionId),
       cancelTouch: (sessionId) => this.touchFrames.sendCancel(sessionId),
+      liftTouch: (sessionId, seconds) =>
+        this.touchFrames.sendLift(sessionId, seconds),
       handToPinch: () => {
         this.touchZoom.takeGesture();
       },
@@ -954,6 +956,7 @@ export class BrowserDebugSession {
           ...(outcome.tapDelayed === true ? { tapDelayed: true } : {}),
         };
       }
+      let reply: unknown = null;
       const result = await dispatchCuratedCdp((method, params) => {
         const aimed =
           target.kind === "root" ? aimedPointerInput(command) : null;
@@ -1019,11 +1022,24 @@ export class BrowserDebugSession {
             this.deviceMetricsOverride = dispatchParams;
             this.deviceMetricsRecordAfter = issued;
           }
+          reply = sent;
           return sent;
         });
       }, command);
       if (result.ok && result.kind === "cdpGetFrameTree") {
-        this.frameRoutes.requireCurrentTargetRoute(route, true);
+        const isRootTree = route.sessionId === null;
+        this.frameRoutes.requireCurrentTargetRoute(route, !isRootTree);
+        // Only promise steps lie between the reply and here, so no frame event
+        // can come after a reply and be lost when its tree is recorded.
+        if (isRootTree && this.frameRoutes.isReplacedDocument(route, reply)) {
+          return await this.dispatchAround(
+            target,
+            command,
+            issuedAt,
+            around,
+            refusal,
+          );
+        }
         this.frameRoutes.recordFrameTreeRoute(route, result.frames);
       }
       return guestCdpResult(result, config);
@@ -1107,6 +1123,7 @@ export class BrowserDebugSession {
     const dragStep = await this.zoomedDrag.beforeTouchDispatch(
       gesturePre.effectiveInput,
       initialPlan,
+      command.timestamp,
     );
     const touchInput = dragStep.input;
     const plan =

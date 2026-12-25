@@ -84,6 +84,7 @@ import {
   type TileSurfaceEnvironment,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import {
+  isUsableTileSurfaceRect,
   registerTileSurfaceGeometryHost,
   registerTileSurfaceGeometryPassSentinel,
   registerTileSurfaceGeometrySlot,
@@ -279,10 +280,6 @@ function applyRectToElement(element: HTMLElement, rect: TileSurfaceRect): void {
   element.style.height = `${rect.height}px`;
 }
 
-function isUsableTileSurfaceRect(rect: TileSurfaceRect): boolean {
-  return rect.width > 0 && rect.height > 0;
-}
-
 function sameTileSurfaceRect(
   applied: TileSurfaceRect | null,
   rect: TileSurfaceRect,
@@ -435,10 +432,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
       onFocusCapture={messageBoxOnly.onFocusCapture}
       className={cn(
         "absolute left-0 top-0 overflow-hidden",
-        // The anchor gives the pane's border box. Match its Courier toggle
-        // inset so panel height units resolve against the same content box.
-        (ownsDock || opening !== null) &&
-          "[anchor-scope:--restored-chat-pane] [&:has([data-chat-pane].pt-12)>[data-restored-chat-dock-pane]]:pt-12",
+        (ownsDock || opening !== null) && "[anchor-scope:--restored-chat-pane]",
         presented && hasLiveTileEnvironment(environment)
           ? "pointer-events-auto"
           : "pointer-events-none",
