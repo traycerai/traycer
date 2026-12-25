@@ -1611,7 +1611,8 @@ export type HostNotificationSetupProposalSentPayload = z.infer<
 /**
  * `bot.told` payload: the answer a bot thought worth telling, which the row
  * opens. `title` is the bot's name and its own few words ("Incident triage
- * found a cause"), `message` the start of the answer.
+ * found a cause"), `message` the start of the answer. Both are plain text: a
+ * reader shows them as they come, so the writer takes the Markdown out.
  */
 export const hostNotificationBotToldPayloadSchema = lazySchema(() =>
   z
