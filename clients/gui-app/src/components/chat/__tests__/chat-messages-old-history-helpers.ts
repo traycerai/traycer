@@ -255,6 +255,8 @@ export function mountWithFind(
 
 function noViewportReport(): void {}
 
+const NO_WORKER_CHANGES: SceneProps["workerSkillChanges"] = [];
+
 export function scene(
   oldHistory: ChatOldHistory | null,
   messages: readonly ChatMessage[],
@@ -265,6 +267,7 @@ export function scene(
     hostId: HOST,
     oldHistory,
     messages,
+    workerSkillChanges: NO_WORKER_CHANGES,
     scrollRequest: null,
     transcriptWindow: null,
     heightCap: null,

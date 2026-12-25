@@ -72,6 +72,20 @@ import {
   createAccountHost,
   type AccountHost,
 } from "@/lib/host/__tests__/account-host-fixtures";
+import {
+  deviceFile,
+  docOfDeviceFiles,
+  type DeviceFile,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
+import { messageFiles } from "@/lib/composer/message-files";
+import {
+  installHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { NewConversationModalBody } from "../new-conversation-modal";
 import { NewConversationTransientContext } from "../new-conversation-transient-context";
 
@@ -316,6 +330,11 @@ const testState = vi.hoisted(() => ({
   createChat: vi.fn<(request: RecordedCreateChatRequest) => Promise<unknown>>(),
   createRequests: [] as RecordedCreateChatRequest[],
   bodySubmit: null as (() => void) | null,
+  /** What the Send button is given. */
+  bodySend: null as Pick<
+    ComposerBodyProps,
+    "canSubmit" | "attachmentPending"
+  > | null,
   installEditor: null as ((content: JsonContent) => void) | null,
   editor: null as ComposerPromptEditorHandle | null,
   selectionAtSend: null as TestToolbarSelection | null,
@@ -345,6 +364,10 @@ vi.mock("@/components/home/composer/composer-body", async () => {
   const React = await import("react");
   return {
     ComposerBody: (props: ComposerBodyProps) => {
+      testState.bodySend = {
+        canSubmit: props.canSubmit,
+        attachmentPending: props.attachmentPending,
+      };
       testState.bodySubmit = () => {
         const selection = testState.readToolbarSelection?.();
         testState.selectionAtSend =
@@ -404,6 +427,7 @@ type FakePlacementClient = {
   readonly requestWithOptions: (
     method: string,
     params: { readonly sha256: string },
+    options: { readonly signal: AbortSignal | undefined },
   ) => Promise<unknown>;
 };
 
@@ -475,6 +499,9 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
     submitTarget: PLACEMENT_TARGET,
     hostLabelFor: () => PLACEMENT_TARGET.hostLabel,
     followsEffective: true,
+    nothingCanTake: false,
+    ownerPending: false,
+    thisComputerAllowed: true,
   }),
 }));
 
@@ -971,6 +998,7 @@ afterEach(() => {
   testState.writePressBinding = null;
   useAuthStore.setState({ profile: null, contextMetadata: null });
   testState.bodySubmit = null;
+  testState.bodySend = null;
   testState.installEditor = null;
   testState.editor = null;
   testState.selectionAtSend = null;
@@ -2045,6 +2073,282 @@ describe("new-conversation modal: destination race during the by-hash upload", (
     const atoms = collectImageAtoms(message.content);
     expect(atoms[0]?.b64content).not.toBeNull();
     expect(atoms[0]?.hash ?? null).toBeNull();
+  });
+});
+
+describe("new-conversation modal: the first message's files", () => {
+  afterEach(() => {
+    resetHostConnectionRegistryForTest();
+  });
+
+  /** A computer that lacks `file` until it is put to it. */
+  function fileTarget(hostId: string, file: DeviceFile) {
+    let stored = false;
+    const asked = vi.fn();
+    const requestWithOptions = vi.fn(
+      (
+        method: string,
+        _params: { readonly sha256: string },
+        _options: { readonly signal: AbortSignal | undefined },
+      ): Promise<unknown> => {
+        if (method === "drafts.findFiles") {
+          asked();
+          return Promise.resolve({
+            missing: stored ? [] : [file.hash],
+            unread: [],
+          });
+        }
+        if (method === "drafts.readFile")
+          return Promise.resolve({ ok: false, reason: "missing" });
+        stored = true;
+        return Promise.resolve({ ok: true });
+      },
+    );
+    const target: PlacementTarget = {
+      ...makePlacementTarget(hostId, "Files Host"),
+      client: {
+        getActiveHostId: () => hostId,
+        request: vi.fn<(method: string, params: unknown) => Promise<unknown>>(),
+        requestWithOptions,
+      },
+    };
+    return { target, asked, requestWithOptions };
+  }
+
+  async function deviceHolds(file: DeviceFile): Promise<void> {
+    installFreshIndexedDb();
+    await putAndEnd(startImageWrite(), file.bytes);
+    imageStoreMocks.getImageBytes.mockResolvedValue(file.bytes);
+  }
+
+  it("uploads what the computer lacks before the chat is created", async () => {
+    const file = await deviceFile("a.csv");
+    await deviceHolds(file);
+    const computer = fileTarget(HOST_ID, file);
+    PLACEMENT_TARGET = computer.target;
+    renderModal(docOfDeviceFiles([file]));
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() => expect(testState.createRequests).toHaveLength(1));
+
+    expect(
+      computer.requestWithOptions.mock.calls.map(([method]) => method),
+    ).toEqual(["drafts.findFiles", "drafts.putBlob", "drafts.findFiles"]);
+    const message = sentInitialMessage(testState.createRequests[0]);
+    expect(messageFiles(message.content).map(({ hash }) => hash)).toEqual([
+      file.hash,
+    ]);
+  });
+
+  it("uploads no file while no model is picked", async () => {
+    const file = await deviceFile("a.csv");
+    await deviceHolds(file);
+    const computer = fileTarget(HOST_ID, file);
+    PLACEMENT_TARGET = computer.target;
+    renderModal(docOfDeviceFiles([file]));
+    act(() => {
+      testState.setModel?.("");
+    });
+
+    await submitAndSettle();
+    expect(computer.requestWithOptions).not.toHaveBeenCalled();
+
+    act(() => {
+      testState.setModel?.("opus");
+    });
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() => expect(testState.createRequests).toHaveLength(1));
+  });
+
+  it("shows Send as busy while files are on their way, and as ready again once the computer refuses one", async () => {
+    const file = await deviceFile("a.csv");
+    await deviceHolds(file);
+    const computer = fileTarget(HOST_ID, file);
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<never>();
+    computer.requestWithOptions.mockImplementation(() => {
+      asked.resolve();
+      return answer.promise;
+    });
+    PLACEMENT_TARGET = computer.target;
+    renderModal(docOfDeviceFiles([file]));
+    const ready = { canSubmit: true, attachmentPending: false };
+    expect(testState.bodySend).toEqual(ready);
+    const settled = new Promise<void>((resolve) => {
+      testState.preparationSettled = resolve;
+    });
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await asked.promise;
+    expect(testState.bodySend).toEqual({
+      canSubmit: false,
+      attachmentPending: true,
+    });
+
+    await act(async () => {
+      answer.reject(new Error("the computer went away"));
+      await settled;
+    });
+    expect(testState.bodySend).toEqual(ready);
+    expect(testState.createRequests).toEqual([]);
+  });
+
+  it("stays open and names a file a team's computer cannot be given", async () => {
+    installHostDirectoryRows([
+      sandboxHostEntry(HOST_ID, { id: "team-1", name: "Team" }),
+    ]);
+    const file = await deviceFile("a.csv");
+    PLACEMENT_TARGET = fileTarget(HOST_ID, file).target;
+    const typed = docOfDeviceFiles([file]);
+    renderModal(typed);
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+
+    expect(vi.mocked(toast.error).mock.calls[0][0]).toBe(
+      "a.csv isn't available.",
+    );
+    expect(testState.createRequests).toEqual([]);
+    expect(testState.onSubmitted).not.toHaveBeenCalled();
+    expect(testState.editor?.getJSON()).toEqual(typed);
+  });
+
+  it("asks the newly picked computer when the pick changes during the question", async () => {
+    const file = await deviceFile("a.csv");
+    await deviceHolds(file);
+    let answer: () => void = () => undefined;
+    const first = fileTarget(HOST_ID, file);
+    first.requestWithOptions.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ missing: [], unread: [] });
+        }),
+    );
+    const second = fileTarget(HOST_ID_B, file);
+    PLACEMENT_TARGET = first.target;
+    const view = renderModal(docOfDeviceFiles([file]));
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() =>
+      expect(first.requestWithOptions).toHaveBeenCalledTimes(1),
+    );
+    PLACEMENT_TARGET = second.target;
+    act(() => {
+      view.rerender(<Harness />);
+    });
+    act(() => {
+      answer();
+    });
+    await waitFor(() => expect(testState.createRequests).toHaveLength(1));
+
+    expect(second.asked).toHaveBeenCalled();
+    expect(testState.createRequests[0]?.hostId).toBe(HOST_ID_B);
+  });
+
+  it("shows the placement notice and uploads no file when placement refuses", async () => {
+    const file = await deviceFile("a.csv");
+    await deviceHolds(file);
+    const computer = fileTarget(HOST_ID, file);
+    PLACEMENT_TARGET = { ...computer.target, namedHostDead: true };
+    renderModal(docOfDeviceFiles([file]));
+    const settled = new Promise<void>((resolve) => {
+      testState.preparationSettled = resolve;
+    });
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await settled;
+
+    expect(screen.getByText(/Files Host is offline\./)).toBeTruthy();
+    expect(computer.requestWithOptions).not.toHaveBeenCalled();
+    expect(testState.createRequests).toEqual([]);
+  });
+
+  it("refuses over the create image limit with a file without asking or uploading to the computer", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 2 },
+    });
+    const file = await deviceFile("a.csv");
+    await deviceHolds(file);
+    const computer = fileTarget(HOST_ID, file);
+    PLACEMENT_TARGET = computer.target;
+    const content: JsonContent = {
+      type: "doc",
+      content: [
+        ...(byHashManyImagesDoc(33).content ?? []),
+        ...(docOfDeviceFiles([file]).content ?? []),
+      ],
+    };
+    renderModal(content);
+    const settled = new Promise<void>((resolve) => {
+      testState.preparationSettled = resolve;
+    });
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await settled;
+
+    expect(toast.error).toHaveBeenCalledWith(
+      "Too many images to attach.",
+      expect.anything(),
+    );
+    expect(computer.requestWithOptions).not.toHaveBeenCalled();
+    expect(testState.createRequests).toEqual([]);
+  });
+
+  it("aborts the file upload signal without creating a chat or toasting when the modal closes", async () => {
+    const file = await deviceFile("a.csv");
+    await deviceHolds(file);
+    const computer = fileTarget(HOST_ID, file);
+    const putStarted = Promise.withResolvers<void>();
+    let putSignal: AbortSignal | undefined;
+    computer.requestWithOptions.mockImplementation(
+      (method, _params, options) => {
+        if (method === "drafts.findFiles") {
+          computer.asked();
+          return Promise.resolve({ missing: [file.hash], unread: [] });
+        }
+        putSignal = options.signal;
+        putStarted.resolve();
+        return new Promise((_resolve, reject) => {
+          options.signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("Aborted", "AbortError")),
+            { once: true },
+          );
+        });
+      },
+    );
+    PLACEMENT_TARGET = computer.target;
+    const view = renderModal(docOfDeviceFiles([file]));
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await putStarted.promise;
+
+    const settled = new Promise<void>((resolve) => {
+      testState.preparationSettled = resolve;
+    });
+    view.unmount();
+    await settled;
+
+    expect(putSignal?.aborted).toBe(true);
+    expect(testState.createRequests).toEqual([]);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.info).not.toHaveBeenCalled();
   });
 });
 

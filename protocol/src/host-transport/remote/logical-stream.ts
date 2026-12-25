@@ -139,6 +139,8 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
   /** {@link IStreamSession.hasSentOpenRequest}. */
   private openRequestSent = false;
   declare private firstDial?: StreamDialCapture;
+  /** The connection {@link openRequestSent} went out on first. */
+  private firstRequestDial: StreamDialCapture["dial"];
 
   constructor(init: LogicalStreamInit) {
     this.currentStreamId = init.streamId;
@@ -166,7 +168,8 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
   }
 
   captureFirstSubscribeDial(capture: StreamDialCapture): void {
-    if (!this.openRequestSent) this.firstDial = capture;
+    if (this.openRequestSent) capture.dial = this.firstRequestDial;
+    else this.firstDial = capture;
   }
 
   recordPoolStreamHandshake(
@@ -313,6 +316,7 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
       this.firstDial.dial = socket.dialTiming;
       delete this.firstDial;
     }
+    if (!this.openRequestSent) this.firstRequestDial = socket.dialTiming;
     this.openRequestSent = true;
   }
 

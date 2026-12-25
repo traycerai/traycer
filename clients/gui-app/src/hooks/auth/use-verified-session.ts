@@ -11,8 +11,10 @@ const NOTHING_TO_FOLLOW = (): void => {};
 
 function useFollowedSignIn(
   keyOf: (auth: AuthService) => string | null,
+  follows: boolean,
 ): string | null {
-  const auth = useHostBinding()?.auth ?? null;
+  const windowAuth = useHostBinding()?.auth ?? null;
+  const auth = follows ? windowAuth : null;
   const subscribe = useCallback(
     (onMove: () => void) =>
       auth === null ? NOTHING_TO_FOLLOW : subscribeSignInLifetime(auth, onMove),
@@ -25,10 +27,15 @@ function useFollowedSignIn(
 
 /** {@link verifiedSessionKey} of the window's auth, followed as it moves. */
 export function useVerifiedSession(): string | null {
-  return useFollowedSignIn(verifiedSessionKey);
+  return useFollowedSignIn(verifiedSessionKey, true);
 }
 
 /** {@link signInLifetimeKey} of the window's auth, followed as it moves. */
 export function useSignInLifetime(): string | null {
-  return useFollowedSignIn(signInLifetimeKey);
+  return useFollowedSignIn(signInLifetimeKey, true);
+}
+
+/** {@link useSignInLifetime} while `follows`; otherwise null, following nothing. */
+export function useSignInLifetimeWhile(follows: boolean): string | null {
+  return useFollowedSignIn(signInLifetimeKey, follows);
 }

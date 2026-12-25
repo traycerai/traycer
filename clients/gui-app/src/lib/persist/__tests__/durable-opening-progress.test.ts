@@ -23,6 +23,7 @@ import {
 import type { UndeliveredSendsTestMain } from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-sends-operations";
 import { nodeUndeliveredSendsFs } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
@@ -196,6 +197,7 @@ async function openChat(deliveryState: ChatMessageDeliveryState) {
         draftTarget,
         scope: SCOPE,
         profileUserId: USER,
+        supplyFiles: supplyWithNoComputer,
         getDraftBlobBridgeSupported,
         isQueueEditOpen,
       }),

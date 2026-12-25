@@ -38,6 +38,7 @@ import type {
   BackgroundItem,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { NO_WORKER_SKILL_CHANGES } from "@/components/chat/worker-skill-changes";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import {
@@ -111,6 +112,8 @@ import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-
 import "@/lib/theme-applier";
 import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 /**
  * A SEND INTO A CHAT, end to end: the real chat session store, fed scripted
@@ -687,6 +690,7 @@ const driver: SendDriver = {
       parkedSend(
         {
           content,
+          files: NO_FILES,
           contentText: text,
           attachments: [],
           settings: SETTINGS,
@@ -1187,7 +1191,7 @@ window.__waitingDialog = waitingDialogProbe;
  */
 function submitFromComposer(input: ChatComposerSubmitInput): boolean {
   const sent = handle.store.getState().sendMessage({
-    content: input.content,
+    content: sendable(input.content),
     sender: { type: "user", userId: OWNER_ID },
     settings: input.settings,
     attachments: input.attachments,
@@ -1422,6 +1426,7 @@ export function Fixture(): ReactElement {
             <WaitingSendContext value={waitingSend}>
               <ChatSessionMessagesSurface
                 oldHistory={null}
+                workerSkillChanges={NO_WORKER_SKILL_CHANGES}
                 snapshotLoaded={state.snapshotLoaded}
                 layoutHandleRef={null}
                 messageInput
@@ -1569,6 +1574,7 @@ export function Fixture(): ReactElement {
                       steerProtocolSupported={false}
                       autoPermissionModeProtocolSupported={null}
                       ultracodeProtocolSupported={false}
+                      supplyFiles={() => null}
                       getDraftBlobBridgeSupported={() => false}
                       getActiveTurnForSteer={() => null}
                       editingQueueItemId={null}

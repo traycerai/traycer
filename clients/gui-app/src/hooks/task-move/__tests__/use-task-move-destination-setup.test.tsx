@@ -243,7 +243,7 @@ describe("useTaskMoveDestinationSetup", () => {
     const read = readSetup(true, "team").result.current.secrets;
     if (read.status !== "ok") throw new Error("expected the secrets");
     expect(read.names.size).toBe(12);
-    expect([...read.computerNames]).toEqual(["RELEASED", "RELEASED_VARIABLE"]);
+    expect([...read.computerNames]).toEqual(["RELEASED"]);
   });
 
   it("asks again whether secrets reach computers when the setup is checked again", () => {

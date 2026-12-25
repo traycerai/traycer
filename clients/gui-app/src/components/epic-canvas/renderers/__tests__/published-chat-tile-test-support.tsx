@@ -146,6 +146,7 @@ import type {
   ChatSessionStoreHandle,
   ChatStreamClientHandle,
 } from "@/stores/chats/chat-session-store";
+import { noteHostListRead } from "@/lib/chats/chat-continuing-on-host";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import {
@@ -180,6 +181,7 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type {
   ChatBoxSandbox,
@@ -1473,12 +1475,10 @@ export function mountPublishedChatCanvas() {
   let canvasServingWitness: RetainingChatServingWitness | null = null;
 
   const poolAtRestWitness: RetainingChatServingWitness = {
-    verdictFor: () => "at-rest",
     subscribe: () => () => undefined,
     retain: () => () => undefined,
     reopen: () => undefined,
     servingFor: () => null,
-    endedUnservedFor: () => false,
   };
 
   type PoolDirectoryListener = Parameters<
@@ -1837,6 +1837,7 @@ export function mountPublishedChatCanvas() {
 
   function markCanvasOwnerDead(fixture: CanvasAuthorityFixture): void {
     markHostDead(fixture, OWNER_NODE.hostId, fixture.ownerSessionId);
+    publishTestSelectionAuthority(fixture.authority.engine);
   }
 
   function markHostDead(
@@ -1974,6 +1975,7 @@ export function mountPublishedChatCanvas() {
     });
   }
 
+  /** The owner's record of a chat with a copy in Traycer cloud. */
   function seedOwnerRecord(ownerUserId: string, hostId: string): void {
     const chat: ChatProjection = {
       id: OWNER_NODE.id,
@@ -1992,6 +1994,13 @@ export function mountPublishedChatCanvas() {
     };
     session.store.setState({
       chats: { allIds: [chat.id], byId: { [chat.id]: chat } },
+      chatRecordHeads: {
+        [chatRecordKey(ownerUserId, hostId, chat.id)]: {
+          headSha256: "a".repeat(64),
+          throughRecordSeq: 1,
+          publishedAt: 2,
+        },
+      },
     });
   }
 
@@ -2261,6 +2270,8 @@ export function mountPublishedChatCanvas() {
     session.dispose();
     __setChatStreamClientFactoryForTests(null);
     __getChatSessionRegistryForTests().disposeForEpic(TASK_ID);
+    // A chat opened from its host counts as back there until that list is read.
+    noteHostListRead(OWNER_NODE.hostId, TASK_ID, new Set());
     for (const fixture of poolSessionFixtures) fixture.close();
     poolSessionFixtures = [];
     retireAllRemoteSessions();

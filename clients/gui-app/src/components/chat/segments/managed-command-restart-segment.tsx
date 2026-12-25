@@ -12,13 +12,10 @@ import { useManagedCommandDoor } from "@/lib/managed-commands/use-managed-comman
 import { useChatContainerId } from "@/components/chat/chat-container-context";
 import { useManagedCommandPresence } from "@/stores/managed-commands/managed-commands-for-chat";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
-import {
-  scopedChatOpenId,
-  useChatOpenStoreScope,
-} from "@/stores/chats/open-store-scope";
-import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { SegmentCard, SegmentCardHeaderActionCell } from "./segment-card";
-import { SegmentPanel } from "./segment-panel";
+import { ManagedCommandName } from "./managed-command-name";
+import { ManagedCommandPanel } from "./managed-command-panel";
+import { useManagedCommandOpen } from "./use-managed-command-open";
 import { SegmentRow } from "./segment-row";
 
 /**
@@ -68,11 +65,7 @@ export function ManagedCommandRestartSegment(
   const shellHostId =
     known === null ? (restart.hostId ?? null) : (known.hostId ?? chatHostId);
   const door = useManagedCommandDoor();
-  const openScope = useChatOpenStoreScope();
-  const open = useToolOpenStore((state) =>
-    state.openIds.has(scopedChatOpenId(openScope, props.id)),
-  );
-  const setToolOpen = useToolOpenStore((state) => state.setOpen);
+  const [open, setOpen] = useManagedCommandOpen(props.id);
 
   // Same reading as the start card's: only the owning chat's open stream
   // saying the shell is not there counts as gone; a set that has not arrived
@@ -89,9 +82,11 @@ export function ManagedCommandRestartSegment(
       {/* No cwd on the card, same as the start card: the delta phrase says
           "cwd changed" when that is what this restart did, and the output
           window's details popover has the effective directory. */}
-      <span className="min-w-0 flex-1 truncate text-ui-sm text-foreground/85">
-        {managedCommandRestartTitle(restart)}
-      </span>
+      <ManagedCommandName
+        title={managedCommandRestartTitle(restart)}
+        description={restart.description}
+        findUnitId={props.headerFindUnitId}
+      />
       <ManagedCommandHostPill
         shellHostId={shellHostId}
         chatHostId={chatHostId}
@@ -152,22 +147,8 @@ export function ManagedCommandRestartSegment(
   // The effective command, expandable forever: it is persisted with the block,
   // and it is what this relaunch actually ran, whatever the shell runs now.
   const body = open ? (
-    <SegmentPanel
-      label="Command"
-      copyValue={restart.effectiveCommand}
-      tone="default"
-      bodyChrome="framed"
-      className={undefined}
-    >
-      <pre className="m-0 px-3 py-2 font-mono text-code-sm whitespace-pre-wrap text-foreground/90">
-        <span className="text-muted-foreground">$ </span>
-        {restart.effectiveCommand}
-      </pre>
-    </SegmentPanel>
+    <ManagedCommandPanel id={props.id} command={restart.effectiveCommand} />
   ) : null;
-
-  const setOpen = (next: boolean): void =>
-    setToolOpen(openScope, props.id, next);
 
   if (variant === "row") {
     return (
@@ -185,7 +166,7 @@ export function ManagedCommandRestartSegment(
         tone="default"
         stickyHeader
         expandable
-        headerFindUnitId={props.headerFindUnitId}
+        headerFindUnitId={null}
         bodyFindUnitId={null}
         className={undefined}
         footer={null}
@@ -209,7 +190,7 @@ export function ManagedCommandRestartSegment(
       headerPosition="normal"
       bodyOverflow="hidden"
       expandable
-      headerFindUnitId={props.headerFindUnitId}
+      headerFindUnitId={null}
       bodyFindUnitId={null}
       className={undefined}
     />

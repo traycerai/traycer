@@ -334,8 +334,8 @@ describe("<SidebarSideRow />", () => {
     );
     expect(options.map((node) => node.textContent)).toEqual(["Left", "Right"]);
     expect(options.map((node) => node.getAttribute("aria-checked"))).toEqual([
-      "true",
       "false",
+      "true",
     ]);
     expect(screen.getByText("Side")).toBeTruthy();
   });
@@ -343,9 +343,9 @@ describe("<SidebarSideRow />", () => {
   it("writes the store at rest", () => {
     render(<SidebarSideRow {...LIVE_ROW} />);
 
-    pick("Sidebar side", "Right");
+    pick("Sidebar side", "Left");
 
-    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("right");
+    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
     expect(historyDepth()).toBe(0);
   });
 
@@ -353,17 +353,17 @@ describe("<SidebarSideRow />", () => {
     beginSession();
     render(<SidebarSideRow {...LIVE_ROW} />);
 
-    pick("Sidebar side", "Right");
+    pick("Sidebar side", "Left");
     expect(historyDepth()).toBe(1);
 
     useLayoutEditorStore.getState().undo();
-    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
-
-    useLayoutEditorStore.getState().redo();
     expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("right");
 
-    useLayoutEditorStore.getState().discard();
+    useLayoutEditorStore.getState().redo();
     expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
+
+    useLayoutEditorStore.getState().discard();
+    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("right");
   });
 
   it("offers a revert only while the side differs from the shipped one", () => {
@@ -374,12 +374,12 @@ describe("<SidebarSideRow />", () => {
       }),
     ).toBeNull();
 
-    pick("Sidebar side", "Right");
+    pick("Sidebar side", "Left");
     fireEvent.click(
       screen.getByRole("button", { name: "Reset sidebar side to default" }),
     );
 
-    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
+    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("right");
     expect(
       screen.queryByRole("button", {
         name: "Reset sidebar side to default",
@@ -389,7 +389,7 @@ describe("<SidebarSideRow />", () => {
 
   it("keeps focus in the row when its ↺ unmounts, moving it to a sibling control", () => {
     render(<SidebarSideRow {...LIVE_ROW} />);
-    pick("Sidebar side", "Right");
+    pick("Sidebar side", "Left");
 
     const revertButton = screen.getByRole("button", {
       name: "Reset sidebar side to default",
@@ -400,7 +400,7 @@ describe("<SidebarSideRow />", () => {
     revertButton.focus();
     fireEvent.click(revertButton);
 
-    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
+    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("right");
     expect(
       screen.queryByRole("button", {
         name: "Reset sidebar side to default",

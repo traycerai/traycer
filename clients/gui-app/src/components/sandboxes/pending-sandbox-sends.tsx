@@ -35,7 +35,8 @@ import {
   useComposerSurfaceHostPin,
 } from "@/hooks/host/use-composer-surface-host-pin";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
-import { useSurfaceHostPinWithDefault } from "@/hooks/host/use-surface-host-pin";
+import { useNewBotHostChoice } from "@/hooks/host/use-new-bot-host-pin";
+import { dropDeliveredNewBotPin } from "@/lib/composer/new-bot-pick";
 import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useStageFallbackHostName } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import {
@@ -218,11 +219,21 @@ import {
   useSetupFixFilePreparation,
   type PrepareSetupFixFile,
 } from "@/hooks/sandbox-setup/use-setup-fix-file-preparation";
+import { useSupplyMessageFiles } from "@/hooks/composer/use-supply-message-files";
+import { useWritePress } from "@/hooks/use-write-press";
+import {
+  sendableContent,
+  suppliedOrTold,
+  type MessageFilesOutcome,
+  type MessageFilesTarget,
+  type SendableContent,
+} from "@/lib/composer/message-files";
 import { resolveSeededProfileId } from "@/lib/composer/resolve-seeded-profile-id";
 import {
   removedProfilesForProvider,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
+import { isDocumentVisible } from "@/lib/dom/document-visibility";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import type {
@@ -316,10 +327,10 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { AGENT_CHAT_NOTICE } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import {
-  hostRunsOlderTraycer,
   OlderComputerError,
   olderComputerNotice,
 } from "@/lib/bots-in-tasks/older-computer";
+import { hostRunsOlderTraycer } from "@/lib/host/older-host";
 import { toastFromHostError, toastSendRefusal } from "@/lib/host-error-toast";
 import {
   SANDBOX_CANNOT_OPEN_TASK_COPY,
@@ -426,6 +437,12 @@ import {
 
 /** How often a waiting send re-reads the requested agent's readiness. */
 const READINESS_POLL_MS = 2_000;
+/**
+ * A claimed message goes out on a list read sent after its claim, so that read
+ * is asked for at once and again soon, but only this long after the claim.
+ */
+const DELIVERY_POLL_MS = 500;
+const DELIVERY_POLL_WINDOW_MS = 10_000;
 const STOP_INTENT_CODE = "pending-send-stop";
 const STOP_FAILED_CODE = "stop";
 const stopsInFlight = new Map<string, { returned: boolean }>();
@@ -1446,6 +1463,8 @@ function PendingSendDelivery(
 ): ReactNode {
   const { send, stage } = props;
   const prepareFixFile = useSetupFixFilePreparation();
+  const supplyMessageFiles = useSupplyMessageFiles();
+  const takeWritePress = useWritePress();
   const runner = useStagedSandboxRunner();
   const surfaceKey = pendingSendSurfaceKey(send.id);
   const sandbox = useWatchedSandboxRow(
@@ -1524,6 +1543,14 @@ function PendingSendDelivery(
       stage: resolved.stage,
       client,
       prepareFixFile,
+      supplyFiles: (content, target) =>
+        supplyMessageFiles({
+          content,
+          target,
+          press: takeWritePress(),
+          signal: null,
+          readKept: null,
+        }),
       requested: {
         readiness: requested.readiness,
         profiles: requested.profiles,
@@ -1546,7 +1573,9 @@ function PendingSendDelivery(
     rowState,
     send,
     stage,
+    supplyMessageFiles,
     surfaceKey,
+    takeWritePress,
   ]);
   return null;
 }
@@ -1680,6 +1709,12 @@ interface ConfirmedClaim {
 /** The start and episode whose settings a claim may rely on, or null: no claim now. */
 type SettingsCurrent = (latest: StagedSandbox) => ConfirmedClaim | null;
 
+/** The file step of a held message, pressed when its sandbox can take it. */
+type SupplyHeldFiles = (
+  content: JsonContent,
+  target: MessageFilesTarget,
+) => Promise<MessageFilesOutcome>;
+
 /** Executes the query and preparation effects after the owner checked identity and mailbox. */
 function executePendingReadiness(input: {
   readonly decision: PendingSendTransition;
@@ -1688,6 +1723,7 @@ function executePendingReadiness(input: {
   readonly stage: StagedSandbox;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly prepareFixFile: PrepareSetupFixFile;
+  readonly supplyFiles: SupplyHeldFiles;
   readonly requested: Pick<
     PendingAgentReadiness,
     "readiness" | "profiles" | "removedProfiles"
@@ -1717,6 +1753,7 @@ function executePendingReadiness(input: {
     stage: current,
     client,
     prepareFixFile: input.prepareFixFile,
+    supplyFiles: input.supplyFiles,
     model: model.model,
     profiles: requested.profiles,
     removedProfiles: requested.removedProfiles,
@@ -1731,6 +1768,7 @@ function preparePendingReadySend(input: {
   readonly stage: StagedSandbox;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly prepareFixFile: PrepareSetupFixFile;
+  readonly supplyFiles: SupplyHeldFiles;
   readonly model: string | null;
   readonly profiles: ReadonlyArray<ProviderProfile> | undefined;
   readonly removedProfiles: readonly RemovedProviderProfile[];
@@ -1771,6 +1809,7 @@ function preparePendingReadySend(input: {
       client,
       settings,
       prepareFixFile: input.prepareFixFile,
+      supplyFiles: input.supplyFiles,
       opencodeLine: input.opencodeLine,
     });
 }
@@ -2550,10 +2589,23 @@ function isAgentReadinessFailure(failure: StagedSandbox["failure"]): boolean {
   );
 }
 
+/** Says why the files stop the message, and throws, so it is kept unsent. */
+function heldContentToDeliver(
+  content: JsonContent,
+  outcome: MessageFilesOutcome,
+): SendableContent {
+  const files = suppliedOrTold(outcome, "message");
+  const sendable = files === null ? null : sendableContent(content, files);
+  if (sendable === null)
+    throw new Error("A held message's files were not supplied.");
+  return sendable;
+}
+
 /**
  * The message's images go to the sandbox first, by hash where it takes
- * them and inline where it does not, as any first message's do; then the
- * message is delivered, unless the send moved on meanwhile.
+ * them and inline where it does not, as any first message's do. Its files
+ * follow, and then the message is delivered, unless the send moved on
+ * meanwhile.
  */
 function prepareAndDeliverSend(input: {
   readonly send: PendingSandboxSend;
@@ -2562,6 +2614,7 @@ function prepareAndDeliverSend(input: {
   readonly hostId: string;
   readonly client: HostClient<HostRpcRegistry>;
   readonly prepareFixFile: PrepareSetupFixFile;
+  readonly supplyFiles: SupplyHeldFiles;
   readonly settings: PendingSandboxSend["settings"];
   readonly opencodeLine: OpencodeLine | null;
 }): void {
@@ -2629,6 +2682,14 @@ function prepareAndDeliverSend(input: {
         );
         if (!stillPreparing()) return;
       }
+      const outcome = await input.supplyFiles(prepared.content, {
+        hostId,
+        client: input.client,
+        epicId: send.epicId,
+        chatId: send.request.kind === "message" ? send.request.chatId : null,
+      });
+      if (!stillPreparing()) return;
+      const content = heldContentToDeliver(prepared.content, outcome);
       const latest = readStagedSandbox(surfaceKey);
       const decision = transitionPendingSend(
         pendingSendState(send, "none"),
@@ -2650,7 +2711,7 @@ function prepareAndDeliverSend(input: {
         stage: latest,
         hostId,
         settings,
-        content: prepared.content,
+        content,
         attachmentsByHash: prepared.attachmentsByHash,
         opencodeLine: input.opencodeLine,
       });
@@ -2853,7 +2914,7 @@ function deliverPendingSend(input: {
   readonly stage: StagedSandbox;
   readonly hostId: string;
   readonly settings: PendingSandboxSend["settings"];
-  readonly content: JsonContent;
+  readonly content: SendableContent;
   readonly attachmentsByHash: boolean;
   readonly opencodeLine: OpencodeLine | null;
 }): void {
@@ -3696,6 +3757,8 @@ function settlePendingMessage(input: {
     finishSandboxDelivery(send.id, recorded ? "delivered" : "unrecorded");
     if (recorded) {
       useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(send.id));
+      if (send.request.kind === "chat")
+        dropDeliveredNewBotPin(send.epicId, dispatch.delivery.hostId);
     }
     return true;
   }
@@ -3961,17 +4024,39 @@ function usePendingDispatchLifecycle(
     pendingSandboxSendFacts(send.id, environment),
   );
   const polling = plan.effects.includes("poll");
+  // Not while its create runs, nor while the sandbox rests or wakes.
+  const delivering =
+    dispatch.status === "sending" &&
+    !environment.inFlight &&
+    (environment.host === "unknown" || environment.host === "awake");
+  const claimedAt = send.observationRequestedAt ?? null;
   const refetch = row.refetch;
   useEffect(() => {
     if (!polling) return;
-    return startVisibleInterval({
-      tick: () => {
-        void refetch();
+    const tick = (): void => {
+      void refetch();
+    };
+    const poll = (intervalMs: number): (() => void) =>
+      startVisibleInterval({ tick, intervalMs, fireOnShow: true });
+    const quickFor =
+      delivering && claimedAt !== null
+        ? claimedAt + DELIVERY_POLL_WINDOW_MS - Date.now()
+        : 0;
+    if (quickFor <= 0) return poll(READINESS_POLL_MS);
+    if (isDocumentVisible()) tick();
+    let stop = poll(DELIVERY_POLL_MS);
+    const slowDown = window.setTimeout(
+      () => {
+        stop();
+        stop = poll(READINESS_POLL_MS);
       },
-      intervalMs: READINESS_POLL_MS,
-      fireOnShow: true,
-    });
-  }, [polling, refetch]);
+      Math.min(quickFor, DELIVERY_POLL_WINDOW_MS),
+    );
+    return () => {
+      window.clearTimeout(slowDown);
+      stop();
+    };
+  }, [polling, delivering, claimedAt, refetch]);
   useEffect(() => {
     if (!owned) return;
     if (wakeRequested.current !== send.observationRequestedAt)
@@ -5796,10 +5881,7 @@ function usePendingGiveBackHost(
 ): { readonly label: string; readonly hostId: string | null } {
   const taskKey = newConversationSurfaceKey(send.epicId);
   const startPageKey = useComposerSurfaceHostKey();
-  const taskPin = useSurfaceHostPinWithDefault(
-    taskKey,
-    useEpicSessionHostIdForEpic(send.epicId),
-  );
+  const taskPin = useNewBotHostChoice(send.epicId);
   const startPagePin = useComposerSurfaceHostPin();
   const toDrafts =
     !send.epicConfirmed || (send.request.kind === "chat" && taskDraftOccupied);
@@ -6400,6 +6482,7 @@ function endSendBackToComposer(
     // Unnamed: a named host stages nothing, and refuses to send while it rests.
     hostId: null,
     modelPickerHarnessId: input.modelPickerHarnessId,
+    box: crypto.randomUUID(),
   });
   return returned;
 }
