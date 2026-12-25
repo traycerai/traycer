@@ -6,6 +6,7 @@
  * canvas starts at the top of its column: how the task is syncing, and the
  * task's Usage and cleanup, are in the task panel's More menu.
  */
+import { DashboardDraftedRequests } from "@/components/factory-dashboard/changes/dashboard-drafted-requests";
 import { EpicUsageRequestDialog } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { useCloseRealTabsWhenNotEditable } from "@/hooks/browser/use-close-real-tabs-when-not-editable";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
@@ -67,6 +68,7 @@ import {
   selectShowsInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
+import { useTabOpeningSendIds } from "@/components/epic-canvas/hooks/use-tab-openings";
 
 interface EpicShellProps {
   readonly epicId: string;
@@ -100,9 +102,10 @@ export function EpicShell(props: EpicShellProps) {
     selectShowsInitialChatHandoff(state, epicId, userId),
   );
   const firstChatId = useNewTaskHandoff(epicId)?.chatId ?? null;
+  const holdsOpening = useTabOpeningSendIds(tabId).length > 0;
   // A restored layout may also contain other tiles. Those readers need their session.
   const openingFirstChat = useEpicCanvasStore((state) => {
-    if (sessionReady || firstChatId === null) return false;
+    if (sessionReady || (firstChatId === null && !holdsOpening)) return false;
     const canvas = state.canvasByTabId[tabId];
     if (canvas === undefined || canvas.root === null) return true;
     const root = canvas.root;
@@ -113,6 +116,7 @@ export function EpicShell(props: EpicShellProps) {
     )
       return false;
     const tile = canvas.tilesByInstanceId[root.activeTabId];
+    if (tile?.type === "chat-opening") return holdsOpening;
     return tile?.type === "chat" && tile.id === firstChatId;
   });
   const openingHostId = useOpeningLocalHost(sessionReady, presentation);
@@ -313,8 +317,9 @@ function EpicShellServices(props: EpicShellProps) {
         <ChatMigrationProgressWindow />
         {/* The task's one Usage dialog for a sandbox's request. The task's
             own Usage opens from its menu. */}
-        <EpicUsageRequestDialog epicId={props.epicId} />
+        <EpicUsageRequestDialog epicId={props.epicId} viewTabId={props.tabId} />
       </OnActiveEpicSurface>
+      <DashboardDraftedRequests epicId={props.epicId} />
       {/* This epic's resource chips lease its stream themselves, so the pane
           opens one only to feed an old host's global fallback while a global
           monitor is up. */}
