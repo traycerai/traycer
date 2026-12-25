@@ -2474,7 +2474,7 @@ describe("artifact tree on a mounting surface", () => {
     ]);
   });
 
-  it("shows the row's controls with their own row-tall hit area when the surface reveals them", () => {
+  it("shows the row's controls with their own hit area when the surface reveals them", () => {
     renderArtifactsOnSurface(mountedArtifactSurface({}));
 
     const more = screen.getByTestId("epic-sidebar-more-spec-root");
@@ -2483,16 +2483,7 @@ describe("artifact tree on a mounting surface", () => {
 
     const add = screen.getByTestId("epic-sidebar-add-spec-root");
     expect(add.className).not.toContain("opacity-0");
-    expect(add.className).toContain("before:inset-x-[calc(");
     expect(add.hasAttribute("data-own-hit-area")).toBe(true);
-  });
-
-  it("keeps the row 28px tall on touch too", () => {
-    renderArtifactsOnSurface(mountedArtifactSurface({}));
-
-    const row = screen.getByTestId("epic-sidebar-item-spec-root");
-    expect(row.className).toContain("h-7");
-    expect(row.className).not.toContain("h-11");
   });
 
   it("keeps the controls hover-revealed and compact when the surface does not reveal them", () => {

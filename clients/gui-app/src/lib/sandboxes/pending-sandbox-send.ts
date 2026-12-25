@@ -380,8 +380,13 @@ export interface PendingSandboxSendInput {
   readonly sandboxSetupOrigin?: PendingSandboxSend["sandboxSetupOrigin"];
   readonly sandboxSetupStage?: PendingSandboxSend["sandboxSetupStage"];
   readonly text: string;
-  /** The person's pick, captured as it stands: never re-resolved on the sandbox. */
+  /**
+   * What the box showed, captured as it stands. Only the account is chosen
+   * again on the sandbox, and only with `accountFollowsDefault`.
+   */
   readonly settings: ChatRunSettings;
+  /** As {@link PendingSandboxSend.accountFollowsDefault}. */
+  readonly accountFollowsDefault?: PendingSandboxSend["accountFollowsDefault"];
   /** Whether the task already exists (`PendingSandboxSend.epicConfirmed`). */
   readonly epicConfirmed: boolean;
   readonly now: number;
@@ -758,6 +763,9 @@ function handedSendRecord(context: HandContext): PendingSandboxSend {
     ...context.draftSource,
     text: input.text,
     settings: input.settings,
+    ...(input.accountFollowsDefault === true
+      ? { accountFollowsDefault: true as const }
+      : {}),
     createdAt: input.now,
     epicConfirmed: input.epicConfirmed,
     delivery: null,
@@ -3419,6 +3427,7 @@ async function stashPendingMessage(
     recovery: {
       draftId: recoveryId,
       settings: send.settings,
+      accountFollowsDefault: send.accountFollowsDefault,
       workspace: null,
     },
     ...prompt,
@@ -3742,6 +3751,9 @@ async function installPhoneReturn(
         draftId,
         content: send.restoreContent ?? send.content,
         settings: send.settings,
+        ...(send.accountFollowsDefault === true
+          ? { accountFollowsDefault: true as const }
+          : {}),
         picked: current,
         destination: placePickedSince(send, current) ? null : destination,
         captures: records.length ? { userId, records } : undefined,
@@ -3982,6 +3994,9 @@ function installReturnedLandingDraft(
     selection: null,
     lastTouchedAt: Date.now(),
     settings: send.settings,
+    ...(send.accountFollowsDefault === true
+      ? { accountFollowsDefault: true as const }
+      : {}),
     // The task's sandbox started empty: the message named no folder here.
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     closed: true,
@@ -4143,7 +4158,13 @@ function restorePendingModal(
 /** A message that goes back into its task's New bot box, as it was sent. */
 export type ReturnedNewBotMessage = Pick<
   PendingSandboxSend,
-  "epicId" | "userId" | "createdAt" | "settings" | "content" | "draftDeliveries"
+  | "epicId"
+  | "userId"
+  | "createdAt"
+  | "settings"
+  | "accountFollowsDefault"
+  | "content"
+  | "draftDeliveries"
 > & {
   readonly browserAnnotations: readonly BrowserAnnotationRecord[];
   /** The box's own folders at Send, `null` where it showed its host's. */
@@ -4210,14 +4231,20 @@ function addReturnedChoices(
  * what the box held before the message.
  */
 export function addMessageChoices(
-  message: Pick<PendingSandboxSend, "epicId" | "createdAt" | "settings">,
+  message: Pick<
+    PendingSandboxSend,
+    "epicId" | "createdAt" | "settings" | "accountFollowsDefault"
+  >,
   destination: ReturnedSandbox | null,
   own: NewConversationModalDraftPatch | undefined,
 ): void {
   const { epicId, settings } = message;
   const modal = useNewConversationModalStore.getState();
-  if ((modal.draftPatchesByEpicId[epicId]?.settings ?? null) === null)
+  if ((modal.draftPatchesByEpicId[epicId]?.settings ?? null) === null) {
     modal.setSettings(epicId, settings);
+    if (message.accountFollowsDefault === true)
+      modal.setAccountFollowsDefault(epicId, true);
+  }
   modal.clearSelection(epicId);
   if (!placePickedSince(message, own))
     modal.setReturnedSandbox(epicId, destination);

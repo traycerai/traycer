@@ -13,6 +13,7 @@ import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
 import {
   changedSkills,
   madeChanges,
+  NAME_ROOM,
   skillsLineWords,
   type ChangedSkill,
 } from "./changed-skills";
@@ -232,14 +233,17 @@ function SkillsLineWords(props: {
         <Sparkles className="size-3.5 shrink-0" aria-hidden />
       ) : null}
       {skills.length === 1 ? (
-        <span className="flex min-w-8 shrink-9999">
-          {/* A long name gives way before the words after it do. */}
-          <span className="max-w-80 min-w-8 shrink-99 truncate text-foreground/75">
-            {named}
+        // One part of the sentence: what follows the name brings its own space
+        // or comma, so it takes the row's gap back.
+        <span className="contents">
+          <span className={cn("flex", NAME_ROOM)}>
+            <span className="max-w-80 min-w-0 truncate text-foreground/75">
+              {named}
+            </span>
           </span>
           <span
             data-find-skip=""
-            className="min-w-0 overflow-hidden text-ellipsis whitespace-pre"
+            className="-ml-1 min-w-0 shrink-9999 overflow-hidden text-ellipsis whitespace-pre"
           >
             {rest}
           </span>

@@ -65,9 +65,9 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   `.communicationGraph.subscribe`) and the chat serving witness
  *   (`chat.serving.subscribe`), the server's published fact. Also a team's
  *   agent guide (`environment.configuration.guide.*`), a person's drafts
- *   for a team's computer (`drafts.*ForHost`) and the files of their cloud
- *   drafts (`drafts.readFile`), so all of them work with no computer of the
- *   team running. Always the pool in a build with one.
+ *   for a team's computer (`drafts.*ForHost`, `drafts.subscribeChanges`) and
+ *   the files of their cloud drafts (`drafts.readFile`), so all of them work
+ *   with no computer of the team running. Always the pool in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor method `host.status`.
@@ -1135,6 +1135,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   // `recovered` re-asks only that host's own failed reads.
   "cloud.recovered.subscribe": "target-host",
   "drafts.subscribe": "target-host",
+  "drafts.subscribeChanges": "pool-only",
   "epic.communicationGraph.subscribe": "target-host",
   "epic.create.subscribe": "target-host",
   "epic.index.exportSelection": "addressed-peer",

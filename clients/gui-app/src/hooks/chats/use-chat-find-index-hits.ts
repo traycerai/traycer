@@ -184,11 +184,10 @@ export function useChatFindIndexHits(args: {
     return {
       kind: "ready",
       search,
-      corpus,
       hits: pages.hits,
       pages: pages.pagesRead,
       more: pages.loadingMore || pages.nextCursor !== null,
       loadingMore: pages.loadingMore,
     };
-  }, [corpus, pages, search]);
+  }, [pages, search]);
 }

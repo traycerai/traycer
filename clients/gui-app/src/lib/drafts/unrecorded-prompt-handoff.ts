@@ -150,6 +150,8 @@ export interface PromptHandoffRecovery {
   readonly settings: ChatRunSettings | null;
   /** The folders the prompt was written for, or `null` for none. */
   readonly workspace: LandingDraftWorkspaceSnapshot | null;
+  /** No account was chosen for the prompt: its draft follows the default. */
+  readonly accountFollowsDefault?: true;
   readonly displacedRecovery?: {
     readonly scope: DisplacedDraftRecovery["scope"];
     readonly actionId: string;
@@ -576,6 +578,7 @@ function installHandoffDraft(args: {
       useComposerRunSettingsStore
         .getState()
         .getGlobalRunSettings(readComposerHostIdSnapshot(null)),
+    accountFollowsDefault: args.recovery?.accountFollowsDefault,
     workspace: args.recovery?.workspace ?? emptyLandingDraftWorkspaceSnapshot(),
     closed: true,
     returnedSandbox: args.returnedSandbox,

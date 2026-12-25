@@ -146,20 +146,54 @@ it("keeps the folder, the message and what is typed before main's copy of the bo
   expect(saved).toContain(OTHER);
 });
 
-it("keeps text in the box that main has not heard of and saves the refused message to Drafts", async () => {
-  const o = await sentNewBot(PICKED_AT_SEND);
-  const driver = await o.saveDisplaced();
-  o.typeInBox(OTHER);
+it.each([
+  {
+    row: "without settings",
+    draftSettings: null,
+    choiceAtSend: "none" as const,
+    followsDefault: true,
+  },
+  {
+    row: "with settings on the default account",
+    draftSettings: PICKED_SETTINGS,
+    choiceAtSend: "default-account" as const,
+    followsDefault: true,
+  },
+  {
+    row: "with settings on a chosen account",
+    draftSettings: PICKED_SETTINGS,
+    choiceAtSend: "none" as const,
+    followsDefault: false,
+  },
+])(
+  "keeps text in the box that main has not heard of and saves the refused message to Drafts, sent from a row $row",
+  async ({ draftSettings, choiceAtSend, followsDefault }) => {
+    const o = await sentNewBot({
+      draftSettings,
+      choiceAtSend,
+      mainsWord: "arrives",
+    });
+    const driver = await o.saveDisplaced();
+    o.typeInBox(OTHER);
 
-  o.refuse();
-  driver.start();
-  await driver.saved;
-  await o.main.flush();
+    o.refuse();
+    driver.start();
+    await driver.saved;
+    await o.main.flush();
 
-  expect(o.box()?.content).toEqual(composerDoc(OTHER));
-  expect(o.drafts()).toHaveLength(1);
-  expect(JSON.stringify(o.drafts()[0]?.content)).toContain("fix the login bug");
-});
+    expect(o.box()?.content).toEqual(composerDoc(OTHER));
+    expect(o.drafts()).toHaveLength(1);
+    const draft = o.drafts()[0];
+    expect(JSON.stringify(draft.content)).toContain("fix the login bug");
+    const { useComposerRunSettingsStore } =
+      await import("@/stores/composer/composer-run-settings-store");
+    expect(
+      useComposerRunSettingsStore.getState().landingRunSettingsByDraftId[
+        draft.id
+      ],
+    ).toMatchObject({ settings: PICKED_SETTINGS, followsDefault });
+  },
+);
 
 it.each([
   { computer: "the send's", pickedHost: target.hostId, folders: [FOLDER] },

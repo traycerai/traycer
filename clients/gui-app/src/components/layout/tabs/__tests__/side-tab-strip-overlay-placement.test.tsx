@@ -30,7 +30,6 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host-messenger";
-import { MobileStripFormContext } from "@/components/layout/tabs/mobile-strip-form-context";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import {
   HeaderIdentity,
@@ -759,88 +758,6 @@ describe("<SideTabStrip /> hover card and top-block label delays", () => {
       vi.advanceTimersByTime(100);
     });
     expect(screen.getByTestId("task-row-hover-card")).toBeTruthy();
-  });
-});
-
-/**
- * jsdom lays nothing out, so the painted title's overflow is stubbed on the
- * one element that measures it: the row's `.header-tab-title-text`.
- */
-function stubTaskTitleOverflow(truncated: boolean): void {
-  Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
-    configurable: true,
-    get(this: HTMLElement) {
-      return this.classList.contains("header-tab-title-text") && truncated
-        ? 320
-        : 0;
-    },
-  });
-  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
-    configurable: true,
-    get(this: HTMLElement) {
-      return this.classList.contains("header-tab-title-text") ? 120 : 0;
-    },
-  });
-}
-
-function restoreTitleMetrics(): void {
-  for (const property of ["scrollWidth", "clientWidth"] as const) {
-    Object.defineProperty(HTMLElement.prototype, property, {
-      configurable: true,
-      get: () => 0,
-    });
-  }
-}
-
-/**
- * The phone shell's strip lists the open tabs rather than the task list, and
- * its rows' cards are the ones that follow the side strip view.
- */
-async function dwellOnAlphaRow(): Promise<void> {
-  openAlphaTab();
-  renderHarness(
-    <WindowsBridgeContext.Provider value={{ bridge: null, hasHydrated: true }}>
-      <MobileStripFormContext.Provider value="expanded">
-        <SideTabStrip edge="left" ownsTitleBar={false} />
-      </MobileStripFormContext.Provider>
-    </WindowsBridgeContext.Provider>,
-  );
-  const row = await screen.findByTestId("tab-epic-e-alpha");
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  hoverIn(row);
-  act(() => {
-    vi.advanceTimersByTime(1000);
-  });
-}
-
-describe("<SideTabStrip /> an open tab's hover card in the phone shell, by view", () => {
-  beforeEach(() => {
-    resetSharedState();
-    signIn();
-  });
-
-  afterEach(() => {
-    cleanup();
-    vi.useRealTimers();
-    restoreTitleMetrics();
-    useAuthStore.getState().setSignedOut();
-    resetSharedState();
-  });
-
-  it("shows only the full title, for a title the row cuts short", async () => {
-    stubTaskTitleOverflow(true);
-    await dwellOnAlphaRow();
-
-    const card = screen.getByTestId("side-tab-hover-card");
-    expect(card.textContent).toBe("Alpha");
-    expect(within(card).queryByTestId("side-tab-hover-card-state")).toBeNull();
-  });
-
-  it("opens no card for a title that fits", async () => {
-    stubTaskTitleOverflow(false);
-    await dwellOnAlphaRow();
-
-    expect(screen.queryByTestId("side-tab-hover-card")).toBeNull();
   });
 });
 

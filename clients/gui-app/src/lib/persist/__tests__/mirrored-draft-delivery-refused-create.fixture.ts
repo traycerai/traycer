@@ -30,7 +30,11 @@ interface NewBotSend {
   /** The draft's own settings at Send; the message carries `PICKED_SETTINGS`. */
   readonly draftSettings: ChatRunSettings | null;
   /** What else the person chose in the draft before the Send. */
-  readonly choiceAtSend: "none" | "computer" | "folders-aside";
+  readonly choiceAtSend:
+    | "none"
+    | "computer"
+    | "folders-aside"
+    | "default-account";
   /** Whether main's word of the emptied box reaches the window, or is held. */
   readonly mainsWord: "arrives" | "held";
 }
@@ -79,6 +83,9 @@ async function sentNewBot({
     newBot.getState().setPlacedHost(address.epicId, PICKED_HOST);
   if (choiceAtSend === "folders-aside")
     newBot.getState().keepWorkspaceAside(address.epicId);
+  // No account was chosen for the settings the draft keeps.
+  if (choiceAtSend === "default-account")
+    newBot.getState().setAccountFollowsDefault(address.epicId, true);
   modal.recordNewChatAuthoredEdit(address.epicId);
   await main.flush();
   const box = () => newBot.getState().draftPatchesByEpicId[address.epicId];

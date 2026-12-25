@@ -320,6 +320,10 @@ async function saveDisplacedTake(
   const target = draftImageByteTargetForHost(hostId);
   const draftId = chatRecoveryDraftId(take.actionId);
   const settings = submittedSettings(take, row);
+  // A box without settings of its own showed the default account.
+  const followsDefault =
+    parseChatRunSettings(row?.settings) === null ||
+    row?.accountFollowsDefault === true;
   const result = await buildUnrecordedPromptHandoff({
     recovery: {
       draftId,
@@ -329,6 +333,7 @@ async function saveDisplacedTake(
         hostId === readComposerHostIdSnapshot(null)
           ? parseLandingDraftWorkspaceSnapshot(row?.workspace)
           : null,
+      ...(followsDefault ? { accountFollowsDefault: true as const } : {}),
       displacedRecovery: {
         scope: take.scope,
         actionId: take.actionId,
@@ -356,7 +361,7 @@ async function saveDisplacedTake(
         .getState()
         .setLandingDraftRunSelection(draftId, {
           settings,
-          followsDefault: false,
+          followsDefault,
         });
     await flushLandingDraftProjection();
   } finally {

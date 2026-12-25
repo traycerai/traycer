@@ -76,6 +76,8 @@ export async function takeReturnedDraft(message: {
   readonly parentId: string | null;
   readonly placement: ExplicitTilePlacement | null;
   readonly settings: ChatRunSettings;
+  /** As `PendingSandboxSend.accountFollowsDefault`. */
+  readonly accountFollowsDefault?: true;
   /** When it was sent: a sandbox picked in the box since then stays. */
   readonly createdAt: number;
 }): Promise<ReturnedDraftMove> {

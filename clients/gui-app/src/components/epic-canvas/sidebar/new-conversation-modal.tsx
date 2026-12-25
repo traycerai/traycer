@@ -635,6 +635,7 @@ function refuseModalCreate(
   scope: ChatDraftSendScope | null,
   handoff: ModalFirstMessageHandoff,
   sent: NewConversationModalDraftPatch | undefined,
+  accountChosen: boolean,
 ): void {
   if (scope !== null)
     returnRefusedNewBotMessage(
@@ -644,6 +645,7 @@ function refuseModalCreate(
         content: sent?.content ?? handoff.content,
         browserAnnotations: handoff.browserAnnotations ?? [],
         workspace: sent?.workspace ?? null,
+        ...(accountChosen ? {} : { accountFollowsDefault: true as const }),
       },
       sent?.draftId ?? null,
     );
@@ -2511,7 +2513,12 @@ function ComputerNewConversationModalBody(
             // for a host that says NOTHING - would clear it. The toast is the
             // mutation's, which reads the host's own two sentences.
             if (response.refusal !== undefined) {
-              refuseModalCreate(draftScope, handoff, submittedDraft);
+              refuseModalCreate(
+                draftScope,
+                handoff,
+                submittedDraft,
+                toolbar.accountChosen,
+              );
               return;
             }
             applyAccountWrite(lifetime, releasePin);
@@ -2548,7 +2555,12 @@ function ComputerNewConversationModalBody(
               error instanceof HostRpcError &&
               hostWriteFailureOutcome(error, activeHostId) !== "unknown"
             )
-              refuseModalCreate(draftScope, handoff, submittedDraft);
+              refuseModalCreate(
+                draftScope,
+                handoff,
+                submittedDraft,
+                toolbar.accountChosen,
+              );
             else failModalHandoff(handoff);
           });
         // The toast (with the host's reason) is the shared create hook's, which
@@ -2672,6 +2684,9 @@ function ComputerNewConversationModalBody(
               ...(delivery === null ? {} : { draftDeliveries: [delivery] }),
               text: composerDisplayPlainText(content),
               settings,
+              ...(!toolbar.accountChosen
+                ? { accountFollowsDefault: true as const }
+                : {}),
               epicConfirmed: true,
               now: Date.now(),
             });

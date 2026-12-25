@@ -1,6 +1,9 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import { DASHBOARD_EPIC_ID } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  DASHBOARD_EPIC_ID,
+  DASHBOARD_NOW,
+} from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
 import {
   BUILT_IN_TABS,
   DASHBOARD_METHODS,
@@ -12,6 +15,7 @@ import {
   sentRequest,
 } from "@/components/factory-dashboard/__tests__/dashboard-work-page";
 import { contentWithRequests } from "@/lib/factory-dashboard/__tests__/dashboard-request-content";
+import { REQUEST_ANSWER_GRACE_MS } from "@/lib/factory-dashboard/dashboard-request-state";
 import { queuedMessage } from "@/lib/factory-dashboard/__tests__/queued-message-fixture";
 import { holdChatSession } from "@/stores/chats/test-support/held-chat-session";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -44,6 +48,20 @@ it("a request in the queue of an agent that does nothing reads as waiting until 
 
   expect(screen.queryByText(/^Your request waits in the queue of/)).toBeNull();
   expect(screen.getByText(/is working on your change$/)).toBeDefined();
+});
+
+it("a request whose agent does nothing says there is no preview, not that it was answered", async () => {
+  await openWork(DASHBOARD_METHODS, async (host) => {
+    vi.setSystemTime(DASHBOARD_NOW - REQUEST_ANSWER_GRACE_MS);
+    await sentRequest(host, { kind: "tab", tabId: "work" });
+    vi.setSystemTime(DASHBOARD_NOW);
+  });
+
+  const bar = await screen.findByTestId("dashboard-request-bar-noPreview");
+
+  expect(bar.textContent).toContain("No preview from agent Boot time yet");
+  expect(within(bar).getByRole("button", { name: "Dismiss" })).toBeDefined();
+  expect(within(bar).getByRole("button", { name: "Open chat" })).toBeDefined();
 });
 
 describe("what the form sends", () => {
