@@ -300,10 +300,10 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { AGENT_CHAT_NOTICE } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import {
-  hostRunsOlderTraycer,
   OlderComputerError,
   olderComputerNotice,
 } from "@/lib/bots-in-tasks/older-computer";
+import { hostRunsOlderTraycer } from "@/lib/host/older-host";
 import { toastFromHostError, toastSendRefusal } from "@/lib/host-error-toast";
 import {
   SANDBOX_CANNOT_OPEN_TASK_COPY,

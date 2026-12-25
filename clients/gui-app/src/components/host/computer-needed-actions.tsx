@@ -90,7 +90,7 @@ import {
   useStagedSandboxStore,
   type HandoffOwnerWatch,
 } from "@/stores/composer/staged-sandbox-store";
-import { suggestionIsEditable } from "@/components/composer/use-pool-sandbox-default";
+import { suggestionIsEditable } from "@/lib/sandboxes/sandbox-suggestions";
 import {
   composerSurfaceKey,
   newConversationSurfaceKey,

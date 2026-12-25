@@ -392,7 +392,7 @@ function HomeSurface(props: HomeSurfaceProps) {
   // Must be the SAME host `ActiveHostWorkspaceControls` resolves for the
   // scope below - the staged slot and the folder rows it stages into have to
   // agree on which machine they describe. That resolution is the composer
-  // surface pin (pin ?? effective), so read the same primitive; a draft opened
+  // surface pin (its pick ?? `newBotHost`), so read the same hook; a draft opened
   // for one machine is fixed to it instead, as its composer's placement is.
   const namedHostId = useLandingDraftNamedHostId(props.draftId);
   const namedHostClient = useHostClientForHostId(namedHostId);
@@ -447,8 +447,8 @@ function HomeSurface(props: HomeSurfaceProps) {
  * Two host scopes, and the name is now historical: `fixed` addresses a
  * caller-supplied host with an inert picker, and what used to be the "active"
  * scope is the composer's window-keyed SURFACE PIN, which
- * resolves to `pin ?? effective` and follows the effective host only until the
- * user names one. Neither scope writes the app-wide selection any more.
+ * resolves to `pin ?? newBotHost` and follows that rule only until the user
+ * names one. Neither scope writes the app-wide selection any more.
  */
 type ActiveHostWorkspaceControlsProps = {
   readonly stagingKey: WorktreeStagingKey;
@@ -488,6 +488,33 @@ type ActiveHostWorkspaceControlsProps = {
 
 type HostWorkspaceControlsLayout = "inline" | "stacked";
 
+/** The host a scope's rows describe, and the client that reads it. */
+function useScopedHost(
+  hostScope: ActiveHostWorkspaceControlsProps["hostScope"],
+) {
+  // Fixed and dialog-local choices take precedence over the composer's pin.
+  const composerPin = useComposerSurfaceHostPin();
+  const active = hostScope.kind === "active";
+  const activeHostId = active
+    ? composerPin.resolvedHostId
+    : hostWorkspaceControlsScopeHostId(hostScope);
+  const poolUnavailable = usePoolComputerUnavailable(activeHostId);
+  // Only the serving computer is read through the client that follows it.
+  const following = composerPin.resolvedFrom === "effective";
+  const composerHostClient = useHostClientForHostId(
+    active && !following ? activeHostId : null,
+  );
+  const scopedClient = active ? composerHostClient : hostScope.hostClient;
+  return {
+    composerPin,
+    activeHostId,
+    activeHostClient:
+      poolUnavailable || activeHostId === null ? null : scopedClient,
+    /** Nothing picked: the chip can stand for this machine while it starts. */
+    unpicked: active && composerPin.honoredSelection === null,
+  };
+}
+
 export function ActiveHostWorkspaceControls(
   props: ActiveHostWorkspaceControlsProps,
 ) {
@@ -495,34 +522,17 @@ export function ActiveHostWorkspaceControls(
     props.disabled,
     props.stagingKey.surface,
   );
-  // Fixed and dialog-local choices take precedence over the composer's pin.
-  const composerPin = useComposerSurfaceHostPin();
-  const activeHostId =
-    props.hostScope.kind === "active"
-      ? composerPin.resolvedHostId
-      : hostWorkspaceControlsScopeHostId(props.hostScope);
-  // A pin whose host went offline follows the serving peer. Only an
-  // honored pin can read its own machine's folders.
-  const poolUnavailable = usePoolComputerUnavailable(activeHostId);
-  const pinResolvedHostClient = useHostClientForHostId(
-    props.hostScope.kind === "active" ? composerPin.honoredSelection : null,
-  );
-  const scopedClient =
-    props.hostScope.kind === "active"
-      ? pinResolvedHostClient
-      : props.hostScope.hostClient;
-  const activeHostClient = poolUnavailable ? null : scopedClient;
+  const { composerPin, activeHostId, activeHostClient, unpicked } =
+    useScopedHost(props.hostScope);
   // The merged list supplies both the picker row and the workspace label.
   // A fixed scope keeps its own row even when the list cannot name its host.
   const hostOptions = useHostOptions();
   const listedHostOption = findHostOption(hostOptions.hosts, activeHostId);
-  const following =
-    props.hostScope.kind === "active" && composerPin.honoredSelection === null;
   const hostLabel =
-    listedHostOption?.name ?? (following ? "Local" : "Unavailable");
+    listedHostOption?.name ?? (unpicked ? "Local" : "Unavailable");
   const activeRows = useActiveHostRows({
     activeHostId,
-    following,
+    following: unpicked,
     hostLabel,
     hosts: hostOptions.hosts,
     localHost: hostOptions.localHost,

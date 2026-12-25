@@ -1,22 +1,13 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { ListEpicCollaboratorsResponse } from "@traycer/protocol/host/epic/unary-schemas";
-import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
-import type { RegisteredHostList } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   startingSandboxHostIds,
   subscribeSandboxStarts,
-  type SandboxStartAuth,
 } from "@/components/host/sandbox-starts";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { hostChoiceOwner } from "@/components/settings/host-scope/host-choice-consequence";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import {
-  sandboxSummariesPending,
-  sandboxSummariesUnread,
-  type SandboxListOutcome,
-} from "@/components/settings/host-scope/host-scope-status";
-import { readHostOptions } from "@/components/settings/host-scope/read-host-options";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
 import {
@@ -42,23 +33,23 @@ import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id"
 import { useSandboxRows } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { lastUsedBotHostId } from "@/lib/bots-in-tasks/last-used-bot-host";
+import { useOlderTraycerHostIds } from "@/lib/bots-in-tasks/older-computer";
 import {
-  hostNeedsUpdateToStart,
-  useOlderTraycerHostIds,
-} from "@/lib/bots-in-tasks/older-computer";
+  NEW_TASK,
+  readAccountFacts,
+  sandboxListState,
+  unfinishedStageHostIds,
+  viewerIdOf,
+  type AccountFacts,
+  type TaskFacts,
+} from "@/lib/composer/new-bot-account-facts";
 import {
   newBotHost,
   type NewBotHostAnswer,
-  type NewBotHostFacts,
   type NewBotTaskTeam,
 } from "@/lib/composer/new-bot-host";
 import { useHostBinding } from "@/lib/host";
-import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
-import { getRunnerHostSnapshot } from "@/lib/host/runner-host-snapshot";
-import { getHostBindingSnapshot } from "@/lib/host/runtime";
-import { readThisComputerStarting } from "@/lib/host/this-computer-starting";
 import { queryClient } from "@/lib/query-client";
-import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import {
   getEpicSessionHostId,
   getOpenEpicRegistry,
@@ -66,22 +57,51 @@ import {
 import {
   authorizesCloudCapability,
   useAuthStore,
-  type AuthState,
 } from "@/stores/auth/auth-store";
-import {
-  useStagedSandboxStore,
-  type StagedSandbox,
-} from "@/stores/composer/staged-sandbox-store";
-import {
-  servingComputerHostIdOf,
-  useSelectionAuthorityStore,
-} from "@/stores/host/selection-authority-store";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
 /** {@link newBotHost} for the open task, as its sources change. */
 export function useNewBotHost(
   epicId: string,
   stagedAhead: boolean,
 ): NewBotHostAnswer {
+  const account = useAccountFacts();
+  const { hosts, viewerId } = account;
+  const lastUsedHostId = useMaybeEpicStore(
+    (state) => lastUsedBotHostId(state, viewerId),
+    null,
+  );
+  const chatsRead = useMaybeEpicStore(
+    (state) => state.chatRecordListAuthoritative || state.chatRecordListFailed,
+    true,
+  );
+  const taskHostIds = useEpicNodeHostIds();
+  const team = useTaskTeam(epicId, hosts);
+  return useMemo(
+    () =>
+      newBotHost({
+        ...account,
+        lastUsedHostId,
+        chatsRead,
+        taskHostIds,
+        team,
+        stagedAhead,
+      }),
+    [account, lastUsedHostId, chatsRead, taskHostIds, team, stagedAhead],
+  );
+}
+
+/** {@link newBotHost} for the first bot of a new task. */
+export function useNewTaskHost(stagedAhead: boolean): NewBotHostAnswer {
+  const account = useAccountFacts();
+  return useMemo(
+    () => newBotHost({ ...account, ...NEW_TASK, stagedAhead }),
+    [account, stagedAhead],
+  );
+}
+
+function useAccountFacts(): AccountFacts {
   const { hosts } = useHostOptions();
   const auth = useHostBinding()?.auth ?? null;
   const viewerId = useAuthStore(viewerIdOf);
@@ -94,16 +114,6 @@ export function useNewBotHost(
   const localHostId = useReactiveLocalHostId();
   const thisComputerStarting =
     useHostReadinessController().startPageAwaitingHost;
-  const lastUsedHostId = useMaybeEpicStore(
-    (state) => lastUsedBotHostId(state, viewerId),
-    null,
-  );
-  const chatsRead = useMaybeEpicStore(
-    (state) => state.chatRecordListAuthoritative || state.chatRecordListFailed,
-    true,
-  );
-  const taskHostIds = useEpicNodeHostIds();
-  const team = useTaskTeam(epicId, hosts);
   const sandboxRows = useSandboxRows();
   const sandboxList = sandboxListState(hosts, {
     hasData: sandboxRows.data !== undefined,
@@ -120,28 +130,22 @@ export function useNewBotHost(
   const olderHostIds = useOlderTraycerHostIds(hostIds);
   const ownersRead = registry.data !== undefined || !registry.isLoading;
   return useMemo(
-    () =>
-      newBotHost({
-        hosts,
-        viewerId,
-        ownersRead,
-        servingHostId,
-        leases,
-        returnWatchHostIds,
-        localHostId,
-        thisComputerStarting,
-        lastUsedHostId,
-        chatsRead,
-        taskHostIds,
-        team,
-        sandboxList,
-        unfinishedSandboxHostIds: new Set([
-          ...stagedHostIds,
-          ...startingHostIds.split("\n"),
-        ]),
-        olderHostIds,
-        stagedAhead,
-      }),
+    () => ({
+      hosts,
+      viewerId,
+      ownersRead,
+      servingHostId,
+      leases,
+      returnWatchHostIds,
+      localHostId,
+      thisComputerStarting,
+      sandboxList,
+      unfinishedSandboxHostIds: new Set([
+        ...stagedHostIds,
+        ...startingHostIds.split("\n"),
+      ]),
+      olderHostIds,
+    }),
     [
       hosts,
       viewerId,
@@ -151,15 +155,10 @@ export function useNewBotHost(
       returnWatchHostIds,
       localHostId,
       thisComputerStarting,
-      lastUsedHostId,
-      chatsRead,
-      taskHostIds,
-      team,
       sandboxList,
       stagedHostIds,
       startingHostIds,
       olderHostIds,
-      stagedAhead,
     ],
   );
 }
@@ -169,38 +168,11 @@ export function readNewBotHost(
   epicId: string,
   stagedAhead: boolean,
 ): NewBotHostAnswer {
-  const binding = getHostBindingSnapshot();
-  const runnerHost = getRunnerHostSnapshot();
-  const hosts =
-    runnerHost === null
-      ? []
-      : readHostOptions({
-          binding,
-          queryClient,
-          runnerHost,
-          nowMs: Date.now(),
-        });
-  const auth = binding?.auth ?? null;
-  const viewerId = viewerIdOf(useAuthStore.getState());
-  const authority = useSelectionAuthorityStore.getState();
+  const account = readAccountFacts();
   return newBotHost({
-    hosts,
-    viewerId,
-    servingHostId: servingComputerHostIdOf(authority),
-    leases: authority.leases,
-    returnWatchHostIds: authority.returnWatchHostIds,
-    localHostId: readLocalHostIdSnapshot(),
-    thisComputerStarting: readThisComputerStarting(),
-    ...readTaskChats(epicId, viewerId),
-    team: readTaskTeam(epicId, hosts),
-    ...readAccountLists(auth, hosts),
-    unfinishedSandboxHostIds: new Set([
-      ...unfinishedStageHostIds(useStagedSandboxStore.getState().bySurface),
-      ...startingSandboxHostIds(auth),
-    ]),
-    olderHostIds: new Set(
-      hosts.map(({ hostId }) => hostId).filter(hostNeedsUpdateToStart),
-    ),
+    ...account,
+    ...readTaskChats(epicId, account.viewerId),
+    team: readTaskTeam(epicId, account.hosts),
     stagedAhead,
   });
 }
@@ -208,7 +180,7 @@ export function readNewBotHost(
 function readTaskChats(
   epicId: string,
   viewerId: string | null,
-): Pick<NewBotHostFacts, "lastUsedHostId" | "chatsRead" | "taskHostIds"> {
+): Omit<TaskFacts, "team"> {
   const task = getOpenEpicRegistry().peek(epicId)?.store.getState();
   if (task === undefined)
     return { lastUsedHostId: null, chatsRead: true, taskHostIds: new Set() };
@@ -217,72 +189,6 @@ function readTaskChats(
     chatsRead: task.chatRecordListAuthoritative || task.chatRecordListFailed,
     taskHostIds: new Set(selectEpicNodeHostIds(task)),
   };
-}
-
-function readAccountLists(
-  auth: SandboxStartAuth | null,
-  hosts: readonly HostScopeOption[],
-): Pick<NewBotHostFacts, "ownersRead" | "sandboxList"> {
-  if (auth === null)
-    return {
-      ownersRead: true,
-      sandboxList: sandboxListState(hosts, {
-        hasData: false,
-        isError: false,
-        isPending: false,
-      }),
-    };
-  const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
-  const registry = queryClient.getQueryState<RegisteredHostList | null>(
-    authQueryKeys.registeredHosts(auth, userId),
-  );
-  const sandboxes = queryClient.getQueryState<SandboxListResponse | null>(
-    sandboxQueryKeys.list(auth, userId),
-  );
-  return {
-    ownersRead:
-      registry?.data !== undefined || registry?.fetchStatus !== "fetching",
-    sandboxList: sandboxListState(hosts, {
-      hasData: sandboxes?.data !== undefined,
-      isError: sandboxes?.status === "error",
-      isPending: sandboxes?.fetchStatus === "fetching",
-    }),
-  };
-}
-
-function viewerIdOf(state: AuthState): string | null {
-  return state.profile?.userId ?? state.contextMetadata?.userId ?? null;
-}
-
-function sandboxListState(
-  hosts: readonly HostScopeOption[],
-  outcome: SandboxListOutcome,
-): "read" | "pending" | "failed" {
-  if (sandboxSummariesPending(hosts, outcome)) return "pending";
-  return sandboxSummariesUnread(hosts, outcome) ? "failed" : "read";
-}
-
-/** Sandboxes a composer of this window created and has not been handed yet. */
-function unfinishedStageHostIds(
-  bySurface: Readonly<Partial<Record<string, StagedSandbox>>>,
-): readonly string[] {
-  return Object.values(bySurface).flatMap((stage) =>
-    stage !== undefined &&
-    stage.createdHostId !== null &&
-    createdSandboxUnfinished(stage)
-      ? [stage.createdHostId]
-      : [],
-  );
-}
-
-/** Created here, and not awake with its settings yet. */
-export function createdSandboxUnfinished(stage: StagedSandbox): boolean {
-  return (
-    stage.target.kind === "new" &&
-    stage.createdHostId !== null &&
-    stage.phase !== "handoff" &&
-    stage.handedOffSandboxId !== stage.createdSandboxId
-  );
 }
 
 function anyTeamHost(hosts: readonly HostScopeOption[]): boolean {

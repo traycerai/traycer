@@ -417,6 +417,10 @@ function restoreLandingDraft(
     returnedSandbox: draft.returnedSandbox,
     // Undo restores the draft as it was, the machine it was opened for too.
     namedHostId: draft.namedHostId,
+    ...(draft.ruleHostId === undefined ? {} : { ruleHostId: draft.ruleHostId }),
+    ...(draft.keptWorkspace === undefined
+      ? {}
+      : { keptWorkspace: draft.keptWorkspace }),
     // And its marker: a New task comes back as one, so it stays on this
     // device.
     ...(draft.intro === undefined ? {} : { intro: draft.intro }),

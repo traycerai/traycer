@@ -146,6 +146,7 @@ import {
 import { useReopenedLandingDraftsStore } from "@/stores/home/reopened-landing-drafts-store";
 import { watchLandingDraftOpen } from "@/stores/home/landing-draft-owner-watch";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
+import { useOnAutomaticHostMove } from "@/hooks/composer/use-staging-reset-on-move";
 import { toastRepointedStagingReset } from "@/lib/composer/repointed-staging-toast";
 import {
   draftRuntimeRegistry,
@@ -172,7 +173,7 @@ import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   useComposerPlacement,
-  type ComposerPlacement,
+  type LandingComposerPlacement,
 } from "@/hooks/host/use-composer-placement";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
@@ -241,7 +242,6 @@ import { handLandingSandboxSend } from "@/components/home/hooks/landing-sandbox-
 import {
   landingDraftOwnSurfaceKey,
   stagedSandboxPinSurfaceKey,
-  subscribeFollowingSurfaceReset,
 } from "@/stores/host/surface-host-selection-store";
 import {
   ComposerHostNotice,
@@ -572,7 +572,10 @@ export function LandingComposer(props: LandingComposerProps) {
     props.draftId ?? props.pendingCreateId,
     namedHostId,
   );
-  const placement = useComposerPlacement(namedHostId);
+  const placement = useComposerPlacement(
+    namedHostId,
+    props.draftId ?? props.pendingCreateId,
+  );
   const unavailable = usePoolComputerUnavailable(
     placement.target.resolvedHostId,
   );
@@ -857,10 +860,26 @@ function useWriteAdmissionAuth() {
   return useWriteHostBinding()?.auth ?? null;
 }
 
+/** Tells the draft which host its composer resolved to. */
+function useSettleDraftPlacement(
+  draftId: string | null,
+  placement: LandingComposerPlacement,
+): void {
+  const { named, placedByRule } = placement;
+  const { resolvedHostId } = placement.target;
+  useEffect(() => {
+    if (draftId === null || named || resolvedHostId === null) return;
+    useLandingDraftStore.getState().settleDraftPlacement(draftId, {
+      hostId: resolvedHostId,
+      byRule: placedByRule,
+    });
+  }, [draftId, named, placedByRule, resolvedHostId]);
+}
+
 function ComputerLandingComposer(
   props: LandingComposerProps & {
     readonly composerSurfaceKey: string;
-    readonly placement: ComposerPlacement;
+    readonly placement: LandingComposerPlacement;
     readonly poolUnavailable: boolean;
   },
 ) {
@@ -874,7 +893,6 @@ function ComputerLandingComposer(
   // for anything that creates - see `useComposerPlacement`.
   const placementTarget = placement.target;
   const submitTarget = placement.submitTarget;
-  const composerFollowsEffective = placement.followsEffective;
   const hostLabelFromDirectory = placement.hostLabelFor;
   const resolvedHostId = placementTarget.resolvedHostId;
   // Who the task belongs to, read at submit: whoever owns the composer's
@@ -1003,6 +1021,9 @@ function ComputerLandingComposer(
       landingEditMark.closed !== seen.closed;
     if (substantive) noteEdit();
   }, [landingEditMark, noteEdit]);
+  // Before the draft is seeded and before a staged branch is let go: both go
+  // by where the draft is now.
+  useSettleDraftPlacement(draftId, placement);
   // The target, account settings and device folders can arrive independently.
   // The draft store stops seeding a workspace after the first folder choice.
   const seedUnseededDraft = useLandingDraftStore(
@@ -1173,6 +1194,7 @@ function ComputerLandingComposer(
   const canSuggest = useStagedSandboxStore(
     (state) =>
       props.poolUnavailable &&
+      placement.nothingCanTake &&
       !Object.entries(state.bySurface).some(
         ([key, stage]) =>
           stage?.phase === "creating" &&
@@ -1198,7 +1220,9 @@ function ComputerLandingComposer(
     active: activityEnabled && !readinessController.startPageAwaitingHost,
     pinnedHostId: placement.pin.honoredSelection,
     unavailable: canSuggest,
-    task: null,
+    // Whichever way it is owned, a new task can start on this machine once
+    // it serves the app.
+    thisComputerAllowed: true,
     hasDraft: hasSubmittableContent,
   });
   // An idea fills the box only while it is empty and free to edit - no send
@@ -1645,43 +1669,29 @@ function ComputerLandingComposer(
     isSubmitting,
     hostNotice,
   );
-  // G4: this composer FOLLOWS the effective host only when nothing else
-  // answered its placement - no override, no pin IN FORCE - and only then
-  // does a derivation move re-point it and its host-dependent state must not
-  // silently travel with it: the staged worktree/branch choices name paths
-  // and refs on the machine the user picked them on. `placement.pin.isPinned`
-  // alone is NOT the right gate here: a DEPOSED pin (its host died, so the
-  // composer auto-followed) still reads `isPinned: true` while
-  // `honoredSelection` is null, and that composer genuinely re-pointed - the
-  // stale `isPinned` gate would suppress both the notice and the staged-intent
-  // reset for a move that just happened. A composer resting on its pin is not
-  // moved by the derivation and must not narrate one.
-  //
-  // Deliberately scoped to the staged INTENT, not to the draft's chosen
-  // folders: an automatic failover is not a user gesture, and discarding a
-  // folder set the user assembled by hand would be an unrecoverable loss on a
-  // blip. The folders re-resolve against the new host through the picker's
-  // existing absent-row + Locate affordance, which names the dangle instead of
-  // hiding it - and submit re-validation stands behind both.
-  //
-  // Only alert the user if the host change reset a staged choice.
-  useEffect(() => {
-    return subscribeFollowingSurfaceReset(
-      ({ previousEffectiveHostId, nextEffectiveHostId }) => {
-        if (!composerFollowsEffective || previousEffectiveHostId === null)
-          return;
-        useWorktreeIntentStagingStore
-          .getState()
-          .releaseRepointedLandingDraft(
-            { surface: "landing", hostId: previousEffectiveHostId, draftId },
-            () =>
-              toastRepointedStagingReset(
-                hostLabelFromDirectory(nextEffectiveHostId),
-              ),
-          );
-      },
-    );
-  }, [composerFollowsEffective, draftId, hostLabelFromDirectory]);
+  // The staged worktree and branch choices name paths and refs of the machine
+  // they were picked on, so a move this composer makes by itself lets go of
+  // them there, and says so only if there were any. A pick keeps them. The
+  // chosen folders stay on a move between computers: they resolve again on
+  // the new one, where the picker offers to locate a missing one.
+  const releaseStagedOnMove = useCallback(
+    (previousHostId: string, nextHostId: string): void => {
+      useWorktreeIntentStagingStore
+        .getState()
+        .releaseRepointedLandingDraft(
+          { surface: "landing", hostId: previousHostId, draftId },
+          () => toastRepointedStagingReset(hostLabelFromDirectory(nextHostId)),
+        );
+    },
+    [draftId, hostLabelFromDirectory],
+  );
+  useOnAutomaticHostMove({
+    named: placement.named,
+    selection: placement.pin.selection,
+    resolvedHostId,
+    stagedAhead: workspaceGate.stagedAhead,
+    onMove: releaseStagedOnMove,
+  });
   const dictation = useComposerDictation({
     editorRef,
     isActive: activityEnabled,

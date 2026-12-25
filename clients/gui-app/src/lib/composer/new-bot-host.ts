@@ -16,7 +16,8 @@ import { dispatchRefusesHost } from "@/hooks/host/use-pool-computer-unavailable"
  * 4. none, which a composer answers with "New sandbox".
  *
  * `useNewBotHost` and `readNewBotHost` gather the same facts for it, in a
- * render and at a press.
+ * render and at a press; `useNewTaskHost` and `readNewTaskHost` do so for the
+ * first bot of a new task.
  */
 
 /** The team the task is on, by its access list. */
@@ -43,7 +44,8 @@ export interface NewBotHostFacts {
   readonly chatsRead: boolean;
   /** Every host a chat of the task is on. */
   readonly taskHostIds: ReadonlySet<string>;
-  readonly team: NewBotTaskTeam;
+  /** `null` for a new task: it takes the team of the host it starts on. */
+  readonly team: NewBotTaskTeam | null;
   readonly sandboxList: "read" | "pending" | "failed";
   /** Sandboxes this window created and has not finished setting up. */
   readonly unfinishedSandboxHostIds: ReadonlySet<string>;
@@ -140,7 +142,7 @@ function firstInOrder(facts: NewBotHostFacts): NewBotHostAnswer {
       ...unanswered,
       hostId: facts.servingHostId,
       tier: "effective",
-      ownerRead: false,
+      ownerRead: facts.team === null,
       none: false,
     };
   return {
@@ -162,7 +164,7 @@ function thisComputerFacts(
   return {
     thisComputerAllowed: allowed === "yes" || allowed === "owner-unread",
     foreignHostId:
-      allowed === "no" && facts.team.kind === "read" ? machine.hostId : null,
+      allowed === "no" && facts.team?.kind === "read" ? machine.hostId : null,
   };
 }
 
@@ -249,18 +251,27 @@ function neverByItself(host: HostScopeOption): boolean {
   return group === "agent-sandbox" || group === "hidden";
 }
 
+/** The computer that serves the app, or this one while it is about to. */
+function servesOrWill(host: HostScopeOption, facts: NewBotHostFacts): boolean {
+  return (
+    host.hostId === facts.servingHostId ||
+    (facts.servingHostId === null && startingUp(host, facts))
+  );
+}
+
 /** Starting a bot on a team's host attaches the task to that team. */
 function allowedForTask(
   host: HostScopeOption,
   facts: NewBotHostFacts,
 ): Allowed {
+  if (facts.team === null && servesOrWill(host, facts)) return "yes";
   const owner = hostChoiceOwner(host);
   switch (owner.kind) {
     case "user":
       return owner.id === null || owner.id === facts.viewerId ? "yes" : "no";
     case "team":
-      if (facts.team.kind === "pending") return "team-unread";
-      return facts.team.kind === "read" &&
+      if (facts.team?.kind === "pending") return "team-unread";
+      return facts.team?.kind === "read" &&
         owner.id !== null &&
         facts.team.teamId === owner.id
         ? "yes"

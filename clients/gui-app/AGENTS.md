@@ -240,8 +240,13 @@ Composers have a **target host** (tab host, fork dialog's fixed host, the
 new-conversation modal's host). `null` means "this surface owns its
 placement", and the two surfaces that own one resolve it differently:
 
-- the **landing composer** resolves its WINDOW-keyed pin ?? `effective`
-  (`useComposerPlacement`), except for a draft opened FOR one machine
+- the **landing composer** resolves its WINDOW-keyed pin ?? `newBotHost` for a
+  new task (`useComposerPlacement`; at a press `readNewTaskHost`): no last
+  used, the serving computer whoever owns it, otherwise only the person's own
+  hosts. A draft notes the host the rule gave it (`ruleHostId`), so its
+  folders and the desktop's main process follow the same answer. Where drafts
+  are MIRRORED does not follow the rule (`useComposerSurfacePick`). The
+  exception is a draft opened FOR one machine
   (`LandingDraftTab.namedHostId`, today Settings' "Set up with an agent"),
   whose named host is its override: picker fixed, Send refused while it is
   dead, its own staging surface (`landingDraftSurfaceKey`), the landing

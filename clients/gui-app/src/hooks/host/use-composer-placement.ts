@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react";
-import { useComposerSurfaceHostPin } from "@/hooks/host/use-composer-surface-host-pin";
+import { useLandingDraftHostPin } from "@/hooks/host/use-composer-surface-host-pin";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
@@ -31,10 +31,19 @@ export interface ComposerPlacement {
   readonly hostLabelFor: (hostId: string | null) => string;
   /**
    * Whether a move of the EFFECTIVE host re-points this composer. True only
-   * when the serving computer answered: no override, no pin in force, and for
-   * a task's next bot no other tier of `newBotHost`.
+   * when the serving computer answered: no override, no pin in force, and no
+   * other tier of `newBotHost`.
    */
   readonly followsEffective: boolean;
+}
+
+export interface LandingComposerPlacement extends ComposerPlacement {
+  /** Nothing can take the bot: the one state that suggests "New sandbox". */
+  readonly nothingCanTake: boolean;
+  /** The draft was opened for one machine. */
+  readonly named: boolean;
+  /** `newBotHost` chose the host, and it does not serve the app. */
+  readonly placedByRule: boolean;
 }
 
 /**
@@ -45,7 +54,8 @@ export interface ComposerPlacement {
  * `overrideHostId` is a caller-supplied host that outranks the pin: the
  * new-conversation modal's row-scoped request names one, and the picker goes
  * inert for it. `null` means "this surface owns its placement": the
- * landing composer resolves its WINDOW-keyed pin ?? effective (this hook);
+ * landing composer resolves its WINDOW-keyed pin ?? the rule of `newBotHost`
+ * for a new task, given what is staged for `draftId` (this hook);
  * a task's New bot dialog resolves its draft's own host ?? the task's pin ??
  * the rule of `newBotHost` (`useEpicConversationPlacement` below).
  *
@@ -70,13 +80,23 @@ export interface ComposerPlacement {
  */
 export function useComposerPlacement(
   overrideHostId: string | null,
-): ComposerPlacement {
-  const pin = useComposerSurfaceHostPin();
-  return useComposerPlacementForPin(
+  draftId: string | null,
+): LandingComposerPlacement {
+  const pin = useLandingDraftHostPin(draftId);
+  const placement = useComposerPlacementForPin(
     pin,
     overrideHostId,
-    pin.honoredSelection === null,
+    pin.resolvedFrom === "effective",
   );
+  return {
+    ...placement,
+    nothingCanTake: overrideHostId === null && pin.nothingCanTake,
+    named: overrideHostId !== null,
+    placedByRule:
+      overrideHostId === null &&
+      pin.resolvedFrom !== "pin" &&
+      pin.resolvedFrom !== "effective",
+  };
 }
 
 export interface EpicConversationPlacementInput {

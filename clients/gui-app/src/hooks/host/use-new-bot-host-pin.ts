@@ -5,7 +5,7 @@ import {
   draftAwaitsSandbox,
   subscribeSandboxStarts,
 } from "@/components/host/sandbox-starts";
-import { suggestionIsEditable } from "@/components/composer/use-pool-sandbox-default";
+import { suggestionIsEditable } from "@/lib/sandboxes/sandbox-suggestions";
 import { useNewBotHost, readNewBotHost } from "@/hooks/host/use-new-bot-host";
 import { readSurfacePinFleet } from "@/lib/host/surface-pin-fleet";
 import {
