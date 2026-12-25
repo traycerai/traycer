@@ -714,17 +714,49 @@ describe("adding Slack", () => {
     expect(buttonNamed("Slack").disabled).toBe(true);
   });
 
-  it("locks the Slack switch and the handle for a person who cannot edit", async () => {
-    const user = userEvent.setup();
-    mount(createServer({}), { ...EDITABLE, canEdit: false });
+  it.each([
+    { who: "a person who cannot edit", canEdit: false, mayChange: undefined },
+    {
+      who: "a person whose changes the server refuses",
+      canEdit: true,
+      mayChange: false,
+    },
+  ])(
+    "locks the Slack switch and the handle for $who",
+    async ({ canEdit, mayChange }) => {
+      const user = userEvent.setup();
+      mount(createServer({ mayChange }), { ...EDITABLE, canEdit });
 
-    await sectionLoaded();
-    expect(slackSwitch().hasAttribute("disabled")).toBe(true);
-    const slack = await openSlack(user);
-    expect(
-      within(slack).getByRole<HTMLButtonElement>("button", {
-        name: "Edit handle",
-      }).disabled,
-    ).toBe(true);
-  });
+      await sectionLoaded();
+      expect(slackSwitch().hasAttribute("disabled")).toBe(true);
+      const slack = await openSlack(user);
+      expect(
+        within(slack).getByRole<HTMLButtonElement>("button", {
+          name: "Edit handle",
+        }).disabled,
+      ).toBe(true);
+    },
+  );
+
+  it.each([
+    { says: "refuses their changes", mayChange: false, locked: true },
+    { says: "takes their changes", mayChange: true, locked: false },
+    { says: "doesn't say", mayChange: undefined, locked: false },
+  ])(
+    "offers Slack and Telegram to connect, locked $locked, where the server $says",
+    async ({ mayChange, locked }) => {
+      const server = createServer({
+        channels: [
+          NOT_CONNECTED_SLACK,
+          { provider: "telegram", state: "not_connected" },
+        ],
+        mayChange,
+      });
+      mount(server, EDITABLE);
+
+      await sectionLoaded();
+      expect(buttonNamed("Connect Slack").disabled).toBe(locked);
+      expect(buttonNamed("Connect Telegram").disabled).toBe(locked);
+    },
+  );
 });

@@ -324,6 +324,8 @@ const channelsAnswer = lazySchema(() =>
      * channels. Only a caller that names
      * `CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY` is told; absent, only a
      * refused write says so.
+     * It is also true for a bot whose computer was removed, where the server
+     * lets only turning a channel off through.
      */
     mayChange: z.boolean().optional(),
   }),

@@ -185,6 +185,8 @@ export function storedPicture(
 
 interface ServerState extends PlacesState {
   channels: BotChannel[];
+  /** Undefined is a server that doesn't say. */
+  mayChange: boolean | undefined;
   bindings: Array<
     ConnectorBindingWrite &
       Partial<Pick<ConnectorBindingDetails, "paused" | "origin">>
@@ -635,7 +637,11 @@ function answerRead(
       return (
         state.channelsFailure ?? {
           kind: "ok",
-          answer: { op: "channels.list", channels: state.channels },
+          answer: {
+            op: "channels.list",
+            channels: state.channels,
+            mayChange: state.mayChange,
+          },
         }
       );
     case "bindings.list":
@@ -1223,6 +1229,7 @@ export function createServer(init: Partial<ServerState>): Server {
     peopleFailure: null,
     personRemoveFailure: null,
     channelsFailure: null,
+    mayChange: undefined,
     channelUpdateFailure: null,
     bindingsFailure: null,
     bindingUpdateFailure: null,
