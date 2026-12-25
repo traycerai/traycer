@@ -1,7 +1,14 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
+
+declare global {
+  interface Window {
+    /** Brings the next message of `?scene=reading`. */
+    __nextMessage?: () => void;
+  }
+}
 
 const SHOTS_DIR = process.env.OUTSIDE_EVENT_SHOTS_DIR;
 const WIDTHS = [390, 1152] as const;
@@ -253,3 +260,138 @@ test("the Detailed view folds no issue", async ({ page }) => {
     await expect(page.getByTestId("outside-fold")).toHaveCount(0);
   }
 });
+
+/** Wheels up from below it, as a reader does, until `line` is in the upper half of the view. */
+async function scrollUpTo(page: Page, line: Locator): Promise<void> {
+  const { width } = await boxOf(page.locator("body"));
+  await page.mouse.move(width / 2, 400);
+  for (let step = 0; step < 80; step += 1) {
+    // The list draws only what is near the view.
+    const tops = await line.evaluateAll((lines) =>
+      lines.map((element) => element.getBoundingClientRect().top),
+    );
+    if (tops.some((y) => y >= 0 && y <= 420)) return;
+    await wheelsDelivered(page, [{ deltaX: 0, deltaY: -240 }], 0);
+    await nextFrames(page, 2);
+  }
+  throw new Error(`never reached ${line.toString()}`);
+}
+
+/** Every paragraph of a long answer in the view, with its place. */
+async function paragraphsInView(page: Page): Promise<ReadonlyArray<string>> {
+  return page.getByText(/, paragraph \d+\. /).evaluateAll((lines) =>
+    lines
+      .map((line) => ({
+        text: line.textContent,
+        box: line.getBoundingClientRect(),
+      }))
+      .filter(({ box }) => box.bottom > 0 && box.top < window.innerHeight)
+      .map(
+        ({ text, box }) =>
+          `${text.slice(0, 26)} at ${String(Math.round(box.top))}`,
+      ),
+  );
+}
+
+async function nextMessage(page: Page): Promise<void> {
+  await page.evaluate(() => window.__nextMessage?.());
+  await nextFrames(page, 4);
+}
+
+function toggle(page: Page, reference: string): Locator {
+  return page
+    .getByTestId("outside-fold")
+    .getByRole("button", { name: `Sentry · ${reference}` });
+}
+
+const READ = "CHECKOUT-42";
+const NEXT = "PAYMENTS-9";
+
+async function expectFold(
+  page: Page,
+  reference: string,
+  open: boolean,
+): Promise<void> {
+  await expect(toggle(page, reference)).toHaveAttribute(
+    "aria-expanded",
+    String(open),
+  );
+}
+
+for (const width of WIDTHS) {
+  test(`an answer being read keeps its place as other issues arrive, ${String(width)}`, async ({
+    page,
+  }) => {
+    await open(page, width, "scene=reading");
+    // Its card is above the view: only the answer is on the screen.
+    await scrollUpTo(page, page.getByText(`${READ}, paragraph 9.`));
+    const seen = await paragraphsInView(page);
+    expect(seen.length).toBeGreaterThan(3);
+
+    // An issue, its answer, then one more issue.
+    for (let arrived = 0; arrived < 3; arrived += 1) {
+      await nextMessage(page);
+      expect(await paragraphsInView(page)).toEqual(seen);
+    }
+    await saveShot(page, `reading-${String(width)}.png`);
+
+    await scrollUpTo(page, toggle(page, READ));
+    await expectFold(page, READ, true);
+    await toggle(page, READ).click();
+    await expectFold(page, READ, false);
+    await expect(page.getByText(`${READ}, paragraph 1.`)).toHaveCount(0);
+  });
+
+  test(`a card in view keeps its place and focus under its new line, ${String(width)}`, async ({
+    page,
+  }) => {
+    await open(page, width, "scene=reading");
+    const button = page.getByRole("button", { name: "Open in Sentry" }).first();
+    await scrollUpTo(page, button);
+    await button.focus();
+    const before = await top(button);
+    const seen = await paragraphsInView(page);
+
+    await nextMessage(page);
+    await expect(toggle(page, READ)).toBeVisible();
+    await expect(button).toBeFocused();
+    expect(Math.abs((await top(button)) - before)).toBeLessThanOrEqual(1);
+    expect(await paragraphsInView(page)).toEqual(seen);
+    await saveShot(page, `reading-card-${String(width)}.png`);
+  });
+
+  test(`an answer read to its end stays above the next issue, ${String(width)}`, async ({
+    page,
+  }) => {
+    await open(page, width, "scene=reading");
+    const last = page.getByText(`${READ}, paragraph 24.`);
+    await expect(last).toBeInViewport();
+    await nextFrames(page, 2);
+
+    await nextMessage(page);
+    await expect(page.getByTestId("external-event").last()).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(last).toBeInViewport();
+    await saveShot(page, `reading-end-${String(width)}.png`);
+  });
+
+  test(`an issue left behind folds as another arrives, and all at a message, ${String(width)}`, async ({
+    page,
+  }) => {
+    await open(page, width, "scene=reading");
+    await nextMessage(page);
+    await nextMessage(page);
+    await scrollUpTo(page, page.getByText(`${NEXT}, paragraph 5.`));
+    const seen = await paragraphsInView(page);
+
+    await nextMessage(page);
+    expect(await paragraphsInView(page)).toEqual(seen);
+
+    // The person's own message.
+    await nextMessage(page);
+    await scrollUpTo(page, toggle(page, READ));
+    await expectFold(page, READ, false);
+    await expectFold(page, NEXT, false);
+  });
+}

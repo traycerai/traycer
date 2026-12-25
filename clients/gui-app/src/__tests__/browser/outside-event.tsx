@@ -9,13 +9,17 @@ import {
   savedToolCall,
   savedTurn,
 } from "./saved-conversation-messages";
+import { SteppedConversation } from "./stepped-conversation";
 
 /**
  * What a trigger brings into a chat, and what the bot says about it:
  * `?scene=worker` is a worker's chat, `?scene=incident` the bot's own,
  * `?scene=paused` that one with its trigger paused, `?scene=missed` several
  * events in one message, `?scene=busy-day` four issues answered one after
- * another, then a question of the person's.
+ * another, then a question of the person's. `?scene=reading` is a folded
+ * issue and one with a long answer, and `window.__nextMessage()` brings each
+ * message after it: an issue, its long answer, one more issue, then the
+ * person's question.
  */
 
 const BOT_NAME = "Incident triage";
@@ -123,48 +127,69 @@ const BUSY_DAY_ISSUES = [
 
 const BUSY_DAY_AT = new Date(2026, 11, 25, 9, 10).getTime();
 
+const PERSON_QUESTION: Message = {
+  role: "user",
+  messageId: "question",
+  sender: { type: "user", userId: SAVED_CONVERSATION_VIEWER_ID },
+  message: {
+    kind: "user",
+    content: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Which of these is worst?" }],
+        },
+      ],
+    },
+    browserAnnotations: [],
+  },
+  timestamp: BUSY_DAY_AT + 3_600_000,
+  sessionAnchor: null,
+};
+
+function issueArrival(index: number): Message {
+  const { reference, title, project } = BUSY_DAY_ISSUES[index];
+  return arrival(reference, BUSY_DAY_AT + index * 600_000, {
+    ...EVENT,
+    event: {
+      ...EVENT.event,
+      title,
+      reference,
+      facts: ["Issue created", "Error", project],
+      triggers: [],
+    },
+  });
+}
+
+function issueAnswer(index: number, words: string): Message {
+  const { reference } = BUSY_DAY_ISSUES[index];
+  return answer(
+    `turn-${reference}`,
+    BUSY_DAY_AT + index * 600_000 + 60_000,
+    reference,
+    words,
+  );
+}
+
+function longAnswer(index: number): Message {
+  const { reference } = BUSY_DAY_ISSUES[index];
+  return issueAnswer(
+    index,
+    Array.from(
+      { length: 24 },
+      (_, at) => `${reference}, paragraph ${String(at + 1)}. ${ANSWER}`,
+    ).join("\n\n"),
+  );
+}
+
 function busyDay(): Message[] {
   return [
-    ...BUSY_DAY_ISSUES.flatMap(
-      ({ reference, title, project, answer: words }, index) => [
-        arrival(reference, BUSY_DAY_AT + index * 600_000, {
-          ...EVENT,
-          event: {
-            ...EVENT.event,
-            title,
-            reference,
-            facts: ["Issue created", "Error", project],
-            triggers: [],
-          },
-        }),
-        answer(
-          `turn-${reference}`,
-          BUSY_DAY_AT + index * 600_000 + 60_000,
-          reference,
-          words,
-        ),
-      ],
-    ),
-    {
-      role: "user",
-      messageId: "question",
-      sender: { type: "user", userId: SAVED_CONVERSATION_VIEWER_ID },
-      message: {
-        kind: "user",
-        content: {
-          type: "doc",
-          content: [
-            {
-              type: "paragraph",
-              content: [{ type: "text", text: "Which of these is worst?" }],
-            },
-          ],
-        },
-        browserAnnotations: [],
-      },
-      timestamp: BUSY_DAY_AT + 3_600_000,
-      sessionAnchor: null,
-    },
+    ...BUSY_DAY_ISSUES.flatMap(({ answer: words }, index) => [
+      issueArrival(index),
+      issueAnswer(index, words),
+    ]),
+    PERSON_QUESTION,
     answer(
       "turn-question",
       BUSY_DAY_AT + 3_660_000,
@@ -233,14 +258,32 @@ function sceneMessages(scene: string | null): Message[] {
   }
 }
 
+/** What `?scene=reading` opens with, then each message still to come. */
+const READING: ReadonlyArray<ReadonlyArray<Message>> = [
+  [
+    issueArrival(0),
+    issueAnswer(0, BUSY_DAY_ISSUES[0].answer),
+    issueArrival(1),
+    longAnswer(1),
+  ],
+  [issueArrival(2)],
+  [longAnswer(2)],
+  [issueArrival(3)],
+  [PERSON_QUESTION],
+];
+
 const scene = new URLSearchParams(window.location.search).get("scene");
 const worker = scene === "worker";
 mountFixturePage(() => (
   <OutsideEventBot bindingId={TRIGGER_ID} paused={scene === "paused"} added>
-    <SavedConversation
-      botName={worker ? "Sentry triage" : BOT_NAME}
-      kind={worker ? "agent" : "bot"}
-      messages={sceneMessages(scene)}
-    />
+    {scene === "reading" ? (
+      <SteppedConversation botName={BOT_NAME} steps={READING} />
+    ) : (
+      <SavedConversation
+        botName={worker ? "Sentry triage" : BOT_NAME}
+        kind={worker ? "agent" : "bot"}
+        messages={sceneMessages(scene)}
+      />
+    )}
   </OutsideEventBot>
 ));

@@ -5,6 +5,7 @@ import {
   isExternalNoteLine,
 } from "@/components/chat/external-sender-label";
 import { requestStampOf } from "@/components/chat/segments/request-answer-links";
+import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { isCourierLine } from "@/components/courier/courier-lines";
 import {
   courierAnsweredEvent,
@@ -31,11 +32,25 @@ export interface FoldedOutsideRows {
   readonly closedOver: ReadonlyMap<string, string>;
   /** The rows a closed fold leaves with nothing drawn, by id. */
   readonly hiddenRowIds: ReadonlySet<string>;
+  /** What the next draw goes by, `null` when nothing from outside can fold. */
+  readonly drawnIssues: DrawnIssues | null;
+}
+
+/** How the issues triggers brought were drawn, each by its message's id. */
+export interface DrawnIssues {
+  readonly folding: ReadonlySet<string>;
+  /** Those of `folding` that stand open though the reader opened none of them. */
+  readonly keptOpen: ReadonlySet<string>;
+  /** The list keys of each issue drawn in full: its card, then what the bot did. */
+  readonly rowKeys: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** The last message the reader sent, by id. */
+  readonly lastSent: string | null;
 }
 
 const NO_CLOSED_ROWS: ReadonlyMap<string, string> = new Map();
 const NO_HIDDEN_ROWS: ReadonlySet<string> = new Set();
 const NONE_WAITING: ReadonlySet<string> = new Set();
+const NONE_KEPT: ReadonlySet<string> = new Set();
 
 /** A message from outside that can fold, and what the bot did with it. */
 interface Exchange {
@@ -62,16 +77,22 @@ interface Exchange {
  *
  * An issue a trigger brought folds instead once a message to the person names
  * it and something newer follows, so the latest answer is never folded away. A
- * message to the person that does not name it is never part of it.
+ * message to the person that does not name it is never part of it. One the
+ * reader has on the screen when it would fold gets its divider and stays open,
+ * until something newer finds it off the screen or they send a message.
  */
 export function foldOutsideExchanges(input: {
   readonly rows: ReadonlyArray<TranscriptListRow>;
   readonly turnEvents: OutsideTurnEvents;
   readonly waitingEvents: ReadonlySet<string>;
-  /** The messages whose folds the reader opened, by id. */
+  /** The messages whose folds the reader opened, and closed, by id. */
   readonly openEvents: ReadonlySet<string>;
+  readonly closedEvents: ReadonlySet<string>;
+  /** The issues as last drawn, `null` before the first draw. */
+  readonly before: DrawnIssues | null;
+  readonly isOnScreen: (rowKey: string) => boolean;
 }): FoldedOutsideRows {
-  const { rows, turnEvents, waitingEvents, openEvents } = input;
+  const { rows, turnEvents, waitingEvents } = input;
   const exchanges = foldableExchanges(rows);
   if (exchanges.size === 0) return unfoldedOutsideRows(rows);
   const owners = itemOwners(rows, exchanges, turnEvents);
@@ -85,8 +106,16 @@ export function foldOutsideExchanges(input: {
         : folds(exchange),
     ),
   );
-  if (folding.size === 0) return unfoldedOutsideRows(rows);
+  const keptOpen = issuesKeptOpen({ ...input, folding });
+  const issues = { exchanges, folding, keptOpen };
+  if (folding.size === 0) {
+    return {
+      ...unfoldedOutsideRows(rows),
+      drawnIssues: drawnIssues({ ...issues, rows, closedOver: NO_CLOSED_ROWS }),
+    };
+  }
 
+  const openEvents = new Set([...input.openEvents, ...keptOpen]);
   const drawn: TranscriptListRow[] = [];
   const closedOver = new Map<string, string>();
   let group: Exchange[] = [];
@@ -107,18 +136,116 @@ export function foldOutsideExchanges(input: {
     }
     if (owner.event !== row) continue;
     const last = group.at(-1);
-    if (last !== undefined && !sharesDivider(last, owner)) closeGroup(true);
+    if (
+      last !== undefined &&
+      (keptOpen.has(last.event.model.id) !==
+        keptOpen.has(owner.event.model.id) ||
+        !sharesDivider(last, owner))
+    ) {
+      closeGroup(true);
+    }
     group.push(owner);
   }
   closeGroup(false);
-  return { rows: drawn, closedOver, hiddenRowIds: hiddenRows(rows, drawn) };
+  return {
+    rows: drawn,
+    closedOver,
+    hiddenRowIds: hiddenRows(rows, drawn),
+    drawnIssues: drawnIssues({ ...issues, rows, closedOver }),
+  };
 }
 
 /** `rows` with none of them folded. */
 export function unfoldedOutsideRows(
   rows: ReadonlyArray<TranscriptListRow>,
 ): FoldedOutsideRows {
-  return { rows, closedOver: NO_CLOSED_ROWS, hiddenRowIds: NO_HIDDEN_ROWS };
+  return {
+    rows,
+    closedOver: NO_CLOSED_ROWS,
+    hiddenRowIds: NO_HIDDEN_ROWS,
+    drawnIssues: null,
+  };
+}
+
+/**
+ * The folding issues that stay open by themselves. Each time another issue
+ * starts to fold, these are the ones drawn in full and on the screen; what the
+ * reader closes, and what stood before a message they have now sent, folds.
+ */
+function issuesKeptOpen(input: {
+  readonly rows: ReadonlyArray<TranscriptListRow>;
+  readonly folding: ReadonlySet<Exchange>;
+  readonly closedEvents: ReadonlySet<string>;
+  readonly before: DrawnIssues | null;
+  readonly isOnScreen: (rowKey: string) => boolean;
+}): ReadonlySet<string> {
+  const { rows, folding, closedEvents, before, isOnScreen } = input;
+  if (before === null) return NONE_KEPT;
+  const issues = [...folding].filter(({ issue }) => issue);
+  const another = issues.some(
+    ({ event }) => !before.folding.has(event.model.id),
+  );
+  const sent = lastSentRow(rows);
+  const sentNow = sent !== null && sent.id !== before.lastSent;
+  return new Set(
+    issues
+      .filter(({ event }) => !sentNow || rows.indexOf(event) > sent.index)
+      .map(({ event }) => event.model.id)
+      .filter((id) => !closedEvents.has(id))
+      .filter((id) =>
+        another
+          ? before.rowKeys.get(id)?.some(isOnScreen) === true
+          : before.keptOpen.has(id),
+      ),
+  );
+}
+
+/** The last message the reader sent, but for an answer to a request. */
+function lastSentRow(
+  rows: ReadonlyArray<TranscriptListRow>,
+): { readonly id: string; readonly index: number } | null {
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index];
+    if (row.kind === "hydrated" && isReadersMessage(row.model)) {
+      return { id: row.model.id, index };
+    }
+  }
+  return null;
+}
+
+function isReadersMessage(message: ChatMessage): boolean {
+  return (
+    message.role === "user" &&
+    message.externalMessage === undefined &&
+    message.slackMessage === undefined &&
+    message.agentSenderInfo === null &&
+    message.senderUserId === undefined &&
+    message.questionAnswers === undefined &&
+    requestIdOfAnswerMessage(message.id) === null
+  );
+}
+
+function drawnIssues(input: {
+  readonly rows: ReadonlyArray<TranscriptListRow>;
+  readonly exchanges: ReadonlyMap<string, Exchange>;
+  readonly folding: ReadonlySet<Exchange>;
+  readonly keptOpen: ReadonlySet<string>;
+  readonly closedOver: ReadonlyMap<string, string>;
+}): DrawnIssues {
+  const { rows, exchanges, folding, keptOpen, closedOver } = input;
+  return {
+    folding: new Set([...folding].map(({ event }) => event.model.id)),
+    keptOpen,
+    rowKeys: new Map(
+      [...exchanges]
+        .filter(([, { issue, event }]) => issue && !closedOver.has(event.key))
+        .map(([id, { event, items }]) => [
+          id,
+          [event, ...items].map(({ key }) => key),
+        ]),
+    ),
+    lastSent: lastSentRow(rows)?.id ?? null,
+  };
 }
 
 function foldableExchanges(

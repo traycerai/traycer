@@ -5,7 +5,15 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { evictActivityGroupOpenStores } from "@/stores/chats/activity-group-open-store-core";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
@@ -153,10 +161,14 @@ const HEARD_AND_TOLD: readonly ChatMessage[] = [
 
 const DIAGNOSIS = "The guava query times out.";
 
-/** An issue a trigger brought, the bot's answer to the person, then theirs. */
-const ISSUE: readonly ChatMessage[] = [
-  {
-    ...userRow(0, "TypeError in checkout", 100),
+/** An issue a trigger brought, as the row at `index`. */
+function issueMessage(
+  index: number,
+  reference: string,
+  createdAt: number,
+): ChatMessage {
+  return {
+    ...userRow(index, "TypeError in checkout", createdAt),
     externalMessage: {
       sender: { displayName: null, provider: "sentry" },
       replyable: false,
@@ -164,25 +176,37 @@ const ISSUE: readonly ChatMessage[] = [
       event: {
         title: "TypeError in checkout",
         url: null,
-        reference: "CHECKOUT-42",
+        reference,
         facts: [],
         triggers: [],
         batch: null,
       },
     },
-  },
-  {
-    ...makeMessageAt(1, "assistant", 110),
-    id: "assistant:turn-1",
-    completedAt: 111,
-    segments: [
-      {
-        ...sendTool("diagnosis", DIAGNOSIS),
-        startedAt: 110,
-        answersEvent: { messageId: "message-0" },
-      },
-    ],
-  },
+  };
+}
+
+/** The bot's answer to the person about the first issue. */
+const DIAGNOSED: ChatMessage = {
+  ...makeMessageAt(1, "assistant", 110),
+  id: "assistant:turn-1",
+  completedAt: 111,
+  segments: [
+    {
+      ...sendTool("diagnosis", DIAGNOSIS),
+      startedAt: 110,
+      answersEvent: { messageId: "message-0" },
+    },
+  ],
+};
+
+const ANSWERED_ISSUE: readonly ChatMessage[] = [
+  issueMessage(0, "CHECKOUT-42", 100),
+  DIAGNOSED,
+];
+
+/** An answered issue, then a message of the person's own. */
+const ISSUE: readonly ChatMessage[] = [
+  ...ANSWERED_ISSUE,
   userRow(2, "Thanks", 120),
 ];
 
@@ -342,6 +366,91 @@ describe("a folded issue in the list", () => {
         .closest("[data-unread-divider]")
         ?.compareDocumentPosition(screen.getByTestId("outside-fold")),
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+});
+
+describe("an issue answered on the screen", () => {
+  /** jsdom lays nothing out: the row `rowKey` is in view, every other above it. */
+  function showOnly(rowKey: string): void {
+    const spy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+    const measured = spy.getMockImplementation();
+    if (measured === undefined) throw new Error("the list measures no layout");
+    spy.mockImplementation(function (this: HTMLElement): DOMRect {
+      const key = this.dataset.rowKey;
+      if (key === undefined) return measured.call(this);
+      return new DOMRect(0, key === rowKey ? 10 : -500, 100, 50);
+    });
+    onTestFinished(() => {
+      spy.mockImplementation(measured);
+    });
+  }
+
+  it("folds closed in a chat that is not showing, whatever its rows measure", async () => {
+    const mounted = mount({
+      ...scene(null, ANSWERED_ISSUE),
+      visible: false,
+    });
+    await settle();
+    showOnly("assistant:turn-1");
+
+    mounted.update({
+      messages: [...ANSWERED_ISSUE, issueMessage(2, "CHECKOUT-43", 120)],
+    });
+    await settle();
+
+    expect(dividerToggle().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText(DIAGNOSIS)).toBeNull();
+  });
+
+  it("stays open under its new line until the reader closes it", async () => {
+    const mounted = mount(scene(null, ANSWERED_ISSUE));
+    await settle();
+    expect(screen.queryByTestId("outside-fold")).toBeNull();
+    showOnly("assistant:turn-1");
+    const second = [...ANSWERED_ISSUE, issueMessage(2, "CHECKOUT-43", 120)];
+
+    mounted.update({ messages: second });
+    await settle();
+
+    expect(dividerToggle().textContent).toBe("Sentry · CHECKOUT-42");
+    expect(dividerToggle().getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText(DIAGNOSIS)).toBeTruthy();
+
+    await press(dividerToggle());
+    expect(screen.queryByText(DIAGNOSIS)).toBeNull();
+
+    mounted.update({
+      messages: [
+        ...second,
+        {
+          ...makeMessageAt(3, "assistant", 130),
+          id: "assistant:turn-3",
+          completedAt: 131,
+          segments: [
+            {
+              ...sendTool("second-diagnosis", "The lychee cache is cold."),
+              startedAt: 130,
+              answersEvent: { messageId: "message-2" },
+            },
+          ],
+        },
+        issueMessage(4, "CHECKOUT-44", 140),
+      ],
+    });
+    await settle();
+
+    expect(
+      screen
+        .getAllByTestId("outside-fold")
+        .map((line) => [
+          line.textContent,
+          within(line).getByRole("button").getAttribute("aria-expanded"),
+        ]),
+    ).toEqual([
+      ["Sentry · CHECKOUT-42", "false"],
+      ["Sentry · CHECKOUT-43", "false"],
+    ]);
+    expect(screen.queryByText(DIAGNOSIS)).toBeNull();
   });
 });
 

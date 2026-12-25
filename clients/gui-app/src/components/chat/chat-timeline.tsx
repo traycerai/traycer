@@ -12,6 +12,7 @@ import {
   OutsideFoldDivider,
   OutsideFoldEnd,
 } from "@/components/courier/outside-fold-divider";
+import { useHoldUnderFoldLine } from "@/components/courier/use-hold-under-fold-line";
 import {
   sameSetupTranscriptLayout,
   setupTranscriptLayout,
@@ -1446,6 +1447,7 @@ function CourierTimelineRow({
     ? (marks.cardRunTime.get(rowKey) ?? null)
     : null;
   const foldHead = outsideFold?.head ?? null;
+  const foldLineRef = useHoldUnderFoldLine(rowKey, foldHead);
   return (
     <div
       data-message-id={message.id}
@@ -1474,6 +1476,7 @@ function CourierTimelineRow({
           head={foldHead}
           message={message}
           unread={marks.unreadFrom === rowKey}
+          lineRef={foldLineRef}
         />
       )}
       {foldHead?.open === false ? null : (
@@ -1498,12 +1501,13 @@ function CourierFoldHead(props: {
   readonly head: OutsideFoldHead;
   readonly message: ChatMessageModel;
   readonly unread: boolean;
+  readonly lineRef: RefObject<HTMLDivElement | null>;
 }): ReactNode {
-  const { head, message, unread } = props;
+  const { head, message, unread, lineRef } = props;
   // A person's message has its writer's line between the divider and its bubble.
   const overCard = head.open && drawnExternalEvent(message) !== null;
   return (
-    <div className={overCard ? "pb-3" : undefined}>
+    <div ref={lineRef} className={overCard ? "pb-3" : undefined}>
       {unread && !head.open ? <CourierNewDivider /> : null}
       <OutsideFoldDivider head={head} />
     </div>
