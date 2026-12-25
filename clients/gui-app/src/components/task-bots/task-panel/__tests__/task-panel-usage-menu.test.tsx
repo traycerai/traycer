@@ -596,8 +596,8 @@ describe("the task panel's More menu, its groups", () => {
     expect(screen.queryByTestId("epic-usage-menu-item")).toBeNull();
   });
 
-  /** Opens the task's dashboard from one of its menu's two entries. */
-  async function openDashboard(entry: "Dashboard" | "Usage"): Promise<void> {
+  /** Opens the task's dashboard from its menu. */
+  async function openDashboard(): Promise<void> {
     recordNegotiatedHostMethods("host-test", [
       "host.usage.summary",
       "host.factory.metrics",
@@ -606,7 +606,7 @@ describe("the task panel's More menu, its groups", () => {
     await openMenu(true);
     await userEvent
       .setup()
-      .click(screen.getByRole("menuitem", { name: entry }));
+      .click(screen.getByRole("menuitem", { name: "Dashboard" }));
     expect(await screen.findByRole("dialog", { name: "Task" })).toBeDefined();
     expect(usageDialogs()).toHaveLength(0);
   }
@@ -616,7 +616,7 @@ describe("the task panel's More menu, its groups", () => {
   }
 
   it("keeps one period across the dialog's tabs and the work filter on its own tab", async () => {
-    await openDashboard("Dashboard");
+    await openDashboard();
     const user = userEvent.setup();
     expect(openTab(document.body)).toContain("Overview");
     await user.click(screen.getByRole("tab", { name: "Work" }));
@@ -641,23 +641,24 @@ describe("the task panel's More menu, its groups", () => {
     expect(screen.getByText("area: alerts")).toBeDefined();
   });
 
-  it("opens on Usage each time, wherever the last visit ended", async () => {
-    await openDashboard("Usage");
+  it("opens on Overview each time, wherever the last visit ended", async () => {
+    await openDashboard();
     const user = userEvent.setup();
     await user.click(screen.getByRole("tab", { name: "Work" }));
     await user.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     await user.click(screen.getByTestId("task-panel-more"));
-    await user.click(await screen.findByRole("menuitem", { name: "Usage" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Dashboard" }),
+    );
 
     await screen.findByRole("dialog", { name: "Task" });
-    expect(openTab(document.body)).toContain("Usage");
+    expect(openTab(document.body)).toContain("Overview");
   });
 
   it("shows a card's sandbox over the open tab, until another tab is chosen", async () => {
-    await openDashboard("Usage");
-    expect(openTab(document.body)).toContain("Usage");
+    await openDashboard();
     act(() => openSandboxUsage(EPIC_ID, "sandbox-2", "Second box"));
     await screen.findByRole("heading", { name: "Second box" });
     await userEvent.setup().click(screen.getByRole("tab", { name: "Work" }));
@@ -672,7 +673,7 @@ describe("the task panel's More menu, its groups", () => {
   });
 
   it("places the dashboard in the current task tab, on the tab being read", async () => {
-    await openDashboard("Dashboard");
+    await openDashboard();
     const user = userEvent.setup();
     await user.click(screen.getByRole("tab", { name: "Work" }));
     await user.click(screen.getByTestId("dashboard-menu"));
