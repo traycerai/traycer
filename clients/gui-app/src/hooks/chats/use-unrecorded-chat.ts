@@ -54,8 +54,11 @@ export function useUnrecordedChat(chat: OpenChat): {
   const viewerUserId = useCloudChatViewerId();
   const { stated, asking } = useStatedChat(chat, viewerUserId);
   const conversationWanted = useConversationWanted(chatId);
+  const [drawn, setDrawn] = useState(false);
   const asked =
     asking &&
+    // What is on screen stays there, also when the chat's record goes.
+    !drawn &&
     conversationWanted &&
     ownerUserId !== undefined &&
     ownerUserId !== viewerUserId;
@@ -64,13 +67,14 @@ export function useUnrecordedChat(chat: OpenChat): {
     ANSWER_WAIT_MS,
   );
   const awaited = asked && !late;
+  if (snapshotLoaded && !awaited && !drawn) setDrawn(true);
   const [drawnBefore, setDrawnBefore] = useState(false);
   const drawnUnstated =
     record === null && snapshotLoaded && stated === undefined && !awaited;
   if (drawnUnstated && !drawnBefore) setDrawnBefore(true);
   // A record draws the chat as what it is, whatever was drawn until then.
   if (record !== null && drawnBefore) setDrawnBefore(false);
-  return { stated, awaited: awaited && !drawnBefore, drawnBefore };
+  return { stated, awaited, drawnBefore };
 }
 
 /**
