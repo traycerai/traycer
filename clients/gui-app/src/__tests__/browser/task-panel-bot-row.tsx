@@ -1135,6 +1135,7 @@ function connectorPeopleAnswer(
               username: "maximiliana.featherstonehaugh",
               answer: "yes",
               answeredAt: CONNECTOR_STAMP,
+              version: "v1",
             },
           ]
         : [],
