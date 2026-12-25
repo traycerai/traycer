@@ -123,13 +123,21 @@ export function environmentLocalSignInStatus(
   computers: readonly EnvironmentProviderComputer[],
   providerId: ProviderId,
 ): "local sign-in" | "not signed in" | null {
-  const states = computers.flatMap(
-    (computer) => computerProviderState(computer, providerId) ?? [],
-  );
-  if (states.some((state) => state.localSignIn?.status === "signed-in"))
+  const statesOf = (some: readonly EnvironmentProviderComputer[]) =>
+    some.flatMap(
+      (computer) => computerProviderState(computer, providerId) ?? [],
+    );
+  if (
+    statesOf(computers).some(
+      (state) => state.localSignIn?.status === "signed-in",
+    )
+  )
     return "local sign-in";
-  // A computer that never answered, or has the provider off, was not checked.
-  const checked = states.filter((state) => state.enabled);
+  // An offline computer's last answer, or one with the provider off, cannot say
+  // that nobody is signed in now.
+  const checked = statesOf(
+    computers.filter((computer) => !computer.offline),
+  ).filter((state) => state.enabled);
   if (
     checked.length > 0 &&
     checked.every((state) => state.localSignIn?.status === "signed-out")

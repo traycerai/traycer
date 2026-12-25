@@ -19,7 +19,15 @@ function computer(
 }
 
 function neverAnswered(name: string): EnvironmentProviderComputer {
-  return { ...computer(name, {}), list: undefined };
+  return { ...computer(name, {}), offline: true, list: undefined };
+}
+
+/** Offline since it answered with `claude`. */
+function wentOffline(
+  name: string,
+  claude: Partial<ProviderRow>,
+): EnvironmentProviderComputer {
+  return { ...computer(name, claude), offline: true };
 }
 
 const signedOut: Partial<ProviderRow> = {
@@ -45,8 +53,24 @@ describe("environmentLocalSignInStatus", () => {
       expected: "not signed in",
     },
     {
+      when: "one computer is signed out and an offline one could not check before",
+      computers: [
+        computer("Studio", signedOut),
+        wentOffline("Mac mini", unchecked),
+      ],
+      expected: "not signed in",
+    },
+    {
       when: "no computer answered",
       computers: [neverAnswered("Studio")],
+      expected: null,
+    },
+    {
+      when: "only an offline computer was signed out",
+      computers: [
+        wentOffline("Studio", signedOut),
+        computer("Mac mini", { ...unchecked, enabled: false }),
+      ],
       expected: null,
     },
     {
