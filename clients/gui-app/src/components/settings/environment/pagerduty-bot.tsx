@@ -8,6 +8,7 @@ import { useConnectorCounts } from "@/hooks/bot-connectors/use-connector-counts-
 import { ALL_SCOPE } from "@/hooks/bot-triggers/bot-trigger-model";
 import { useTriggerChanges } from "@/hooks/bot-triggers/use-trigger-changes";
 import {
+  askPagerDutyTestFailed,
   useAskPagerDutyTest,
   usePagerDutyTest,
 } from "@/hooks/environment/use-pagerduty-test";
@@ -51,11 +52,8 @@ export function PagerDutyActivity(props: {
   readonly canEdit: boolean;
 }): ReactNode {
   const { bot, environmentId, installKey } = props;
-  const offSince = bot.computer?.offSince ?? null;
-  if (bot.computer !== undefined && offSince !== null)
-    return (
-      <ComputerOff name={bot.computer.name} since={Date.parse(offSince)} />
-    );
+  const off = botComputerOff(bot);
+  if (off !== null) return off;
   if (bot.lastEvent)
     return installKey === null ? null : (
       <ReceivedList
@@ -71,6 +69,12 @@ export function PagerDutyActivity(props: {
   // An older server says nothing of the last event, not that there was none.
   return bot.lastEvent === null ? (
     <PagerDutyTestLine environmentId={environmentId} canEdit={props.canEdit} />
+  ) : null;
+}
+
+function botComputerOff({ computer }: ConnectorUsageBot): ReactNode {
+  return computer !== undefined && computer.offSince !== null ? (
+    <ComputerOff name={computer.name} since={Date.parse(computer.offSince)} />
   ) : null;
 }
 
@@ -110,7 +114,9 @@ function PagerDutyTestLine(props: {
   if (waiting && !asking) return null;
   return (
     <>
-      <ConnectorLine tone="failed">PagerDuty test didn't arrive</ConnectorLine>
+      <ConnectorLine tone="failed">
+        {askPagerDutyTestFailed(ask.error) ?? "PagerDuty test didn't arrive"}
+      </ConnectorLine>
       {props.canEdit ? (
         <Button
           type="button"
@@ -185,7 +191,7 @@ export function AddedBotActions(props: {
     });
     if (answer?.saved) onDone();
   };
-  return (
+  const actions = (
     <>
       <BotStanding>
         {failed.has(bindingId) ? (
@@ -231,5 +237,16 @@ export function AddedBotActions(props: {
         </Button>
       </BotActions>
     </>
+  );
+  const off = botComputerOff(bot);
+  return off === null ? (
+    actions
+  ) : (
+    <div className="flex min-w-0 flex-col items-end gap-1.5 max-sm:basis-full max-sm:items-stretch">
+      <div className="flex min-w-0 items-center gap-2 max-sm:flex-wrap">
+        {actions}
+      </div>
+      <BotStanding>{off}</BotStanding>
+    </div>
   );
 }

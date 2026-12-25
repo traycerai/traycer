@@ -156,6 +156,7 @@ interface Cloud {
   >;
   readonly week: Pick<ConnectorScopeCounts, "byLevel" | "orMore">;
   readonly refuseCreate: boolean;
+  readonly computer: ConnectorUsageBot["computer"] | null;
 }
 
 const CLOUD: Cloud = {
@@ -165,6 +166,7 @@ const CLOUD: Cloud = {
   pages: {},
   week: { byLevel: { high: 4, low: 27 } },
   refuseCreate: false,
+  computer: null,
 };
 
 function botClient(cloud: Cloud) {
@@ -209,6 +211,7 @@ function botClient(cloud: Cloud) {
           cloud.bots = [
             {
               ...BOT,
+              ...(cloud.computer === null ? {} : { computer: cloud.computer }),
               lastEvent: null,
               triggers: [
                 { bindingId: request.binding.id, line: LINE, answers: null },
@@ -656,6 +659,45 @@ describe("PagerDuty's test, before a bot's first incident", () => {
       ),
     ).toBeTruthy();
   });
+
+  it("says when asking for another failed, and clears that once a later ask works", async () => {
+    let current = report({ testAskedAt: ago(61_000) });
+    const { bot, harness } = await drawTest({}, () => current);
+    harness.cloudResponses.set(`POST ${WEBHOOK}/ask-test`, () => ({
+      status: 503,
+      text: JSON.stringify({ code: "connector_unavailable" }),
+    }));
+
+    await userEvent.click(
+      within(bot).getByRole("button", { name: "Try again" }),
+    );
+
+    expect(
+      await within(bot).findByText(
+        "Couldn't ask PagerDuty for its test. Try again.",
+      ),
+    ).toBeTruthy();
+    await settled(harness);
+    expect(within(bot).queryByText("PagerDuty test didn't arrive")).toBeNull();
+    const again = within(bot).getByRole("button", { name: "Try again" });
+    expect(again.hasAttribute("disabled")).toBe(false);
+
+    harness.cloudResponses.set(`POST ${WEBHOOK}/ask-test`, () => {
+      current = report({ testAskedAt: ago(0) });
+      return answered(current);
+    });
+    await userEvent.click(again);
+
+    await waitFor(() =>
+      expect(
+        within(bot).queryByText(
+          "Couldn't ask PagerDuty for its test. Try again.",
+        ),
+      ).toBeNull(),
+    );
+    expect(within(bot).getByText("PagerDuty test didn't arrive")).toBeTruthy();
+    expect(again.hasAttribute("disabled")).toBe(true);
+  });
 });
 
 describe("adding PagerDuty to a bot", () => {
@@ -814,5 +856,36 @@ describe("adding PagerDuty to a bot", () => {
       triggersOn: { kind: "new", provider, installKey: EVENTS_INSTALL_KEY },
     });
     expect(server.sent("bindings.create")).toEqual([]);
+  });
+
+  it("keeps saying a bot's computer is off under the Added actions, and after they clear", async () => {
+    await draw({ computer: { name: "Sam's Mac", offSince: AT } }, null);
+
+    await addToBot();
+
+    const row = connectorNamed("PagerDuty");
+    await within(row).findByText("Added");
+    expect(standingOf(row)).toBe("Connected · acme");
+    const bot = within(row).getByText(BOT.title).closest("li");
+    if (bot === null) throw new Error("The bot has no line.");
+    const said = `Sam's Mac is off since ${clock(AT)}`;
+    const offWhileAdded = within(bot).getByText(said);
+    const undo = within(bot).getByRole("button", { name: "Undo" });
+    expect(offWhileAdded.closest(".text-warning-foreground")).not.toBeNull();
+    expect(
+      Boolean(
+        undo.compareDocumentPosition(offWhileAdded) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    await userEvent.click(
+      within(bot).getByRole("button", { name: "Edit Build bot" }),
+    );
+
+    expect(within(bot).queryByText("Added")).toBeNull();
+    expect(within(bot).queryByRole("button", { name: "Undo" })).toBeNull();
+    const offAfterClear = within(bot).getByText(said);
+    expect(offAfterClear.closest(".text-warning-foreground")).not.toBeNull();
   });
 });
