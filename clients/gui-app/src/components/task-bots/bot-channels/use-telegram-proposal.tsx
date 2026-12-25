@@ -45,8 +45,8 @@ export function useTelegramProposal(args: {
   // Dismissing a setup ends its request with it. A phone without Telegram
   // offers Cancel in that place, which leaves the request open.
   const dismiss = (): void => {
-    telegram.dismiss();
-    if (standing.kind !== "no_app") dismissRequest();
+    if (standing.kind === "no_app") telegram.dismiss();
+    else telegram.dismissWith(dismissRequest);
   };
   return {
     ...row,

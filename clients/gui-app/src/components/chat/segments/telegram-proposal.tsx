@@ -86,17 +86,19 @@ function OpenTelegramProposal(
     session,
     blockId,
   );
-  const dismissDisabled = !hostCanDismiss || dismissMutation.isPending;
-  function dismissRequest(): void {
-    if (dismissDisabled || session === null) return;
+  function dismissProposal(): void {
+    if (!hostCanDismiss || dismissMutation.isPending || session === null)
+      return;
     dismissMutation.mutate(proposalDismissRequest(session, blockId));
   }
   const canEditProposals = useCanEditProposals();
   const row = useTelegramProposal({
     bot,
     canEdit: canEditProposals && session !== null,
-    dismissRequest,
+    dismissRequest: dismissProposal,
   });
+  const dismissDisabled =
+    !hostCanDismiss || dismissMutation.isPending || row.busy;
   return (
     <ConnectorProposalCard
       blockId={blockId}
@@ -116,7 +118,9 @@ function OpenTelegramProposal(
       connectDisabled={dismissMutation.isPending || row.busy}
       dismissDisabled={dismissDisabled}
       onConnect={row.add}
-      onDismiss={dismissRequest}
+      onDismiss={() => {
+        if (!dismissDisabled) dismissProposal();
+      }}
     />
   );
 }

@@ -6,12 +6,10 @@ import { isBotConnectorNotFound } from "@/hooks/bot-connectors/bot-connector-set
 import { useTelegramBotsQuery } from "@/hooks/bot-connectors/use-telegram-bots-query";
 import type { PickableBot } from "./add-to-bot-picker";
 
-/** The bot whose way into Telegram the row shows. */
+/** The bot picked in this list, whose setup takes the row over. */
 export interface TelegramSetupBot {
   readonly bot: ConnectorBotKey;
   readonly botName: string;
-  /** Picked in this list, so its code opens by itself. */
-  readonly picked: boolean;
 }
 
 export interface TelegramListing {
@@ -37,41 +35,29 @@ export function useTelegramListing(
   environmentId: string | null,
 ): TelegramListing {
   const read = useTelegramBotsQuery(environmentId);
-  const [picked, setPicked] = useState<TelegramSetupBot | null>(null);
-  /** Setups that ended here, or that this person may not see. */
-  const [over, setOver] = useState<readonly string[]>([]);
-  const waiting =
-    read.data?.waiting.filter(({ setupId }) => !over.includes(setupId)) ?? [];
-  const next = waiting.at(0);
+  const [picked, setPicked] = useState<
+    (TelegramSetupBot & { readonly environmentId: string }) | null
+  >(null);
   const setup =
-    picked ??
-    (next === undefined
-      ? null
-      : { bot: next.bot, botName: next.botName, picked: false });
+    picked !== null && picked.environmentId === environmentId ? picked : null;
+  const clearSetup = (): void =>
+    setPicked((now) => (now === setup ? null : now));
   return {
     offered: !(read.isError && isBotConnectorNotFound(read.error)),
     connected: read.data?.connected ?? 0,
     setup,
     read,
-    pick: ({ taskId, botOwnerKey, botChatId, title }) =>
+    pick: ({ taskId, botOwnerKey, botChatId, title }) => {
+      if (environmentId === null) return;
       setPicked({
+        environmentId,
         bot: { taskId, botOwnerKey, botChatId },
         botName: title,
-        picked: true,
-      }),
+      });
+    },
     // The row stays until the list counts the bot, or it would be a tile for
     // the moment between.
-    onConnected: () => void read.refetch().finally(() => setPicked(null)),
-    onOver: () => {
-      if (setup === null) return;
-      const ended = telegramBotKey(setup.bot);
-      setPicked(null);
-      setOver((before) => [
-        ...before,
-        ...waiting.flatMap(({ bot, setupId }) =>
-          telegramBotKey(bot) === ended ? [setupId] : [],
-        ),
-      ]);
-    },
+    onConnected: () => void read.refetch().finally(clearSetup),
+    onOver: clearSetup,
   };
 }
