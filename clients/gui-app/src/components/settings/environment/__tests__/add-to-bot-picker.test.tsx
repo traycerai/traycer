@@ -1,11 +1,13 @@
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Button } from "@/components/ui/button";
 import {
@@ -55,6 +57,30 @@ const SURFACES: readonly Shape[] = [
 interface Given {
   readonly bots: PickableBots;
   readonly newBot: boolean;
+  /** Whether the picker is open from the start, with no press. */
+  readonly startOpen: boolean;
+}
+
+/** The caller's side of the picker: it keeps whether it is open. */
+function Owner(props: {
+  readonly startOpen: boolean;
+  readonly bots: PickableBots;
+  readonly onPick: (bot: PickableBot, button: HTMLElement | null) => void;
+  readonly onNewBot: ((button: HTMLElement | null) => void) | null;
+}) {
+  const [open, setOpen] = useState(props.startOpen);
+  return (
+    <AddToBotPicker
+      title="Add a bot to GitLab"
+      open={open}
+      onOpenChange={setOpen}
+      bots={props.bots}
+      onPick={props.onPick}
+      onNewBot={props.onNewBot}
+    >
+      <Button type="button">Add to a bot</Button>
+    </AddToBotPicker>
+  );
 }
 
 function mount(given: Given) {
@@ -62,26 +88,44 @@ function mount(given: Given) {
     vi.fn<(bot: PickableBot, button: HTMLElement | null) => void>();
   const onNewBot = vi.fn<(button: HTMLElement | null) => void>();
   const picker = (bots: PickableBots) => (
-    <AddToBotPicker
-      title="Add a bot to GitLab"
+    <Owner
+      startOpen={given.startOpen}
       bots={bots}
       onPick={onPick}
       onNewBot={given.newBot ? onNewBot : null}
-    >
-      <Button type="button">Add to a bot</Button>
-    </AddToBotPicker>
+    />
   );
   const view = render(picker(given.bots));
   return {
     onPick,
     onNewBot,
-    button: screen.getByRole("button", { name: "Add to a bot" }),
+    // An open picker hides the rest of the page from the accessibility tree.
+    button: screen.getByRole("button", { name: "Add to a bot", hidden: true }),
     becomes: (bots: PickableBots) => view.rerender(picker(bots)),
   };
 }
 
+/**
+ * jsdom runs no animations, so a closed surface is gone at once. Naming an
+ * animation on it keeps it drawn, as it is while it closes in a browser.
+ */
+function keepClosingSurfacesDrawn(): void {
+  const computed = window.getComputedStyle.bind(window);
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
+    const style = computed(element, pseudo);
+    // Read late: the style taken on mounting is asked again on closing.
+    Object.defineProperty(style, "animationName", {
+      configurable: true,
+      get: () =>
+        element.getAttribute("data-state") === "closed" ? "closing" : "none",
+    });
+    return style;
+  });
+}
+
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   viewport.phone = false;
 });
 
@@ -98,7 +142,7 @@ describe.each(SURFACES)("the bot picker as a $surface", (shape) => {
     within(opened).queryAllByRole(shape.row, { name: /bot/iu });
 
   it("is named by the title its caller gives", async () => {
-    await open({ bots: ready([FIRST]), newBot: true });
+    await open({ bots: ready([FIRST]), newBot: true, startOpen: false });
 
     expect(
       screen.getByRole(shape.role, { name: "Add a bot to GitLab" }),
@@ -109,6 +153,7 @@ describe.each(SURFACES)("the bot picker as a $surface", (shape) => {
     const { opened, button, onNewBot, onPick } = await open({
       bots: ready([FIRST]),
       newBot: true,
+      startOpen: false,
     });
 
     await userEvent.click(
@@ -122,7 +167,11 @@ describe.each(SURFACES)("the bot picker as a $surface", (shape) => {
   });
 
   it("offers no New bot where one can't be made", async () => {
-    const { opened } = await open({ bots: ready([FIRST]), newBot: false });
+    const { opened } = await open({
+      bots: ready([FIRST]),
+      newBot: false,
+      startOpen: false,
+    });
 
     expect(rows(opened)).toHaveLength(1);
     expect(within(opened).queryByText("New bot")).toBeNull();
@@ -130,7 +179,11 @@ describe.each(SURFACES)("the bot picker as a $surface", (shape) => {
 
   it("calls onNewBot at once, opening nothing, when there is no bot to choose", async () => {
     viewport.phone = shape.phone;
-    const { button, onNewBot } = mount({ bots: ready([]), newBot: true });
+    const { button, onNewBot } = mount({
+      bots: ready([]),
+      newBot: true,
+      startOpen: false,
+    });
 
     await userEvent.click(button);
 
@@ -139,29 +192,33 @@ describe.each(SURFACES)("the bot picker as a $surface", (shape) => {
     expect(screen.queryByRole(shape.role)).toBeNull();
   });
 
-  it("says No bots when there is none to choose or make", async () => {
-    const { opened } = await open({ bots: ready([]), newBot: false });
+  it("says so when there is none to choose or make", async () => {
+    const { opened } = await open({
+      bots: ready([]),
+      newBot: false,
+      startOpen: false,
+    });
 
-    expect(within(opened).getByText("No bots")).toBeTruthy();
+    expect(within(opened).getByText("No bots you can edit.")).toBeTruthy();
   });
 
-  it("shows a spinner and New bot while loading, then New bot alone for an empty list", async () => {
-    const { opened, becomes, onNewBot } = await open({
+  it("shows a spinner and New bot while loading, then goes to the new bot for an empty list", async () => {
+    const { opened, button, becomes, onNewBot } = await open({
       bots: LOADING,
       newBot: true,
+      startOpen: false,
     });
     expect(within(opened).getByTestId("bots-to-pick-loading")).toBeTruthy();
     expect(
       within(opened).getByRole(shape.row, { name: "New bot" }),
     ).toBeTruthy();
+    expect(onNewBot).not.toHaveBeenCalled();
 
     becomes(ready([]));
 
-    expect(opened.textContent).toBe(
-      shape.phone ? "Add a bot to GitLabNew botClose" : "New bot",
-    );
-    expect(within(opened).queryByRole("separator")).toBeNull();
-    expect(onNewBot).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole(shape.role)).toBeNull());
+    expect(onNewBot).toHaveBeenCalledOnce();
+    expect(onNewBot.mock.calls[0][0]).toBe(button);
   });
 
   it("says the bots couldn't be loaded, and Retry asks again without closing", async () => {
@@ -169,6 +226,7 @@ describe.each(SURFACES)("the bot picker as a $surface", (shape) => {
     const { opened } = await open({
       bots: { kind: "failed", retry },
       newBot: true,
+      startOpen: false,
     });
     expect(within(opened).getByText("Couldn't load bots.")).toBeTruthy();
 
@@ -181,11 +239,87 @@ describe.each(SURFACES)("the bot picker as a $surface", (shape) => {
   });
 });
 
+describe.each(SURFACES)(
+  "the bot picker's $surface, opened by its owner",
+  (shape) => {
+    function openedByOwner(bots: PickableBots, newBot: boolean) {
+      viewport.phone = shape.phone;
+      return mount({ bots, newBot, startOpen: true });
+    }
+
+    it("shows the bots, and a pick hands over the button", async () => {
+      const { button, onPick } = openedByOwner(ready([FIRST]), true);
+
+      await userEvent.click(
+        screen.getByRole(shape.row, { name: /Ship the release/u }),
+      );
+
+      expect(onPick).toHaveBeenCalledOnce();
+      expect(onPick.mock.calls[0][0]).toBe(FIRST);
+      expect(onPick.mock.calls[0][1]).toBe(button);
+      await waitFor(() => expect(screen.queryByRole(shape.role)).toBeNull());
+    });
+
+    it("shows the bots once they are loaded, and calls nothing", () => {
+      const { becomes, onPick, onNewBot } = openedByOwner(LOADING, true);
+
+      becomes(ready([FIRST]));
+
+      expect(
+        screen.getByRole(shape.row, { name: /Ship the release/u }),
+      ).toBeTruthy();
+      expect(onPick).not.toHaveBeenCalled();
+      expect(onNewBot).not.toHaveBeenCalled();
+    });
+
+    it("goes straight to the new bot with none to choose, drawing nothing", () => {
+      const { button, onNewBot } = openedByOwner(ready([]), true);
+
+      expect(onNewBot).toHaveBeenCalledOnce();
+      expect(onNewBot.mock.calls[0][0]).toBe(button);
+      expect(screen.queryByRole(shape.role)).toBeNull();
+    });
+
+    it("says so with none to choose or make", () => {
+      openedByOwner(ready([]), false);
+
+      expect(
+        within(screen.getByRole(shape.role)).getByText("No bots you can edit."),
+      ).toBeTruthy();
+    });
+
+    it.each([
+      { then: "the same bot", second: /Ship the release/u },
+      { then: "New bot", second: /New bot/u },
+    ])(
+      "does nothing for a press on $then while it closes after a pick",
+      ({ second }) => {
+        keepClosingSurfacesDrawn();
+        const { onPick, onNewBot } = openedByOwner(ready([FIRST]), true);
+        const surface = screen.getByRole(shape.role);
+        const bot = within(surface).getByRole(shape.row, {
+          name: /Ship the release/u,
+        });
+        const next = within(surface).getByRole(shape.row, { name: second });
+
+        fireEvent.click(bot);
+        expect(surface.getAttribute("data-state")).toBe("closed");
+        expect(next.isConnected).toBe(true);
+        fireEvent.click(next);
+
+        expect(onPick).toHaveBeenCalledOnce();
+        expect(onNewBot).not.toHaveBeenCalled();
+      },
+    );
+  },
+);
+
 describe("the bot picker's rows", () => {
   it("picks exactly the bot arrowed to in the menu, by keyboard, and closes", async () => {
     const { button, onPick } = mount({
       bots: ready([FIRST, SECOND]),
       newBot: false,
+      startOpen: false,
     });
     button.focus();
 
@@ -206,6 +340,7 @@ describe("the bot picker's rows", () => {
     const { button, onPick } = mount({
       bots: ready([FIRST, SECOND]),
       newBot: false,
+      startOpen: false,
     });
     await userEvent.click(button);
 
@@ -223,6 +358,7 @@ describe("the bot picker's rows", () => {
     const { button, becomes } = mount({
       bots: ready([FIRST, SECOND]),
       newBot: false,
+      startOpen: false,
     });
     await userEvent.click(button);
     const second = screen.getByRole("menuitem", {
@@ -238,6 +374,7 @@ describe("the bot picker's rows", () => {
     const { button } = mount({
       bots: ready([pickable("c", "Triage bot", "")]),
       newBot: false,
+      startOpen: false,
     });
 
     await userEvent.click(button);
