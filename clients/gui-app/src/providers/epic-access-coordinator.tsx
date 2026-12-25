@@ -7,6 +7,7 @@ import {
   type Query,
   type QueryClient,
 } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import {
   GET_TASK_CONTEXTS_MAX_IDS,
@@ -16,7 +17,10 @@ import {
 import type { EpicDeletedAttribution } from "@traycer-clients/shared/epic/epic-status";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { isTeamComputer } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import {
+  isMachineHostDirectoryEntry,
+  isTeamComputer,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   hasReadyRemoteSession,
   subscribeRemoteSessionReadiness,
@@ -39,8 +43,15 @@ import {
   epicIdsLostInWindow,
 } from "@/lib/epics/deleted-epic-scope";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { readHostOwner } from "@/lib/host/host-owner";
 import { activeHostIdOrNull, getHostBindingSnapshot } from "@/lib/host/runtime";
+import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
+import { chatDraftAddressFromKey } from "@/lib/drafts/chat-draft-address";
 import { notifyDraftTargetsGone } from "@/lib/drafts/draft-local-edits";
+import {
+  hasDraftMirrorSession,
+  readLandingAdoptionHostId,
+} from "@/lib/drafts/draft-mirror-coordinator";
 import { isUnavailableEpicCode } from "@/lib/epics/unavailable-epic";
 import {
   CREATED_EPIC_UNAVAILABLE_RETRY_DELAYS_MS,
@@ -49,6 +60,7 @@ import {
 import { liveEpicTitleFromHandle } from "@/lib/epic-selectors";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
+import { poolDraftListOptions } from "@/hooks/drafts/use-pool-drafts";
 import { readPendingDeleteEpicIds } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import {
   getEpicSessionHandleHostId,
@@ -64,7 +76,10 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { liveHandleHasUnsyncedEdits } from "@/stores/epics/open-epic/session-registry";
 import type {
@@ -473,6 +488,7 @@ export function EpicAccessCoordinator() {
     // single call carrying every lost epicId resolves both sides at once.
     interface AnnounceEpicLossOptions {
       readonly teamComputer: boolean;
+      readonly keptLocalChatDraft: boolean;
       readonly poolCheck:
         | Promise<Readonly<
             Record<string, TaskContextResult | undefined>
@@ -502,6 +518,7 @@ export function EpicAccessCoordinator() {
         );
       } else if (reason.kind === "revoked") {
         const lost = `You no longer have access to ${objectEpicSubject(epicId)}`;
+        const keptLocalChatDraft = options?.keptLocalChatDraft === true;
         const isTeam =
           options?.teamComputer ??
           (() => {
@@ -509,7 +526,12 @@ export function EpicAccessCoordinator() {
             return handle !== null && isServedByTeamComputer(handle);
           })();
         if (!isTeam) {
-          channel.info(lost);
+          showRevokedEpicAccessNotice(
+            epicId,
+            lost,
+            channel,
+            keptLocalChatDraft,
+          );
           return;
         }
         const viewerUserId = useAuthStore.getState().profile?.userId ?? null;
@@ -521,7 +543,16 @@ export function EpicAccessCoordinator() {
           if (current !== viewerUserId) return;
           if (latestNoticeIds.get(epicId) !== noticeId) return;
           const canOpen = tasks !== null && isFoundTaskContext(tasks[epicId]);
-          channel.info(canOpen ? NOT_SHARED_WITH_COMPUTERS_TEAM : lost);
+          if (canOpen) {
+            channel.info(NOT_SHARED_WITH_COMPUTERS_TEAM);
+            return;
+          }
+          showRevokedEpicAccessNotice(
+            epicId,
+            lost,
+            channel,
+            keptLocalChatDraft,
+          );
         });
       } else {
         channel.info(`${sentenceEpicSubject(epicId)} is no longer available`);
@@ -574,6 +605,7 @@ export function EpicAccessCoordinator() {
       readonly handle: OpenEpicStoreHandle | null;
       readonly isPool: boolean;
       readonly isTeamComputer: boolean;
+      readonly keptLocalChatDraft: boolean;
       /** Set when only the person's own access can say the drafts may go. */
       readonly keptDrafts: LostEpicDrafts | null;
     }
@@ -601,6 +633,9 @@ export function EpicAccessCoordinator() {
         handle,
         isPool,
         isTeamComputer: hostId !== null && isTeamComputerHostId(hostId),
+        keptLocalChatDraft:
+          reason.kind === "revoked" &&
+          hasKeptOwnComputerChatDraft(epicId, queryClient, viewerUserId),
         keptDrafts:
           asksCloud && userId !== null
             ? {
@@ -660,6 +695,11 @@ export function EpicAccessCoordinator() {
       if (ownerUserId !== null && viewerUserId !== ownerUserId) return;
       if (queryClient !== undefined) void refreshConnectorUsage(queryClient);
       const lost = captureLostEpic(epicId, reason, viewerUserId);
+      if (reason.kind === "revoked") {
+        useAppLocalNotificationsStore
+          .getState()
+          .noteEpicClosedForLostAccess(epicId);
+      }
       const teamRevokePoolCheck =
         reason.kind === "revoked" && lost.isTeamComputer
           ? readPoolTaskContexts(queryClient, [epicId], uuidv4())
@@ -667,6 +707,7 @@ export function EpicAccessCoordinator() {
       const wasActive = activeEpicIdRef.current === epicId;
       announceEpicLoss(epicId, reason, {
         teamComputer: lost.isTeamComputer,
+        keptLocalChatDraft: lost.keptLocalChatDraft,
         poolCheck: teamRevokePoolCheck,
       });
       forgetLostEpic(epicId, reason, lost, viewerUserId);
@@ -886,13 +927,22 @@ export function EpicAccessCoordinator() {
         if (watched?.handle === handle) continue;
         watched?.unsubscribe();
         // A computer that lets the person in answers an open question.
-        const noteAccess = (role: OpenEpicState["permissionRole"]): void => {
-          if (role !== null && handle.userId !== null)
-            endAccessQuestion(handle.userId, epicId);
+        const noteAccess = (state: OpenEpicState): void => {
+          if (
+            state.permissionRole === null ||
+            state.accessLost ||
+            state.epicDeleted !== null
+          ) {
+            return;
+          }
+          useAppLocalNotificationsStore
+            .getState()
+            .clearEpicClosedForLostAccess(epicId);
+          if (handle.userId !== null) endAccessQuestion(handle.userId, epicId);
         };
-        noteAccess(initialState.permissionRole);
+        noteAccess(initialState);
         const unsubscribe = handle.store.subscribe((state, prev) => {
-          if (prev.permissionRole === null) noteAccess(state.permissionRole);
+          if (prev.permissionRole === null) noteAccess(state);
           // Only the three "epic is gone" signals matter; skip the per-edit
           // store churn so `evaluate` isn't re-run on every keystroke.
           if (
@@ -994,6 +1044,83 @@ export function EpicAccessCoordinator() {
 
 const NOT_SHARED_WITH_COMPUTERS_TEAM =
   "This task isn't shared with the team this computer belongs to.";
+const KEPT_DRAFT_TOAST_DESCRIPTION = "Your unsent draft is in Drafts.";
+const OPEN_DRAFTS_ACTION_LABEL = "Open Drafts";
+
+function isOwnComputerHostId(hostId: string | null): boolean {
+  if (hostId === null) return false;
+  const entry = readHostDirectoryEntry(hostId);
+  if (entry === null || !isMachineHostDirectoryEntry(entry)) return false;
+  if (isTeamComputer(entry)) return false;
+  return readHostOwner(hostId)?.kind !== "team";
+}
+
+function hasKeptOwnComputerChatDraft(
+  epicId: string,
+  queryClient: QueryClient | undefined,
+  viewerUserId: string | null,
+): boolean {
+  const { drafts, pendingSubmittedDraftDeletes } =
+    useComposerDraftStore.getState();
+  for (const [key, draft] of Object.entries(drafts)) {
+    if (draft === undefined || draft.draftId === null) continue;
+    if (Object.hasOwn(pendingSubmittedDraftDeletes, draft.draftId)) continue;
+    const address = chatDraftAddressFromKey(key);
+    if (address === null || address.epicId !== epicId) continue;
+    if (isEmptyLandingDraftContent(draft.content)) continue;
+    // Drafts lists a local row only while its computer's mirror is held, and
+    // the task's own mirrors are released as its tabs close.
+    const { ownerHostId } = draft;
+    if (
+      ownerHostId !== null &&
+      ownerHostId === readLandingAdoptionHostId() &&
+      hasDraftMirrorSession(ownerHostId) &&
+      isOwnComputerHostId(ownerHostId)
+    ) {
+      return true;
+    }
+  }
+  if (queryClient === undefined || viewerUserId === null) return false;
+  const poolList = queryClient.getQueryData(
+    poolDraftListOptions(viewerUserId, null).queryKey,
+  );
+  if (poolList === undefined) return false;
+  return poolList.drafts.some(
+    (draft) =>
+      draft.kind === "chat-composer" &&
+      draft.target.epicId === epicId &&
+      draft.target.chatId !== null &&
+      !Object.hasOwn(pendingSubmittedDraftDeletes, draft.draftId) &&
+      !isEmptyLandingDraftContent(draft.portable.content) &&
+      isOwnComputerHostId(draft.ownerHostId),
+  );
+}
+
+function showRevokedEpicAccessNotice(
+  epicId: string,
+  message: string,
+  channel: { readonly id: string; info: (text: string) => unknown },
+  keptLocalChatDraft: boolean,
+): void {
+  useAppLocalNotificationsStore
+    .getState()
+    .recordEpicAccessLostNotification({ epicId, message });
+  if (!keptLocalChatDraft) {
+    channel.info(message);
+    return;
+  }
+  toast.info(message, {
+    id: channel.id,
+    cancel: null,
+    description: KEPT_DRAFT_TOAST_DESCRIPTION,
+    action: {
+      label: OPEN_DRAFTS_ACTION_LABEL,
+      onClick: () => {
+        useDesktopDialogStore.getState().openDrafts("menu");
+      },
+    },
+  });
+}
 
 function isTeamComputerHostId(hostId: string): boolean {
   const entry = readHostDirectoryEntry(hostId);

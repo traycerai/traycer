@@ -18,7 +18,10 @@ import {
 } from "@/lib/chats/fatal-close-copy";
 import { quotedHostReference } from "@/hooks/agent/use-host-reachability";
 import type { HostNotificationsEntityRef } from "@traycer/protocol/host/notifications/contracts";
-import { clearAppLocalDisplayReceipts } from "@/lib/notifications/app-local-display-receipts";
+import {
+  clearAppLocalDisplayReceipts,
+  recordAppLocalDisplayReceipt,
+} from "@/lib/notifications/app-local-display-receipts";
 import {
   APP_LOCAL_COMPLETION_RECEIPT_CAP_PER_HOST,
   APP_LOCAL_COMPLETION_RECEIPT_GLOBAL_CAP,
@@ -52,6 +55,29 @@ export const APP_LOCAL_OBSERVED_COMPLETION_GLOBAL_CAP =
  * re-surfacing a problem the user acknowledged but that keeps happening.
  */
 export const APP_LOCAL_RESURFACE_COOLDOWN_MS = 5 * 60_000;
+
+const EPIC_ACCESS_DENIED_CODE = "EPIC_ACCESS_DENIED";
+/** Starts the id of the bell entry for a task closed for lost access. */
+export const EPIC_ACCESS_LOST_ID_PREFIX = "host.error:epic-access:";
+const EPIC_ACCESS_DENIED_VERDICT = taskVerdictCopy({
+  code: EPIC_ACCESS_DENIED_CODE,
+  upgradeGuidance: null,
+});
+
+function chatStreamLostAccessEpicId(
+  entry: AppLocalNotificationInput,
+): string | null {
+  if (
+    entry.kind !== "stream.transport.error" ||
+    entry.payload?.kind !== "chat" ||
+    !entry.id.endsWith(`:${EPIC_ACCESS_DENIED_CODE}`) ||
+    EPIC_ACCESS_DENIED_VERDICT === null ||
+    entry.message !== EPIC_ACCESS_DENIED_VERDICT.headline
+  ) {
+    return null;
+  }
+  return entry.payload.epicId;
+}
 
 export type AppLocalNotificationKind =
   | "terminal.closed"
@@ -116,6 +142,7 @@ export interface AppLocalNotificationsState {
   readonly observedCompletionsByHost: Readonly<
     Partial<Record<string, ReadonlyArray<ObservedCompletion>>>
   >;
+  readonly closedForLostAccessEpicIds: ReadonlySet<string>;
 
   activateIdentity: (userId: string) => void;
   deactivateIdentity: () => void;
@@ -128,6 +155,12 @@ export interface AppLocalNotificationsState {
   upsertReplacingPreservingReadState: (
     entry: AppLocalNotificationInput,
   ) => void;
+  noteEpicClosedForLostAccess: (epicId: string) => void;
+  clearEpicClosedForLostAccess: (epicId: string) => void;
+  recordEpicAccessLostNotification: (input: {
+    readonly epicId: string;
+    readonly message: string;
+  }) => void;
   /** Withdraws a host's stream faults: its sandbox was destroyed on purpose. */
   removeHostStreamFailures: (originHostId: string) => void;
   /**
@@ -186,6 +219,7 @@ function appLocalInitialState(): Pick<
   | "orderedIds"
   | "unreadCount"
   | "observedCompletionsByHost"
+  | "closedForLostAccessEpicIds"
 > {
   return {
     activeUserId: null,
@@ -193,6 +227,7 @@ function appLocalInitialState(): Pick<
     orderedIds: [],
     unreadCount: 0,
     observedCompletionsByHost: {},
+    closedForLostAccessEpicIds: new Set<string>(),
   };
 }
 
@@ -410,6 +445,10 @@ export function createAppLocalNotificationsStore(initialName: string) {
               : {
                   activeUserId: userId,
                   observedCompletionsByHost: {},
+                  closedForLostAccessEpicIds:
+                    state.activeUserId === null
+                      ? state.closedForLostAccessEpicIds
+                      : new Set<string>(),
                 },
           );
         },
@@ -498,6 +537,13 @@ export function createAppLocalNotificationsStore(initialName: string) {
         // a new notification that should be displayed again.
         upsertRecurringFailure: (entry) => {
           if (get().activeUserId === null) return;
+          const lostAccessEpicId = chatStreamLostAccessEpicId(entry);
+          if (
+            lostAccessEpicId !== null &&
+            get().closedForLostAccessEpicIds.has(lostAccessEpicId)
+          ) {
+            return;
+          }
           set((state) => {
             const pendingEntry = pendingDisplayEntry(entry);
             const existing = Object.hasOwn(state.byId, entry.id)
@@ -544,6 +590,81 @@ export function createAppLocalNotificationsStore(initialName: string) {
             const byId = cappedAppLocalEntries({
               ...state.byId,
               [pendingEntry.id]: replacement,
+            });
+            const projection = projectAppLocalNotifications(byId);
+            return {
+              byId,
+              orderedIds: projection.orderedIds,
+              unreadCount: projection.unreadCount,
+            };
+          });
+        },
+
+        noteEpicClosedForLostAccess: (epicId) => {
+          set((state) => {
+            const alreadyRecorded =
+              state.closedForLostAccessEpicIds.has(epicId);
+            const undisplayed = Object.values(state.byId).filter(
+              (entry) =>
+                entry.displayedUpdatedAt === null &&
+                chatStreamLostAccessEpicId(entry) === epicId,
+            );
+            if (alreadyRecorded && undisplayed.length === 0) return state;
+            const closedForLostAccessEpicIds = alreadyRecorded
+              ? state.closedForLostAccessEpicIds
+              : new Set([...state.closedForLostAccessEpicIds, epicId]);
+            if (undisplayed.length === 0) return { closedForLostAccessEpicIds };
+            const byId = { ...state.byId };
+            for (const entry of undisplayed) delete byId[entry.id];
+            const projection = projectAppLocalNotifications(byId);
+            return {
+              closedForLostAccessEpicIds,
+              byId,
+              orderedIds: projection.orderedIds,
+              unreadCount: projection.unreadCount,
+            };
+          });
+        },
+
+        clearEpicClosedForLostAccess: (epicId) => {
+          set((state) => {
+            if (!state.closedForLostAccessEpicIds.has(epicId)) return state;
+            const closedForLostAccessEpicIds = new Set(
+              state.closedForLostAccessEpicIds,
+            );
+            closedForLostAccessEpicIds.delete(epicId);
+            return { closedForLostAccessEpicIds };
+          });
+        },
+
+        recordEpicAccessLostNotification: (input) => {
+          const activeUserId = get().activeUserId;
+          if (activeUserId === null) return;
+          const updatedAt = Date.now();
+          const id = `${EPIC_ACCESS_LOST_ID_PREFIX}${input.epicId}`;
+          recordAppLocalDisplayReceipt({
+            userId: activeUserId,
+            notificationId: id,
+            updatedAt,
+          });
+          set((state) => {
+            const entry: AppLocalNotificationEntry = {
+              id,
+              originHostId: null,
+              updatedAt,
+              readAt: null,
+              kind: "host.error",
+              sourceRef: input.epicId,
+              payload: null,
+              message: input.message,
+              detail:
+                EPIC_ACCESS_DENIED_VERDICT?.notificationDetail ??
+                "Ask someone with access to share it with you.",
+              displayedUpdatedAt: updatedAt,
+            };
+            const byId = cappedAppLocalEntries({
+              ...state.byId,
+              [id]: entry,
             });
             const projection = projectAppLocalNotifications(byId);
             return {
