@@ -5,11 +5,14 @@ import {
   externalEventName,
   externalWriterAndPlace,
   isExternalNoteLine,
-  type ExternalEvent,
 } from "@/components/chat/external-sender-label";
 import { requestStampOf } from "@/components/chat/segments/request-answer-links";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
-import { courierIncidentsOf } from "@/components/courier/courier-incidents";
+import {
+  courierIncidentsOf,
+  incidentNewsOf,
+  resolvedIncidents,
+} from "@/components/courier/courier-incidents";
 import { isCourierLine } from "@/components/courier/courier-lines";
 import {
   courierAnsweredEvent,
@@ -61,6 +64,10 @@ interface Exchange {
   readonly event: HydratedRow;
   /** An event a trigger brought: its answers are messages to the person. */
   readonly issue: boolean;
+  /** The PagerDuty incidents it is about, none for any other exchange. */
+  readonly incidents: ReadonlyArray<string>;
+  /** Its messages from outside, by id: more than one only for incidents. */
+  readonly messages: Set<string>;
   readonly label: string;
   /** What it counts, where the label does not say it. */
   readonly noun?: string;
@@ -81,9 +88,12 @@ interface Exchange {
  * the bot wrote to the person in it, and when it acted by itself on a message
  * it only heard. A row that is not loaded ends what stands before it.
  *
- * An issue a trigger brought ({@link issueOf}) folds instead once a message to the person names
+ * An issue a trigger brought folds instead once a message to the person names
  * it and something newer follows, so the latest answer is never folded away. A
- * message to the person that does not name it is never part of it. One the
+ * PagerDuty incident tells when it is over: all that comes for it is one
+ * exchange, which folds once the incident is resolved and the bot is done with
+ * it, and stands in full again when it is reopened. A message to the person
+ * that does not name an issue or incident is never part of it. One the
  * reader has on the screen when it would fold gets its divider and stays open,
  * until something newer finds it off the screen or, following the chat's end,
  * they send a message.
@@ -106,12 +116,13 @@ export function foldOutsideExchanges(input: {
   if (exchanges.size === 0) return unfoldedOutsideRows(rows);
   const owners = itemOwners(rows, exchanges, turnEvents);
   const latest = owners.at(-1) ?? null;
+  const resolved = resolvedIncidents(
+    rows.flatMap((row) => (row.kind === "hydrated" ? [row.model] : [])),
+  );
   const folding = new Set(
     [...exchanges.values()].filter((exchange) =>
       exchange.issue
-        ? exchange !== latest &&
-          !waitingEvents.has(exchange.event.model.id) &&
-          issueFolds(exchange)
+        ? issueFolds(exchange, { latest, resolved, waitingEvents })
         : folds(exchange),
     ),
   );
@@ -273,30 +284,57 @@ function foldableExchanges(
   rows: ReadonlyArray<TranscriptListRow>,
 ): ReadonlyMap<string, Exchange> {
   const exchanges = new Map<string, Exchange>();
+  const ofIncidents = new Map<string, Exchange>();
   for (const row of rows) {
     if (row.kind !== "hydrated") continue;
     const external = row.model.externalMessage;
     if (external === undefined) continue;
-    const event = issueOf(external);
-    if (event === null && external.ended !== true) continue;
-    const named = nameOf(row.model, external);
-    const exchange: Exchange = {
-      event: row,
-      issue: event !== null,
-      ...named,
-      placeKey: JSON.stringify([
-        external.sender.provider,
-        external.place?.id ?? null,
-        named.label,
-      ]),
-      asked: external.place?.asked !== false,
-      items: [],
-    };
+    if (external.event === undefined && external.ended !== true) continue;
+    const incidents = incidentNewsOf(row.model).map(({ incident }) => incident);
+    const exchange =
+      begunExchange(incidents, ofIncidents) ??
+      newExchange(row, external, incidents);
     // A card of many incidents is one exchange: the bot's work on any of them
     // is part of it.
-    for (const id of messagesOf(row)) exchanges.set(id, exchange);
+    for (const id of messagesOf(row)) {
+      exchange.messages.add(id);
+      exchanges.set(id, exchange);
+    }
+    for (const incident of incidents) ofIncidents.set(incident, exchange);
   }
   return exchanges;
+}
+
+function newExchange(
+  row: HydratedRow,
+  external: NonNullable<ChatMessage["externalMessage"]>,
+  incidents: ReadonlyArray<string>,
+): Exchange {
+  const named = nameOf(row.model, external);
+  return {
+    event: row,
+    issue: external.event !== undefined,
+    incidents,
+    messages: new Set(),
+    ...named,
+    placeKey: JSON.stringify([
+      external.sender.provider,
+      external.place?.id ?? null,
+      named.label,
+    ]),
+    asked: external.place?.asked !== false,
+    items: [],
+  };
+}
+
+/** The exchange a further message about the one incident it names belongs to. */
+function begunExchange(
+  incidents: ReadonlyArray<string>,
+  ofIncidents: ReadonlyMap<string, Exchange>,
+): Exchange | null {
+  return incidents.length === 1
+    ? (ofIncidents.get(incidents[0]) ?? null)
+    : null;
 }
 
 /**
@@ -314,19 +352,6 @@ function nameOf(
     : { label: externalEventName(sender, event) };
 }
 
-/**
- * The event a message brought when it folds as an issue does, once answered.
- * A PagerDuty incident is not one: an open incident stays in full however often
- * the bot has answered it, and folds when the work on it is over.
- */
-function issueOf(
-  external: NonNullable<ChatMessage["externalMessage"]>,
-): ExternalEvent | null {
-  return external.sender.provider === "pagerduty"
-    ? null
-    : (external.event ?? null);
-}
-
 /** The messages a row stands for. */
 function messagesOf(row: HydratedRow): ReadonlyArray<string> {
   const incidents = courierIncidentsOf(row.model);
@@ -337,7 +362,8 @@ function messagesOf(row: HydratedRow): ReadonlyArray<string> {
  * The exchange each row belongs to, `null` for none; what the bot did is added
  * to its exchange. A block that names no message belongs to the only one its
  * turn holds, and in a turn that holds several, to the exchange before it when
- * the one after it is of the same writer and place. A row with a message to the
+ * the one after it is of the same writer and place. A further message about an
+ * incident is part of the incident's exchange. A row with a message to the
  * person belongs to an issue only when that message names it.
  */
 function itemOwners(
@@ -348,27 +374,46 @@ function itemOwners(
   const owners: (Exchange | null)[] = [];
   for (const [index, row] of rows.entries()) {
     let owner: Exchange | null = null;
-    if (row.kind === "hydrated" && row.model.role === "assistant") {
-      const held = turnEvents.get(row.model.id) ?? NO_EVENTS;
-      const segments = rowSegments(row);
-      const event =
-        answeredEvent(segments) ?? (held.length === 1 ? held[0] : null);
-      if (event !== null) owner = exchanges.get(event) ?? null;
-      else if (held.length > 1) {
-        owner = exchangeAround(
-          owners.at(-1) ?? null,
-          rows.slice(index + 1),
-          exchanges,
-        );
-      }
-      if (holdsOtherSend(segments, owner)) owner = null;
-      owner?.items.push(row);
-    } else if (row.kind === "hydrated") {
-      owner = exchanges.get(row.model.id) ?? null;
+    if (row.kind === "hydrated") {
+      owner =
+        row.model.role === "assistant"
+          ? workOwner(row, {
+              held: turnEvents.get(row.model.id) ?? NO_EVENTS,
+              around: () =>
+                exchangeAround(
+                  owners.at(-1) ?? null,
+                  rows.slice(index + 1),
+                  exchanges,
+                ),
+              exchanges,
+            })
+          : (exchanges.get(row.model.id) ?? null);
+      if (owner !== null && owner.event !== row) owner.items.push(row);
     }
     owners.push(owner);
   }
   return owners;
+}
+
+/** The exchange that what the bot did in `row` belongs to, its turn holding the messages `held`. */
+function workOwner(
+  row: HydratedRow,
+  turn: {
+    readonly held: ReadonlyArray<string>;
+    readonly around: () => Exchange | null;
+    readonly exchanges: ReadonlyMap<string, Exchange>;
+  },
+): Exchange | null {
+  const { held, around, exchanges } = turn;
+  const segments = rowSegments(row);
+  const named = answeredEvent(segments);
+  const events = named === null ? held : [named];
+  // Several messages about one incident are of one exchange.
+  const about = new Set(events.map((id) => exchanges.get(id) ?? id));
+  let owner: Exchange | null = null;
+  if (about.size === 1) owner = exchanges.get(events[0]) ?? null;
+  else if (about.size > 1) owner = around();
+  return holdsOtherSend(segments, owner) ? null : owner;
 }
 
 /** `before`, when the next message or answer in `following` is of its writer and place. */
@@ -390,17 +435,20 @@ function exchangeAround(
   return null;
 }
 
-/** Whether `segments` hold a message to the person that does not name the issue `owner`. */
+/** Whether `segments` hold a message to the person that does not name `owner`, an issue or incident. */
 function holdsOtherSend(
   segments: ReadonlyArray<MessageSegment>,
   owner: Exchange | null,
 ): boolean {
   return (
     owner?.issue === true &&
-    segments
-      .filter(isCourierPersonSend)
-      .some((send) => courierAnsweredEvent(send) !== owner.event.model.id)
+    segments.filter(isCourierPersonSend).some((send) => !answers(send, owner))
   );
+}
+
+function answers(segment: MessageSegment, { messages }: Exchange): boolean {
+  const event = courierAnsweredEvent(segment);
+  return event !== null && messages.has(event);
 }
 
 function rowSegments(row: HydratedRow): ReadonlyArray<MessageSegment> {
@@ -427,16 +475,35 @@ function folds(exchange: Exchange): boolean {
   return exchange.asked || !segments.some(isPost);
 }
 
-/** Whether the bot answered an issue, and nothing among its rows waits. */
-function issueFolds({ event, items }: Exchange): boolean {
-  const { id } = event.model;
+/**
+ * Whether nothing of an issue waits, and its incidents are over or, for any
+ * other service's, the bot answered it and something newer follows.
+ */
+function issueFolds(
+  exchange: Exchange,
+  chat: {
+    readonly latest: Exchange | null;
+    readonly resolved: ReadonlySet<string>;
+    readonly waitingEvents: ReadonlySet<string>;
+  },
+): boolean {
+  const { incidents, items, messages } = exchange;
   const segments = items.flatMap(rowSegments);
+  if (
+    segments.some(waitsForPerson) ||
+    [...messages].some((id) => chat.waitingEvents.has(id))
+  ) {
+    return false;
+  }
+  if (incidents.length > 0) {
+    return incidents.every((incident) => chat.resolved.has(incident));
+  }
   return (
-    !segments.some(waitsForPerson) &&
+    exchange !== chat.latest &&
     segments.some(
       (segment) =>
         (isCourierPersonSend(segment) || isPost(segment)) &&
-        courierAnsweredEvent(segment) === id,
+        answers(segment, exchange),
     )
   );
 }
@@ -444,8 +511,9 @@ function issueFolds({ event, items }: Exchange): boolean {
 /**
  * The messages from outside, by id, that a question or a card for the person
  * still waits over: the one it names, else all its turn held before the person
- * wrote in it. `messages` are all of the chat's loaded rows, as a bot's
- * conversation leaves an open question to the message box.
+ * wrote in it. PagerDuty's wait for the bot too ({@link incidentsInWork}).
+ * `messages` are all of the chat's loaded rows, as a bot's conversation leaves
+ * an open question to the message box.
  */
 export function waitingOutsideEvents(input: {
   readonly messages: ReadonlyArray<ChatMessage>;
@@ -453,9 +521,11 @@ export function waitingOutsideEvents(input: {
   readonly judgingApprovalIds: ReadonlySet<string>;
 }): ReadonlySet<string> {
   const { messages, turnEvents, judgingApprovalIds } = input;
-  if (turnEvents.size === 0) return NONE_WAITING;
-  return new Set(
-    messages.flatMap(({ id, segments }) =>
+  const inWork = incidentsInWork(messages);
+  if (turnEvents.size === 0 && inWork.length === 0) return NONE_WAITING;
+  return new Set([
+    ...inWork,
+    ...messages.flatMap(({ id, segments }) =>
       segments
         .flatMap(withChildren)
         .filter(
@@ -468,7 +538,32 @@ export function waitingOutsideEvents(input: {
           return named === null ? eventsOfTurn(id, turnEvents) : [named];
         }),
     ),
-  );
+  ]);
+}
+
+/**
+ * PagerDuty's messages the bot is not done with: those of the running turn, and
+ * those no turn has taken up yet. Only a turn's last row says that it is over.
+ */
+function incidentsInWork(
+  messages: ReadonlyArray<ChatMessage>,
+): ReadonlyArray<string> {
+  let turnKey: string | null = null;
+  let running = false;
+  let held: ReadonlyArray<string> = NO_EVENTS;
+  let arrived: ReadonlyArray<string> = NO_EVENTS;
+  for (const { id, role, externalMessage, completedAt } of messages) {
+    if (externalMessage?.sender.provider === "pagerduty") {
+      arrived = [...arrived, id];
+    }
+    const key = role === "assistant" ? assistantRowTurnKey(id) : null;
+    if (key === null) continue;
+    held = key === turnKey ? [...held, ...arrived] : arrived;
+    arrived = NO_EVENTS;
+    turnKey = key;
+    running = completedAt === null;
+  }
+  return running ? [...held, ...arrived] : arrived;
 }
 
 /** A segment, or what a subagent did in its place. */
