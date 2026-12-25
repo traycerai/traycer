@@ -382,16 +382,22 @@ function proposalAccess(readOnly: boolean, mayChange: boolean): ProposalAccess {
 }
 
 /**
- * A refresh that fails takes the card away from no teammate: it stands on the
- * last list. The owner's card says that connecting is unavailable instead.
+ * The environment as the list has it, undefined until that is read. A refresh
+ * that fails takes the card away from no teammate: it stands on the last list, and
+ * so does what Linear waits for. Otherwise the owner's card says that connecting
+ * is unavailable instead.
  */
-function proposalEnvironments(
+function proposalEnvironment(
+  environmentId: string | null,
   reader: ProposalReader,
+  view: ProposalCardView,
   read: UseQueryResult<EnvironmentListResponseV11, HostRpcError>,
 ) {
-  return read.isSuccess || reader === "write"
-    ? read.data?.environments
-    : undefined;
+  if (!read.isSuccess && reader !== "write" && view.kind !== "linear")
+    return undefined;
+  return read.data?.environments.find(
+    (item) => item.environmentId === environmentId,
+  );
 }
 
 function proposalDestination(input: {
@@ -406,8 +412,11 @@ function proposalDestination(input: {
   readonly restrictPersonal: boolean;
 }) {
   const { environmentId, environments, view } = input;
-  const descriptor = proposalEnvironments(input.reader, environments)?.find(
-    (item) => item.environmentId === environmentId,
+  const descriptor = proposalEnvironment(
+    environmentId,
+    input.reader,
+    view,
+    environments,
   );
   const readOnly =
     namesOnly(input.reader, descriptor !== undefined) ||
@@ -423,16 +432,12 @@ function proposalDestination(input: {
   // The verdict needs the list, which is read again after a token refresh.
   const settled = input.reader === "read" || !environments.isLoading;
   const environmentLabel = descriptor?.label;
-  // Kept through a refresh that fails, as a Personal's words are its own.
   const personal =
-    environments.data?.environments.some(
-      (item) =>
-        item.environmentId === environmentId && item.ownerKind === "user",
-    ) === true;
+    descriptor === undefined ? null : descriptor.ownerKind === "user";
   const access = proposalAccess(readOnly, mayChange);
   const missingLabel =
     access === "full" &&
-    view.kind === "connect" &&
+    (view.kind === "connect" || view.kind === "linear") &&
     !environmentLabel &&
     (environments.isError || environments.isSuccess);
   if (!missingLabel)
@@ -531,8 +536,8 @@ interface ProposalWait {
   readonly active: boolean;
   readonly environmentId: string | null;
   readonly environmentLabel: string | undefined;
-  /** The person's rights in the environment were read, or couldn't be. */
-  readonly settled: boolean;
+  /** Null until the environment, and so the person's right in it, was read. */
+  readonly personal: boolean | null;
 }
 
 /** Whom or what the card waits for in place of its own Connect. */
@@ -542,7 +547,9 @@ function proposalWaitsFor(
   const { access, view, active } = input;
   if (active || access === "read-only") return null;
   if (view.kind === "linear")
-    return input.settled && input.environmentId !== null ? "linear" : null;
+    return input.personal !== null && input.environmentId !== null
+      ? "linear"
+      : null;
   if (view.kind !== "connect") return null;
   if (view.approval !== null && input.environmentId !== null) return "admin";
   return access === "viewer" && input.environmentLabel ? "teammate" : null;
@@ -555,16 +562,16 @@ function proposalWaiting(input: ProposalWait): boolean {
 
 /**
  * Whether the card has a Connect: until its reads are in, it may. What Linear
- * waits for is shown once the person's rights are read too.
+ * waits for is shown once the person's right is read too.
  */
 function connectOffer(
   view: ProposalCardView,
   environment: ProposalEnvironmentRead,
   services: ProposalServicesRead,
-  settled: boolean,
+  rightRead: boolean,
 ): Offer {
   if (view.kind === "connect") return "ready";
-  if (view.kind === "linear") return settled ? "gone" : "waiting";
+  if (view.kind === "linear") return rightRead ? "gone" : "waiting";
   return environment.kind === "pending" || services.kind === "pending"
     ? "waiting"
     : "gone";
@@ -576,19 +583,20 @@ function ProposalStanding(
     ProposalReturn & {
       readonly connectDisabled: boolean;
       readonly onConnect: () => void;
-      readonly personal: boolean;
       readonly service: EnvironmentConnectorSummary | undefined;
       /** The read `service` is from. */
       readonly read: ConnectorServicesFencedRead | null;
     },
 ): ReactNode {
-  const { access, view, environmentId, environmentLabel, service } = props;
+  const { access, view, environmentId, environmentLabel, service, personal } =
+    props;
   const waitsFor = proposalWaitsFor(props);
   const attempt = proposalReturnControls(props);
   if (
     waitsFor === "linear" &&
     view.kind === "linear" &&
     environmentId !== null &&
+    personal !== null &&
     service !== undefined
   ) {
     return (
@@ -599,7 +607,7 @@ function ProposalStanding(
           need={view.need}
           service={service}
           environmentId={environmentId}
-          personal={props.personal}
+          personal={personal}
           mayChange={access === "full"}
           read={props.read}
         />
@@ -953,7 +961,7 @@ function LiveCard(
     active: presentation.active,
     environmentId,
     environmentLabel,
-    settled,
+    personal,
   };
   return (
     <ConnectorProposalCard
@@ -976,7 +984,6 @@ function LiveCard(
           services={connectorServices}
           connectDisabled={connectDisabled}
           onConnect={onConnect}
-          personal={personal}
           service={service}
           read={renderedRead}
         />
@@ -985,7 +992,12 @@ function LiveCard(
       waiting={proposalWaiting(wait)}
       connected={presentation.plainlyConnected}
       dismissed={false}
-      connectOffer={connectOffer(view, environment, services, settled)}
+      connectOffer={connectOffer(
+        view,
+        environment,
+        services,
+        personal !== null,
+      )}
       showDismiss={offersDismiss(
         reader,
         mayDismiss,

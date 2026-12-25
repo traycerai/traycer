@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { notifyManager } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LINEAR_ADMIN_NEEDED,
@@ -16,6 +17,8 @@ import {
   DIRECTORY_URL,
   jsonResponse,
 } from "@/hooks/environment/__tests__/own-environment-authn-test-support";
+import { settingsEnvironmentListKey } from "@/hooks/environment/use-environment-list-query";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   ENVIRONMENT_ID,
@@ -27,6 +30,7 @@ import {
   renderFocusedConnectorLive,
   renderLive,
   serveDirectory,
+  VIEWER_ID,
 } from "./connector-proposal-live-test-support";
 import {
   TEAM_LABEL,
@@ -41,6 +45,8 @@ const NEEDS = "Needs a Linear admin · Acme";
 const WAITING = "Waiting for a Linear admin · Acme";
 const NO_TEAMS = "Connected · Acme · No Linear teams yet";
 const CONNECTED = "Connected · Acme";
+const UNAVAILABLE =
+  "Connecting is temporarily unavailable. Try again in a few minutes.";
 const INSTALL = {
   installKey: "22222222-2222-4222-8222-222222222222",
   ownershipGeneration: "33333333-3333-4333-8333-333333333333",
@@ -87,6 +93,8 @@ interface LinearCard {
   state: LinearState;
   /** The environments, and so the person's right, aren't read until then. */
   readonly tellRight: () => void;
+  /** Every read of the environments fails while it is set. */
+  rightDown: boolean;
   /** What the next write is answered with; null takes it as the server would. */
   refuse: number | null;
   readonly writes: () => readonly { method: string; body: unknown }[];
@@ -127,6 +135,7 @@ function mountUntoldCard(reader: Reader, state: LinearState): LinearCard {
   const card: LinearCard = {
     state,
     tellRight: right.resolve,
+    rightDown: false,
     refuse: null,
     writes: () =>
       (harness.transport?.requests ?? [])
@@ -140,7 +149,9 @@ function mountUntoldCard(reader: Reader, state: LinearState): LinearCard {
   const directory = directoryOf(reader);
   serveDirectory(directory, (url, method) => {
     if (url.toString() === DIRECTORY_URL)
-      return right.promise.then(() => jsonResponse(200, directory));
+      return right.promise.then(() =>
+        card.rightDown ? jsonResponse(503, {}) : jsonResponse(200, directory),
+      );
     if (url.pathname.endsWith("/members"))
       return jsonResponse(200, {
         viewer: { effectiveRole: reader === "viewer" ? "viewer" : "editor" },
@@ -184,6 +195,23 @@ async function cardShows(
 
 async function readsSettle(): Promise<void> {
   await waitFor(() => expect(harness.queryClient?.isFetching()).toBe(0));
+}
+
+/** Reads the environments again, and with them the person's right. */
+async function rereadRight(): Promise<string | undefined> {
+  const client = harness.queryClient;
+  const lists = {
+    queryKey: settingsEnvironmentListKey(
+      VIEWER_ID,
+      useAuthStore.getState().shareableTeams,
+    ),
+  };
+  await act(async () => {
+    await client?.refetchQueries(lists);
+    // Runs behind what the read told the card.
+    await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+  });
+  return client?.getQueryCache().find(lists)?.state.status;
 }
 
 function press(name: string): void {
@@ -281,6 +309,43 @@ describe("ConnectorProposalLive while a Linear admin has to approve", () => {
         false,
       );
       expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+    },
+  );
+
+  it("offers nothing on Linear, and says why, while the person's right can't be read", async () => {
+    const card = mountUntoldCard("personal", LINEAR_ADMIN_NEEDED);
+    card.rightDown = true;
+    card.tellRight();
+
+    await cardShows(UNAVAILABLE, ["Not now", "Connect"]);
+    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.queryByText(NEEDS)).toBeNull();
+
+    card.rightDown = false;
+    expect(await rereadRight()).toBe("success");
+
+    await cardShows("Bots need a Linear admin · Acme", [
+      "Copy link for an admin",
+    ]);
+  });
+
+  it.each([
+    { reader: "viewer", buttons: [] },
+    { reader: "editor", buttons: ["Copy link for an admin", "Cancel"] },
+  ] as const)(
+    "goes by the right it read last when a refresh of it fails: $reader",
+    async ({ reader, buttons }) => {
+      const card = mountLinearCard(reader, LINEAR_ADMIN_NEEDED);
+      await cardShows(NEEDS, buttons);
+
+      card.rightDown = true;
+      expect(await rereadRight()).toBe("error");
+
+      await cardShows(NEEDS, buttons);
+      expect(screen.queryByText(UNAVAILABLE)).toBeNull();
     },
   );
 
