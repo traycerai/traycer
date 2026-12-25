@@ -40,6 +40,33 @@ async function open(page: Page): Promise<void> {
   await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"));
 }
 
+/**
+ * Clicks a text box, and returns once the engine has reported every caret move
+ * so far. Chrome holds each report (`selectionchange`) back until its next
+ * frame, and one that came after the clock had moved on would be a new touch.
+ *
+ * A click that leaves the caret where it was brings no report to wait for. So
+ * this moves the caret of an input of its own: reports arrive in order, and
+ * that one comes after all the others.
+ */
+async function clickInto(box: Locator): Promise<void> {
+  await box.click();
+  await box.evaluate(
+    ({ ownerDocument }) =>
+      new Promise<void>((resolve) => {
+        const input = ownerDocument.createElement("input");
+        input.hidden = true;
+        input.value = "text";
+        input.addEventListener("selectionchange", () => {
+          input.remove();
+          resolve();
+        });
+        ownerDocument.body.append(input);
+        input.setSelectionRange(0, 1);
+      }),
+  );
+}
+
 async function pass(page: Page, milliseconds: number): Promise<void> {
   await page.clock.fastForward(milliseconds);
   // The frame a terminal paints in.
@@ -71,7 +98,7 @@ test.describe("the message box", () => {
   ]) {
     test(`rests, and blinks again at ${touch.by}`, async ({ page }) => {
       await open(page);
-      await editorOf(page).click();
+      await clickInto(editorOf(page));
       await pass(page, ALMOST_FIVE_MINUTES);
       expect(await caretOf(page)).toBe("auto");
       await pass(page, 1_000);
@@ -87,24 +114,7 @@ for (const name of ["One line", "Several lines"]) {
   test(`the caret of the plain text box "${name}" rests`, async ({ page }) => {
     await open(page);
     const box = page.getByRole("textbox", { name });
-    // The engine reports the caret a click placed in a task of its own. Coming
-    // after the clock has moved on, that report would be a new touch.
-    const caret = await box.evaluateHandle((element) => {
-      const report = { arrived: false };
-      element.ownerDocument.addEventListener(
-        "selectionchange",
-        () => {
-          report.arrived = true;
-        },
-        { once: true },
-      );
-      return report;
-    });
-    await box.click();
-    await expect
-      .poll(() => caret.evaluate(({ arrived }) => arrived))
-      .toBe(true);
-
+    await clickInto(box);
     await pass(page, ALMOST_FIVE_MINUTES);
     expect(await styleOf(box, "caret-animation")).toBe("auto");
     await pass(page, 1_000);
@@ -116,7 +126,7 @@ test("a CodeMirror editor's own cursor rests, and blinks again at a key", async 
   page,
 }) => {
   await open(page);
-  await page.getByRole("textbox", { name: "Document" }).click();
+  await clickInto(page.getByRole("textbox", { name: "Document" }));
   const cursor = page.locator(".cm-cursorLayer");
   expect(await styleOf(cursor, "animation-name")).toMatch(/^cm-blink/);
   await pass(page, ALMOST_FIVE_MINUTES + 1_000);
@@ -149,7 +159,7 @@ test("a CodeMirror editor's own cursor goes on blinking where the engine can't h
     };
     for (const sheet of document.styleSheets) skip(sheet);
   });
-  await page.getByRole("textbox", { name: "Document" }).click();
+  await clickInto(page.getByRole("textbox", { name: "Document" }));
   await pass(page, ALMOST_FIVE_MINUTES + 1_000);
   await expect(page.locator("html")).toHaveAttribute("data-caret-resting");
   expect(
@@ -254,7 +264,10 @@ test.describe("a terminal", () => {
     }, TERMINAL_BLINK_MS);
     expect(await blinkTimersInAMinute(page)).toBeGreaterThan(0);
 
-    await page.clock.runFor(4 * 60_000 + TERMINAL_BLINK_MS);
+    // Played tick by tick, these minutes alone take longer than a test may. The
+    // output has to run on across the fifth, so only what lies before is a step.
+    await pass(page, 4 * 60_000 - 10_000);
+    await page.clock.runFor(10_000 + TERMINAL_BLINK_MS);
     expect(await blinkTimersInAMinute(page)).toBe(0);
     expect(await paintedOverTime(page)).toEqual(Array(HALF_BLINKS).fill(true));
   });

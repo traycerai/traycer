@@ -1,12 +1,16 @@
+import type { QueryKey } from "@tanstack/react-query";
 import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import {
   canonicalEnvOverrideKey,
   chooseEnvOverrideRow,
 } from "@traycer/protocol/host/environment/env-override-key";
 import {
+  configurationItemsQueryKey,
   useConfigurationItemsQuery,
   type ConfigurationItem,
 } from "./use-configuration-items-query";
+
+const PROVIDERS_PAGE = "providers";
 
 const PROVIDER_ITEM_KINDS: ReadonlySet<string> = new Set([
   "managed_profile",
@@ -54,5 +58,13 @@ function projectProviderItems(
 }
 
 export function useConfigurationProviderItemsQuery() {
-  return useConfigurationItemsQuery("providers", projectProviderItems);
+  return useConfigurationItemsQuery(PROVIDERS_PAGE, projectProviderItems);
+}
+
+/** Where {@link useConfigurationProviderItemsQuery} keeps its items. */
+export function configurationProviderItemsKey(
+  environmentId: string,
+  viewerId: string,
+): QueryKey {
+  return configurationItemsQueryKey(PROVIDERS_PAGE, environmentId, viewerId);
 }

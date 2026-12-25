@@ -60,6 +60,7 @@ vi.mock(
       snapshotLoaded: canvasTestSnapshot.loaded,
       snapshotFetchError: null,
     }),
+    useSnapshotShown: () => canvasTestSnapshot.loaded,
   }),
 );
 

@@ -59,7 +59,7 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
           );
           if (result.kind !== "ok") throw new Error(result.message);
           if (!pressedSignInEnded(request.pressed))
-            await handOver(request.environmentId);
+            handOver(request.environmentId);
         },
       ),
     onSuccess: (_data, request) => retire(request),
@@ -83,7 +83,7 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
           );
           if (result.kind !== "ok") throw new Error(result.message);
           if (!pressedSignInEnded(request.pressed))
-            await handOver(request.environmentId);
+            handOver(request.environmentId);
         },
       ),
     onSuccess: (_data, request) => retire(request),
@@ -109,7 +109,7 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
           );
           if (result.kind !== "ok") throw new Error(result.message);
           if (!pressedSignInEnded(request.pressed))
-            await handOver(request.environmentId);
+            handOver(request.environmentId);
           return result.name;
         },
       ),

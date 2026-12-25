@@ -12,6 +12,7 @@ import {
   beginEnvironmentCloudOperation,
   beginFollowedEnvironmentCloudOperation,
   onPressedSignIn,
+  useAwaitedEnvironmentHandOver,
   useCloudSavePress,
   useEnvironmentCloudQuery,
   useEnvironmentHandOver,
@@ -31,9 +32,7 @@ import type {
   EnvironmentCloudMethod,
   EnvironmentCloudResponse,
   EnvironmentCloudSend,
-  EnvironmentHandOver,
 } from "@/lib/environment/environment-cloud-calls";
-import { ignoreError } from "@/lib/browser-view/ignore-error";
 import type { HostRpcRegistry } from "@/lib/host";
 
 type SecretsMethod = Extract<
@@ -105,17 +104,16 @@ export function useSecretsOperationMutation<
       variables: TVariables,
       send: EnvironmentCloudSend,
       sendFollowed: EnvironmentCloudFollowedSend,
+      /** Tells no computer: the page does, once, and waits for it. */
+      sendAlone: EnvironmentCloudSend,
     ) => Promise<TData>;
     readonly failedText: string;
   },
 ): UseMutationResult<TData, HostRpcError, TVariables, TContext> {
   const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
+  const awaitedHandOver = useAwaitedEnvironmentHandOver();
   const { mutationFn, failedText, ...options } = args;
-  const startHandOver: EnvironmentHandOver = (environmentId) => {
-    void handOver(environmentId).catch(ignoreError);
-    return Promise.resolve();
-  };
   return usePressCapturedMutation<
     TData,
     HostRpcError,
@@ -129,8 +127,9 @@ export function useSecretsOperationMutation<
         const source = cloud === null ? null : () => cloud;
         return mutationFn(
           variables,
-          beginEnvironmentCloudOperation(source, handOver),
-          beginFollowedEnvironmentCloudOperation(source, startHandOver),
+          beginEnvironmentCloudOperation(source, awaitedHandOver),
+          beginFollowedEnvironmentCloudOperation(source, handOver),
+          beginEnvironmentCloudOperation(source, () => undefined),
         );
       }),
   });

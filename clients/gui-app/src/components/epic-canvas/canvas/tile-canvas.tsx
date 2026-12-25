@@ -16,7 +16,10 @@ import {
   SplitContainer,
   type SplitPaneComponentProps,
 } from "@/components/epic-canvas/canvas/split-container";
-import { useSnapshotLoading } from "@/components/epic-canvas/snapshots/snapshot-loading-context-value";
+import {
+  useSnapshotLoading,
+  useSnapshotShown,
+} from "@/components/epic-canvas/snapshots/snapshot-loading-context-value";
 import { SnapshotErrorBanner } from "@/components/epic-canvas/snapshots/snapshot-error-banner";
 import type { SnapshotFetchError } from "@/stores/epics/open-epic/store";
 import {
@@ -60,7 +63,8 @@ export function TileCanvas(props: TileCanvasProps) {
   const presentation = use(EpicSessionPresentationContext);
   const readOnly =
     presentation?.kind === "establishing" || presentation?.kind === "failed";
-  const { snapshotLoaded, snapshotFetchError } = useSnapshotLoading();
+  const { snapshotFetchError } = useSnapshotLoading();
+  const shown = useSnapshotShown();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const hasActiveHandoff = useInitialChatHandoffStore((state) =>
     selectShowsInitialChatHandoff(state, epicId, userId),
@@ -71,12 +75,12 @@ export function TileCanvas(props: TileCanvasProps) {
   // ordinary loading path. Adding a chat to an existing task still uses its
   // active handoff.
   const holdsOpening = useTabOpeningSendIds(tabId).length > 0;
-  const renderLive = snapshotLoaded || hasActiveHandoff || holdsOpening;
+  const renderLive = shown || hasActiveHandoff || holdsOpening;
   // Once the task's records are in, its canvas is drawn from them alone: a
   // first chat the person closed leaves the task's own empty canvas.
   const newTaskSent = useNewTaskHandoff(epicId) !== null;
   const holdsForEagerTab = hasActiveHandoff && !newTaskSent;
-  const openingTask = newTaskSent && !snapshotLoaded;
+  const openingTask = newTaskSent && !shown;
   return (
     <div
       className="canvas-token-scope relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-canvas text-canvas-foreground"
