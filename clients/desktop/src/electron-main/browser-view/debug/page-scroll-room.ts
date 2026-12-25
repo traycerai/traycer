@@ -70,7 +70,8 @@ export const SCROLL_ROOM = String.raw`
     const style = view.getComputedStyle(el);
     if (!isPlain(style) || !takesPan(style, vertical, forward)) return true;
     const axis = vertical ? "Y" : "X";
-    if (el.localName === "input" && (el.type === "range" || hasRoom(el, view, vertical, forward))) return true;
+    // A slider never scrolls. The box in it takes the drags along its track, by its touch-action.
+    if (el.localName === "input" && el.type !== "range" && hasRoom(el, view, vertical, forward)) return true;
     if (el.localName === "details") {
       const content = view.getComputedStyle(el, "::details-content");
       if (!isPlain(content) || !["visible", "hidden", "clip"].includes(content["overflow" + axis])) return true;
