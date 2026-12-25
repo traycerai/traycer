@@ -1,11 +1,5 @@
 import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
 
-export const LEVEL_LABELS: Readonly<Record<ListeningLevel, string>> = {
-  everything: "Everything",
-  replies: "People’s replies",
-  mentions: "Mentions",
-};
-
 const LOUDEST_FIRST: readonly ListeningLevel[] = [
   "everything",
   "replies",

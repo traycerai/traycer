@@ -13,7 +13,14 @@ import {
   rowName,
   threadPlace,
 } from "@/components/task-bots/bot-channels/listening/listening-names";
-import { ListeningRow } from "@/components/task-bots/bot-channels/listening/listening-row";
+import {
+  ListeningReceiver,
+  ListeningRow,
+} from "@/components/task-bots/bot-channels/listening/listening-row";
+import {
+  listeningWords,
+  type ListeningWords,
+} from "@/components/task-bots/bot-channels/listening/listening-words";
 import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
 import { BotEditorOverlay } from "@/components/task-bots/bot-editor-overlay";
 import { BotKnownPeople } from "@/components/task-bots/bot-people/bot-known-people";
@@ -36,6 +43,11 @@ export interface BotListeningPanelProps {
   /** The row it hangs from; a phone's sheet needs none. */
   readonly anchor: HTMLElement | null;
   readonly locked: boolean;
+  /**
+   * The service's own settings, between what the bot hears and who can message
+   * it. A service without any leads with the people.
+   */
+  readonly settings?: ReactNode;
   readonly onClose: () => void;
 }
 
@@ -49,10 +61,12 @@ function focusOnMount(node: HTMLElement | null): void {
  * somebody set, then every place and thread behind the count under them.
  */
 export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
-  const { bot, provider, anchor, locked, onClose } = props;
+  const { bot, provider, anchor, locked, settings, onClose } = props;
+  const words = listeningWords(provider);
   const phone = useBotEditorSheet();
   const [view, setView] = useState<"opened" | "all" | "returned">("opened");
-  const name = `Listening in ${connectorProviderLabel(provider)}`;
+  const name =
+    words.title ?? `Listening in ${connectorProviderLabel(provider)}`;
   const all = view === "all";
   const back = all ? (
     // A finger's target, without making the header taller or its title start
@@ -84,11 +98,18 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
       <span className="truncate">{name}</span>
     </span>
   );
+  const people = (
+    <WhoCanMessage
+      bot={bot}
+      provider={provider}
+      last={settings !== undefined}
+    />
+  );
   const body = all ? (
     <AllPlaces bot={bot} provider={provider} locked={locked} />
   ) : (
     <>
-      <WhoCanMessage bot={bot} provider={provider} />
+      {settings === undefined ? people : null}
       <SetPlaces
         bot={bot}
         provider={provider}
@@ -96,6 +117,12 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
         returned={view === "returned"}
         onAll={() => setView("all")}
       />
+      {settings === undefined ? null : (
+        <>
+          <div className="min-w-0 border-t border-border/60">{settings}</div>
+          {people}
+        </>
+      )}
     </>
   );
   if (phone)
@@ -133,15 +160,23 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
 function WhoCanMessage(props: {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
+  /** Under the other settings, not over them. */
+  readonly last: boolean;
 }): ReactNode {
+  const { bot, provider, last } = props;
   return (
-    <div className="flex min-w-0 flex-col gap-2 py-2.5 has-[>:last-child:empty]:hidden">
+    <div
+      className={cn(
+        "flex min-w-0 flex-col gap-2 py-2.5 has-[>:last-child:empty]:hidden",
+        last && "border-t border-border/60",
+      )}
+    >
       <h3 className="text-ui-sm text-foreground">
         {BOT_CONNECTION_COPY.audience}
       </h3>
       <div className="flex min-w-0 flex-col rounded-lg border border-border/60">
-        <BotServiceAudience {...props} />
-        <BotKnownPeople {...props} />
+        <BotServiceAudience bot={bot} provider={provider} />
+        <BotKnownPeople bot={bot} provider={provider} />
       </div>
     </div>
   );
@@ -180,6 +215,7 @@ function Places(
   },
 ): ReactNode {
   const { bot, provider, locked, levels, dense } = props;
+  const words = listeningWords(provider);
   return (
     <ul
       aria-label={props.label}
@@ -189,7 +225,13 @@ function Places(
       )}
     >
       {props.rows.map((row) => (
-        <ListeningRow key={rowKey(row)} bot={bot} row={row} dense={dense}>
+        <ListeningRow
+          key={rowKey(row)}
+          bot={bot}
+          row={row}
+          words={words}
+          dense={dense}
+        >
           <ListeningLevelSelect
             bot={bot}
             provider={provider}
@@ -248,6 +290,50 @@ function counted(count: number, one: string, many: string): string | null {
   return `${count.toLocaleString()} ${count === 1 ? one : many}`;
 }
 
+/** What the bot hears in every place that no row over this one names. */
+function Elsewhere(props: {
+  readonly bot: ConnectorBotKey;
+  readonly words: ListeningWords;
+  /** No place is listed over it. */
+  readonly alone: boolean;
+}): ReactNode {
+  const { bot, words, alone } = props;
+  if (!words.elsewhereNamesBot)
+    return (
+      <li className="py-2.5">
+        <div className="text-ui-sm text-foreground">
+          {alone ? "Everywhere" : "Everywhere else"}
+        </div>
+        <div className="mt-0.5 text-ui-xs text-muted-foreground">
+          {words.elsewhere}
+        </div>
+      </li>
+    );
+  return (
+    <li className="py-2.5">
+      <div className="text-ui-sm text-foreground">
+        {alone ? words.elsewhere : "Everywhere else"}
+      </div>
+      <ListeningReceiver
+        bot={bot}
+        receiverChatId={null}
+        words={words}
+        beside={alone ? null : words.elsewhere}
+        thread={false}
+      />
+    </li>
+  );
+}
+
+/** What a server without the list answers for: nobody could set a level. */
+const NOTHING_SET: ConnectorPlacesResponse = {
+  places: [],
+  threads: [],
+  counts: { places: 0, threads: 0 },
+  levels: { place: [], thread: [] },
+  nextCursor: null,
+};
+
 function SetPlaces(
   props: PlacesProps & {
     readonly returned: boolean;
@@ -257,8 +343,9 @@ function SetPlaces(
   const { bot, provider, locked } = props;
   const read = useBotSetPlacesQuery(bot, provider, true);
   useRefetchOnWindowFocus(read.refetch);
-  const page = read.data;
-  if (!page)
+  const words = listeningWords(provider);
+  const page = read.data === null ? NOTHING_SET : read.data;
+  if (page === undefined)
     return (
       <PlacesStatus
         failed={read.isError}
@@ -282,34 +369,29 @@ function SetPlaces(
         levels={page.levels}
         dense={false}
       >
-        <li className="py-2.5">
-          <div className="text-ui-sm text-foreground">
-            {rows.length === 0 ? "Everywhere" : "Everywhere else"}
-          </div>
-          <div className="mt-0.5 text-ui-xs text-muted-foreground">
-            Mentions, direct messages, threads it follows
-          </div>
-        </li>
+        <Elsewhere bot={bot} words={words} alone={rows.length === 0} />
       </Places>
-      <div className="flex min-w-0 flex-col border-t border-border/60 pt-1">
-        {everything.length === 0 ? (
-          <p className="py-1.5 text-ui-xs text-muted-foreground">
-            In no channels yet
-          </p>
-        ) : (
-          <Button
-            ref={props.returned ? focusOnMount : undefined}
-            type="button"
-            variant="muted"
-            size="xs"
-            className="-mx-[calc(0.5rem+1px)] justify-between pointer-coarse:min-h-11"
-            onClick={props.onAll}
-          >
-            {everything.join(", ")}
-            <ChevronRight aria-hidden />
-          </Button>
-        )}
-      </div>
+      {words.countsAll ? (
+        <div className="flex min-w-0 flex-col border-t border-border/60 pt-1">
+          {everything.length === 0 ? (
+            <p className="py-1.5 text-ui-xs text-muted-foreground">
+              In no channels yet
+            </p>
+          ) : (
+            <Button
+              ref={props.returned ? focusOnMount : undefined}
+              type="button"
+              variant="muted"
+              size="xs"
+              className="-mx-[calc(0.5rem+1px)] justify-between pointer-coarse:min-h-11"
+              onClick={props.onAll}
+            >
+              {everything.join(", ")}
+              <ChevronRight aria-hidden />
+            </Button>
+          )}
+        </div>
+      ) : null}
     </>
   );
 }
@@ -328,9 +410,10 @@ function AllPlaces(props: PlacesProps): ReactNode {
       />
     );
   const { pages } = read.data;
+  const words = listeningWords(provider);
   const text = search.trim().toLowerCase();
   const found = (row: ConnectorPlaceRow): boolean =>
-    rowName(row).toLowerCase().includes(text) ||
+    rowName(row, words).toLowerCase().includes(text) ||
     threadPlace(row)?.toLowerCase().includes(text) === true;
   const groups = [
     {

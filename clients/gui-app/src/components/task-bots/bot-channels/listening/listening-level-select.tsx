@@ -2,11 +2,12 @@ import { useState, type ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
 import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
-import {
-  LEVEL_LABELS,
-  levelChoices,
-} from "@/components/task-bots/bot-channels/listening/listening-levels";
+import { levelChoices } from "@/components/task-bots/bot-channels/listening/listening-levels";
 import { rowName } from "@/components/task-bots/bot-channels/listening/listening-names";
+import {
+  levelLabel,
+  listeningWords,
+} from "@/components/task-bots/bot-channels/listening/listening-words";
 import {
   Select,
   SelectContent,
@@ -38,6 +39,7 @@ export function ListeningLevelSelect(props: {
   readonly locked: boolean;
 }): ReactNode {
   const { row } = props;
+  const words = listeningWords(props.provider);
   const phone = useBotEditorSheet();
   const save = useBotPlaceLevelSave(props.bot, props.provider, row);
   // Holds the level being saved, which is drawn until its save has settled.
@@ -67,7 +69,7 @@ export function ListeningLevelSelect(props: {
       >
         <SelectTrigger
           size={phone ? "sm" : "xs"}
-          aria-label={`What it hears in ${rowName(row)}`}
+          aria-label={`What it hears in ${rowName(row, words)}`}
           // Not `disabled`, which would drop the focus of whoever just picked.
           aria-disabled={saving}
           className="shrink-0 pointer-coarse:min-h-11"
@@ -77,7 +79,7 @@ export function ListeningLevelSelect(props: {
         <SelectContent align="end">
           {choices.map((choice) => (
             <SelectItem key={choice} value={choice}>
-              {LEVEL_LABELS[choice]}
+              {levelLabel(words, row, choice)}
             </SelectItem>
           ))}
         </SelectContent>

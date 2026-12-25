@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChannelRowMenu } from "@/components/task-bots/bot-channels/channel-row";
 import type { BotListeningPanelProps } from "@/components/task-bots/bot-channels/listening/bot-listening-panel";
@@ -24,6 +24,8 @@ export function useBotListening(args: {
   readonly disabled: boolean;
   /** The levels show, and cannot be changed. */
   readonly locked: boolean;
+  /** What else the panel sets there. With it the row opens on any server. */
+  readonly settings?: ReactNode;
   /** Closes the editor's other panels, then runs `then`. */
   readonly leaveOthers: (then: () => void) => void;
 }): {
@@ -40,7 +42,9 @@ export function useBotListening(args: {
     if (requested) settleBotListening();
   }, [requested]);
   const places = useBotSetPlacesQuery(bot, provider, connected === true);
-  const absent = connected === false || places.data === null;
+  const absent =
+    connected === false ||
+    (places.data === null && args.settings === undefined);
   // A service the bot leaves and joins again does not bring the panel back.
   if (absent && open) setOpen(false);
   // Until the first answer nobody knows whether there is a list to open. A
@@ -60,6 +64,7 @@ export function useBotListening(args: {
           provider,
           anchor,
           locked: args.locked,
+          settings: args.settings,
           onClose: () => setOpen(false),
         }
       : null,

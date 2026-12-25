@@ -1,4 +1,5 @@
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
+import type { ListeningWords } from "./listening-words";
 
 const UNNAMED: Readonly<Record<ConnectorPlaceRow["kind"], string>> = {
   public: "a channel",
@@ -22,16 +23,22 @@ export function placeName(
 }
 
 /** What a sentence calls a row, which is a place or a thread of one. */
-export function rowName({ thread, name, kind }: ConnectorPlaceRow): string {
+export function rowName(
+  { thread, name, kind }: ConnectorPlaceRow,
+  words: ListeningWords,
+): string {
   if (thread === null) return placeName(name, kind);
-  return name === "" ? "a thread" : name;
+  return name === "" ? words.unnamedThread : name;
 }
 
 /** A row's own first line. */
-export function rowTitle(row: ConnectorPlaceRow): string {
-  const name = rowName(row);
+export function rowTitle(
+  row: ConnectorPlaceRow,
+  words: ListeningWords,
+): string {
+  const name = rowName(row, words);
   if (row.name === "") return `${name.charAt(0).toUpperCase()}${name.slice(1)}`;
-  return row.thread === null ? name : `“${name}”`;
+  return row.thread === null || !words.quotesThreads ? name : `“${name}”`;
 }
 
 /** The place a thread is in. Null on a place. */

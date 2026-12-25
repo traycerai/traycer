@@ -27,7 +27,7 @@ import {
 } from "./mention-model";
 import type { BotMentionsForm } from "./use-bot-mentions";
 
-interface ServiceProps {
+export interface MentionServiceProps {
   readonly bot: ConnectorBotKey;
   readonly form: BotMentionsForm;
   readonly service: MentionService;
@@ -71,7 +71,7 @@ function useMentionFocus(
 }
 
 function MentionLine(
-  props: ServiceProps & { readonly workspace: MentionWorkspace },
+  props: MentionServiceProps & { readonly workspace: MentionWorkspace },
 ) {
   const { service, workspace, form, locked } = props;
   const { names } = form;
@@ -123,7 +123,7 @@ function MentionLine(
 }
 
 function MentionCopy(
-  props: ServiceProps & {
+  props: MentionServiceProps & {
     readonly workspace: MentionWorkspace;
     readonly name: string;
     readonly text: string | null;
@@ -193,8 +193,39 @@ function Place(props: {
   );
 }
 
-interface PlacesProps extends ServiceProps {
+interface PlacesProps extends MentionServiceProps {
   readonly where: NonNullable<MentionService["where"]>;
+}
+
+/** Everywhere, or the places that a service's bot is narrowed to. */
+export function MentionPlaces(props: PlacesProps) {
+  const { service, form, locked, where } = props;
+  const { choice, installs } = service;
+  return (
+    <>
+      <Place
+        label={where.allLabel}
+        checked={choice?.state === "everywhere"}
+        disabled={locked}
+        select={() => form.choose(service, "everywhere", [])}
+      />
+      {installs.map((install) =>
+        installs.length === 1 ? (
+          <InstallPlaces
+            key={install.installKey}
+            {...props}
+            installKey={install.installKey}
+          />
+        ) : (
+          <AccountPlaces
+            key={install.installKey}
+            {...props}
+            install={install}
+          />
+        ),
+      )}
+    </>
+  );
 }
 
 function InstallPlaces(props: PlacesProps & { readonly installKey: string }) {
@@ -286,7 +317,7 @@ const PROJECT_NOTES = {
 /** The projects no place lists: a connected one Traycer can't post to, and one
  * the bot is narrowed to that is no longer connected. */
 function ProjectPlaces(
-  props: ServiceProps & {
+  props: MentionServiceProps & {
     readonly installKey: string;
     readonly covered: BotTriggerScopeOptions["options"];
     readonly named: BotTriggerScopeOptions["options"];
@@ -372,7 +403,8 @@ function AccountPlaces(
   );
 }
 
-function ScopeToken(props: {
+/** The name of one place a bot is narrowed to. */
+export function ScopeToken(props: {
   readonly bot: ConnectorBotKey;
   readonly provider: MentionService["provider"];
   readonly where: NonNullable<MentionService["where"]>;
@@ -401,7 +433,7 @@ function ScopeToken(props: {
 }
 
 /** What to type on this service, and where when it is narrowed. */
-export function MentionDetails(props: ServiceProps) {
+export function MentionDetails(props: MentionServiceProps) {
   const { service, form } = props;
   const { provider, choice, where } = service;
   const badgeClass =
@@ -442,15 +474,15 @@ export function MentionDetails(props: ServiceProps) {
 }
 
 export function MentionPanel(
-  props: ServiceProps & {
+  props: MentionServiceProps & {
     /** Removing outlives the bot's sandbox, which locks everything else. */
     readonly removeLocked: boolean;
     readonly anchor: HTMLElement | null;
     readonly title: ReactNode;
   },
 ) {
-  const { service, form, locked, title, anchor } = props;
-  const { provider, choice, installs, workspaces, where } = service;
+  const { service, form, title, anchor } = props;
+  const { provider, workspaces, where } = service;
   const label = connectorProviderLabel(provider);
   const phone = useBotEditorSheet();
   const close = () => form.leave(() => {});
@@ -488,29 +520,7 @@ export function MentionPanel(
             aria-label="Where"
             className="flex min-w-0 flex-col rounded-md border p-1"
           >
-            <Place
-              label={where.allLabel}
-              checked={choice?.state === "everywhere"}
-              disabled={locked}
-              select={() => form.choose(service, "everywhere", [])}
-            />
-            {installs.map((install) =>
-              installs.length === 1 ? (
-                <InstallPlaces
-                  key={install.installKey}
-                  {...props}
-                  where={where}
-                  installKey={install.installKey}
-                />
-              ) : (
-                <AccountPlaces
-                  key={install.installKey}
-                  {...props}
-                  where={where}
-                  install={install}
-                />
-              ),
-            )}
+            <MentionPlaces {...props} where={where} />
           </div>
         </div>
       )}
