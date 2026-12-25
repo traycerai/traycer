@@ -99,3 +99,22 @@ export function connectorApprovalEnded(
     install.statusReason === SENTRY_APPROVAL_ENDED
   );
 }
+
+const copyListeners = new Set<(environmentId: string, id: string) => void>();
+
+/** Says that the message for a service's admin is on the clipboard. */
+export function noteApprovalMessageCopied(
+  environmentId: string,
+  catalogueId: string,
+): void {
+  for (const listener of copyListeners) listener(environmentId, catalogueId);
+}
+
+export function subscribeApprovalMessageCopied(
+  listener: (environmentId: string, catalogueId: string) => void,
+): () => void {
+  copyListeners.add(listener);
+  return () => {
+    copyListeners.delete(listener);
+  };
+}

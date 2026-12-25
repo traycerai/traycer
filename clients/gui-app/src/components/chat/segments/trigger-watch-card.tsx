@@ -1,16 +1,18 @@
 import { use, useState, type ReactNode } from "react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import { useBotConnectorRight } from "@/components/task-bots/bot-channels/use-bot-mentions";
 import { openBotTriggers } from "@/components/task-bots/bot-settings-dialog-store";
 import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
-import { Button } from "@/components/ui/button";
 import {
   useBindingsReadFor,
   useBotConnectorBindings,
   type BotBindingsList,
 } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { useTriggerChanges } from "@/hooks/bot-triggers/use-trigger-changes";
+import { OFFER_BY_RIGHT, type Offer } from "./answer-offer";
 import { BotHostLine } from "./bot-host-line";
+import { OfferedButton } from "./offered-button";
 import {
   TriggerProposalContext,
   useCanEditProposals,
@@ -53,11 +55,19 @@ interface WatchProps {
  */
 export function TriggerWatchCard(props: WatchProps): ReactNode {
   const session = use(TriggerProposalContext);
-  return session === null ? (
-    <GoneTrigger {...props} />
+  const canEdit = useCanEditProposals();
+  if (session === null) return <GoneTrigger {...props} />;
+  return canEdit ? (
+    <EditorsTrigger {...props} session={session} />
   ) : (
-    <ListedTrigger {...props} session={session} />
+    <ListedTrigger {...props} session={session} offer="gone" />
   );
+}
+
+/** Only for someone who can edit the bot is the connector right read. */
+function EditorsTrigger(props: SessionProps): ReactNode {
+  const right = useBotConnectorRight(props.session.bot);
+  return <ListedTrigger {...props} offer={OFFER_BY_RIGHT[right]} />;
 }
 
 function GoneTrigger(props: WatchProps): ReactNode {
@@ -92,7 +102,12 @@ interface SessionProps extends WatchProps {
   readonly session: TriggerProposalSession;
 }
 
-function ListedTrigger(props: SessionProps): ReactNode {
+interface ListedProps extends SessionProps {
+  /** The buttons that change it, by whether the server takes that. */
+  readonly offer: Offer;
+}
+
+function ListedTrigger(props: ListedProps): ReactNode {
   const { bot } = props.session;
   const list = useBotConnectorBindings(bot);
   const listed = list.data?.bindings.find(({ id }) => id === props.bindingId);
@@ -128,10 +143,9 @@ function triggerOf(
 }
 
 function LiveTrigger(
-  props: SessionProps & { readonly binding: Binding },
+  props: ListedProps & { readonly binding: Binding },
 ): ReactNode {
   const { session, binding, provider } = props;
-  const canEdit = useCanEditProposals();
   const { paused } = binding;
   const words = useTriggerRowWords({
     bot: session.bot,
@@ -147,7 +161,13 @@ function LiveTrigger(
         props,
         words ?? { line: props.line, week: null },
         paused,
-        canEdit ? <WatchActions session={session} binding={binding} /> : null,
+        props.offer === "gone" ? null : (
+          <WatchActions
+            session={session}
+            binding={binding}
+            offer={props.offer}
+          />
+        ),
       )}
       {paused ? null : <BotHostLine session={session} waiting="Incidents" />}
     </div>
@@ -158,10 +178,12 @@ function LiveTrigger(
 function WatchActions(props: {
   readonly session: TriggerProposalSession;
   readonly binding: Binding;
+  readonly offer: Offer;
 }): ReactNode {
   const {
     session: { bot },
     binding: { id, paused },
+    offer,
   } = props;
   const { applyTriggerChange, pending, failed } = useTriggerChanges(bot);
   return (
@@ -170,8 +192,8 @@ function WatchActions(props: {
         <FailedLine text="Couldn't save" className={undefined} />
       ) : null}
       {paused ? null : (
-        <Button
-          type="button"
+        <OfferedButton
+          offer={offer}
           size="sm"
           variant="outline"
           onClick={(press) =>
@@ -182,10 +204,10 @@ function WatchActions(props: {
           }
         >
           Edit
-        </Button>
+        </OfferedButton>
       )}
-      <Button
-        type="button"
+      <OfferedButton
+        offer={offer}
         size="sm"
         variant={paused ? "default" : "outline"}
         aria-busy={pending.has(id)}
@@ -197,7 +219,7 @@ function WatchActions(props: {
         }
       >
         {paused ? "Resume" : "Pause"}
-      </Button>
+      </OfferedButton>
     </>
   );
 }

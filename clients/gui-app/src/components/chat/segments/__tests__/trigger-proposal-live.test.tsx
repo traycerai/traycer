@@ -37,6 +37,7 @@ import type { GithubConnectorAccount } from "@traycer/protocol/environment/conne
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
+import { mentionsAnswer } from "@/components/chat/segments/__tests__/connector-right-fixture";
 import { TriggerProposalLive } from "@/components/chat/segments/trigger-proposal-live";
 import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
@@ -89,8 +90,13 @@ const state = vi.hoisted(() => ({
   standing: [] as ConnectorStandingRow[],
   standingReadFailure: null as BotConnectorSettingsResult | null,
   standingReadHold: null as Promise<void> | null,
+  mentionsHold: null as Promise<void> | null,
   standingWriteFailure: false,
   dismissed: false,
+  /** Set for a person without the connector right. */
+  noConnectorRight: false,
+  placementFailed: false,
+  mentionsFailure: false,
   requests: [] as unknown[],
   allowWrites: [] as unknown[],
   dismissRequests: [] as unknown[],
@@ -119,7 +125,7 @@ vi.mock("@/hooks/environment/use-host-own-environment", () => ({
   useHostOwnEnvironment: () => ({
     environmentId: "environment-1",
     resolved: true,
-    failed: false,
+    failed: state.placementFailed,
     local: false,
     retry: vi.fn(),
   }),
@@ -311,6 +317,43 @@ function bindingFor(
   };
 }
 
+function answerAllow(
+  write: Extract<
+    BotConnectorSettingsRequest,
+    { op: "bindings.allow" }
+  >["write"],
+): BotConnectorSettingsResult {
+  state.allowWrites.push(write);
+  if (state.allowFailure !== null) return state.allowFailure;
+  const binding = bindingFor(
+    write.installKey,
+    false,
+    state.alreadyAdded ? "manual" : "chat",
+    state.alreadyAdded ? null : BLOCK_ID,
+  );
+  const added: ConnectorBindingDetails = {
+    ...binding,
+    provider: connectorProviderIdSchema.parse(write.catalogueId),
+    scopeKey: write.scopeKey,
+    triggers: [{ kind: write.eventKind, parameters: write.filters }],
+  };
+  state.binding = added;
+  state.decision = {
+    state: "bound",
+    bindingId: added.id,
+    createdAt: added.createdAt,
+  };
+  if (state.allowAnswerLost) return { kind: "unavailable" };
+  return {
+    kind: "ok",
+    answer: {
+      op: "bindings.allow",
+      binding: added,
+      alreadyAdded: state.alreadyAdded,
+    },
+  };
+}
+
 function answer(
   request: BotConnectorSettingsRequest,
 ): BotConnectorSettingsResult {
@@ -338,39 +381,11 @@ function answer(
           descriptors: descriptors(state.installKeys, state.descriptorProvider),
         },
       };
-    case "bindings.allow": {
-      state.allowWrites.push(request.write);
-      if (state.allowFailure !== null) return state.allowFailure;
-      const binding = bindingFor(
-        request.write.installKey,
-        false,
-        state.alreadyAdded ? "manual" : "chat",
-        state.alreadyAdded ? null : BLOCK_ID,
-      );
-      const added: ConnectorBindingDetails = {
-        ...binding,
-        provider: connectorProviderIdSchema.parse(request.write.catalogueId),
-        scopeKey: request.write.scopeKey,
-        triggers: [
-          { kind: request.write.eventKind, parameters: request.write.filters },
-        ],
-      };
-      state.binding = added;
-      state.decision = {
-        state: "bound",
-        bindingId: added.id,
-        createdAt: added.createdAt,
-      };
-      if (state.allowAnswerLost) return { kind: "unavailable" };
-      return {
-        kind: "ok",
-        answer: {
-          op: "bindings.allow",
-          binding: added,
-          alreadyAdded: state.alreadyAdded,
-        },
-      };
-    }
+    case "mentions.list":
+      if (state.mentionsFailure) return { kind: "not_found" };
+      return mentionsAnswer(!state.noConnectorRight);
+    case "bindings.allow":
+      return answerAllow(request.write);
     case "standing.list":
       return (
         state.standingReadFailure ?? {
@@ -430,6 +445,8 @@ function mountForBlock(
           bot={bot}
           hostId={HOST_ID}
           canEdit={options.canEdit}
+          canWrite={options.canEdit}
+          canDismissConnect={options.canEdit}
         >
           <TriggerProposalLive blockId={blockId} proposal={proposal} />
         </TriggerProposalProvider>
@@ -437,6 +454,15 @@ function mountForBlock(
     </QueryClientProvider>
   );
   return Object.assign(render(tree), { queryClient: client });
+}
+
+/** An answer once it can be pressed: until then it waits in its place. */
+function pressable(name: string): Promise<HTMLButtonElement> {
+  return waitFor(() => {
+    const found = screen.getByRole<HTMLButtonElement>("button", { name });
+    expect(found.disabled).toBe(false);
+    return found;
+  });
 }
 
 beforeEach(() => {
@@ -479,8 +505,12 @@ beforeEach(() => {
   state.standing = [];
   state.standingReadFailure = null;
   state.standingReadHold = null;
+  state.mentionsHold = null;
   state.standingWriteFailure = false;
   state.dismissed = false;
+  state.noConnectorRight = false;
+  state.placementFailed = false;
+  state.mentionsFailure = false;
   state.requests = [];
   state.allowWrites = [];
   state.dismissRequests = [];
@@ -495,6 +525,7 @@ beforeEach(() => {
       const holds: Partial<Record<typeof request.op, Promise<void> | null>> = {
         "bindings.allow": state.allowHold,
         "standing.list": state.standingReadHold,
+        "mentions.list": state.mentionsHold,
       };
       return (holds[request.op] ?? Promise.resolve()).then(() => result);
     },
@@ -508,6 +539,70 @@ afterEach(() => {
 });
 
 describe("TriggerProposalLive", () => {
+  /** Each button that adds, with a proposal and accounts that offer it. */
+  const ADDING_STEPS: ReadonlyArray<{
+    readonly step: string;
+    readonly installKeys: string[];
+    readonly proposal: TriggerProposalStamp;
+  }> = [
+    {
+      step: "Allow",
+      installKeys: ["sentry-install-1"],
+      proposal: {
+        ...PROPOSAL,
+        installSnapshot: {
+          state: "connected",
+          installKeys: ["sentry-install-1"],
+        },
+      },
+    },
+    { step: "Connect", installKeys: [], proposal: PROPOSAL },
+  ];
+
+  it.each(ADDING_STEPS)(
+    "offers no $step without the connector right, and says who can",
+    async ({ step, installKeys, proposal }) => {
+      state.noConnectorRight = true;
+      state.installKeys = installKeys;
+      mount(proposal, { canEdit: true });
+
+      await screen.findByText("Ask a team admin to change the triggers.");
+
+      expect(screen.queryByRole("button", { name: step })).toBeNull();
+    },
+  );
+
+  it("offers no choice of account without the connector right", async () => {
+    state.noConnectorRight = true;
+    state.installKeys = ["sentry-install-1", "sentry-install-2"];
+    mount(
+      {
+        ...PROPOSAL,
+        installSnapshot: {
+          state: "connected",
+          installKeys: ["sentry-install-1", "sentry-install-2"],
+        },
+      },
+      { canEdit: true },
+    );
+
+    await screen.findByText("Ask a team admin to change the triggers.");
+
+    expect(screen.queryByRole("combobox", { name: "Account" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
+  });
+
+  it.each(ADDING_STEPS)(
+    "still offers $step when the right could not be read",
+    async ({ step, installKeys, proposal }) => {
+      state.mentionsFailure = true;
+      state.installKeys = installKeys;
+      mount(proposal, { canEdit: true });
+
+      expect(await screen.findByRole("button", { name: step })).toBeTruthy();
+    },
+  );
+
   function mountFocusedAssistant(input: {
     readonly proposal: TriggerProposalStamp;
     readonly canEdit: boolean;
@@ -547,6 +642,8 @@ describe("TriggerProposalLive", () => {
                 bot={input.bot}
                 hostId={HOST_ID}
                 canEdit={input.canEdit}
+                canWrite={input.canEdit}
+                canDismissConnect={input.canEdit}
               >
                 <AssistantMessageBody
                   turnId={null}
@@ -607,7 +704,7 @@ describe("TriggerProposalLive", () => {
           installKeys: ["sentry-install-1"],
         },
       });
-      const allow = await screen.findByRole("button", { name: "Allow" });
+      const allow = await pressable("Allow");
 
       expect(
         screen
@@ -654,7 +751,7 @@ describe("TriggerProposalLive", () => {
     expect(trigger.textContent).toContain("Sentry");
     expect(trigger.textContent).toContain("checkout-web");
     expect(trigger.textContent).toContain("Issue created");
-    expect(trigger.textContent).toContain("Level · fatal");
+    expect(trigger.textContent).toContain("Fatal");
     if (request === null) {
       throw new Error("Expected the trigger request bubble.");
     }
@@ -676,7 +773,7 @@ describe("TriggerProposalLive", () => {
       expect(screen.queryByText("Needs you")).toBeNull();
       expect(trigger.textContent).toContain("Sentry");
       expect(trigger.textContent).toContain("checkout-web");
-      expect(trigger.textContent).toContain("Level · fatal");
+      expect(trigger.textContent).toContain("Fatal");
       if (request === null) {
         throw new Error("Expected the trigger request bubble.");
       }
@@ -688,7 +785,7 @@ describe("TriggerProposalLive", () => {
 
   it("connects to Sentry, re-reads accounts, allows once, then opens Manage triggers", async () => {
     const view = mount(PROPOSAL, { canEdit: true });
-    await screen.findByRole("button", { name: "Connect" });
+    await pressable("Connect");
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     const visit = await screen.findByTestId("connector-settings-visit");
     expect(visit.getAttribute("data-catalogue")).toBe("sentry");
@@ -696,7 +793,7 @@ describe("TriggerProposalLive", () => {
     state.installKeys = ["sentry-install-1"];
     fireEvent.click(screen.getByRole("button", { name: "Finish connection" }));
 
-    const allow = await screen.findByRole("button", { name: "Allow" });
+    const allow = await pressable("Allow");
     expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
     fireEvent.click(allow);
     await screen.findByText("Trigger added");
@@ -732,7 +829,7 @@ describe("TriggerProposalLive", () => {
       releaseInvalidation = resolve;
     });
     mount(PROPOSAL, { canEdit: true });
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await pressable("Connect"));
     await screen.findByTestId("connector-settings-visit");
 
     state.installKeys = ["install-b"];
@@ -759,7 +856,7 @@ describe("TriggerProposalLive", () => {
     expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
     state.returnedInstallKey = "install-b";
     fireEvent.click(screen.getByRole("button", { name: "Finish connection" }));
-    const allow = await screen.findByRole("button", { name: "Allow" });
+    const allow = await pressable("Allow");
     expect(state.allowWrites).toHaveLength(0);
     fireEvent.click(allow);
     await screen.findByText("Trigger added");
@@ -780,7 +877,7 @@ describe("TriggerProposalLive", () => {
       };
       mountView(proposal);
       await screen.findByText("Connection changed");
-      fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+      fireEvent.click(await pressable("Connect"));
       await screen.findByTestId("connector-settings-visit");
       fireEvent.click(
         screen.getByRole("button", { name: "Finish connection" }),
@@ -800,7 +897,7 @@ describe("TriggerProposalLive", () => {
       releaseInvalidation = resolve;
     });
     mount(PROPOSAL, { canEdit: true });
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await pressable("Connect"));
     await screen.findByTestId("connector-settings-visit");
     const descriptorReadsBeforeVisit = state.descriptorReads;
     state.installKeys = ["sentry-install-1"];
@@ -808,7 +905,7 @@ describe("TriggerProposalLive", () => {
     await waitFor(() => expect(state.invalidationCalls).toBe(1));
 
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    await screen.findByRole("button", { name: "Connect" });
+    await pressable("Connect");
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     await screen.findByTestId("connector-settings-visit");
 
@@ -828,6 +925,18 @@ describe("TriggerProposalLive", () => {
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
   });
 
+  it("keeps Connect's place while the computer's own could not be read", async () => {
+    state.placementFailed = true;
+    mount(PROPOSAL, { canEdit: true });
+    await screen.findByRole("button", { name: "Retry" });
+
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    const kept = screen.getByText<HTMLButtonElement>("Connect", {
+      selector: "button",
+    });
+    expect(kept.disabled).toBe(true);
+  });
+
   it("turns a failed fresh descriptor read into Unavailable", async () => {
     state.installKeys = ["sentry-install-1"];
     const proposal: TriggerProposalStamp = {
@@ -838,7 +947,7 @@ describe("TriggerProposalLive", () => {
       },
     };
     mount(proposal, { canEdit: true });
-    const allow = await screen.findByRole("button", { name: "Allow" });
+    const allow = await pressable("Allow");
     state.descriptorFailure = true;
     fireEvent.click(allow);
     await screen.findByText("Unavailable");
@@ -859,7 +968,7 @@ describe("TriggerProposalLive", () => {
         },
       };
       mountView(proposal);
-      fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+      fireEvent.click(await pressable("Allow"));
       await screen.findByText(
         "No longer available. Ask the bot to propose this trigger again.",
       );
@@ -887,10 +996,12 @@ describe("TriggerProposalLive", () => {
     };
     mount(proposal, { canEdit: true });
     const allow = await screen.findByRole("button", { name: "Allow" });
+    const account = screen.getByRole("combobox", { name: "Account" });
+    await waitFor(() => expect(account).toHaveProperty("disabled", false));
     expect(allow).toHaveProperty("disabled", true);
     expect(state.allowWrites).toHaveLength(0);
 
-    await user.click(screen.getByRole("combobox", { name: "Account" }));
+    await user.click(account);
     expect(
       screen.queryByRole("option", { name: "Account replacement-install" }),
     ).toBeNull();
@@ -922,7 +1033,7 @@ describe("TriggerProposalLive", () => {
         },
       };
       mount(proposal, { canEdit: true });
-      await screen.findByRole("button", { name: "Connect" });
+      await pressable("Connect");
       expect(screen.queryByText("Connection changed") !== null).toBe(
         provider === "github",
       );
@@ -954,7 +1065,7 @@ describe("TriggerProposalLive", () => {
 
     async function openVisit(): Promise<void> {
       mount(GITHUB_PROPOSAL, { canEdit: true });
-      fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+      fireEvent.click(await pressable("Connect"));
       await screen.findByTestId("connector-settings-visit");
     }
 
@@ -967,7 +1078,7 @@ describe("TriggerProposalLive", () => {
       fireEvent.click(
         screen.getByRole("button", { name: "Finish connection" }),
       );
-      const allow = await screen.findByRole("button", { name: "Allow" });
+      const allow = await pressable("Allow");
 
       expect(screen.queryByRole("combobox", { name: "Account" })).toBeNull();
       expect(allow).toHaveProperty("disabled", false);
@@ -1008,7 +1119,7 @@ describe("TriggerProposalLive", () => {
       fireEvent.click(
         screen.getByRole("button", { name: "Finish connection" }),
       );
-      const allow = await screen.findByRole("button", { name: "Allow" });
+      const allow = await pressable("Allow");
 
       expect(screen.queryByRole("combobox", { name: "Account" })).toBeNull();
       expect(allow).toHaveProperty("disabled", false);
@@ -1036,7 +1147,7 @@ describe("TriggerProposalLive", () => {
       fireEvent.click(
         screen.getByRole("button", { name: "Finish connection" }),
       );
-      const allow = await screen.findByRole("button", { name: "Allow" });
+      const allow = await pressable("Allow");
 
       state.githubAccounts = [
         FIRST,
@@ -1059,7 +1170,7 @@ describe("TriggerProposalLive", () => {
       fireEvent.click(
         screen.getByRole("button", { name: "Finish connection" }),
       );
-      const allow = await screen.findByRole("button", { name: "Allow" });
+      const allow = await pressable("Allow");
       state.failCloudRead = true;
       fireEvent.click(allow);
       await screen.findByText("Couldn’t add trigger");
@@ -1164,7 +1275,7 @@ describe("TriggerProposalLive", () => {
       },
     };
     mount(proposal, { canEdit: true });
-    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+    fireEvent.click(await pressable("Allow"));
     await screen.findByText("Already added");
     expect(state.binding?.origin).toBe("manual");
     expect(state.binding?.originRef).toBeNull();
@@ -1186,7 +1297,7 @@ describe("TriggerProposalLive", () => {
       { canEdit: true },
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+    fireEvent.click(await pressable("Allow"));
 
     await screen.findByText("Trigger resumed");
     expect(screen.queryByText("Already added")).toBeNull();
@@ -1209,7 +1320,7 @@ describe("TriggerProposalLive", () => {
       },
     };
     mount(proposal, { canEdit: true });
-    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+    fireEvent.click(await pressable("Allow"));
     await screen.findByText("Already added");
     expect(state.binding?.origin).toBe("manual");
     expect(state.binding?.originRef).toBeNull();
@@ -1373,9 +1484,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     });
     mount(HELD, { canEdit: true });
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Always allow" }),
-    );
+    fireEvent.click(await pressable("Always allow"));
     await waitFor(() => expect(state.allowWrites).toHaveLength(1));
     expect(writes()).toEqual(["bindings.allow"]);
     release();
@@ -1398,7 +1507,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     async ({ heldBecause }) => {
       mount({ ...HELD, heldBecause }, { canEdit: true });
 
-      await screen.findByRole("button", { name: "Allow" });
+      await pressable("Allow");
 
       expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
       expect(ops()).not.toContain("standing.list");
@@ -1420,7 +1529,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     state.standingReadFailure = failure;
     const view = mount(HELD, { canEdit: true });
 
-    await screen.findByRole("button", { name: "Allow" });
+    await pressable("Allow");
     await waitFor(() =>
       expect(standingQueryStatus(view.queryClient)).toBe(status),
     );
@@ -1428,25 +1537,42 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
   });
 
-  it("is not offered while the list is still being read", async () => {
+  it("is drawn disabled, beside Not now, until the connector right is read", async () => {
+    let release = (): void => undefined;
+    state.mentionsHold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mount(HELD, { canEdit: true });
+
+    await pressable("Not now");
+    await waitFor(() => expect(ops()).toContain("mentions.list"));
+    expect(button("Always allow").disabled).toBe(true);
+    expect(button("Allow").disabled).toBe(true);
+
+    release();
+    await pressable("Allow");
+    await pressable("Always allow");
+  });
+
+  it("waits in its place, disabled, while the list is still being read", async () => {
     let release = (): void => undefined;
     state.standingReadHold = new Promise<void>((resolve) => {
       release = resolve;
     });
     mount(HELD, { canEdit: true });
 
-    await screen.findByRole("button", { name: "Allow" });
-    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+    await pressable("Allow");
+    expect(button("Always allow").disabled).toBe(true);
 
     release();
-    await screen.findByRole("button", { name: "Always allow" });
+    await pressable("Always allow");
   });
 
   it("is not offered where the bot already may in this service", async () => {
     state.standing = [standingRow("sentry")];
     const view = mount(HELD, { canEdit: true });
 
-    await screen.findByRole("button", { name: "Allow" });
+    await pressable("Allow");
     await waitFor(() =>
       expect(standingQueryStatus(view.queryClient)).toBe("success"),
     );
@@ -1458,16 +1584,14 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     state.standing = [standingRow("github")];
     mount(HELD, { canEdit: true });
 
-    await screen.findByRole("button", { name: "Always allow" });
+    await pressable("Always allow");
   });
 
   it("allows nothing for good where the trigger can't be added", async () => {
     state.allowFailure = { kind: "not_found" };
     mount(HELD, { canEdit: true });
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Always allow" }),
-    );
+    fireEvent.click(await pressable("Always allow"));
     await screen.findByText(
       "No longer available. Ask the bot to propose this trigger again.",
     );
@@ -1478,11 +1602,11 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
 
   it("allows nothing for good where the press added nothing", async () => {
     mount(HELD, { canEdit: true });
-    const always = await screen.findByRole("button", { name: "Always allow" });
+    const always = await pressable("Always allow");
     state.installKeys = [];
 
     fireEvent.click(always);
-    await screen.findByRole("button", { name: "Connect" });
+    await pressable("Connect");
     await waitFor(() => expect(button("Connect").disabled).toBe(false));
 
     expect(writes()).toEqual([]);
@@ -1493,9 +1617,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     state.standingWriteFailure = true;
     mount(HELD, { canEdit: true });
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Always allow" }),
-    );
+    fireEvent.click(await pressable("Always allow"));
 
     await waitFor(() =>
       expect(failed).toHaveBeenCalledExactlyOnceWith(
@@ -1508,7 +1630,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
 
   it("allows only this trigger from a plain Allow", async () => {
     mount(HELD, { canEdit: true });
-    await screen.findByRole("button", { name: "Always allow" });
+    await pressable("Always allow");
 
     fireEvent.click(button("Allow"));
     await screen.findByText("Trigger added");
@@ -1581,9 +1703,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
       async ({ card, land, standingFails, sent, toasts }) => {
         state.standingWriteFailure = standingFails;
         mount(HELD, { canEdit: true });
-        const always = await screen.findByRole("button", {
-          name: "Always allow",
-        });
+        const always = await pressable("Always allow");
         land();
 
         fireEvent.click(always);
@@ -1603,9 +1723,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
       state.allowAnswerLost = true;
       mount(HELD, { canEdit: true });
 
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Always allow" }),
-      );
+      fireEvent.click(await pressable("Always allow"));
       await waitFor(() => expect(state.allowWrites).toHaveLength(1));
       state.listFailure = true;
       release();
@@ -1617,7 +1735,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     it("allows only this trigger from a plain Allow whose answer is lost", async () => {
       state.allowAnswerLost = true;
       mount(HELD, { canEdit: true });
-      await screen.findByRole("button", { name: "Always allow" });
+      await pressable("Always allow");
 
       fireEvent.click(button("Allow"));
       await screen.findByText("Trigger added");
@@ -1650,7 +1768,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
       state.allowFailure = { kind: "unavailable" };
       mount({ ...HELD, heldBecause }, { canEdit: true });
 
-      fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+      fireEvent.click(await pressable("Allow"));
 
       await screen.findByText(words);
       expect(state.allowWrites).toHaveLength(1);
@@ -1668,7 +1786,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
   ])("sends the events to $name as the card says", async ({ to, sent }) => {
     mount({ ...HELD, heldBecause: undefined, to }, { canEdit: true });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+    fireEvent.click(await pressable("Allow"));
     await screen.findByText("Trigger added");
 
     expect(state.allowWrites).toEqual([expect.objectContaining({ to: sent })]);

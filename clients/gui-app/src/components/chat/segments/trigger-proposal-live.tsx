@@ -20,6 +20,8 @@ import {
   openBotTriggers,
   type ProposedStart,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import { useBotConnectorRight } from "@/components/task-bots/bot-channels/use-bot-mentions";
+import { AskAdminLine } from "@/components/task-bots/bot-triggers/ask-admin-line";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -50,12 +52,15 @@ import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+import { cn } from "@/lib/utils";
 import {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
   isBotConnectorRead,
   isConnectorServiceRead,
 } from "@/lib/query-keys";
+import { OFFER_BY_RIGHT, offerOfBoth, type Offer } from "./answer-offer";
+import { OfferedButton } from "./offered-button";
 import { REQUEST_PROPOSAL_TARGET } from "./request-look";
 import type { RenderProposalRequest } from "./request-shell";
 import { proposalFindUnitId } from "./proposal-card-text";
@@ -485,35 +490,45 @@ function useProposalWrites(
   };
 }
 
+interface AlwaysAllow {
+  readonly offer: Offer;
+  readonly allow: () => Promise<void>;
+}
+
 /**
  * Lets the bot set up triggers of this service without asking. `null` where
- * that isn't what the bot waits for, where it may already, and on a server
- * that keeps no such list. In PagerDuty it is a yes for the account the card
- * is for, and a yes for another one doesn't hide it.
+ * that isn't what the bot waits for. Not offered where it may already, where
+ * that can't be read, and on a server that keeps no such list. In PagerDuty it
+ * is a yes for the account the card is for, and a yes for another one doesn't
+ * hide it.
  */
 function useAlwaysAllow(
   bot: ConnectorBotKey,
   proposal: TriggerProposalStamp,
   chosen: ProposedAccount | undefined,
-): (() => Promise<void>) | null {
+): AlwaysAllow | null {
   const provider =
     proposal.heldBecause === "allow"
       ? connectorCatalogueProvider(proposal.catalogueId)
       : null;
   const standing = useBotStanding(provider === null ? null : bot);
-  if (provider === null || standing.status !== "ready") return null;
+  if (provider === null) return null;
   const installKey = setUpIsPerAccount(provider)
     ? chosen?.installKey
     : undefined;
   const action = CONNECTOR_SET_UP_ACTION;
-  return standing.rows.some(
+  const already = standing.rows.some(
     (row) =>
       row.provider === provider &&
       row.action === action &&
       row.installKey === installKey,
-  )
-    ? null
-    : () => standing.allow({ provider, action, installKey });
+  );
+  const answered: Offer =
+    standing.status === "ready" && !already ? "ready" : "gone";
+  return {
+    offer: standing.status === "loading" ? "waiting" : answered,
+    allow: () => standing.allow({ provider, action, installKey }),
+  };
 }
 
 function proposalStatus(
@@ -546,6 +561,11 @@ function proposalVerdict(view: ProposalView) {
     view.status === "Disconnected"
     ? view.status
     : null;
+}
+
+/** Whether the request's own button would add the trigger, or lead to it. */
+function adds(view: ProposalView) {
+  return view.action === "allow" || view.action === "connect";
 }
 
 function dismissible(view: ProposalView) {
@@ -711,6 +731,7 @@ function EditableCard(props: EditableProps) {
     duplicate,
   );
   const [selection, select] = useState("");
+  const right = useBotConnectorRight(bot);
   const chosen = selectedAccount(view, selection);
   const allowLater = useAlwaysAllow(bot, proposal, chosen);
   const row = rowProvider(proposal.catalogueId);
@@ -736,6 +757,7 @@ function EditableCard(props: EditableProps) {
   const canPress = !busy && viewer.ready && !loading;
   function approve(always: (() => Promise<void>) | null) {
     if (!canPress || !mayWrite() || !chosen || scopeGone || inFlight()) return;
+    if (right !== "may") return;
     const release = slot.take("allow");
     if (release)
       void add(
@@ -795,10 +817,27 @@ function EditableCard(props: EditableProps) {
       disconnected={disconnected}
       status={status}
       verdict={proposalVerdict(view)}
+      retry={
+        retry ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!canPress}
+            onClick={() => {
+              if (placement.failed) placement.retry();
+              void refresh();
+            }}
+          >
+            Retry
+          </Button>
+        ) : null
+      }
       actions={
         <ProposalActions
           focused={props.renderRequest !== undefined}
           view={view}
+          offer={OFFER_BY_RIGHT[right]}
           chosen={chosen?.installKey}
           select={select}
           canPress={canPress}
@@ -815,56 +854,74 @@ function EditableCard(props: EditableProps) {
                   session.connect(connect);
                 }
           }
-          edit={scopeGone ? null : editsProposed(props, chosen, replaces)}
+          edit={editsProposed(props, chosen, replaces)}
           allowLabel={allowLabel(proposal)}
           approve={scopeGone ? null : () => approve(null)}
-          always={allowLater === null ? null : () => approve(allowLater)}
-          retry={
-            retry
-              ? () => {
-                  if (placement.failed) placement.retry();
-                  void refresh();
+          always={
+            allowLater === null
+              ? null
+              : {
+                  offer: allowLater.offer,
+                  press: () => approve(allowLater.allow),
                 }
-              : null
           }
+          retrying={retry}
         />
       }
     />
   );
 }
 
+/** Allows this trigger, and the bot's later ones of the service with it. */
+interface AlwaysAnswer {
+  readonly offer: Offer;
+  readonly press: () => void;
+}
+
 function AllowButtons(props: {
   readonly className: string | undefined;
+  readonly offer: Offer;
   readonly disabled: boolean;
   readonly label: "Allow" | "Resume";
-  readonly approve: () => void;
-  /** Allows this trigger, and the bot's later ones of the service with it. */
-  readonly always: (() => void) | null;
+  readonly edit: ((opener: HTMLElement) => void) | null;
+  readonly approve: (() => void) | undefined;
+  readonly always: AlwaysAnswer | null;
 }) {
-  const { className, disabled, label, approve, always } = props;
+  const { className, offer, disabled, label, edit, approve, always } = props;
   return (
     <>
+      {edit === null ? null : (
+        <OfferedButton
+          offer={offer}
+          size="sm"
+          variant="outline"
+          disabled={disabled}
+          onClick={(press) => edit(press.currentTarget)}
+        >
+          Edit
+        </OfferedButton>
+      )}
       {always === null ? null : (
-        <Button
-          type="button"
+        <OfferedButton
+          offer={offerOfBoth(offer, always.offer)}
           size="sm"
           variant="outline"
           className={className}
           disabled={disabled}
-          onClick={always}
+          onClick={always.press}
         >
           Always allow
-        </Button>
+        </OfferedButton>
       )}
-      <Button
-        type="button"
+      <OfferedButton
+        offer={offer}
         size="sm"
         className={className}
         disabled={disabled}
         onClick={approve}
       >
         {label}
-      </Button>
+      </OfferedButton>
     </>
   );
 }
@@ -872,6 +929,7 @@ function AllowButtons(props: {
 function ProposalActions({
   focused,
   view,
+  offer,
   chosen,
   select,
   canPress,
@@ -882,10 +940,12 @@ function ProposalActions({
   allowLabel,
   approve,
   always,
-  retry,
+  retrying,
 }: {
   readonly focused: boolean;
   readonly view: ProposalView;
+  /** By whether the person may add at all. */
+  readonly offer: Offer;
   readonly chosen: string | undefined;
   readonly select: (key: string) => void;
   readonly canPress: boolean;
@@ -896,14 +956,16 @@ function ProposalActions({
   readonly edit: ((opener: HTMLElement) => void) | null;
   readonly allowLabel: "Allow" | "Resume";
   readonly approve: (() => void) | null;
-  readonly always: (() => void) | null;
-  readonly retry: (() => void) | null;
+  readonly always: AlwaysAnswer | null;
+  readonly retrying: boolean;
 }) {
   const target = focused ? REQUEST_PROPOSAL_TARGET : undefined;
+  const askAdmin = offer === "gone" && adds(view);
   return (
     <>
       <ProposalAccount
         view={view}
+        offer={offer}
         chosen={chosen}
         select={select}
         canPress={canPress}
@@ -919,83 +981,85 @@ function ProposalActions({
           Manage
         </Button>
       ) : null}
-      {/* One group: beside a status they wrap to a new row together. */}
-      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
-        {decline === null ? null : (
-          <DeclineProposal
-            focused={focused}
-            canPress={canPress}
-            decline={decline}
-          />
+      {/* One group: beside a status they wrap to a new row together. The line
+          beside them wraps under them, so it moves none. */}
+      <div
+        className={cn(
+          "ml-auto flex min-w-0 flex-row-reverse flex-wrap items-center gap-2",
+          askAdmin && "grow",
         )}
-        {view.action === "connect" && retry === null ? (
-          <Button
-            type="button"
-            size="sm"
-            className={target}
-            disabled={!canPress || connect === null}
-            onClick={connect ?? undefined}
-          >
-            Connect
-          </Button>
-        ) : null}
-        {edit === null ? null : (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={!canPress}
-            onClick={(press) => edit(press.currentTarget)}
-          >
-            Edit
-          </Button>
-        )}
-        {view.action === "allow" && approve !== null ? (
-          <AllowButtons
-            label={allowLabel}
-            className={target}
-            disabled={!canPress || chosen === undefined}
-            approve={approve}
-            always={always}
-          />
-        ) : null}
-        {retry !== null ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={!canPress}
-            onClick={retry}
-          >
-            Retry
-          </Button>
-        ) : null}
+      >
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+          {decline === null ? null : (
+            <DeclineProposal
+              focused={focused}
+              canPress={canPress}
+              decline={decline}
+            />
+          )}
+          {view.action === "connect" ? (
+            <OfferedButton
+              offer={retrying ? "gone" : offer}
+              size="sm"
+              className={target}
+              disabled={!canPress || connect === null}
+              onClick={connect ?? undefined}
+            >
+              Connect
+            </OfferedButton>
+          ) : null}
+          {view.action === "allow" ? (
+            <AllowButtons
+              label={allowLabel}
+              className={target}
+              offer={approve === null ? "gone" : offer}
+              disabled={!canPress || chosen === undefined}
+              edit={edit}
+              approve={approve ?? undefined}
+              always={always}
+            />
+          ) : null}
+        </div>
+        <AskAdminLine shown={askAdmin} className="mr-auto" />
       </div>
     </>
   );
 }
 
+/** The choice among accounts. Like the answers, it goes without moving them. */
 function ProposalAccount({
   view,
+  offer,
   chosen,
   select,
   canPress,
 }: {
   readonly view: ProposalView;
+  readonly offer: Offer;
   readonly chosen: string | undefined;
   readonly select: (key: string) => void;
   readonly canPress: boolean;
 }) {
   if (view.action !== "allow" || !view.requireChoice) return null;
+  const gone = offer === "gone";
   return (
-    <Select value={chosen ?? ""} onValueChange={select} disabled={!canPress}>
-      <SelectTrigger size="sm" className="w-full min-w-0" aria-label="Account">
+    <Select
+      value={chosen ?? ""}
+      onValueChange={select}
+      disabled={!canPress || offer !== "ready"}
+    >
+      <SelectTrigger
+        size="sm"
+        className={cn("w-full min-w-0", gone && "invisible")}
+        aria-label="Account"
+        aria-hidden={gone ? true : undefined}
+      >
         <SelectValue placeholder="Choose account" />
       </SelectTrigger>
       <SelectContent>
         {view.accounts.map((row) => (
           <SelectItem key={row.installKey} value={row.installKey}>
-            {row.accountDisplayName ?? row.installKey}
+            {row.accountDisplayName ?? "1 account"}
           </SelectItem>
         ))}
       </SelectContent>

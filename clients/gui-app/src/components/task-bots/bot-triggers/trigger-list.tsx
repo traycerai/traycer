@@ -28,6 +28,10 @@ export function TriggerList(props: {
   readonly triggers: readonly ListedTrigger[];
   /** Whether the list is on the screen. */
   readonly shown: boolean;
+  /** The server refuses this person every change, so nothing offers one. */
+  readonly readOnly: boolean;
+  /** Keeps out the reads of the names. */
+  readonly readsHeld: boolean;
   /** Only removing still works once the bot's sandbox is gone. */
   readonly sandboxRemoved: boolean;
   readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
@@ -54,7 +58,7 @@ export function TriggerList(props: {
   );
   const mayReconnect = useMayChangeConnectors(
     props.hostId,
-    ended.length > 0 && !sandboxRemoved,
+    ended.length > 0 && !sandboxRemoved && !props.readOnly,
   );
   if (rows.length === 0) return null;
   return (
@@ -70,7 +74,7 @@ export function TriggerList(props: {
               text={`${serviceName} access ended`}
               className={undefined}
             />
-            {mayReconnect ? (
+            {mayReconnect && !props.readOnly ? (
               <Button
                 type="button"
                 size="sm"
@@ -98,6 +102,8 @@ export function TriggerList(props: {
             service={service}
             live={!sandboxRemoved && !accessEnded(service)}
             shown={props.shown}
+            namesHeld={props.readsHeld}
+            readOnly={props.readOnly}
             supportsPause={controller.supportsPause}
             projectOff={props.projectOff(item.binding)}
             disabled={disabled}

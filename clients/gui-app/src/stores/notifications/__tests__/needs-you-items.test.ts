@@ -164,9 +164,13 @@ describe("selectNeedsYouItems", () => {
     {
       cause: "sign_in" as const,
       account: "Priya’s Account",
-      ask: "Sign-in to Priya’s Account ran out",
+      ask: "Priya’s Account can’t be used right now",
     },
-    { cause: "sign_in" as const, account: null, ask: "Its sign-in ran out" },
+    {
+      cause: "sign_in" as const,
+      account: null,
+      ask: "Its AI account can’t be used right now",
+    },
     {
       cause: "access_ended" as const,
       account: null,

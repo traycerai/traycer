@@ -62,7 +62,7 @@ function ServiceRow(props: {
           type="button"
           size="xs"
           variant="outline"
-          className="ml-auto"
+          className="ml-auto pointer-coarse:min-h-11"
           aria-label={`Connect ${labels.serviceName}`}
           disabled={disabled}
           onClick={() => props.onConnect(provider)}

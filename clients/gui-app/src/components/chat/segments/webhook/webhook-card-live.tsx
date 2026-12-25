@@ -1,3 +1,4 @@
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   use,
   useEffect,
@@ -16,7 +17,14 @@ import {
   useCanEditProposals,
   type TriggerProposalSession,
 } from "@/components/chat/segments/trigger-proposal-context";
+import {
+  OFFER_BY_RIGHT,
+  type Offer,
+} from "@/components/chat/segments/answer-offer";
+import { OfferedButton } from "@/components/chat/segments/offered-button";
 import { openBotWebhook } from "@/components/task-bots/bot-settings-dialog-store";
+import { useBotConnectorRight } from "@/components/task-bots/bot-channels/use-bot-mentions";
+import { AskAdminLine } from "@/components/task-bots/bot-triggers/ask-admin-line";
 import { useWebhookActions } from "@/components/task-bots/bot-triggers/webhook/use-webhook-actions";
 import type { WebhookActions } from "@/components/task-bots/bot-triggers/webhook/webhook-actions";
 import { WebhookAddressAndKey } from "@/components/task-bots/bot-triggers/webhook/webhook-copy-field";
@@ -165,17 +173,16 @@ function BotWebhookCard(
       </PlainCard>
     );
   }
+  if (!canEdit) return <PlainCard {...shared}>{null}</PlainCard>;
   return (
-    <PlainCard {...shared}>
-      {canEdit ? (
-        <Answers
-          body={view.body}
-          answer={answer}
-          publishedCopy={publishedCopy}
-          onPress={pressed}
-        />
-      ) : null}
-    </PlainCard>
+    <EditorPlainCard
+      {...shared}
+      bot={bot}
+      body={view.body}
+      answer={answer}
+      publishedCopy={publishedCopy}
+      onPress={pressed}
+    />
   );
 }
 
@@ -184,6 +191,33 @@ interface SharedCardProps {
   readonly view: WebhookCardView;
   readonly section: RefObject<HTMLElement | null> | undefined;
   readonly receiver: ReactNode;
+}
+
+/**
+ * That card for someone who can edit the bot. Only they have answers, so only
+ * they read the connector right, which the adding ones wait for.
+ */
+function EditorPlainCard(
+  props: SharedCardProps & {
+    readonly bot: ConnectorBotKey;
+    readonly body: WebhookCardBody;
+    readonly answer: WebhookCardAnswer;
+    readonly publishedCopy: boolean;
+    readonly onPress: () => void;
+  },
+): ReactNode {
+  const right = useBotConnectorRight(props.bot);
+  return (
+    <PlainCard {...props}>
+      <Answers
+        body={props.body}
+        offer={OFFER_BY_RIGHT[right]}
+        answer={props.answer}
+        publishedCopy={props.publishedCopy}
+        onPress={props.onPress}
+      />
+    </PlainCard>
+  );
 }
 
 /** The card while there is nothing to do to its webhook. */
@@ -244,26 +278,30 @@ function Outcome(props: {
 
 /**
  * The card's answers for a person who can edit the bot. In a published copy
- * the ones its computer has to take stay in view, disabled.
+ * the ones its computer has to take stay in view, disabled. Without the
+ * connector right none of them adds, and until it is read those that do wait.
  */
 function Answers(props: {
   readonly body: WebhookCardBody;
+  /** The answers that add, by the connector right. */
+  readonly offer: Offer;
   readonly answer: WebhookCardAnswer;
   readonly publishedCopy: boolean;
   readonly onPress: () => void;
 }): ReactNode {
-  const { body, answer, publishedCopy } = props;
+  const { body, offer, answer, publishedCopy } = props;
   const button = (
     label: string,
     variant: "ghost" | "outline" | "default",
     choice: {
+      readonly offer: Offer;
       readonly sends: WebhookCardAnswer["sending"];
       /** Null while there is nothing to send, or nobody to take it. */
       readonly press: (() => void) | null;
     },
   ): ReactNode => (
-    <Button
-      type="button"
+    <OfferedButton
+      offer={choice.offer}
       size="default-touch"
       variant={variant}
       disabled={choice.press === null}
@@ -275,18 +313,26 @@ function Answers(props: {
     >
       {answer.sending === choice.sends ? <Sending /> : null}
       {label}
-    </Button>
+    </OfferedButton>
   );
   const allow = (always: boolean) => ({
+    offer,
     sends: "allow" as const,
     press: publishedCopy ? null : () => answer.allow(always),
   });
   if (body.kind === "failed") {
     return (
-      <Outcome
-        body={body}
-        action={button("Try again", "outline", allow(answer.askedAlways))}
-      />
+      <>
+        <Outcome
+          body={body}
+          action={
+            offer === "gone"
+              ? null
+              : button("Try again", "outline", allow(answer.askedAlways))
+          }
+        />
+        <AskAdminLine shown={offer === "gone"} className="m-0" />
+      </>
     );
   }
   if (body.kind !== "ask" && body.kind !== "ask-resume") {
@@ -302,23 +348,29 @@ function Answers(props: {
           action={null}
         />
       )}
-      <WebhookCardAnswers>
-        {answer.settles || publishedCopy
-          ? button("Not now", "ghost", {
-              sends: "dismiss",
-              press: publishedCopy ? null : answer.dismiss,
-            })
-          : null}
-        {body.kind === "ask" && body.always
-          ? button("Always allow", "outline", allow(true))
-          : null}
-        {body.kind === "ask"
-          ? button("Allow", "default", allow(false))
-          : button("Resume", "default", {
-              sends: "resume",
-              press: paused === null ? null : () => answer.resume(paused),
-            })}
-      </WebhookCardAnswers>
+      {/* The line beside the answers wraps under them, so it moves none. */}
+      <div className="flex min-w-0 flex-row-reverse flex-wrap items-center gap-2">
+        <WebhookCardAnswers>
+          {answer.settles || publishedCopy
+            ? button("Not now", "ghost", {
+                offer: "ready",
+                sends: "dismiss",
+                press: publishedCopy ? null : answer.dismiss,
+              })
+            : null}
+          {body.kind === "ask" && body.always
+            ? button("Always allow", "outline", allow(true))
+            : null}
+          {body.kind === "ask"
+            ? button("Allow", "default", allow(false))
+            : button("Resume", "default", {
+                offer,
+                sends: "resume",
+                press: paused === null ? null : () => answer.resume(paused),
+              })}
+        </WebhookCardAnswers>
+        <AskAdminLine shown={offer === "gone"} className="m-0 mr-auto" />
+      </div>
     </>
   );
 }

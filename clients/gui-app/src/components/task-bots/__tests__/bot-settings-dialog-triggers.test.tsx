@@ -42,11 +42,16 @@ import {
   buttonOf,
   DISABLED_SLACK,
   NOT_CONNECTED_SLACK,
+  UNCONNECTED_GITHUB,
   binding,
   createServer,
   opsOf,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  placeRow,
+  placesPage,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import {
   closeBotSettings,
   openBotConfirm,
@@ -70,6 +75,10 @@ import {
 } from "@/stores/tabs/system-tab-modal-bridge";
 import { useSystemTabModalController } from "@/stores/tabs/use-system-tab-modal";
 import { connectorVisit } from "./connector-settings-visit-mock";
+import {
+  ALERTS,
+  webhookServer,
+} from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
 import {
   choosePlace,
   openService,
@@ -158,6 +167,8 @@ const JIRA_ROW: ConnectorBindingWrite = {
   installKey: "J1",
   ...KEY,
 };
+
+const ASK_AN_ADMIN = "Ask a team admin to change the triggers.";
 
 /** Route the real settings command without mounting the live settings panels. */
 function SettingsBridge() {
@@ -781,6 +792,118 @@ describe("the bot settings dialog's Triggers section", () => {
 
     expect(useBotSettingsDialogStore.getState().target).toBe(opening);
     expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("lists stored triggers read only for a person who may not change the bot's connectors", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [LINEAR_ROW, { ...JIRA_ROW, scopeKey: "all" }],
+      descriptors: [UNCONNECTED_GITHUB, LINEAR_DESCRIPTOR, JIRA_DESCRIPTOR],
+      optionsClosed: ["J1"],
+      canEditMentions: false,
+      webhooks: webhookServer([ALERTS]),
+    });
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const region = within(
+      await screen.findByRole("region", { name: "Triggers" }),
+    );
+
+    await waitFor(() => {
+      expect(opsOf(server, "mentions.list").length).toBeGreaterThan(0);
+      expect(dialogState.queryClient.isFetching()).toBe(0);
+    });
+    const list = await region.findByRole("list", { name: "Event triggers" });
+    expect(within(list).getByText(/1 repository/)).toBeTruthy();
+    expect(within(list).getByText(/All repositories/)).toBeTruthy();
+    expect(within(list).queryByText(/repo:1/)).toBeNull();
+    const webhook = await region.findByRole("region", { name: "Alerts" });
+    expect(within(webhook).queryAllByRole("button")).toEqual([]);
+    expect(region.queryByRole("button", { name: "Add by hand" })).toBeNull();
+    expect(region.queryByRole("button", { name: "Ask in chat" })).toBeNull();
+    expect(region.queryByRole("button", { name: /^Edit/ })).toBeNull();
+    expect(region.queryByRole("button", { name: "Connect Jira" })).toBeNull();
+    expect(region.queryByRole("switch")).toBeNull();
+    expect(region.queryByText(ASK_AN_ADMIN)).toBeNull();
+    // Channels reads Slack's own list; Triggers reads none.
+    expect(
+      opsOf(server, "options.list").filter(
+        (request) => request.query.provider !== "slack",
+      ),
+    ).toEqual([]);
+  });
+
+  // The answers a team bot's viewer gets: no service takes a mention.
+  it("offers no control where no service takes mentions", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [],
+      descriptors: [LINEAR_DESCRIPTOR],
+      canEditMentions: false,
+      webhooks: webhookServer([ALERTS]),
+    });
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const region = within(
+      await screen.findByRole("region", { name: "Triggers" }),
+    );
+
+    await region.findByRole("region", { name: "Alerts" });
+    // The viewer's row takes the owner's place once the right is read.
+    await waitFor(() => {
+      const webhook = region.getByRole("region", { name: "Alerts" });
+      expect(within(webhook).queryAllByRole("button")).toEqual([]);
+    });
+    expect(region.queryByRole("button", { name: "Add by hand" })).toBeNull();
+    expect(region.queryByRole("button", { name: "Ask in chat" })).toBeNull();
+  });
+
+  it.each([
+    { canEditMentions: false, lines: 1 },
+    { canEditMentions: true, lines: 0 },
+  ])(
+    "with no trigger to list and canEdit $canEditMentions, draws $lines admin lines",
+    async ({ canEditMentions, lines }) => {
+      const server = createServer({
+        channels: [DISABLED_SLACK],
+        bindings: [],
+        descriptors: [UNCONNECTED_GITHUB, LINEAR_DESCRIPTOR],
+        canEditMentions,
+      });
+      openDialogAtTab(server, OWNER_ID, false, "triggers");
+      const region = within(
+        await screen.findByRole("region", { name: "Triggers" }),
+      );
+
+      await waitFor(() => {
+        expect(opsOf(server, "bindings.list").length).toBeGreaterThan(0);
+        expect(opsOf(server, "places.list").length).toBeGreaterThan(0);
+        expect(opsOf(server, "mentions.list").length).toBeGreaterThan(0);
+        expect(dialogState.queryClient.isFetching()).toBe(0);
+        expect(region.queryByTestId("bot-triggers-loading")).toBeNull();
+      });
+      expect(region.queryAllByText(ASK_AN_ADMIN)).toHaveLength(lines);
+    },
+  );
+
+  it("draws no admin line beside a place the bot listens in", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [],
+      descriptors: [UNCONNECTED_GITHUB, LINEAR_DESCRIPTOR],
+      places: placesPage({
+        places: [placeRow({ place: "C1", name: "eng", level: "everything" })],
+      }),
+      canEditMentions: false,
+    });
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const region = within(
+      await screen.findByRole("region", { name: "Triggers" }),
+    );
+
+    expect(await region.findByText(/eng/)).toBeTruthy();
+    await waitFor(() => {
+      expect(dialogState.queryClient.isFetching()).toBe(0);
+    });
+    expect(region.queryByText(ASK_AN_ADMIN)).toBeNull();
   });
 });
 

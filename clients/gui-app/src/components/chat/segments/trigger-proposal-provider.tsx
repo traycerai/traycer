@@ -12,6 +12,8 @@ import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bo
 import {
   TriggerProposalContext,
   ProposalEditContext,
+  ProposalDismissConnectContext,
+  ProposalWriteContext,
   type ConnectRequest,
   type ProposalConfirmation,
 } from "./trigger-proposal-context";
@@ -44,6 +46,9 @@ export function TriggerProposalProvider(props: {
   readonly bot: ConnectorBotKey | null;
   readonly hostId: string;
   readonly canEdit: boolean;
+  /** The chat takes messages: it is not archived, moving or shut. */
+  readonly canWrite: boolean;
+  readonly canDismissConnect: boolean;
   readonly waitingTriggers?: WaitingTriggers | undefined;
   readonly surfaceId?: string;
   readonly children: ReactNode;
@@ -163,7 +168,11 @@ export function TriggerProposalProvider(props: {
         };
   return (
     <TriggerProposalContext value={session}>
-      <ProposalEditContext value={canEdit}>{children}</ProposalEditContext>
+      <ProposalWriteContext value={props.canWrite}>
+        <ProposalDismissConnectContext value={props.canDismissConnect}>
+          <ProposalEditContext value={canEdit}>{children}</ProposalEditContext>
+        </ProposalDismissConnectContext>
+      </ProposalWriteContext>
       {current !== null ? (
         <Suspense fallback={null}>
           <ConnectVisit

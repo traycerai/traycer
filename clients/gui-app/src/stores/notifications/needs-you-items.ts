@@ -5,7 +5,10 @@ import {
   type HostNotificationBotServicePayload,
   type HostNotificationChatSender,
 } from "@traycer/protocol/host/notifications/contracts";
-import { botAccessEndedCopy } from "@traycer/protocol/host/notifications/presentation";
+import {
+  botAccessEndedCopy,
+  botAccountStoppedText,
+} from "@traycer/protocol/host/notifications/presentation";
 import {
   useRegisteredEpicLiveAgents,
   useRegisteredEpicTitles,
@@ -71,7 +74,8 @@ function askOf(
   reason: FiledNeedsYouReason,
 ): string {
   const service = row.botService ?? null;
-  if (reason === "sign_in") return signInRanOut(service?.account ?? null);
+  if (reason === "sign_in")
+    return botAccountStoppedText(service?.account ?? null);
   const ended = service === null ? null : botAccessEndedCopy(service);
   return ended?.body ?? ASK_BY_REASON[reason];
 }

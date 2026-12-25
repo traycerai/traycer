@@ -196,7 +196,10 @@ async function allAnswered(queries: QueryClient): Promise<void> {
 }
 
 /** Draws the triggers and waits until everything they ask for is answered. */
-async function drawRows(server: Server): Promise<HTMLElement[]> {
+async function drawRows(
+  server: Server,
+  noRight: boolean,
+): Promise<HTMLElement[]> {
   await installTeam();
   const queries = new QueryClient({
     defaultOptions: {
@@ -207,7 +210,11 @@ async function drawRows(server: Server): Promise<HTMLElement[]> {
     routeTree: createRootRoute({
       component: () => (
         <LeaveBotSettingsContext value={leaveWindow}>
-          {triggerTree(queries, server, { ...BASE, services: [PAGERDUTY] })}
+          {triggerTree(queries, server, {
+            ...BASE,
+            services: [PAGERDUTY],
+            noRight,
+          })}
         </LeaveBotSettingsContext>
       ),
     }),
@@ -237,7 +244,7 @@ describe("a PagerDuty trigger's row", () => {
       at: AT,
       deliveryId: "delivery-a",
     });
-    const [row] = await drawRows(server);
+    const [row] = await drawRows(server, false);
     const clock = formatMessageTime(Date.parse(AT), Date.now());
 
     expect(
@@ -258,7 +265,7 @@ describe("a PagerDuty trigger's row", () => {
   });
 
   it("says that none came yet, and when PagerDuty's own test arrived", async () => {
-    const [row] = await drawRows(pagerDutyTeamServer([ROW], null));
+    const [row] = await drawRows(pagerDutyTeamServer([ROW], null), false);
 
     const clock = formatMessageTime(Date.parse(AT), Date.now());
     expect(row.textContent).toContain(
@@ -267,7 +274,7 @@ describe("a PagerDuty trigger's row", () => {
   });
 
   it("offers an incident to try before the first, in the bot's chat", async () => {
-    const [row] = await drawRows(pagerDutyTeamServer([ROW], null));
+    const [row] = await drawRows(pagerDutyTeamServer([ROW], null), false);
     const offer = within(row).getByRole("button", TRY);
     expect(offer.compareDocumentPosition(within(row).getByRole("switch"))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
@@ -291,6 +298,38 @@ describe("a PagerDuty trigger's row", () => {
   });
 
   it.each([
+    {
+      say: "when the last incident came",
+      lastEvent: { at: AT, deliveryId: "delivery-a" },
+      words: "Last incident",
+      pressed: 1,
+    },
+    {
+      say: "that none came yet",
+      lastEvent: null,
+      words: "No incidents yet",
+      pressed: 0,
+    },
+  ])(
+    "still says $say to someone who can't change it, with no name asked and nothing to change it",
+    async ({ lastEvent, words, pressed }) => {
+      const server = pagerDutyTeamServer(
+        [{ ...ROW, scopeKey: "service:PCHECK" }],
+        lastEvent,
+      );
+      const [row] = await drawRows(server, true);
+
+      expect(row.textContent).toContain("1 service");
+      expect(row.textContent).toContain("Answers: a note on the incident");
+      expect(row.textContent).toContain(words);
+      expect(only(server, "options.list")).toHaveLength(0);
+      expect(within(row).queryByRole("switch")).toBeNull();
+      // The last incident itself still opens.
+      expect(within(row).queryAllByRole("button")).toHaveLength(pressed);
+    },
+  );
+
+  it.each([
     { when: "it is paused", rows: [{ ...ROW, paused: true }], paused: 1 },
     {
       when: "another trigger shares the connection",
@@ -302,7 +341,7 @@ describe("a PagerDuty trigger's row", () => {
       at: AT,
       deliveryId: "delivery-a",
     });
-    const rows = await drawRows(server);
+    const rows = await drawRows(server, false);
 
     expect(rows).toHaveLength(given.rows.length);
     expect(screen.queryByText(/Last incident|No incidents yet/u)).toBeNull();

@@ -8,6 +8,7 @@ import {
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
 import {
+  botWindowUp,
   useBotSettingsDialogStore,
   type TriggersOpening,
 } from "@/components/task-bots/bot-settings-dialog-store";
@@ -26,6 +27,7 @@ import {
 } from "./add-to-bot-picker";
 import { triggersAtOnce, type AddingBots } from "./connector-added-bot";
 import { newBotMessage } from "./connector-list-model";
+import { ADD_TO_A_BOT } from "./mcp-skills-copy";
 import { useNewBotWindow } from "./new-bot-context";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
@@ -84,7 +86,7 @@ export function AddToBotButton(props: {
     // A pick does nothing while a bot is open, as the button is off then, and
     // the New bot window would be under the choice.
     if (
-      useBotSettingsDialogStore.getState().target === null &&
+      botWindowUp(useBotSettingsDialogStore.getState().target) === null &&
       newBot?.opened !== true
     )
       setOpen(true);
@@ -120,7 +122,7 @@ export function AddToBotButton(props: {
         aria-disabled={busy || undefined}
         className="aria-disabled:opacity-50"
       >
-        Add to a bot
+        {ADD_TO_A_BOT}
         {opening || add.isPending ? (
           <AgentSpinningDots
             className={undefined}

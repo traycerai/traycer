@@ -160,6 +160,8 @@ interface Cloud {
   readonly computer: ConnectorUsageBot["computer"] | null;
   /** What a read of the bots waits for. */
   held: Promise<void>;
+  /** What adding a trigger waits for. */
+  readonly addHeld: Promise<void>;
 }
 
 const CLOUD: Cloud = {
@@ -171,6 +173,7 @@ const CLOUD: Cloud = {
   refuseCreate: false,
   computer: null,
   held: Promise.resolve(),
+  addHeld: Promise.resolve(),
 };
 
 function botClient(cloud: Cloud) {
@@ -211,6 +214,7 @@ function botClient(cloud: Cloud) {
             bots: [{ ...BOT, taskTitle: "Checkout" }],
           });
         case "bindings.create":
+          await cloud.addHeld;
           if (cloud.refuseCreate) return { kind: "forbidden" };
           added = { ...request.binding, paused: false, origin: "manual" };
           cloud.bots = [
@@ -482,7 +486,7 @@ describe("what a bot received from PagerDuty", () => {
     ]);
   });
 
-  it("says of missed incidents how many are still open, and of one alone what it was", async () => {
+  it("says of missed incidents how many were still open when the bot was told, and of one alone what it was", async () => {
     const several = { title: "2 incidents", level: null, place: null };
     const { list } = await openReceived({
       "": {
@@ -498,6 +502,11 @@ describe("what a bot received from PagerDuty", () => {
             deliveryId: "delivery-3",
             missed: { count: 2, open: 0 },
           }),
+          event({
+            ...several,
+            deliveryId: "delivery-4",
+            missed: { count: 2, open: 2 },
+          }),
         ],
         next: null,
       },
@@ -509,8 +518,9 @@ describe("what a bot received from PagerDuty", () => {
         .map((line) => line.textContent),
     ).toEqual([
       "Missed · High · checkout-api",
-      "Missed · 1 still open",
+      "Missed · 1 was still open",
       "Missed · all resolved",
+      "Missed · 2 were still open",
     ]);
   });
 
@@ -940,6 +950,21 @@ describe("adding PagerDuty to a bot", () => {
 
     await waitFor(() => expect(screen.queryByText(BOT.title)).toBeNull());
     expect(screen.getByRole("button", { name: "Add to a bot" })).toBeTruthy();
+  });
+
+  it("waits on its button until the trigger is there", async () => {
+    const adding = Promise.withResolvers<void>();
+    await draw({ addHeld: adding.promise }, null);
+
+    await addToBot();
+
+    const button = screen.getByRole("button", { name: /^Add to a bot/u });
+    await within(button).findByTestId("add-to-bot-opening");
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.queryByText("Added")).toBeNull();
+
+    adding.resolve();
+    await screen.findByText("Added");
   });
 
   it("says a refused add failed, and leaves nothing behind", async () => {

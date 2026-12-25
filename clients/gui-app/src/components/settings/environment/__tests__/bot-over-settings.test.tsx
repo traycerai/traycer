@@ -72,6 +72,7 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { BotOverSettings } from "../bot-over-settings";
 import { ConnectorBotList } from "../connector-bots";
 import { ConnectorRow } from "../connector-list-row";
+import { SettingsOpenContext } from "./settings-presence-stand-in";
 
 setupDialogChannelsHooks();
 setupHeldTask();
@@ -95,25 +96,25 @@ function SettingsPage(props: Page): ReactNode {
   return (
     <>
       {props.shown ? (
-        <>
-          <ul>
-            <ConnectorRow connector="sentry" connecting={false} connected>
-              <ConnectorBotList
-                usedBy={{
-                  environmentId: "env-a",
-                  installKey: "S1",
-                  connectedBy: null,
-                  bots: props.bots,
-                }}
-                catalogueId="sentry"
-                canEdit={false}
-                adding={null}
-              />
-            </ConnectorRow>
-          </ul>
-          <BotOverSettings />
-        </>
+        <ul>
+          <ConnectorRow connector="sentry" connecting={false} connected>
+            <ConnectorBotList
+              usedBy={{
+                environmentId: "env-a",
+                installKey: "S1",
+                connectedBy: null,
+                bots: props.bots,
+              }}
+              catalogueId="sentry"
+              canEdit={false}
+              adding={null}
+            />
+          </ConnectorRow>
+        </ul>
       ) : null}
+      <SettingsOpenContext value={props.shown}>
+        <BotOverSettings />
+      </SettingsOpenContext>
       {props.taskTab ? (
         <EpicSessionContext.Provider value={taskHandle()}>
           <EpicViewTabContext.Provider value="task-tab">

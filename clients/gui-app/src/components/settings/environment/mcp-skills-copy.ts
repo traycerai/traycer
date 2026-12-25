@@ -139,6 +139,8 @@ export function disconnectReach(
 }
 
 export const ADD_BOT_TO_SLACK = "Add a bot to Slack";
+/** A connected row's button while no bot has the connector. */
+export const ADD_TO_A_BOT = "Add to a bot";
 
 const botNames = new Intl.ListFormat("en-GB", { type: "conjunction" });
 

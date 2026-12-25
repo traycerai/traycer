@@ -2,6 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import {
+  botWindowUp,
   openBotOverSettings,
   useBotSettingsDialogStore,
   type BotSettingsTarget,
@@ -20,7 +21,7 @@ import { returnToConnector } from "./use-connector-focus";
 interface UsageBotLinks {
   /** Whether a bot's settings are open already. */
   readonly editing: boolean;
-  /** The bot whose settings are open, if any. */
+  /** The bot whose settings are on the screen or about to be, if any. */
   readonly opened: BotSettingsTarget | null;
   /** Opens a bot's settings over Settings on `tab`. */
   readonly edit: (
@@ -44,10 +45,10 @@ interface UsageBotLinks {
 /** The ways from a connector's page to the bots that use it. */
 export function useUsageBotLinks(): UsageBotLinks {
   const navigate = useNavigate();
-  const opened = useBotSettingsDialogStore((state) => state.target);
+  const up = useBotSettingsDialogStore((state) => botWindowUp(state.target));
   return {
-    editing: opened !== null,
-    opened,
+    editing: up !== null,
+    opened: up,
     edit: (bot, tab, opener, triggersOn) => {
       openBotOverSettings({
         bot,

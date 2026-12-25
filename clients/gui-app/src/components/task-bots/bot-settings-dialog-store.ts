@@ -6,10 +6,13 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { create } from "zustand";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useEpicCanvasStore,
   type EpicCanvasStore,
 } from "@/stores/epics/canvas/store";
+import { botConfirmSkipped } from "@/stores/task-bots/bot-rules-list-store";
+import { leaveBotUnasked } from "@/stores/task-bots/unasked-bot-leave-store";
 
 export interface BotSettingsAnchorLease {
   readonly present: () => () => void;
@@ -95,6 +98,8 @@ export interface BotSettingsTarget {
   readonly usageTabId?: string;
   /** Opened over Settings, which holds its task open under this id. */
   readonly holderId?: string;
+  /** Off the screen, with all it holds, while its person is in Settings. */
+  readonly aside?: true;
   /** The control that opened the settings, which closing returns focus to. */
   readonly opener: HTMLElement | null;
   readonly anchor: BotSettingsAnchorLease;
@@ -112,6 +117,11 @@ export interface PendingUsage {
 interface BotSettingsDialogState {
   readonly pendingUsage: PendingUsage | null;
   readonly target: BotSettingsTarget | null;
+  /**
+   * Asked for while the open window is aside, which has to come back and settle
+   * what it holds before this one opens.
+   */
+  readonly waiting: BotViewRequest | null;
 }
 
 /**
@@ -119,7 +129,7 @@ interface BotSettingsDialogState {
  * showing `taskId` draws it.
  */
 export const useBotSettingsDialogStore = create<BotSettingsDialogState>()(
-  () => ({ target: null, pendingUsage: null }),
+  () => ({ target: null, pendingUsage: null, waiting: null }),
 );
 
 let nextSettingsOpening = 0;
@@ -175,8 +185,24 @@ export function openUsageBotWebhook(
   });
 }
 
-function requestUsage(pendingUsage: PendingUsage): boolean {
-  if (useBotSettingsDialogStore.getState().target !== null) return false;
+/**
+ * False while a window is up. One that is aside makes way first, and asks for
+ * this again itself once it has.
+ */
+export function requestUsage(pendingUsage: PendingUsage): boolean {
+  const { target } = useBotSettingsDialogStore.getState();
+  if (target?.aside === true) {
+    const { bot, opener } = pendingUsage;
+    waitForAside({
+      taskId: bot.taskId,
+      botChatId: bot.botChatId,
+      usage: pendingUsage,
+      opener,
+      view: "settings",
+      releaseAnchor: null,
+    });
+  }
+  if (target !== null) return false;
   useBotSettingsDialogStore.setState({ pendingUsage });
   return true;
 }
@@ -244,6 +270,34 @@ export function settleUsageBotSettings(
   });
 }
 
+/**
+ * The window that is on the screen, or about to be. One that stepped aside is
+ * not: it keeps no other out and turns no control off, and is asked to come
+ * back before another opens.
+ */
+export function botWindowUp(
+  target: BotSettingsTarget | null,
+): BotSettingsTarget | null {
+  return target === null || target.aside === true ? null : target;
+}
+
+function heldByAnother(): boolean {
+  return botWindowUp(useBotSettingsDialogStore.getState().target) !== null;
+}
+
+/** Keeps `request` until the window that is aside has made way for it. */
+function waitForAside(request: BotViewRequest): void {
+  useBotSettingsDialogStore.getState().waiting?.releaseAnchor?.();
+  useBotSettingsDialogStore.setState({ waiting: request });
+}
+
+/** Hands the waiting request to the one window that answers it. */
+export function takeWaitingBotView(): BotViewRequest | null {
+  const { waiting } = useBotSettingsDialogStore.getState();
+  if (waiting !== null) useBotSettingsDialogStore.setState({ waiting: null });
+  return waiting;
+}
+
 /** The bot's settings on one of their tabs, from its chat. */
 export function openBotTab(
   taskId: string,
@@ -266,7 +320,7 @@ export function openBotTriggers(
   opener: HTMLElement,
   on: TriggersOpening | null,
 ): void {
-  if (useBotSettingsDialogStore.getState().target !== null) return;
+  if (heldByAnother()) return;
   openBotView({
     taskId,
     botChatId,
@@ -287,7 +341,7 @@ export function openBotOverSettings(request: {
   /** Called once the bot has closed and given focus back. */
   readonly releaseAnchor: (() => void) | null;
 }): void {
-  if (useBotSettingsDialogStore.getState().target !== null) return;
+  if (heldByAnother()) return;
   const { bot, initialTab, triggersOn, opener, releaseAnchor } = request;
   openBotView({
     taskId: bot.taskId,
@@ -309,7 +363,7 @@ export function openBotWebhook(
   webhook: BotWebhookOpening,
   opener: HTMLElement | null,
 ): void {
-  if (useBotSettingsDialogStore.getState().target !== null) return;
+  if (heldByAnother()) return;
   openBotView({
     taskId,
     botChatId,
@@ -341,7 +395,7 @@ export function openBotListening(
   provider: ConnectorProviderId,
   opener: HTMLElement,
 ): void {
-  if (useBotSettingsDialogStore.getState().target !== null) return;
+  if (heldByAnother()) return;
   openBotView({
     taskId,
     botChatId,
@@ -362,6 +416,15 @@ export function settleBotListening(): void {
   });
 }
 
+/** Takes this opening off the screen, or brings it back. */
+export function setBotSettingsAside(opening: number, aside: boolean): void {
+  useBotSettingsDialogStore.setState(({ target }) => {
+    if (target?.opening !== opening) return {};
+    const { aside: _was, ...rest } = target;
+    return { target: aside ? { ...rest, aside: true } : rest };
+  });
+}
+
 /** Claims the add these settings were opened for. Only the first claim gets it. */
 export function takeBotAdding(): boolean {
   const { target } = useBotSettingsDialogStore.getState();
@@ -372,7 +435,7 @@ export function takeBotAdding(): boolean {
 }
 
 /** An opening of the bot's settings, or of one of their confirms alone. */
-interface BotViewRequest {
+export interface BotViewRequest {
   readonly taskId: string;
   readonly botChatId: string;
   readonly view: BotSettingsView;
@@ -384,22 +447,37 @@ interface BotViewRequest {
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
   readonly holderId?: string;
+  /** Asked for outside its task, which has to open for it. */
+  readonly usage?: PendingUsage;
   /** The control that opened it, which closing returns focus to. */
   readonly opener: HTMLElement | null;
   /** Called once the opening has closed and given focus back. */
   readonly releaseAnchor: (() => void) | null;
 }
 
-/** Archive bot's or Delete bot's confirm, without the settings around it. */
+/**
+ * Archive bot's or Delete bot's confirm, without the settings around it. For a
+ * person who ticked its "Don't ask again" the press itself confirms.
+ */
 export function openBotConfirm(
   request: BotViewRequest & { readonly view: "archive" | "delete" },
 ): void {
+  const viewerId = useAuthStore.getState().contextMetadata?.userId ?? null;
+  if (viewerId !== null && botConfirmSkipped(viewerId, request.view)) {
+    leaveBotUnasked(request);
+    request.releaseAnchor?.();
+    return;
+  }
   openBotView(request);
 }
 
-function openBotView(request: BotViewRequest): void {
+export function openBotView(request: BotViewRequest): void {
   const { taskId, botChatId, view, opener, releaseAnchor } = request;
   const previous = useBotSettingsDialogStore.getState().target;
+  if (previous?.aside === true) {
+    waitForAside(request);
+    return;
+  }
   previous?.anchor.close();
   nextSettingsOpening += 1;
   useBotSettingsDialogStore.setState({
@@ -437,5 +515,10 @@ function openBotView(request: BotViewRequest): void {
 
 export function closeBotSettings(): void {
   useBotSettingsDialogStore.getState().target?.anchor.close();
-  useBotSettingsDialogStore.setState({ target: null, pendingUsage: null });
+  useBotSettingsDialogStore.getState().waiting?.releaseAnchor?.();
+  useBotSettingsDialogStore.setState({
+    target: null,
+    pendingUsage: null,
+    waiting: null,
+  });
 }

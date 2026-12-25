@@ -60,6 +60,7 @@ function TriggerDetails(props: {
   readonly proposal: TriggerProposalStamp | DeferredTriggerProposalStamp;
   readonly eventLabel: string;
   readonly disconnected: boolean;
+  readonly retry: ReactNode;
 }): ReactNode {
   const { proposal, eventLabel, disconnected } = props;
   const { filters, name, scope } = triggerProposalText(proposal);
@@ -86,6 +87,11 @@ function TriggerDetails(props: {
             : null}
         </div>
         {disconnected ? <NotConnected /> : null}
+        {props.retry === null ? null : (
+          <div data-find-skip="" className="shrink-0">
+            {props.retry}
+          </div>
+        )}
       </div>
       {resumes ? null : (
         <div className="flex flex-wrap gap-2 text-ui-xs wrap-anywhere">
@@ -113,12 +119,14 @@ function ProposedTrigger(props: {
   readonly proposal: TriggerProposalStamp | DeferredTriggerProposalStamp;
   readonly eventLabel: string;
   readonly disconnected: boolean;
+  readonly retry: ReactNode;
   /** `null` for a service whose triggers read as an event with its filters. */
   readonly words: ProposedRowWords | null;
   readonly findUnitId: string;
   readonly focused: boolean;
 }): ReactNode {
-  const { proposal, eventLabel, disconnected, words, findUnitId } = props;
+  const { proposal, eventLabel, disconnected, retry, words, findUnitId } =
+    props;
   if (words === null)
     return (
       <div
@@ -132,6 +140,7 @@ function ProposedTrigger(props: {
           proposal={proposal}
           eventLabel={eventLabel}
           disconnected={disconnected}
+          retry={retry}
         />
       </div>
     );
@@ -145,7 +154,14 @@ function ProposedTrigger(props: {
       replaces={words.replaces}
       findUnitId={findUnitId}
       paused={false}
-      end={disconnected ? <NotConnected /> : null}
+      end={
+        disconnected || retry !== null ? (
+          <>
+            {disconnected ? <NotConnected /> : null}
+            {retry}
+          </>
+        ) : null
+      }
     />
   );
 }
@@ -176,6 +192,11 @@ export interface TriggerProposalCardProps {
   readonly eventLabel: string;
   readonly disconnected: boolean;
   readonly status: string | null;
+  /**
+   * Reads again what could not be read. It stands beside the service, where
+   * no answer comes once the read is in: a second press on it finds none.
+   */
+  readonly retry?: ReactNode;
   readonly actions: ReactNode;
   /** The names and the number a read has for a service that reads as one row. */
   readonly words?: ProposedRowWords | null;
@@ -185,7 +206,7 @@ export function TriggerProposalCard(props: TriggerProposalCardProps) {
   const { proposal, eventLabel, disconnected, status, actions } = props;
   const { dismissed, readOnly } = proposalState(proposal, actions);
   if (dismissed && props.renderRequest === undefined) return null;
-  const { name, scope } = triggerProposalText(proposal);
+  const { filters, name, scope } = triggerProposalText(proposal);
   const resumes = resumesTrigger(proposal);
   const words = props.words ?? proposedRowWords(proposal);
   const details = (
@@ -193,6 +214,7 @@ export function TriggerProposalCard(props: TriggerProposalCardProps) {
       proposal={proposal}
       eventLabel={eventLabel}
       disconnected={disconnected}
+      retry={props.retry ?? null}
       words={words}
       findUnitId={proposalFindUnitId(props.blockId)}
       focused={props.renderRequest !== undefined}
@@ -206,7 +228,7 @@ export function TriggerProposalCard(props: TriggerProposalCardProps) {
       readOnly,
       subject: words
         ? `${name} · ${words.line}`
-        : [name, scope, eventLabel].join(" · "),
+        : [name, scope, eventLabel, ...filters].join(" · "),
       verdict,
       verdictNotice: verdict === "Disconnected" ? statusLine : null,
       body: (

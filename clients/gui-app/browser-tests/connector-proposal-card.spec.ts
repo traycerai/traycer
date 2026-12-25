@@ -5,6 +5,8 @@ import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 type ProposalScene =
   | "chat-1"
+  | "chat-reading"
+  | "chat-reading-ended"
   | "chat-waiting"
   | "chat-trouble"
   | "chat-code"
@@ -33,6 +35,7 @@ declare global {
         operation: string,
         answer: ProposalAttemptAnswer,
       ) => void;
+      readonly release: () => void;
       readonly opened: () => readonly string[];
     };
   }
@@ -48,11 +51,15 @@ const VIEWPORTS = [
 const THEMES = ["dark", "light"] as const;
 type Theme = (typeof THEMES)[number];
 
-async function openFixture(page: Page, theme: Theme): Promise<void> {
-  await page.goto(fixture("connector-proposal-card"));
+async function openScene(page: Page, scene: ProposalScene): Promise<void> {
+  await page.goto(`${fixture("connector-proposal-card")}?scene=${scene}`);
   await page.waitForFunction(
     () => window.__connectorProposalCard?.ready === true,
   );
+}
+
+async function openFixture(page: Page, theme: Theme): Promise<void> {
+  await openScene(page, "chat-1");
   if (theme === "dark") {
     await expect(page.locator("html")).toHaveClass(/\bdark\b/);
   } else {
@@ -351,6 +358,40 @@ for (const theme of THEMES) {
           ).toBeEnabled();
         }
       });
+    });
+  }
+}
+
+// A press meant for "Not now" must never find Connect under it.
+for (const viewport of VIEWPORTS) {
+  for (const [scene, verb] of [
+    ["chat-reading", "Connect"],
+    ["chat-reading-ended", "Reconnect"],
+  ] as const) {
+    test(`${scene} at ${String(viewport.width)}px: ${verb} lands where Connect waited`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      await openScene(page, scene);
+      const answer = (name: string): Locator =>
+        cardFrame(page).getByRole("button", { name, exact: true });
+      await expect(answer("Not now")).toBeEnabled();
+      await expect(answer("Connect")).toBeDisabled();
+      await nextFrames(page, 2);
+      const declined = await boxOf(answer("Not now"));
+      const waited = await boxOf(answer("Connect"));
+
+      await page.evaluate(() => window.__connectorProposalCard?.release());
+
+      await expect(answer(verb)).toBeEnabled();
+      await nextFrames(page, 2);
+      const declines = await boxOf(answer("Not now"));
+      const connects = await boxOf(answer(verb));
+      expect([declines.x, declines.width]).toEqual([
+        declined.x,
+        declined.width,
+      ]);
+      expect([connects.x, connects.width]).toEqual([waited.x, waited.width]);
     });
   }
 }

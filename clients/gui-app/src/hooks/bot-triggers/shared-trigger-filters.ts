@@ -7,7 +7,7 @@ import {
   type TriggerDraft,
 } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
-  knownValue,
+  knownChoice,
   sharedParameters,
   storedList,
   triggerServiceForm,
@@ -88,7 +88,7 @@ export function filtersAreShared(
     triggers.every(({ parameters }) =>
       shared.groups.every(({ items, parameter }) =>
         (storedList(parameters[parameter]) ?? []).every(
-          (value) => items === null || knownValue(items, value) === value,
+          (value) => items === null || knownChoice({ items }, value) === value,
         ),
       ),
     )
@@ -150,7 +150,9 @@ function knownList(
   stored: readonly string[],
 ): readonly string[] | null {
   const items = groups.find(({ parameter }) => parameter === key)?.items ?? [];
-  const list = [...new Set(stored.map((value) => knownValue(items, value)))];
+  const list = [
+    ...new Set(stored.map((value) => knownChoice({ items }, value))),
+  ];
   const complete =
     items.length > 0 && items.every(({ value }) => list.includes(value));
   return list.length === 0 || complete ? null : list;

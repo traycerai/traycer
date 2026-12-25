@@ -20,7 +20,6 @@ import {
   SLACK_REFUSAL_COPY,
 } from "@/components/task-bots/bot-channels/bot-channels-copy";
 import {
-  channelIdOfScopeKey,
   emojiOfInput,
   isValidSelection,
   handleOfInput,
@@ -276,7 +275,7 @@ function ChannelRules(props: {
           disabled={props.removeLocked}
           onClick={props.onRemove}
         >
-          Remove #{props.label}
+          Remove {props.label}
         </Button>
       ) : null}
     </div>
@@ -310,11 +309,28 @@ function enabled(entry: BotChannel, form: BotChannelsForm): boolean {
   );
 }
 
-function slackLabel(form: BotChannelsForm, row: SlackChannelRow): string {
-  return (
-    form.options.data?.find((option) => option.key === row.scopeKey)?.label ??
-    channelIdOfScopeKey(row.scopeKey)
-  );
+/** A channel as `#name`, or null where no name could be read: never its id. */
+function slackChannelName(
+  form: BotChannelsForm,
+  row: SlackChannelRow,
+): string | null {
+  const label = form.options.data?.find(
+    (option) => option.key === row.scopeKey,
+  )?.label;
+  return label === undefined ? null : `#${label}`;
+}
+
+/** The channel where it stands alone, as a row or a chip. */
+function slackChannelItem(form: BotChannelsForm, row: SlackChannelRow): string {
+  return slackChannelName(form, row) ?? "1 channel";
+}
+
+/** The channel inside a sentence or as a title. */
+function slackChannelMention(
+  form: BotChannelsForm,
+  row: SlackChannelRow,
+): string {
+  return slackChannelName(form, row) ?? "a Slack channel";
 }
 
 function SlackPicker(props: {
@@ -384,7 +400,7 @@ function SlackPicker(props: {
             </span>
           ) : null}
           {form.rows.map((row) => {
-            const label = slackLabel(form, row);
+            const label = slackChannelItem(form, row);
             const selection = row.selection;
             const rules = [
               selection.mention ? "Mention" : null,
@@ -398,10 +414,10 @@ function SlackPicker(props: {
                 variant="ghost"
                 size="sm"
                 className="w-full justify-start"
-                aria-label={`#${label}`}
+                aria-label={label}
                 onClick={() => onRules(row.id)}
               >
-                <span className="min-w-0 truncate">#{label}</span>
+                <span className="min-w-0 truncate">{label}</span>
                 <span className="ml-auto min-w-0 truncate text-ui-xs text-muted-foreground">
                   {rules.join(" · ")}
                 </span>
@@ -466,7 +482,7 @@ function ChannelSheet(props: {
         row === undefined ? (
           <ChannelTitle provider={entry.provider} />
         ) : (
-          `#${slackLabel(form, row)}`
+          (slackChannelName(form, row) ?? "A Slack channel")
         )
       }
       onClose={back}
@@ -916,7 +932,7 @@ function SlackRowControls(props: {
               key={row.id}
               className="max-w-full truncate rounded-md bg-foreground/6 px-2 py-1 text-ui-xs text-muted-foreground"
             >
-              #{slackLabel(form, row)}
+              {slackChannelItem(form, row)}
             </span>
           ))}
         </ChannelRowDetails>
@@ -1124,7 +1140,7 @@ function DesktopSlackRow({
   readonly removeLocked: boolean;
 }): ReactNode {
   const { selection } = row;
-  const label = slackLabel(form, row);
+  const mention = slackChannelMention(form, row);
   const emoji = emojiOfInput(selection.emojiName);
   const emojiLabel = emoji ? `:${emoji}:` : "Emoji";
   const summary =
@@ -1137,7 +1153,9 @@ function DesktopSlackRow({
       .join(", ") || "Select";
   return (
     <div className="flex min-w-0 items-center gap-2 px-2 py-1.5">
-      <span className="min-w-0 grow truncate">#{label}</span>
+      <span className="min-w-0 grow truncate">
+        {slackChannelItem(form, row)}
+      </span>
       <span className="shrink-0 text-ui-xs text-muted-foreground">
         Starts on
       </span>
@@ -1148,7 +1166,7 @@ function DesktopSlackRow({
             size="xs"
             variant="outline"
             className="min-w-0 max-w-[42%] shrink"
-            aria-label={`Starts on for #${label}: ${summary}`}
+            aria-label={`Starts on for ${mention}: ${summary}`}
             aria-invalid={!isValidSelection(selection)}
             disabled={locked}
           >
@@ -1159,12 +1177,12 @@ function DesktopSlackRow({
         <PopoverContent
           align="end"
           role="group"
-          aria-label={`Starts on for #${label}`}
+          aria-label={`Starts on for ${mention}`}
           className="w-fit min-w-44 max-w-56"
         >
           <ChannelRules
             row={row}
-            label={label}
+            label={mention}
             locked={locked}
             removeLocked={removeLocked}
             onChange={(selection) => form.setSelection(row.id, selection)}
@@ -1176,7 +1194,7 @@ function DesktopSlackRow({
         type="button"
         variant="ghost"
         size="icon-xs"
-        aria-label={`Remove #${label}`}
+        aria-label={`Remove ${mention}`}
         disabled={removeLocked}
         onClick={() => form.removeChannel(row.id)}
       >
@@ -1285,7 +1303,7 @@ function channelDetails({
   return (
     <ChannelRules
       row={row}
-      label={slackLabel(form, row)}
+      label={slackChannelMention(form, row)}
       locked={locked}
       removeLocked={removeLocked}
       onChange={(selection) => form.setSelection(row.id, selection)}

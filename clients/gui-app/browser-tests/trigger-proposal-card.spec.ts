@@ -26,7 +26,7 @@ for (const width of [390, 768, 1280]) {
     await expect(card).toContainText("Issue created");
     await expect(card).toContainText("checkout-web");
     await expect(card).toContainText("Not connected");
-    await expect(card.getByText("Level · fatal")).toBeVisible();
+    await expect(card.getByText("Fatal", { exact: true })).toBeVisible();
     await expect(card.getByRole("button", { name: "Not now" })).toBeVisible();
     await expect(card.getByRole("button", { name: "Connect" })).toBeVisible();
     await expect(card.getByRole("button", { name: "Allow" })).toHaveCount(0);
@@ -64,6 +64,36 @@ test("the resume card fits at 390px and 1280px", async ({ page }) => {
       ratio: 0.99,
     });
     await expectNoOverflow(card, width);
+  }
+});
+
+test("a settled trigger's row shows its filter whole on a phone and a desktop", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("trigger-proposal-card")}?settled`);
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 720 });
+    await nextFrames(page, 2);
+    for (const { key, text } of [
+      {
+        key: "one-level",
+        text: "Sentry · checkout-web · Issue created · Fatal",
+      },
+      {
+        key: "all-projects",
+        text: "Sentry · All projects · Issue created · All levels",
+      },
+      {
+        key: "long",
+        text: "Sentry · payments-and-checkout-service-production · Issue created · Fatal, Error, Warning",
+      },
+    ]) {
+      const card = page.getByTestId(key).locator("[data-request-card]");
+      const subject = card.getByText(text, { exact: true });
+      await expect(subject).toBeVisible();
+      await expectNoOverflow(subject, width);
+      await expectNoOverflow(card, width);
+    }
   }
 });
 

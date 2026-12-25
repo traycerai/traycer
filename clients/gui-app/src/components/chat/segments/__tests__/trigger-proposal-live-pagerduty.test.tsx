@@ -12,6 +12,7 @@ import {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { eventsAfterReplacing } from "@traycer/protocol/environment/connector-trigger-replacement";
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import { mentionsAnswer } from "@/components/chat/segments/__tests__/connector-right-fixture";
 import { TriggerProposalLive } from "@/components/chat/segments/trigger-proposal-live";
 import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
 import { CourierConnectorLine } from "@/components/courier/courier-connector-line";
@@ -94,6 +95,10 @@ interface Setup {
   /** Last week by urgency; "never" leaves the read unanswered. */
   readonly byLevel: Readonly<Record<string, number>> | null | "never";
   readonly bindings: ConnectorBindingDetails[];
+  /** Whether the card's read of the triggers gets an answer now. */
+  readonly readable: () => boolean;
+  /** The connector right; "never" leaves the read of it unanswered. */
+  readonly mayChange: boolean | "never";
 }
 
 const UNSEEN: Setup = {
@@ -101,6 +106,8 @@ const UNSEEN: Setup = {
   standing: [],
   byLevel: null,
   bindings: [],
+  readable: () => true,
+  mayChange: true,
 };
 
 function allowedToSetUp(installKey: string | undefined): ConnectorStandingRow {
@@ -111,6 +118,25 @@ function allowedToSetUp(installKey: string | undefined): ConnectorStandingRow {
     label: "Set up in PagerDuty",
     allowedBy: "user-1",
   };
+}
+
+function rightAnswer(
+  mayChange: Setup["mayChange"],
+): Promise<BotConnectorSettingsResult> {
+  return mayChange === "never"
+    ? new Promise(() => undefined)
+    : Promise.resolve(mentionsAnswer(mayChange));
+}
+
+function standingAnswer(
+  standing: Setup["standing"],
+): Promise<BotConnectorSettingsResult> | null {
+  return standing === null
+    ? null
+    : Promise.resolve({
+        kind: "ok",
+        answer: { op: "standing.list", standing: [...standing] },
+      });
 }
 
 /** The triggers server, which also answers what a proposal's card asks. */
@@ -128,6 +154,8 @@ function pagerdutyServer(setup: Setup): Server {
       switch (request.op) {
         case "bindings.list":
           if (!("proposalRef" in request.bot)) return null;
+          if (!setup.readable())
+            return Promise.resolve({ kind: "unavailable" });
           return ok({
             op: "bindings.list",
             bindings: [...server.state.bindings],
@@ -170,9 +198,7 @@ function pagerdutyServer(setup: Setup): Server {
           return ok({ op: "bindings.allow", binding, alreadyAdded: false });
         }
         case "standing.list":
-          return setup.standing === null
-            ? null
-            : ok({ op: "standing.list", standing: setup.standing });
+          return standingAnswer(setup.standing);
         case "counts.list":
           if (setup.byLevel === "never") return new Promise(() => undefined);
           return ok({
@@ -184,6 +210,8 @@ function pagerdutyServer(setup: Setup): Server {
               open: null,
             })),
           });
+        case "mentions.list":
+          return rightAnswer(setup.mayChange);
         case "standing.allow":
           return ok({
             op: "standing.allow",
@@ -239,7 +267,13 @@ function drawIn(
         <HostDirectoryReadingContext
           value={{ entries: [computer("host-1", "Old Mac")], loading: false }}
         >
-          <TriggerProposalProvider bot={BOT} hostId="host-1" canEdit={canEdit}>
+          <TriggerProposalProvider
+            bot={BOT}
+            hostId="host-1"
+            canEdit={canEdit}
+            canWrite={canEdit}
+            canDismissConnect={canEdit}
+          >
             {cards}
           </TriggerProposalProvider>
         </HostDirectoryReadingContext>
@@ -254,6 +288,22 @@ function button(name: string): HTMLElement {
 
 function buttons(): (string | null)[] {
   return screen.queryAllByRole("button").map((item) => item.textContent);
+}
+
+/** The buttons that have a place, seen or not. */
+function places(): (string | null)[] {
+  return screen
+    .queryAllByRole("button", { hidden: true })
+    .map((item) => item.textContent);
+}
+
+/** An answer once it can be pressed: until then it waits in its place. */
+function pressable(name: string): Promise<HTMLButtonElement> {
+  return waitFor(() => {
+    const found = screen.getByRole<HTMLButtonElement>("button", { name });
+    expect(found.disabled).toBe(false);
+    return found;
+  });
 }
 
 /** The card's reads have answered once it stops saying it is checking. */
@@ -271,7 +321,7 @@ describe("a proposed PagerDuty trigger", () => {
   it("reads as a row with words, with Not now, Edit and Allow", async () => {
     mount(pagerdutyServer(UNSEEN), PROPOSAL, true);
 
-    await screen.findByRole("button", { name: "Allow" });
+    await pressable("Allow");
 
     expect(buttons()).toEqual(["Not now", "Edit", "Allow"]);
     screen.getByText(WORDS);
@@ -296,7 +346,7 @@ describe("a proposed PagerDuty trigger", () => {
     const server = pagerdutyServer(UNSEEN);
     const queryClient = mount(server, PROPOSAL, true);
 
-    await screen.findByRole("button", { name: "Allow" });
+    await pressable("Allow");
     await waitFor(() => {
       expect(only(server, "counts.list")).toHaveLength(1);
       expect(queryClient.isFetching()).toBe(0);
@@ -308,12 +358,12 @@ describe("a proposed PagerDuty trigger", () => {
   it("saves Always allow and becomes the running trigger while the count never comes", async () => {
     const server = pagerdutyServer({ ...UNSEEN, byLevel: "never" });
     mount(server, { ...PROPOSAL, heldBecause: "allow" }, true);
-    const always = await screen.findByRole("button", { name: "Always allow" });
+    const always = await pressable("Always allow");
     await waitFor(() => expect(only(server, "counts.list")).toHaveLength(1));
 
     fireEvent.click(always);
 
-    await screen.findByRole("button", { name: "Pause" });
+    await pressable("Pause");
     await waitFor(() => expect(only(server, "standing.allow")).toHaveLength(1));
   });
 
@@ -340,19 +390,115 @@ describe("a proposed PagerDuty trigger", () => {
       true,
     );
 
-    await screen.findByRole("button", { name: "Pause" });
+    await pressable("Pause");
 
     screen.getByText("All services · Incident resolved · Low urgency");
     expect(buttons()).toEqual(["Edit", "Pause"]);
   });
 
+  it("has Retry at the row's end, where no answer comes after it", async () => {
+    let readable = false;
+    mount(
+      pagerdutyServer({ ...UNSEEN, readable: () => readable }),
+      PROPOSAL,
+      true,
+    );
+
+    const retry = await pressable("Retry");
+    expect(buttons()).toEqual(["Retry"]);
+    expect(
+      retry.closest("[data-find-skip]")?.previousElementSibling?.textContent,
+    ).toBe(`PagerDuty${WORDS}`);
+
+    readable = true;
+    fireEvent.click(retry);
+    await pressable("Allow");
+    expect(buttons()).toEqual(["Not now", "Edit", "Allow"]);
+  });
+
+  it("offers neither Edit nor Allow without the connector right, and says who can", async () => {
+    mount(
+      pagerdutyServer({ ...UNSEEN, mayChange: false }),
+      { ...PROPOSAL, heldBecause: "allow" },
+      true,
+    );
+
+    await screen.findByText("Ask a team admin to change the triggers.");
+
+    screen.getByText(WORDS);
+    expect(buttons()).toEqual(["Not now"]);
+    // So "Not now" stands where it stood while the right was read.
+    expect(places()).toEqual(["Not now", "Edit", "Always allow", "Allow"]);
+  });
+
+  it("has every answer in its place from the start, those that add not to press until the right is read", async () => {
+    const server = pagerdutyServer({ ...UNSEEN, mayChange: "never" });
+    const queryClient = mount(
+      server,
+      { ...PROPOSAL, heldBecause: "allow" },
+      true,
+    );
+
+    await waitFor(() => {
+      expect(only(server, "mentions.list")).toHaveLength(1);
+      expect(queryClient.isFetching()).toBe(1);
+    });
+
+    expect(buttons()).toEqual(["Not now", "Edit", "Always allow", "Allow"]);
+    expect(button("Not now")).toHaveProperty("disabled", false);
+    for (const name of ["Edit", "Always allow", "Allow"])
+      expect(button(name)).toHaveProperty("disabled", true);
+  });
+
+  it.each([
+    { right: "can't change it", mayChange: false, drawn: [] },
+    {
+      right: "may not have the right, while that is read",
+      mayChange: "never",
+      drawn: ["Edit", "Pause"],
+    },
+  ] as const)(
+    "is the running trigger with nothing to press for someone who $right",
+    async ({ mayChange, drawn }) => {
+      const running = stored({
+        id: "pd-1",
+        provider: "pagerduty",
+        installKey: "PD1",
+        scopeKey: "all",
+        triggers: [{ kind: "incident.triggered", parameters: {} }],
+      });
+      const server = pagerdutyServer({
+        ...UNSEEN,
+        decision: {
+          state: "bound",
+          bindingId: running.id,
+          createdAt: running.createdAt,
+        },
+        bindings: [running],
+        mayChange,
+      });
+      const queryClient = mount(server, PROPOSAL, true);
+
+      await screen.findByText(HOST_SENTENCE);
+      await waitFor(() => {
+        expect(only(server, "mentions.list")).toHaveLength(1);
+        expect(queryClient.isFetching()).toBe(mayChange === "never" ? 1 : 0);
+      });
+
+      screen.getByText(WORDS);
+      expect(buttons()).toEqual(drawn);
+      for (const name of drawn)
+        expect(button(name)).toHaveProperty("disabled", true);
+    },
+  );
+
   it("stays as the running trigger after Allow, and pauses and resumes it", async () => {
     const server = pagerdutyServer(UNSEEN);
     mount(server, PROPOSAL, true);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+    fireEvent.click(await pressable("Allow"));
 
-    await screen.findByRole("button", { name: "Pause" });
+    await pressable("Pause");
     expect(single(only(server, "bindings.allow")).write).toEqual({
       ...BOT,
       proposalRef: BLOCK_ID,
@@ -377,7 +523,7 @@ describe("a proposed PagerDuty trigger", () => {
     });
 
     fireEvent.click(button("Pause"));
-    await screen.findByRole("button", { name: "Resume" });
+    await pressable("Resume");
     screen.getByText("Paused");
     expect(buttons()).toEqual(["Resume"]);
     expect(screen.queryByText(HOST_SENTENCE)).toBeNull();
@@ -389,7 +535,7 @@ describe("a proposed PagerDuty trigger", () => {
     });
 
     fireEvent.click(button("Resume"));
-    await screen.findByRole("button", { name: "Pause" });
+    await pressable("Pause");
     expect(screen.queryByText("Paused")).toBeNull();
     expect(
       only(server, "bindings.state").map(({ write }) => write.paused),
@@ -405,7 +551,7 @@ describe("a proposed PagerDuty trigger", () => {
       to: "bot",
     };
     mount(pagerdutyServer(UNSEEN), proposal, true);
-    await screen.findByRole("button", { name: "Allow" });
+    await pressable("Allow");
     screen.getByText("Checkout · Incident triggered · High urgency");
 
     fireEvent.click(button("Edit"));
@@ -439,9 +585,7 @@ describe("a proposed PagerDuty trigger", () => {
     const server = pagerdutyServer(UNSEEN);
     mount(server, { ...PROPOSAL, heldBecause: "allow" }, true);
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Always allow" }),
-    );
+    fireEvent.click(await pressable("Always allow"));
 
     await waitFor(() => expect(only(server, "standing.allow")).toHaveLength(1));
     expect(only(server, "bindings.allow")).toHaveLength(1);
@@ -473,7 +617,7 @@ describe("a proposed PagerDuty trigger", () => {
         true,
       );
 
-      await screen.findByRole("button", { name: "Allow" });
+      await pressable("Allow");
       await waitFor(() => {
         expect(only(server, "standing.list")).toHaveLength(1);
         expect(queryClient.isFetching()).toBe(0);
@@ -490,10 +634,8 @@ describe("a proposed PagerDuty trigger", () => {
       { ...PROPOSAL, heldBecause: "allow" },
       true,
     );
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Always allow" }),
-    );
-    await screen.findByRole("button", { name: "Pause" });
+    fireEvent.click(await pressable("Always allow"));
+    await pressable("Pause");
     await waitFor(() => {
       expect(only(server, "standing.allow")).toHaveLength(1);
       expect(queryClient.isFetching()).toBe(0);
@@ -592,7 +734,7 @@ describe("a proposed PagerDuty trigger", () => {
     const server = pagerdutyServer({ ...UNSEEN, standing: null });
     mount(server, { ...PROPOSAL, heldBecause: "allow" }, true);
 
-    await screen.findByRole("button", { name: "Allow" });
+    await pressable("Allow");
     await waitFor(() => expect(only(server, "standing.list")).toHaveLength(1));
 
     expect(buttons()).toEqual(["Not now", "Edit", "Allow"]);
@@ -602,13 +744,13 @@ describe("a proposed PagerDuty trigger", () => {
     const server = pagerdutyServer(UNSEEN);
     mount(server, { ...PROPOSAL, heldBecause: "paused" }, true);
 
-    await screen.findByRole("button", { name: "Resume" });
+    await pressable("Resume");
     screen.getByText("Resume PagerDuty");
     expect(buttons()).toEqual(["Not now", "Resume"]);
 
     fireEvent.click(button("Resume"));
 
-    await screen.findByRole("button", { name: "Pause" });
+    await pressable("Pause");
     expect(only(server, "bindings.allow")).toHaveLength(1);
   });
 
@@ -696,7 +838,7 @@ describe("a proposed PagerDuty trigger that takes another one's place", () => {
       true,
     );
 
-    await screen.findByRole("button", { name: "Allow" });
+    await pressable("Allow");
 
     screen.getByText(words);
     await screen.findByText(`Replaces: ${replaces}`);
@@ -706,9 +848,9 @@ describe("a proposed PagerDuty trigger that takes another one's place", () => {
     const server = pagerdutyServer({ ...UNSEEN, bindings: [OLD] });
     mount(server, REPLACING, true);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+    fireEvent.click(await pressable("Allow"));
 
-    await screen.findByRole("button", { name: "Pause" });
+    await pressable("Pause");
     expect(single(only(server, "bindings.allow")).write.replaces).toEqual({
       bindingId: OLD.id,
       updatedAt: OLD.updatedAt,
@@ -720,7 +862,7 @@ describe("a proposed PagerDuty trigger that takes another one's place", () => {
   it("is refused when the old one changed meanwhile, and shows what Allow does now", async () => {
     const server = pagerdutyServer({ ...UNSEEN, bindings: [OLD] });
     mount(server, REPLACING, true);
-    const allow = await screen.findByRole("button", { name: "Allow" });
+    const allow = await pressable("Allow");
     const changed = {
       ...old(["incident.triggered", "incident.escalated"]),
       updatedAt: "2026-07-30T12:00:00.000Z",
@@ -740,7 +882,7 @@ describe("a proposed PagerDuty trigger that takes another one's place", () => {
 
     fireEvent.click(button("Allow"));
 
-    await screen.findByRole("button", { name: "Pause" });
+    await pressable("Pause");
     expect(
       only(server, "bindings.allow").map(({ write }) => write.replaces),
     ).toEqual([
@@ -753,12 +895,12 @@ describe("a proposed PagerDuty trigger that takes another one's place", () => {
     const server = pagerdutyServer(UNSEEN);
     mount(server, REPLACING, true);
 
-    const allow = await screen.findByRole("button", { name: "Allow" });
+    const allow = await pressable("Allow");
     screen.getByText(WORDS);
     expect(screen.queryByText(/^Replaces/)).toBeNull();
     fireEvent.click(allow);
 
-    await screen.findByRole("button", { name: "Pause" });
+    await pressable("Pause");
     expect(
       single(only(server, "bindings.allow")).write.replaces,
     ).toBeUndefined();
@@ -766,7 +908,7 @@ describe("a proposed PagerDuty trigger that takes another one's place", () => {
 
   it("opens the form on every event, and on the old one as the card showed it", async () => {
     mount(pagerdutyServer({ ...UNSEEN, bindings: [OLD] }), REPLACING, true);
-    await screen.findByRole("button", { name: "Allow" });
+    await pressable("Allow");
 
     fireEvent.click(button("Edit"));
 

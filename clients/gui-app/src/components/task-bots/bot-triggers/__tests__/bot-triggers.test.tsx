@@ -105,7 +105,6 @@ describe("Triggers section while closed", () => {
   });
 
   it.each<BotConnectorSettingsFailure>([
-    { kind: "forbidden" },
     { kind: "not_found" },
     { kind: "unauthorized" },
   ])(
@@ -133,6 +132,29 @@ describe("Triggers section while closed", () => {
       expect(only(server, "options.list")).toHaveLength(0);
     },
   );
+});
+
+describe("a server that refuses this person the trigger list", () => {
+  it("says who can change the triggers, with no load failure or Retry", async () => {
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      bindingsFailure: { kind: "forbidden" },
+      placesFailure: { kind: "forbidden" },
+    });
+    mount(server, BASE);
+
+    expect(
+      await screen.findByText("Ask a team admin to change the triggers."),
+    ).toBeTruthy();
+    await waitFor(() => {
+      expect(only(server, "places.list").length).toBeGreaterThan(0);
+      expect(screen.queryByTestId("bot-triggers-loading")).toBeNull();
+    });
+    expect(screen.queryByText("Couldn't load Triggers.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByText("Linear")).toBeNull();
+    expect(only(server, "options.list")).toHaveLength(0);
+  });
 });
 
 describe("trigger row origin and pause state", () => {
@@ -551,7 +573,7 @@ describe("Triggers reads", () => {
 
     await openEdit(user, "1 repository");
     await waitFor(() => {
-      expect(placeControl("github").textContent).toBe("repo:1");
+      expect(placeControl("github").textContent).toBe("1 repository");
     });
     expect(
       only(server, "options.list").map((request) => request.query.cursor),
@@ -800,7 +822,7 @@ describe("Add by hand", () => {
       name: "fails to load",
       change: { optionsFailure: { kind: "unavailable" } },
       status: "Couldn't load teams",
-      control: "team:1",
+      control: "1 team",
     },
   ] as const)(
     "keeps Save off for a chosen place when the list then $name",
