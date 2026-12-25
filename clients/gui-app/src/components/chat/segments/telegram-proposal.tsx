@@ -1,6 +1,7 @@
 import { use, type ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
 import { useTelegramProposal } from "@/components/task-bots/bot-channels/use-telegram-proposal";
 import { displayTitle } from "@/lib/display-title";
@@ -10,6 +11,7 @@ import {
   DismissedConnectorProposal,
 } from "./connector-proposal-card";
 import type { RenderProposalRequest } from "./request-shell";
+import { TelegramGroupProposal } from "./telegram-group-proposal";
 import {
   TriggerProposalContext,
   useCanEditProposals,
@@ -25,17 +27,21 @@ const noPress = (): void => undefined;
 interface TelegramProposalProps {
   readonly blockId: string;
   readonly dismissed: boolean;
+  /** The group it asks to be added to, for a bot that is in Telegram. */
+  readonly place: ConnectorProposalStamp["place"];
   readonly renderRequest: RenderProposalRequest | undefined;
 }
 
-/** A bot asks to be added to Telegram, in its own chat. */
+/** A bot asks to be added to Telegram or to a group there, in its own chat. */
 export function TelegramProposal(props: TelegramProposalProps): ReactNode {
+  const { place } = props;
   const proposals = use(TriggerProposalContext);
+  const name = place?.name ?? NAME;
   if (props.dismissed)
     return (
       <DismissedConnectorProposal
         blockId={props.blockId}
-        name={NAME}
+        name={name}
         renderRequest={props.renderRequest}
       />
     );
@@ -46,13 +52,14 @@ export function TelegramProposal(props: TelegramProposalProps): ReactNode {
         blockId={props.blockId}
         readOnly
         renderRequest={props.renderRequest}
-        name={NAME}
+        name={name}
         addedBot={undefined}
+        place={place === undefined ? undefined : { press: null }}
         environmentLabel={undefined}
         returnControls={null}
         waiting={false}
         workspace={null}
-        connected={false}
+        connected={place?.state === "added"}
         dismissed={false}
         showConnect={false}
         reconnect={false}
@@ -62,7 +69,11 @@ export function TelegramProposal(props: TelegramProposalProps): ReactNode {
         onDismiss={noPress}
       />
     );
-  return <OpenTelegramProposal {...props} bot={proposals.bot} />;
+  return place === undefined ? (
+    <OpenTelegramProposal {...props} bot={proposals.bot} />
+  ) : (
+    <TelegramGroupProposal {...props} bot={proposals.bot} place={place} />
+  );
 }
 
 function OpenTelegramProposal(
@@ -93,6 +104,7 @@ function OpenTelegramProposal(
       renderRequest={props.renderRequest}
       name={NAME}
       addedBot={displayTitle(chat?.title ?? "", "bot")}
+      place={undefined}
       environmentLabel={undefined}
       returnControls={row.setup}
       waiting={row.setup !== null}

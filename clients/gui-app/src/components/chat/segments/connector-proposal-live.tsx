@@ -36,6 +36,7 @@ import type {
   EnvironmentConnectorsResponse,
 } from "@traycer/protocol/environment/connector-installs";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
+import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -465,6 +466,7 @@ interface ProposalProps {
   readonly blockId: string;
   readonly catalogueId: string;
   readonly dismissed: boolean;
+  readonly place: ConnectorProposalStamp["place"];
   readonly environmentResolver: ProposalEnvironmentResolver | undefined;
   readonly connect: UnifiedConnectorConnect | null | undefined;
   readonly dismiss:
@@ -478,6 +480,7 @@ export function ConnectorProposalLive(props: ProposalProps) {
       <TelegramProposal
         blockId={props.blockId}
         dismissed={props.dismissed}
+        place={props.place}
         renderRequest={props.renderRequest}
       />
     );
@@ -706,6 +709,7 @@ function LiveCard(
       renderRequest={props.renderRequest}
       name={view.name}
       addedBot={undefined}
+      place={undefined}
       environmentLabel={environmentLabel}
       returnControls={proposalReturnControls({
         controls: presentation.controls,

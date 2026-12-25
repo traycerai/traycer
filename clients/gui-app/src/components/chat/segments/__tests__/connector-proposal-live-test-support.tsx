@@ -10,6 +10,7 @@ import { EnvironmentCloudError } from "@traycer-clients/shared/environment/envir
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { RenderProposalRequest } from "@/components/chat/segments/request-shell";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
@@ -320,6 +321,7 @@ export function renderLive(props: {
   /** The bot whose conversation this is; absent is a chat without one. */
   readonly bot?: ConnectorBotKey;
   readonly dismissed?: boolean;
+  readonly place?: ConnectorProposalStamp["place"];
   /** Draws the card as a bot's conversation does. */
   readonly renderRequest?: RenderProposalRequest;
   /** Providers a card needs beyond the harness's own. */
@@ -363,6 +365,7 @@ export function renderLive(props: {
       blockId={blockId}
       catalogueId={catalogueId ?? CATALOGUE_ID}
       dismissed={dismissed}
+      place={props.place}
       environmentResolver={props.environmentResolver}
       connect={props.connect}
       dismiss={props.dismiss}
