@@ -1,10 +1,7 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
-import {
-  listSecretHoldings,
-  type SecretHolding,
-} from "@traycer-clients/shared/environment/configuration-secrets-broker";
+import type { SecretHolding } from "@traycer-clients/shared/environment/configuration-secrets-broker";
 import { personalReadOnlyOnTeamComputer } from "@/components/settings/environment/configuration-source";
 import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
 import {
@@ -13,7 +10,7 @@ import {
   type SecretsCapabilities,
   type SecretsCloudRead,
 } from "@/hooks/environment/team/use-environment-secret-access";
-import { useEnvironmentCloudOwnRead } from "@/hooks/environment/use-environment-cloud";
+import { useSecretHoldingsQuery } from "@/hooks/environment/team/use-secret-holdings-query";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   useHostOwnEnvironment,
@@ -115,14 +112,7 @@ export function useRequestedSecretPlace(
     environmentId,
     resolved: enabled,
   });
-  const holdings = useEnvironmentCloudOwnRead({
-    method: "environment.secrets.list",
-    params: { environmentId: environmentId ?? "" },
-    cacheKeyIdentity: HOLDINGS_IDENTITY,
-    read: (cloud) => listSecretHoldings(cloud, environmentId ?? ""),
-    enabled: enabled && environmentId !== null,
-    poll: true,
-  });
+  const holdings = useSecretHoldingsQuery(environmentId, enabled);
   const windowHost = useWindowHostOwnership();
 
   const { retry: retryPlacement } = placement;
@@ -182,8 +172,6 @@ export function useRequestedSecretPlace(
   })();
   return { place, retry, reread };
 }
-
-const HOLDINGS_IDENTITY = ["holdings"] as const;
 
 function secretEnvironmentOf(
   placement: HostPlacement,

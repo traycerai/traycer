@@ -2589,8 +2589,7 @@ describe("a finger on a zoomed page whose view has moved", () => {
         type: "touchStart",
         touchPoints: [
           { id: 0, x: 30, y: 20 },
-          // Chromium places the second finger from the first by the page's zoom.
-          { id: 1, x: 260, y: 170 },
+          { id: 1, x: 145, y: 95 },
         ],
       },
     ]);
@@ -3748,7 +3747,7 @@ describe("the number Chromium is told a finger by", () => {
         pageScale: 1,
         told: [
           { id: 0, x: 80, y: 60 },
-          { id: 1, x: 120, y: 60 },
+          { id: 1, x: 160, y: 60 },
         ],
       },
       {
@@ -3758,7 +3757,7 @@ describe("the number Chromium is told a finger by", () => {
         pageScale: 1,
         told: [
           { id: 0, x: 80, y: 60 },
-          { id: 1, x: 280, y: 60 },
+          { id: 1, x: 160, y: 60 },
         ],
       },
       {
@@ -3768,7 +3767,7 @@ describe("the number Chromium is told a finger by", () => {
         pageScale: 2,
         told: [
           { id: 0, x: 40, y: 30 },
-          { id: 1, x: 120, y: 30 },
+          { id: 1, x: 80, y: 30 },
         ],
       },
       {
@@ -3778,11 +3777,11 @@ describe("the number Chromium is told a finger by", () => {
         pageScale: 2,
         told: [
           { id: 0, x: 40, y: 30 },
-          { id: 1, x: 140, y: 30 },
+          { id: 1, x: 80, y: 30 },
         ],
       },
     ])(
-      "tells a second finger on an embedded page by guest scale x density x page scale when $what",
+      "tells a second finger on an embedded page at its true place when $what",
       async ({ guestScale, density, pageScale, told }) => {
         const harness = new TouchSceneHarness(
           twoOopifScenes().map((doc) =>
@@ -6118,10 +6117,9 @@ describe("the start of a scroll in a page embedded from another site", () => {
     what: "a second finger",
     type: "touchStart" as const,
     fingers: [at(220), { id: 2, x: 150, y: 260 }],
-    // At (120, 50), told 2.5 times as far from the first as it is.
     then: {
       type: "touchStart",
-      points: [...held.points, { id: 1, x: 195, y: 110 }],
+      points: [...held.points, { id: 1, x: 120, y: 50 }],
     },
   };
 
@@ -7850,6 +7848,24 @@ describe("a drag in a page embedded from another site, under the phone's density
       },
     );
 
+    it("tells a finger half a pixel beside its place again when Chromium refused that step and the same move comes once more", async () => {
+      const tab = await fingerDownAt(twoOopifScenes(), 260);
+      tab.harness.session.notifyTouchScrollStarted();
+      const sent = tab.places().length;
+      moveEmbed(tab.harness, 200);
+      await tab.step("touchMove", 250);
+      moveEmbed(tab.harness, 190);
+      tab.around.moveAnswer = () => Promise.reject(new Error("refused"));
+      expect(await tab.step("touchMove", 240)).toMatchObject({ ok: false });
+      tab.around.moveAnswer = () => Promise.resolve();
+
+      expect(await tab.step("touchMove", 240)).toMatchObject({ ok: true });
+
+      expect(tab.places().slice(sent)).toEqual(
+        [70, 70.5, 70.5].map((x) => [{ id: 0, x, y: 40 }]),
+      );
+    });
+
     it.each([
       {
         how: "the tab's page scrolls",
@@ -7950,7 +7966,7 @@ describe("a drag in a page embedded from another site, under the phone's density
       );
 
       expect(steps).toEqual([
-        { type: "touchMove", touchPoints: [{ id: 0, x: 50.5, y: 60 }] },
+        { type: "touchMove", touchPoints: [{ id: 0, x: 40.5, y: 60 }] },
       ]);
     });
 
@@ -7964,11 +7980,11 @@ describe("a drag in a page embedded from another site, under the phone's density
         ],
         toldBefore: [
           { id: 0, x: 80, y: 50 },
-          { id: 1, x: 109, y: 50 },
+          { id: 1, x: 180, y: 50 },
         ],
         toldMove: [
           { id: 0, x: 80, y: 50 },
-          { id: 1, x: 109, y: 50 },
+          { id: 1, x: 180, y: 50 },
         ],
       },
       {
@@ -7977,7 +7993,7 @@ describe("a drag in a page embedded from another site, under the phone's density
         moved: [{ id: 1, x: 110, y: 250 }],
         toldBefore: [
           { id: 0, x: 80.5, y: 50 },
-          { id: 1, x: 109, y: 50 },
+          { id: 1, x: 180, y: 50 },
         ],
         toldMove: [{ id: 0, x: 80, y: 50 }],
       },
@@ -8232,26 +8248,12 @@ describe("a drag in a page embedded from another site, under the phone's density
     });
   });
 });
-describe("holding two fingers on an embedded page until a pinch is decided", () => {
-  interface PinchPolicyValue {
-    readonly allowed: boolean;
-    readonly isKept: boolean;
-    readonly minScale: number;
-    readonly maxScale: number;
-  }
-
-  const ALLOWED_POLICY: PinchPolicyValue = {
-    allowed: true,
-    isKept: false,
-    minScale: 1,
-    maxScale: 5,
-  };
-
+describe("two fingers on an embedded page", () => {
   // In the embedded page, which starts at (30, 210), these sit at (80, 50) and (180, 50).
   const FIRST = { id: 1, x: 110, y: 260 };
   const SECOND = { id: 2, x: 210, y: 260 };
 
-  async function embedHoldTab(policy: Promise<PinchPolicyValue>) {
+  async function embedTab() {
     const harness = new TouchSceneHarness(twoOopifScenes());
     await harness.ready();
     const { session, webContents } = harness;
@@ -8261,7 +8263,11 @@ describe("holding two fingers on an embedded page until a pinch is decided", () 
       if (method === "Page.createIsolatedWorld")
         return { executionContextId: 1 };
       return String(params["expression"]).includes("?.pinchPolicy(")
-        ? { result: { value: await policy } }
+        ? {
+            result: {
+              value: { allowed: true, isKept: false, minScale: 1, maxScale: 5 },
+            },
+          }
         : sent;
     };
     await session.setTouchEmulation(true);
@@ -8300,189 +8306,8 @@ describe("holding two fingers on an embedded page until a pinch is decided", () 
     return { harness, embedSession, report, step, sentTo };
   }
 
-  it("moves both told places by half while unanswered, then tells nothing once taken for a pinch", async () => {
-    const tab = await embedHoldTab(Promise.resolve(ALLOWED_POLICY));
-    await tab.step("touchStart", [FIRST]);
-    await tab.step("touchStart", [FIRST, SECOND]);
-    const landed = tab.sentTo(tab.embedSession()).length;
-
-    await tab.step("touchMove", [{ id: 1, x: 100, y: 260 }, SECOND]);
-    tab.report(["landed", "joined", "taken"]);
-    await tab.step("touchMove", [
-      { id: 1, x: 70, y: 260 },
-      { id: 2, x: 250, y: 260 },
-    ]);
-    await tab.step("touchMove", [
-      { id: 1, x: 60, y: 260 },
-      { id: 2, x: 260, y: 260 },
-    ]);
-
-    const held = [
-      { id: 0, x: 75, y: 50 },
-      { id: 1, x: 185, y: 50 },
-    ];
-    expect(tab.sentTo(tab.embedSession()).slice(landed)).toEqual([
-      { type: "touchMove", touchPoints: held },
-      { type: "touchMove", touchPoints: held },
-      { type: "touchCancel", touchPoints: [] },
-    ]);
-
-    await tab.step("touchEnd", []);
-    await tab.step("touchStart", [FIRST]);
-    expect(tab.sentTo(tab.embedSession()).at(-1)).toEqual({
-      type: "touchStart",
-      touchPoints: [{ id: 1, x: 80, y: 50 }],
-    });
-  });
-
-  it("keeps two fingers open for an ordinary scroll when the page reports taken and the tab waits", async () => {
-    const tab = await embedHoldTab(Promise.resolve(ALLOWED_POLICY));
-    await tab.step("touchStart", [FIRST]);
-    await tab.step("touchStart", [FIRST, SECOND]);
-    tab.report(["landed", "joined", "taken"]);
-    const landed = tab.sentTo(tab.embedSession()).length;
-
-    // Closing from 100 to 80 at scale 1 leaves the clamped scale unchanged.
-    await tab.step("touchMove", [
-      { id: 1, x: 120, y: 300 },
-      { id: 2, x: 200, y: 300 },
-    ]);
-
-    expect(tab.sentTo(tab.embedSession()).slice(landed)).toEqual([
-      {
-        type: "touchMove",
-        touchPoints: [
-          { id: 0, x: 90, y: 80 },
-          { id: 1, x: 170, y: 80 },
-        ],
-      },
-    ]);
-  });
-
-  it.each<{
-    readonly when: string;
-    readonly leave: (
-      tab: { readonly report: (words: readonly string[]) => void },
-      resolvePolicy: (value: PinchPolicyValue) => void,
-    ) => Promise<void>;
-  }>([
-    {
-      when: 'the embedded page reports "kept"',
-      leave: async (tab, resolvePolicy) => {
-        resolvePolicy(ALLOWED_POLICY);
-        tab.report(["landed", "joined", "kept"]);
-      },
-    },
-    {
-      when: 'the embedded page reports "refused"',
-      leave: async (tab, resolvePolicy) => {
-        resolvePolicy(ALLOWED_POLICY);
-        tab.report(["landed", "joined", "refused"]);
-      },
-    },
-    {
-      when: "the tab's policy refuses the pinch",
-      leave: async (_tab, resolvePolicy) => {
-        resolvePolicy({
-          allowed: false,
-          isKept: false,
-          minScale: 1,
-          maxScale: 1,
-        });
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      },
-    },
-  ])("goes on with a constant shift after $when", async ({ leave }) => {
-    const pendingPolicy = Promise.withResolvers<PinchPolicyValue>();
-    const tab = await embedHoldTab(pendingPolicy.promise);
-    await tab.step("touchStart", [FIRST]);
-    await tab.step("touchStart", [FIRST, SECOND]);
-    await tab.step("touchMove", [{ id: 1, x: 100, y: 260 }, SECOND]);
-    expect(tab.sentTo(tab.embedSession()).at(-1)).toEqual({
-      type: "touchMove",
-      touchPoints: [
-        { id: 0, x: 75, y: 50 },
-        { id: 1, x: 185, y: 50 },
-      ],
-    });
-
-    await leave(tab, pendingPolicy.resolve);
-    await tab.step("touchMove", [{ id: 1, x: 80, y: 260 }, SECOND]);
-
-    expect(tab.sentTo(tab.embedSession()).at(-1)).toEqual({
-      type: "touchMove",
-      touchPoints: [
-        { id: 0, x: 55, y: 50 },
-        { id: 1, x: 185, y: 50 },
-      ],
-    });
-  });
-
-  it("never shifts two fingers on the tab's own page", async () => {
-    const tab = await embedHoldTab(Promise.resolve(ALLOWED_POLICY));
-    const onRootA = { id: 1, x: 100, y: 50 };
-    const onRootB = { id: 2, x: 200, y: 50 };
-    await tab.step("touchStart", [onRootA]);
-    await tab.step("touchStart", [onRootA, onRootB]);
-
-    await tab.step("touchMove", [{ id: 1, x: 90, y: 50 }, onRootB]);
-
-    expect(
-      tab.sentTo(undefined).filter(({ type }) => type === "touchMove"),
-    ).toEqual([
-      {
-        type: "touchMove",
-        touchPoints: [
-          { id: 0, x: 90, y: 50 },
-          { id: 1, x: 200, y: 50 },
-        ],
-      },
-    ]);
-  });
-
-  it("rolls back the shift of a step Chromium refuses", async () => {
-    const tab = await embedHoldTab(Promise.resolve(ALLOWED_POLICY));
-    await tab.step("touchStart", [FIRST]);
-    await tab.step("touchStart", [FIRST, SECOND]);
-    const fake = tab.harness.webContents.debugger;
-    const answer = fake.sendCommand;
-    let isRefusing = true;
-    fake.sendCommand = async (method, params, sessionId) => {
-      if (isRefusing && params["type"] === "touchMove") {
-        isRefusing = false;
-        throw new Error("Refused.");
-      }
-      return answer(method, params, sessionId);
-    };
-
-    await expect(
-      tab.harness.session.dispatch(
-        ROOT_TARGET,
-        touchCommand("touchMove", [{ id: 1, x: 70, y: 260 }, SECOND]),
-      ),
-    ).resolves.toMatchObject({ ok: false, error: { message: "Refused." } });
-    tab.report(["landed", "joined", "taken"]);
-    await tab.step("touchMove", [
-      { id: 1, x: 90, y: 260 },
-      { id: 2, x: 250, y: 260 },
-    ]);
-
-    const moves = tab
-      .sentTo(tab.embedSession())
-      .filter(({ type }) => type === "touchMove");
-    expect(moves).toEqual([
-      {
-        type: "touchMove",
-        touchPoints: [
-          { id: 0, x: 80, y: 50 },
-          { id: 1, x: 180, y: 50 },
-        ],
-      },
-    ]);
-  });
-
   it("sends a long paired move on an embedded page as one command without splitting", async () => {
-    const tab = await embedHoldTab(Promise.resolve(ALLOWED_POLICY));
+    const tab = await embedTab();
     const sendPaired = async (
       type: "touchStart" | "touchMove",
       points: readonly {
@@ -8510,8 +8335,8 @@ describe("holding two fingers on an embedded page until a pinch is decided", () 
     expect(moves).toHaveLength(1);
   });
 
-  it("clears an earlier shift when a second finger lands anew after Chromium took the first", async () => {
-    const tab = await embedHoldTab(Promise.resolve(ALLOWED_POLICY));
+  it("lands both fingers where they are when a second one lands after Chromium took the first", async () => {
+    const tab = await embedTab();
     await tab.step("touchStart", [FIRST]);
     await tab.step("touchStart", [FIRST, SECOND]);
     await tab.step("touchMove", [{ id: 1, x: 100, y: 260 }, SECOND]);
@@ -10717,7 +10542,7 @@ describe("two fingers on a tab drawn at 0.29, before Chromium's scroll begins", 
     expect(sent).toEqual([
       [
         { id: 0, x: 70, y: -50 },
-        { id: 1, x: nearer(70, 130), y: -50 },
+        { id: 1, x: 130, y: -50 },
       ],
     ]);
   });
@@ -10832,7 +10657,7 @@ describe("two fingers on a tab drawn at 0.29, before Chromium's scroll begins", 
       expect(sent).toEqual([
         [
           { id: 0, x, y: -20 },
-          { id: 1, x: nearer(x, x + 60), y: -20 },
+          { id: 1, x: x + 60, y: -20 },
         ],
       ]);
     },

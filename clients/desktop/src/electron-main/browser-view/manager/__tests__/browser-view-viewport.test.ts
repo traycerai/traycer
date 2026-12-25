@@ -4725,6 +4725,31 @@ describe("BrowserViewViewport phone density", () => {
       expect(tab.viewport.isTouchConfirmed(tab.entry)).toBe(true);
     });
 
+    it("turns touch off at the next layout where that failed after the limit", async () => {
+      const warn = vi.spyOn(log, "warn");
+      const tab = await tabHeldByPhone();
+      tab.debug.deferResponse(TOUCH_SWITCH, undefined);
+      const { ended } = tab.apply(COMPUTER_FIT);
+      await vi.advanceTimersByTimeAsync(4_100);
+      expect(ended).toHaveBeenCalledWith("landed");
+      warn.mockClear();
+
+      tab.debug.rejectResponse(TOUCH_SWITCH, undefined, new Error("refused"));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(tab.touchSwitches()).toEqual([false]);
+      expect(tab.debug.isAttached()).toBe(true);
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        "[browser-view] touch may be on until the next layout",
+        expect.anything(),
+      );
+
+      await tab.apply({ ...COMPUTER_FIT, revision: 3 }).applied;
+
+      expect(tab.touchSwitches()).toEqual([false, false]);
+      expect(tab.debug.isAttached()).toBe(false);
+    });
+
     it("lands a phone's size by itself once the page takes its touch", async () => {
       vi.useFakeTimers();
       const harness = createPhoneDensityViewportHarness({

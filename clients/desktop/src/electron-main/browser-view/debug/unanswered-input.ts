@@ -8,6 +8,9 @@ import type { BrowserViewWebContents } from "../browser-view-port";
 /** How often the tab's frames are looked at while an input has no answer. */
 const LOOK_MS = 50;
 
+/** Chromium's `net::ERR_ABORTED`: the load was cancelled, its document stays. */
+const ERR_ABORTED = -3;
+
 type InputWebContents = Pick<
   BrowserViewWebContents,
   "mainFrame" | "on" | "off"
@@ -33,16 +36,20 @@ export class UnansweredInput {
     this.answers.documentWent(args[4] === true ? "page" : "embedded");
   };
 
+  /** Told as an error page takes the document's place, and as a load is cancelled. */
+  private readonly onLoadFailed = (...args: readonly unknown[]): void => {
+    if (args[1] !== ERR_ABORTED) this.onNavigated(...args);
+  };
+
   constructor(webContents: InputWebContents) {
     this.webContents = webContents;
     webContents.on("did-frame-navigate", this.onNavigated);
-    // Told instead when an error page takes the document's place.
-    webContents.on("did-fail-provisional-load", this.onNavigated);
+    webContents.on("did-fail-provisional-load", this.onLoadFailed);
   }
 
   dispose(): void {
     this.webContents.off("did-frame-navigate", this.onNavigated);
-    this.webContents.off("did-fail-provisional-load", this.onNavigated);
+    this.webContents.off("did-fail-provisional-load", this.onLoadFailed);
     this.stopLooking();
   }
 

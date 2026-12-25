@@ -1027,6 +1027,40 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     },
   );
 
+  it("leaves the page's scale alone when the phone goes while it is read", async () => {
+    const tab = await tabShowing(widePage());
+    tab.browserDebugger.deferResponse("Page.getLayoutMetrics", undefined);
+    const takeover = tab.hold(402, 874);
+
+    await tab.harness.session.setViewportDensityOverride(null);
+    tab.browserDebugger.resolveResponse("Page.getLayoutMetrics", undefined, {
+      cssVisualViewport: { scale: 402 / 440 },
+    });
+    await takeover;
+
+    expect(
+      tab.browserDebugger.commands.map((command) => command.method),
+    ).not.toContain("Emulation.setPageScaleFactor");
+  });
+
+  it("still undoes the fit when the phone's size changes while its scale is read", async () => {
+    const tab = await tabShowing(widePage());
+    tab.browserDebugger.deferResponse("Page.getLayoutMetrics", undefined);
+    const takeover = tab.hold(402, 874);
+
+    await tab.hold(402, 700);
+    tab.browserDebugger.resolveResponse("Page.getLayoutMetrics", undefined, {
+      cssVisualViewport: { scale: 402 / 440 },
+    });
+    await takeover;
+
+    expect(
+      tab.browserDebugger.commands
+        .filter(({ method }) => method === "Emulation.setPageScaleFactor")
+        .map(({ params }) => params),
+    ).toEqual([{ pageScaleFactor: 1 }]);
+  });
+
   it("clears a phone density set over another client's attachment", async () => {
     const harness = createHarness();
     const browserDebugger = harness.webContents.debugger;

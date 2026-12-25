@@ -206,6 +206,20 @@ function failedToLoad(tab: Tab, isMainFrame: boolean): void {
   );
 }
 
+/** Fires what Electron does as a load is cancelled and the document stays. */
+function cancelledLoad(tab: Tab, isMainFrame: boolean): void {
+  tab.webContents.emit(
+    "did-fail-provisional-load",
+    {},
+    -3,
+    "ERR_ABORTED",
+    "https://example.com/next",
+    isMainFrame,
+    1,
+    1,
+  );
+}
+
 describe("BrowserDebugSession input that Chromium never answers", () => {
   it.each(INPUTS)(
     "settles an unanswered $name once the page's own document went, and not before",
@@ -370,6 +384,27 @@ describe("BrowserDebugSession input that Chromium never answers", () => {
       ok: true,
     });
   });
+
+  it.each([
+    { document: "the page", isMainFrame: true },
+    { document: "an embedded page", isMainFrame: false },
+  ])(
+    "settles nothing when a load of $document is cancelled",
+    async ({ isMainFrame }) => {
+      const tab = await readyTab();
+      tab.page.answersAtOnce = true;
+      tab.embedded.answersAtOnce = true;
+      const { settled } = await sendUnanswered(tab, PRESS);
+
+      cancelledLoad(tab, isMainFrame);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(settled).not.toHaveBeenCalled();
+
+      navigated(tab, true);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(settled).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("settles nothing on a change of only the part after #", async () => {
     const tab = await readyTab();

@@ -4988,6 +4988,51 @@ describe("two fingers from a host that sends both in one step", () => {
   });
 
   it.each([
+    { atLanding: true, later: false, moves: 3 },
+    { atLanding: false, later: true, moves: 1 },
+  ])(
+    "takes $atLanding from the landing itself when a later touch says $later while the landing waits for the page",
+    async ({ atLanding, later, moves }) => {
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      const move: Parameters<BrowserDebugSession["touchArrived"]>[0] = {
+        kind: "cdpDispatchTouchEvent",
+        type: "touchMove",
+        touchPoints: [
+          { id: 1, x: 100, y: 340 },
+          { id: 2, x: 180, y: 340 },
+        ],
+        modifiers: null,
+        timestamp: 1.09375,
+        frameDocument: null,
+      };
+
+      const first = { id: 1, x: 100, y: 400 };
+      await dispatchTouch(
+        harness.session,
+        "touchStart",
+        [first],
+        0.96875,
+        atLanding,
+      );
+      const landed = dispatchTouch(
+        harness.session,
+        "touchStart",
+        [first, { id: 2, x: 180, y: 400 }],
+        1,
+        atLanding,
+      );
+      harness.session.touchArrived(move, later);
+      await landed;
+      harness.webContents.debugger.commands.length = 0;
+      await harness.session.dispatch(ROOT_TARGET, move);
+
+      expect(touchMoveCommands(harness)).toHaveLength(moves);
+      release();
+    },
+  );
+
+  it.each([
     { atLanding: false, atMove: true, firstMoves: 1, nextMoves: 3 },
     { atLanding: true, atMove: false, firstMoves: 3, nextMoves: 1 },
   ])(

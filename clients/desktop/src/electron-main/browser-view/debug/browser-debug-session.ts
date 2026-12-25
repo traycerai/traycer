@@ -1136,7 +1136,7 @@ export class BrowserDebugSession {
    * finger whose start was not noted here never becomes a long press.
    */
   touchArrived(command: DispatchTouchCommand, sendsFingerPairs: boolean): void {
-    this.touchFrames.noteHost(sendsFingerPairs);
+    this.touchFrames.noteHost(command, sendsFingerPairs);
     this.touchGestures.touchArrived(command, command.timestamp);
   }
 
@@ -1582,13 +1582,9 @@ export class BrowserDebugSession {
                 plan.numbers,
                 command.timestamp,
                 this.viewportDensityOverride?.scale ?? 1,
-                // An embedded page's places are its own, before the density
-                // and the page's scale.
-                plan.sessionId === undefined
-                  ? guestScale
-                  : guestScale *
-                      (this.viewportDensityOverride?.scale ?? 1) *
-                      plan.pageScale,
+                // Until the app takes their pinch, two fingers scroll an
+                // embedded page, and by their true places farther.
+                plan.sessionId === undefined ? guestScale : 1,
                 this.touchZoom.tabPinch(
                   touchInput,
                   plan,
@@ -2515,6 +2511,8 @@ export class BrowserDebugSession {
     const ownScale = recordValue(tag?.["result"])?.["value"];
     if (typeof scale !== "number" || typeof ownScale !== "number") return;
     if (scale > ownScale - 0.01) return;
+    // The phone can have left while a busy page still owed its answers.
+    if (this.viewportDensityOverride === null) return;
     await ask("Emulation.setPageScaleFactor", { pageScaleFactor: ownScale });
   }
 

@@ -355,6 +355,12 @@ export class BrowserViewViewport {
       log.warn("[browser-view] touch is turned off late", {
         error: describeLogError(error),
       });
+      // The lease stays, so the next layout turns it off again.
+      void off.catch((lateError: unknown) => {
+        log.warn("[browser-view] touch may be on until the next layout", {
+          error: describeLogError(lateError),
+        });
+      });
     });
     return false;
   }
