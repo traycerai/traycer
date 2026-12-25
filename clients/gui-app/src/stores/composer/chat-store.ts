@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
+import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
 import type { AutoJudgeNoticeMarker } from "@traycer/protocol/persistence/chat-transcript/row-order";
 import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
@@ -255,6 +256,8 @@ export interface ToolSegment {
   readonly connectorProposal?: ConnectorProposalStamp;
   readonly triggerProposal?: TriggerProposalStamp;
   readonly deferredTriggerProposal?: DeferredTriggerProposalStamp;
+  // A webhook the bot added, showed or asked for. Absent for every other call.
+  readonly webhook?: WebhookStamp;
   // The question or secret request this call raised for a person
   // (`chat.subscribe@1.54`); its `input` or its `secret` is never null here.
   // Absent for every other call and from an older host.
@@ -925,7 +928,7 @@ export interface ChatMessage {
   /** Attributed vendor sender, present only on an external message. */
   externalMessage?: Pick<
     ExternalUserMessage,
-    "sender" | "replyable" | "late" | "occurredAt"
+    "sender" | "replyable" | "late" | "occurredAt" | "webhook"
   >;
   /**
    * The announcement this assistant row is, on a bot channel (Tracy Bots):

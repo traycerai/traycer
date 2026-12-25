@@ -1,29 +1,14 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
+/** One scene for each way a card or a request is laid out. */
 const SCENES = [
   "c-ask",
   "s-addfail",
   "c-url",
-  "c-notnow",
-  "l-gone",
-  "c-propose",
-  "c-propose-yes",
-  "c-propose-no",
   "c-allowed",
-  "c-url-on",
-  "c-tested",
-  "c-used",
-  "c-paused",
   "c-missed",
-  "c-resumed",
-  "c-show",
   "s-offline",
-  "s-nokey",
-  "s-wrongkey",
-  "s-sig",
-  "l-recard",
-  "l-tool",
   "l-straight",
   "c-arrives",
   "e-any",
@@ -49,6 +34,30 @@ function fingerHeight(button: Locator): Promise<number> {
   });
 }
 
+/** The fixture server's made-up key and the fixture webhook's address. */
+const KEY = `whk_${"a".repeat(39)}`;
+const ADDRESS = "https://hooks.traycer.ai/a7k2m9qx4t";
+
+function open(page: Page, scene: string): Promise<unknown> {
+  return page.goto(`${fixture("webhook-chat")}?scene=${scene}`);
+}
+
+/** How far anything in the element reaches past its right edge. */
+function pastEdge(column: Locator): Promise<number> {
+  return column.evaluate((element) => {
+    const edge = element.getBoundingClientRect().right;
+    const reaches = Array.from(element.querySelectorAll("*"), (child) => {
+      return child.getBoundingClientRect().right - edge;
+    });
+    return Math.max(element.scrollWidth - element.clientWidth, ...reaches);
+  });
+}
+
+async function pressByKeyboard(page: Page, button: Locator): Promise<void> {
+  await button.focus();
+  await page.keyboard.press("Enter");
+}
+
 for (const form of [
   { width: 1200, height: 760, touch: false },
   { width: 390, height: 844, touch: true },
@@ -64,7 +73,9 @@ for (const form of [
       test(`${scene} fits its column`, async ({ page }, testInfo) => {
         await page.goto(`${fixture("webhook-chat")}?scene=${scene}`);
         const column = page.getByTestId("webhook-scene");
-        await expect(column).toBeVisible();
+        await expect(
+          column.getByText(/^(Alerts|Signups|Backups)$/).first(),
+        ).toBeVisible();
         await nextFrames(page, 2);
         const overflow = await column.evaluate(
           (element) => element.scrollWidth - element.clientWidth,
@@ -73,7 +84,7 @@ for (const form of [
         if (form.touch) {
           // The status line's words are a link in a line of text.
           const buttons = column.locator(
-            "button:not(:disabled):not([data-testid=webhook-status] *)",
+            "[data-mobile-shell-touch-scope] button:not(:disabled):not([data-testid=webhook-status] *)",
           );
           for (const button of await buttons.all()) {
             expect(
@@ -87,5 +98,127 @@ for (const form of [
         await testInfo.attach(scene, { path, contentType: "image/png" });
       });
     }
+
+    test("the focus stays on the card once Allow is gone", async ({ page }) => {
+      await page.goto(`${fixture("webhook-chat")}?scene=c-ask&slow=500`);
+      await pressByKeyboard(
+        page,
+        page.getByRole("button", { name: "Allow", exact: true }),
+      );
+
+      await expect(page.getByRole("button", { name: "Adding" })).toBeVisible();
+      await expect(
+        page.getByRole("region", { name: "Add webhook: Alerts" }),
+      ).toBeFocused();
+      await expect(
+        page.getByRole("region", { name: "Webhook added: Alerts" }),
+      ).toBeFocused();
+    });
+
+    test("Copy says what it copied and fills the clipboard", async ({
+      page,
+      context,
+    }) => {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      await open(page, "c-allowed");
+      const clipboard = (): Promise<string> =>
+        page.evaluate(() => navigator.clipboard.readText());
+      const said = (words: string): Locator =>
+        page.getByRole("status").filter({ hasText: words });
+
+      await page.getByRole("button", { name: "Copy address" }).click();
+      await expect(said("Address copied")).toHaveCount(1);
+      await expect.poll(clipboard).toBe(ADDRESS);
+
+      await page.getByRole("button", { name: "Copy key" }).click();
+      await expect(said("Key copied")).toHaveCount(1);
+      // A comparison, so that a failure does not print the key.
+      await expect.poll(async () => (await clipboard()) === KEY).toBe(true);
+    });
+
+    for (const { item, title, leave } of [
+      { item: "Key", title: "Key for Alerts", leave: "Close" },
+      { item: "Remove", title: "Remove Alerts?", leave: "Cancel" },
+    ]) {
+      test(`closing ${item} from the menu returns the focus to it`, async ({
+        page,
+      }) => {
+        await open(page, "c-allowed");
+        const menu = page.getByRole("button", { name: "More for Alerts" });
+        await pressByKeyboard(page, menu);
+        await pressByKeyboard(
+          page,
+          page.getByRole("menuitem", { name: item, exact: true }),
+        );
+        const dialog = page.getByRole("dialog", { name: title });
+        await pressByKeyboard(
+          page,
+          dialog.getByRole("button", { name: leave }),
+        );
+
+        await expect(dialog).toBeHidden();
+        await expect(menu).toBeFocused();
+      });
+    }
+
+    test("closing the Key window returns the focus to the Key button", async ({
+      page,
+    }) => {
+      await open(page, "s-nokey");
+      const key = page.getByRole("button", { name: "Key", exact: true });
+      await pressByKeyboard(page, key);
+      const dialog = page.getByRole("dialog", { name: "Key for Alerts" });
+      await expect(dialog).toBeVisible();
+      await page.keyboard.press("Escape");
+
+      await expect(dialog).toBeHidden();
+      await expect(key).toBeFocused();
+    });
+
+    test("the focus is on the card after Remove", async ({ page }) => {
+      await open(page, "c-allowed");
+      await pressByKeyboard(
+        page,
+        page.getByRole("button", { name: "More for Alerts" }),
+      );
+      await pressByKeyboard(
+        page,
+        page.getByRole("menuitem", { name: "Remove" }),
+      );
+      await pressByKeyboard(
+        page,
+        page
+          .getByRole("dialog", { name: "Remove Alerts?" })
+          .getByRole("button", { name: "Remove" }),
+      );
+
+      await expect(
+        page.getByRole("region", { name: "Webhook removed: Alerts" }),
+      ).toBeFocused();
+    });
+
+    test("a card with unbroken words stays in its column", async ({ page }) => {
+      await open(page, "wide-card");
+      const column = page.getByTestId("webhook-scene");
+      await expect(column.getByText("i".repeat(200))).toBeVisible();
+      await expect(
+        column.getByRole("button", { name: "Copy address" }),
+      ).toBeVisible();
+      await nextFrames(page, 2);
+
+      expect(await pastEdge(column)).toBeLessThanOrEqual(0.5);
+    });
+
+    test("a request with unbroken words stays in its column", async ({
+      page,
+    }) => {
+      await open(page, "wide-request");
+      const column = page.getByTestId("webhook-scene");
+      await column.getByRole("button", { name: "Show all" }).click();
+      await expect(column.locator("pre")).toBeVisible();
+      await nextFrames(page, 2);
+
+      expect(await pastEdge(column)).toBeLessThanOrEqual(0.5);
+    });
   });
 }

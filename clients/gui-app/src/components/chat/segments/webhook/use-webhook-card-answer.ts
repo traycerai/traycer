@@ -5,7 +5,6 @@ import type {
   WebhookStamp,
 } from "@traycer/protocol/environment/connector-webhooks";
 import type { ChatTriggerProposalRequest } from "@traycer/protocol/host/chat/trigger-proposal";
-import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { webhookOutcomeOf } from "@/components/task-bots/bot-triggers/webhook/use-webhook-actions";
 import { webhookFailure } from "@/components/task-bots/bot-triggers/webhook/webhook-status";
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
@@ -44,13 +43,11 @@ export function useWebhookCardAnswer(input: {
   readonly hostId: string;
   readonly blockId: string;
   readonly stamp: WebhookStamp;
-  readonly canEdit: boolean;
 }): WebhookCardAnswer {
   const { bot, blockId, stamp } = input;
   const { bindingId } = stamp;
   const viewer = useBotConnectorViewer();
   const slot = useWriteSlot<Answer>();
-  const mayWrite = useLiveFlag(input.canEdit);
   const [given, setGiven] = useState<Given | null>(null);
   const write = useBotWebhookWriteMutation(bot);
   const settle = useHostMutation({
@@ -75,7 +72,6 @@ export function useWebhookCardAnswer(input: {
     send: () => Promise<WebhookStamp>,
     failed: (error: unknown) => Omit<Given, "over">,
   ): void => {
-    if (!mayWrite()) return;
     const release = slot.take(kind);
     if (release === null) return;
     void send()

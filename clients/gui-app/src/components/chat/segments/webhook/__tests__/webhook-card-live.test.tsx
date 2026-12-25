@@ -1,0 +1,239 @@
+import { act, screen } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { ALERTS_ID } from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
+import {
+  ADDED,
+  ADD_WRITE,
+  BOT,
+  PAUSED,
+  RESUME,
+  TOLD,
+  button,
+  card,
+  chatStore,
+  hold,
+  maybeButton,
+  mount,
+  server,
+  stamp,
+  state,
+  writes,
+} from "./webhook-card-live-test-support";
+
+describe("WebhookCardLive, asking", () => {
+  it("adds once for two quick presses, then tells the computer", async () => {
+    const gate = hold();
+    server.holds["webhooks.create"] = gate.held;
+    mount({});
+
+    const allow = button("Allow");
+    act(() => {
+      allow.click();
+      allow.click();
+    });
+
+    expect(button("Adding").hasAttribute("disabled")).toBe(true);
+    expect(maybeButton("Allow")).toBeNull();
+    await gate.release();
+    await card("Webhook added", "Alerts");
+    expect(maybeButton("Adding")).toBeNull();
+    expect(writes()).toEqual([
+      { op: "webhooks.create", write: { ...ADD_WRITE, keyKind: "key" } },
+      { ...TOLD, action: "allowed" },
+    ]);
+  });
+
+  it("adds with always from Always allow", async () => {
+    const user = userEvent.setup();
+    mount({});
+
+    await user.click(button("Always allow"));
+
+    await card("Webhook added", "Alerts");
+    expect(writes()[0]).toEqual({
+      op: "webhooks.create",
+      write: { ...ADD_WRITE, keyKind: "key", always: true },
+    });
+  });
+
+  it("asks every time for a webhook without a key", async () => {
+    const user = userEvent.setup();
+    mount({ stamp: stamp({ kind: "no-key" }) });
+
+    expect(maybeButton("Always allow")).toBeNull();
+    await user.click(button("Allow"));
+
+    await card("Webhook added", "Alerts");
+    expect(writes()[0]).toEqual({
+      op: "webhooks.create",
+      write: { ...ADD_WRITE, keyKind: "none" },
+    });
+  });
+
+  it.each<{ failure: BotConnectorSettingsFailure; said: string }>([
+    {
+      failure: { kind: "unavailable" },
+      said: "Couldn’t add the webhook · no connection",
+    },
+    { failure: { kind: "not_found" }, said: "Couldn’t add the webhook" },
+  ])(
+    "says $said for $failure.kind and adds the same one on Try again",
+    async ({ failure, said }) => {
+      const user = userEvent.setup();
+      server.failures["webhooks.create"] = failure;
+      mount({});
+
+      await user.click(button("Allow"));
+      expect((await screen.findByRole("status")).textContent).toBe(said);
+      expect(writes()).toHaveLength(1);
+
+      delete server.failures["webhooks.create"];
+      await user.click(button("Try again"));
+
+      await card("Webhook added", "Alerts");
+      const create = {
+        op: "webhooks.create",
+        write: { ...ADD_WRITE, keyKind: "key" },
+      };
+      expect(writes()).toEqual([
+        create,
+        create,
+        { ...TOLD, action: "allowed" },
+      ]);
+    },
+  );
+
+  it("drops its own failure once the computer says it was added", async () => {
+    const user = userEvent.setup();
+    server.failures["webhooks.create"] = { kind: "not_found" };
+    server.holds["webhooks.list"] = hold().held;
+    const view = mount({});
+    await user.click(button("Allow"));
+    expect(await screen.findByText("Couldn’t add the webhook")).toBeTruthy();
+
+    view.redraw([{ stamp: ADDED }]);
+
+    expect(
+      screen.getByRole("region", { name: "Webhook added: Alerts" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("Couldn’t add the webhook")).toBeNull();
+  });
+
+  it("stays added when the computer does not take the answer", async () => {
+    const user = userEvent.setup();
+    mount({});
+    state.computer = () => Promise.reject(new Error("older computer"));
+
+    await user.click(button("Allow"));
+
+    await card("Webhook added", "Alerts");
+    expect(screen.queryByText(/Couldn’t/)).toBeNull();
+  });
+
+  it("dismisses on the computer alone for Not now", async () => {
+    const user = userEvent.setup();
+    mount({});
+
+    await user.click(button("Not now"));
+
+    expect(await screen.findByText("Dismissed")).toBeTruthy();
+    expect(maybeButton("Allow")).toBeNull();
+    expect(writes()).toEqual([{ ...TOLD, action: "dismiss" }]);
+  });
+
+  it("keeps the answers when Not now does not get through", async () => {
+    const user = userEvent.setup();
+    mount({});
+    state.computer = () => Promise.reject(new Error("unreachable"));
+
+    await user.click(button("Not now"));
+
+    expect(await screen.findByText("Couldn’t dismiss")).toBeTruthy();
+    expect(button("Allow")).toBeTruthy();
+    expect(button("Not now")).toBeTruthy();
+  });
+
+  it("reads an add as under way only while its own turn runs", async () => {
+    chatStore.setState({ runStatus: "running" });
+    mount({ stamp: stamp({ state: "adding" }) });
+
+    expect(button("Adding")).toBeTruthy();
+    act(() => chatStore.setState({ runStatus: "idle" }));
+
+    expect(await screen.findByText("Couldn’t add the webhook")).toBeTruthy();
+    expect(maybeButton("Adding")).toBeNull();
+  });
+
+  it("does not take another turn's run for its own", () => {
+    chatStore.setState({
+      runStatus: "running",
+      activeTurn: {
+        agentMode: "regular",
+        sameTurnSteeringSupported: false,
+        turnId: "turn-later",
+        status: "running",
+        harnessId: "claude",
+        model: "claude-sonnet-4-5",
+        profileId: null,
+        userMessageId: null,
+        startedAt: 1,
+        updatedAt: 2,
+        reasoningEffort: null,
+        serviceTier: null,
+      },
+    });
+    mount({ stamp: stamp({ state: "adding" }), turnId: "turn-card" });
+
+    expect(screen.getByText("Couldn’t add the webhook")).toBeTruthy();
+  });
+});
+
+describe("WebhookCardLive, resuming", () => {
+  it("resumes from the version the list has, once it has it", async () => {
+    const user = userEvent.setup();
+    const gate = hold();
+    server.holds["webhooks.list"] = gate.held;
+    mount({ stamp: RESUME, webhooks: [PAUSED] });
+
+    expect(button("Resume").hasAttribute("disabled")).toBe(true);
+    await gate.release();
+    await vi.waitFor(() =>
+      expect(button("Resume").hasAttribute("disabled")).toBe(false),
+    );
+    await user.click(button("Resume"));
+
+    expect(await screen.findByText("Resumed")).toBeTruthy();
+    expect(writes()).toEqual([
+      {
+        op: "bindings.state",
+        write: {
+          ...BOT,
+          bindingId: ALERTS_ID,
+          paused: false,
+          updatedAt: PAUSED.updatedAt,
+        },
+      },
+      { ...TOLD, action: "allowed" },
+    ]);
+  });
+
+  it("says it could not resume and keeps the answers", async () => {
+    const user = userEvent.setup();
+    server.failures["bindings.state"] = { kind: "unavailable" };
+    mount({ stamp: RESUME, webhooks: [PAUSED] });
+
+    await vi.waitFor(() =>
+      expect(button("Resume").hasAttribute("disabled")).toBe(false),
+    );
+    await user.click(button("Resume"));
+
+    expect(
+      await screen.findByText("Couldn’t resume · no connection"),
+    ).toBeTruthy();
+    expect(button("Resume")).toBeTruthy();
+    expect(button("Not now")).toBeTruthy();
+    expect(writes()).toHaveLength(1);
+  });
+});

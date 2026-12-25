@@ -1,0 +1,267 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, vi } from "vitest";
+import { create } from "zustand";
+import type {
+  ConnectorWebhook,
+  WebhookStamp,
+} from "@traycer/protocol/environment/connector-webhooks";
+import type { ChatTriggerProposalRequest } from "@traycer/protocol/host/chat/trigger-proposal";
+import type { BotConnectorSettingsRequest } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { ChatRowTurnContext } from "@/components/chat/chat-row-turn-context";
+import {
+  ProposalEditContext,
+  TriggerProposalContext,
+  type TriggerProposalSession,
+} from "@/components/chat/segments/trigger-proposal-context";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { closeBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
+import {
+  ALERTS,
+  ALERTS_ID,
+  answerWebhookRequest,
+  webhookServer,
+  type WebhookServer,
+} from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
+import { useWebhookPressStore } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
+import {
+  BotConnectorSettingsClientContext,
+  type BotConnectorSettingsClient,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { WebhookCardLive } from "../webhook-card-live";
+
+export const BOT = {
+  taskId: "task-1",
+  botOwnerKey: "user-1",
+  botChatId: "bot-chat",
+};
+export const WORKER_ID = "worker-chat";
+export const HOUR_MS = 3_600_000;
+
+type Told = (request: ChatTriggerProposalRequest) => Promise<unknown>;
+
+const hoisted = vi.hoisted(() => ({
+  computer: null as Told | null,
+  openedChats: [] as string[],
+}));
+export const state = hoisted;
+
+export const chatStore = create<
+  Pick<ChatSessionState, "runStatus" | "activeTurn" | "events">
+>()(() => ({ runStatus: "idle", activeTurn: null, events: [] }));
+
+vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/registries/chat-session-registry")
+  >()),
+  useExistingChatSessionHandle: () => ({ store: chatStore }),
+}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+vi.mock("@/hooks/host/use-host-query", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/host/use-host-query")>()),
+  useHostMutation: () => ({
+    mutateAsync: (request: ChatTriggerProposalRequest) =>
+      state.computer?.(request),
+  }),
+}));
+vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/use-epic-store")>()),
+  useMaybeEpicStore: (
+    selector: (epic: {
+      chats: { byId: Record<string, { title: string }> };
+    }) => unknown,
+  ) =>
+    selector({
+      chats: {
+        byId: {
+          [WORKER_ID]: chatProjection(WORKER_ID, { title: "Alert watcher" }),
+          [BOT.botChatId]: chatProjection(BOT.botChatId, { title: "The bot" }),
+        },
+      },
+    }),
+}));
+vi.mock(
+  "@/components/task-bots/task-panel/task-panel-open",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/task-bots/task-panel/task-panel-open")
+    >()),
+    openTaskChat: (_taskId: string, chatId: string) => {
+      state.openedChats.push(chatId);
+      return true;
+    },
+  }),
+);
+
+export let server: WebhookServer;
+/** Every call, to the server and to the bot's computer, in the order sent. */
+export let calls: Array<
+  BotConnectorSettingsRequest | ChatTriggerProposalRequest
+>;
+export let queryClient: QueryClient;
+
+export function writes() {
+  return calls.filter((call) => !("op" in call) || call.op !== "webhooks.list");
+}
+
+export function stamp(changes: Partial<WebhookStamp>): WebhookStamp {
+  return {
+    kind: "ask",
+    bindingId: ALERTS_ID,
+    name: ALERTS.name,
+    instruction: ALERTS.instruction,
+    receiverChatId: null,
+    state: "waiting",
+    reason: null,
+    ...changes,
+  };
+}
+
+export const ADDED = stamp({ kind: "added", state: "done" });
+export const RESUME = stamp({ kind: "resume" });
+export const PAUSED: ConnectorWebhook = { ...ALERTS, state: "paused" };
+
+/** The computer that writes down what the card was answered. */
+function settles(card: WebhookStamp): Told {
+  return (request) =>
+    Promise.resolve({
+      kind: "webhook",
+      webhook: {
+        ...card,
+        state: request.action === "dismiss" ? "dismissed" : "done",
+      },
+    });
+}
+
+interface Scene {
+  readonly stamp: WebhookStamp;
+  readonly webhooks: ReadonlyArray<ConnectorWebhook>;
+  readonly canEdit: boolean;
+  readonly session: boolean;
+  readonly startedAt: number;
+  readonly turnId: string | null;
+}
+
+const SCENE: Scene = {
+  stamp: stamp({}),
+  webhooks: [],
+  canEdit: true,
+  session: true,
+  startedAt: 0,
+  turnId: null,
+};
+
+export function mount(changes: Partial<Scene>) {
+  const scene = {
+    ...SCENE,
+    startedAt: Date.now() - HOUR_MS,
+    ...changes,
+  };
+  server.webhooks = scene.webhooks;
+  state.computer = (request) => {
+    calls.push(request);
+    return settles(scene.stamp)(request);
+  };
+  const client: BotConnectorSettingsClient = {
+    signIn: () => ({ identity: "user-1", session: 1, credential: 1 }),
+    subscribe: () => () => undefined,
+    send: async (request) => {
+      calls.push(request);
+      return (
+        (await answerWebhookRequest(server, request)) ?? { kind: "not_found" }
+      );
+    },
+  };
+  const session: TriggerProposalSession = {
+    bot: BOT,
+    hostId: "host-1",
+    canEdit: scene.canEdit,
+    connecting: false,
+    connect: () => undefined,
+    confirmation: () => null,
+  };
+  const tree = (cards: ReadonlyArray<Scene>) => (
+    <QueryClientProvider client={queryClient}>
+      <BotConnectorSettingsClientContext value={client}>
+        <TriggerProposalContext value={scene.session ? session : null}>
+          <ProposalEditContext value={scene.canEdit}>
+            <ChatRowTurnContext value={scene.turnId}>
+              {cards.map((card, index) => (
+                <WebhookCardLive
+                  key={card.stamp.bindingId}
+                  blockId={`block-${index}`}
+                  stamp={card.stamp}
+                  startedAt={card.startedAt}
+                />
+              ))}
+            </ChatRowTurnContext>
+          </ProposalEditContext>
+        </TriggerProposalContext>
+      </BotConnectorSettingsClientContext>
+    </QueryClientProvider>
+  );
+  const view = render(tree([scene]));
+  return {
+    redraw: (cards: ReadonlyArray<Partial<Scene>>) =>
+      view.rerender(tree(cards.map((card) => ({ ...scene, ...card })))),
+  };
+}
+
+export function card(heading: string, name: string) {
+  return screen.findByRole("region", { name: `${heading}: ${name}` });
+}
+
+export function button(name: string) {
+  return screen.getByRole("button", { name });
+}
+
+export function maybeButton(name: string) {
+  return screen.queryByRole("button", { name });
+}
+
+/** A call the test lets go when it likes. */
+export function hold() {
+  let release = (): void => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { held, release: () => act(() => Promise.resolve(release())) };
+}
+
+beforeEach(() => {
+  server = webhookServer([]);
+  calls = [];
+  state.openedChats = [];
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  chatStore.setState({ runStatus: "idle", activeTurn: null, events: [] });
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  queryClient.clear();
+  closeBotSettings();
+  useWebhookPressStore.setState({ presses: {}, toCopy: {} });
+  vi.useRealTimers();
+});
+
+export const ADD_WRITE = {
+  ...BOT,
+  bindingId: ALERTS_ID,
+  name: ALERTS.name,
+  instruction: ALERTS.instruction,
+};
+export const TOLD = {
+  epicId: BOT.taskId,
+  chatId: BOT.botChatId,
+  blockId: "block-0",
+};

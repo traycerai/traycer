@@ -2219,6 +2219,7 @@ export function AssistantSegment({
           connectorProposal={segment.connectorProposal}
           triggerProposal={segment.triggerProposal}
           deferredTriggerProposal={segment.deferredTriggerProposal}
+          webhook={segment.webhook}
           skillChange={segment.skillChange ?? null}
           personNextSteps={
             segment.nextSteps === undefined ? null : (

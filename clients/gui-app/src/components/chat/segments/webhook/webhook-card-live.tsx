@@ -109,7 +109,6 @@ function BotWebhookCard(
     hostId,
     blockId,
     stamp: props.stamp,
-    canEdit,
   });
   const { stamp } = answer;
   const known = useKnownWebhook(bot, {
@@ -460,7 +459,7 @@ function Sending(): ReactNode {
  * that it has them.
  */
 function useValuesToCopy(webhook: ConnectorWebhook, isNew: boolean): void {
-  const { bindingId, keyKind, changed, lastDelivered } = webhook;
+  const { bindingId, changed, lastDelivered } = webhook;
   const asked = useWebhookPressStore((state) => state.toCopy[bindingId]);
   const setToCopy = useWebhookPressStore((state) => state.setToCopy);
   const untouched =
@@ -475,13 +474,9 @@ function useValuesToCopy(webhook: ConnectorWebhook, isNew: boolean): void {
   const offer = untouched && asked === undefined;
   const withdraw = inUse && asked !== undefined && asked.length > 0;
   useLayoutEffect(() => {
-    if (offer) {
-      setToCopy(
-        bindingId,
-        keyKind === "key" ? ["address", "key"] : ["address"],
-      );
-    } else if (withdraw) setToCopy(bindingId, []);
-  }, [offer, withdraw, bindingId, keyKind, setToCopy]);
+    if (offer) setToCopy(bindingId, ["address", "key"]);
+    else if (withdraw) setToCopy(bindingId, []);
+  }, [offer, withdraw, bindingId, setToCopy]);
 }
 
 /**

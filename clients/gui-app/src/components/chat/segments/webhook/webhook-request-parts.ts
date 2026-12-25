@@ -67,7 +67,7 @@ function shownStart(body: string): string {
 
 /** Whether the body holds a value that neither the title nor a field shows. */
 function saysMore(request: WebhookRequestDrawing): boolean {
-  const values = request.cut ? null : jsonValues(request.raw);
+  const values = jsonValues(request.raw);
   if (values === null) return true;
   const shown = request.fields.map((field) => field.value);
   if (request.title !== null) shown.push(request.title);

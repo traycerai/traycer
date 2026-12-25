@@ -1,15 +1,10 @@
-import type { ReactNode } from "react";
+import { lazy, Suspense, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import type {
   ConnectorWebhook,
   WebhookRequestDrawing,
   WebhookStamp,
 } from "@traycer/protocol/environment/connector-webhooks";
-import type {
-  BotConnectorSettingsAnswer,
-  BotConnectorSettingsRequest,
-  BotConnectorSettingsResult,
-} from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import {
   ProposalEditContext,
@@ -17,9 +12,15 @@ import {
   type TriggerProposalSession,
 } from "@/components/chat/segments/trigger-proposal-context";
 import { WebhookCardLive } from "@/components/chat/segments/webhook/webhook-card-live";
-import { WebhookRequest } from "@/components/chat/segments/webhook/webhook-request";
-import { webhookRequestParts } from "@/components/chat/segments/webhook/webhook-request-parts";
+import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  ALERTS as ALERTS_AT_REST,
+  answerWebhookRequest,
+  webhookServer,
+  type WebhookOp,
+} from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
 import { useWebhookPressStore } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import {
@@ -27,6 +28,7 @@ import {
   type BotConnectorSettingsClient,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -41,13 +43,16 @@ import { ViewerContext } from "./viewer-context";
 
 /**
  * Webhooks in a conversation, one scene per approved screen, by the screen's
- * own name (`?scene=c-ask`): the card in each state and a request as its
- * sender wrote it, in the transcript's column.
+ * own name (`?scene=c-ask`): the card alone in each state, and a request in
+ * the bot's real message list, or in a worker's chat with `&worker`.
  *
  * `&fail=add,test` leaves those calls without an answer, `&slow=1000` holds
  * every write that many milliseconds, and `&viewer` draws it for someone who
  * can only look. `window.__webhookCalls` lists what was sent.
  */
+
+// The whole chat, which the scenes of a card alone do without.
+const WebhookConversation = lazy(() => import("./webhook-conversation"));
 
 declare global {
   interface Window {
@@ -70,23 +75,9 @@ function ago(minutes: number): string {
 }
 
 const ALERTS: ConnectorWebhook = {
-  bindingId: "44444444-4444-4444-8444-444444444444",
-  name: "Alerts",
-  instruction: "Investigate each alert and tell me what broke.",
-  state: "active",
-  keyKind: "key",
-  keyHint: "k3f9",
-  address: "https://hooks.traycer.ai/a7k2m9qx4t",
-  addressHint: "9qx4",
-  receiverChatId: null,
-  origin: "chat",
-  waiting: null,
-  notDelivered: 0,
-  lastDelivered: null,
-  lastTest: null,
-  lastRefused: null,
-  changed: null,
-  updatedAt: ago(20),
+  ...ALERTS_AT_REST,
+  address: PARAMS.has("viewer") ? null : "https://hooks.traycer.ai/a7k2m9qx4t",
+  keyHint: PARAMS.has("viewer") ? null : ALERTS_AT_REST.keyHint,
 };
 const SIGNUPS: ConnectorWebhook = {
   ...ALERTS,
@@ -175,220 +166,172 @@ const CARDS: Readonly<Record<string, CardScene>> = {
   }),
   "l-tool": added({ ...USED, keyKind: "tool", keyHint: null }),
   "l-straight": added({ receiverChatId: WORKER_ID }),
+  "wide-card": added({ name: "n".repeat(200), instruction: "i".repeat(200) }),
 };
 
 /** What each call is called in `&fail=` and in `window.__webhookCalls`. */
-const CALLS: Partial<Record<BotConnectorSettingsRequest["op"], string>> = {
-  "webhooks.list": "list",
-  "webhooks.create": "add",
-  "webhooks.key.reveal": "reveal",
-  "webhooks.key.change": "key",
-  "webhooks.address.replace": "address",
-  "webhooks.test": "test",
-  "webhooks.remove": "remove",
-  "bindings.state": "state",
+const CALLS: Readonly<Record<string, WebhookOp>> = {
+  add: "webhooks.create",
+  reveal: "webhooks.key.reveal",
+  key: "webhooks.key.change",
+  address: "webhooks.address.replace",
+  test: "webhooks.test",
+  remove: "webhooks.remove",
+  state: "bindings.state",
 };
 
 /** The signed-in person's server, holding the scene's one webhook. */
-class CardServer implements BotConnectorSettingsClient {
-  readonly #failing = new Set((PARAMS.get("fail") ?? "").split(","));
-  readonly #slow = Number(PARAMS.get("slow") ?? "0");
-  #webhook: ConnectorWebhook | null;
-
-  constructor(webhook: ConnectorWebhook | null) {
-    this.#webhook = webhook;
-  }
-
-  signIn() {
-    return { identity: PERSON_ID, session: 1, credential: 0 };
-  }
-
-  subscribe() {
-    return () => undefined;
-  }
-
-  async send(
-    request: BotConnectorSettingsRequest,
-  ): Promise<BotConnectorSettingsResult> {
-    const call = CALLS[request.op] ?? request.op;
-    if (call !== "list") {
-      window.__webhookCalls.push(call);
-      if (this.#slow > 0) {
-        await new Promise((resolve) => setTimeout(resolve, this.#slow));
-      }
-    }
-    if (this.#failing.has(call)) return { kind: "unavailable" };
-    const answer = this.#answer(request);
-    return answer === null ? { kind: "not_found" } : { kind: "ok", answer };
-  }
-
-  #answer(
-    request: BotConnectorSettingsRequest,
-  ): BotConnectorSettingsAnswer | null {
-    switch (request.op) {
-      case "webhooks.list": {
-        const seen = PARAMS.has("viewer")
-          ? { address: null, keyHint: null }
-          : {};
-        return {
-          op: request.op,
-          webhooks:
-            this.#webhook === null ? [] : [{ ...this.#webhook, ...seen }],
-        };
-      }
-      case "webhooks.create": {
-        const { write } = request;
-        window.__webhookCalls.push(
-          "always" in write ? "always allowed" : `with ${write.keyKind}`,
-        );
-        const webhook = {
-          ...(write.keyKind === "none" ? SIGNUPS : ALERTS),
-          bindingId: write.bindingId,
-        };
-        this.#webhook = webhook;
-        return { op: request.op, webhook };
-      }
-      case "webhooks.key.reveal":
-        return { op: request.op, key: `whk_${"a".repeat(39)}` };
-      case "webhooks.key.change": {
-        const { keyKind } = request.write;
-        return this.#changed(request.op, {
-          keyKind,
-          keyHint: keyKind === "key" ? "8qz2" : null,
-          changed: { what: "key", at: ago(0) },
-        });
-      }
-      case "webhooks.address.replace":
-        return this.#changed(request.op, {
-          changed: { what: "address", at: ago(0) },
-        });
-      case "webhooks.test":
-        return this.#changed(request.op, { lastTest: ago(0) });
-      case "webhooks.remove":
-        this.#webhook = null;
-        return { op: request.op };
-      case "bindings.state":
-        return this.#receiving(request.write);
-      default:
-        return null;
+function cardServer(
+  webhook: ConnectorWebhook | null,
+): BotConnectorSettingsClient {
+  const server = webhookServer(webhook === null ? [] : [webhook]);
+  for (const call of (PARAMS.get("fail") ?? "").split(",")) {
+    if (Object.hasOwn(CALLS, call)) {
+      server.failures[CALLS[call]] = { kind: "unavailable" };
     }
   }
+  const slow = Number(PARAMS.get("slow") ?? "0");
+  return {
+    signIn: () => ({ identity: PERSON_ID, session: 1, credential: 0 }),
+    subscribe: () => () => undefined,
+    send: async (request) => {
+      const call = Object.keys(CALLS).find(
+        (name) => CALLS[name] === request.op,
+      );
+      if (call !== undefined) {
+        window.__webhookCalls.push(call);
+        if (slow > 0) await new Promise((resolve) => setTimeout(resolve, slow));
+      }
+      return (
+        (await answerWebhookRequest(server, request)) ?? { kind: "not_found" }
+      );
+    },
+  };
+}
 
-  #changed(
-    op: "webhooks.key.change" | "webhooks.address.replace" | "webhooks.test",
-    changes: Partial<ConnectorWebhook>,
-  ): BotConnectorSettingsAnswer | null {
-    if (this.#webhook === null) return null;
-    this.#webhook = { ...this.#webhook, ...changes, updatedAt: ago(0) };
-    return { op, webhook: this.#webhook };
-  }
-
-  #receiving(
-    write: Extract<
-      BotConnectorSettingsRequest,
-      { readonly op: "bindings.state" }
-    >["write"],
-  ): BotConnectorSettingsAnswer | null {
-    if (this.#webhook === null) return null;
-    const { bindingId, paused, taskId, botOwnerKey, botChatId } = write;
-    window.__webhookCalls.push(paused ? "paused" : "resumed");
-    const updatedAt = ago(0);
-    this.#webhook = {
-      ...this.#webhook,
-      state: paused ? "paused" : "active",
-      updatedAt,
-    };
-    return {
-      op: "bindings.state",
-      binding: {
-        id: bindingId,
-        provider: "webhook",
-        installKey: bindingId,
-        taskId,
-        botOwnerKey,
-        botChatId,
-        scopeKey: "webhook",
-        triggers: [{ kind: "request", parameters: {} }],
-        createdByUserId: PERSON_ID,
-        createdAt: updatedAt,
-        updatedAt,
-        paused,
-        origin: "chat",
-      },
-    };
-  }
+/** Today at that time, as the rows' clocks draw it. */
+function today(hour: number, minute: number): number {
+  return new Date().setHours(hour, minute, 0, 0);
 }
 
 function request(
-  time: string,
+  at: number,
   record: Pick<WebhookRequestDrawing, "name" | "title" | "fields" | "raw">,
-): ReactNode {
-  return (
-    <div className="w-full max-w-lg min-w-0 rounded-xl border border-input bg-foreground/3 px-3.5 py-3">
-      <WebhookRequest
-        parts={webhookRequestParts({
-          bindingId: ALERTS.bindingId,
-          cut: false,
-          test: false,
-          ...record,
-        })}
-        time={<time>{time}</time>}
-        senderFindUnitId={undefined}
-        contentFindUnitId={undefined}
-      />
-    </div>
-  );
+): ChatMessage {
+  return {
+    ...makeMessageAt(at, "user", at),
+    // What the agent reads; the row draws the request itself.
+    content: `${ALERTS.instruction}\n\n${record.raw}`,
+    externalMessage: {
+      sender: { displayName: null, provider: "webhook" },
+      replyable: false,
+      late: false,
+      webhook: {
+        bindingId: ALERTS.bindingId,
+        cut: false,
+        test: false,
+        ...record,
+      },
+    },
+  };
 }
 
-const ANY_FIELDS = [
-  { label: "monitor.name", value: "p95 latency" },
-  { label: "monitor.state", value: "alert" },
-  { label: "region", value: "eu-west" },
-  { label: "value", value: "2.31" },
-];
+function botRow(at: number, segment: ToolSegment): ChatMessage {
+  return {
+    ...makeMessageAt(at, "assistant", at),
+    completedAt: at,
+    persistentMessageId: segment.id,
+    segments: [segment],
+  };
+}
 
-const REQUESTS: Readonly<Record<string, ReactNode>> = {
-  "c-arrives": request("18:31", {
-    name: "Alerts",
-    title: "Checkout errors above 5%",
-    fields: [
-      { label: "Service", value: "web-checkout" },
-      { label: "Status", value: "Triggered" },
-    ],
-    raw: '{"title":"Checkout errors above 5%","Service":"web-checkout","Status":"Triggered"}',
-  }),
-  "e-any": (
-    <>
-      {request("18:31", {
-        name: "Alerts",
-        title: null,
-        fields: ANY_FIELDS,
-        raw: '{"monitor":{"name":"p95 latency","state":"alert"},"region":"eu-west","value":2.31,"tags":["web","search"],"window":{"from":"18:26","to":"18:31"},"run":88412}',
-      })}
-      {request("18:40", {
-        name: "Backups",
-        title: null,
-        fields: [],
-        raw: "Backup finished with 2 warnings",
-      })}
-    </>
-  ),
-  "long-text": request("18:40", {
-    name: "Backups",
-    title: null,
-    fields: [],
-    raw: Array.from(
-      { length: 30 },
-      (_, line) => `disk ${String(line)}: 2 warnings`,
-    ).join("\n"),
-  }),
+function botSays(at: number, message: string): ChatMessage {
+  return botRow(at, personSend(`send-${String(at)}`, message, at));
+}
+
+function cardRow(at: number, { stamp }: CardScene): ChatMessage {
+  return botRow(at, {
+    ...personSend("webhook-block", "", at),
+    toolName: "mcp__traycer_a2a__traycer_set_webhook",
+    agentMessageSend: null,
+    webhook: stamp,
+  });
+}
+
+const CHECKOUT = request(today(18, 31), {
+  name: "Alerts",
+  title: "Checkout errors above 5%",
+  fields: [
+    { label: "Service", value: "web-checkout" },
+    { label: "Status", value: "Triggered" },
+  ],
+  raw: '{"title":"Checkout errors above 5%","Service":"web-checkout","Status":"Triggered"}',
+});
+
+/** Scenes of the conversation itself, in the real message list. */
+const CONVERSATIONS: Readonly<Record<string, ChatMessage[]>> = {
+  "c-arrives": [
+    {
+      ...makeMessageAt(1, "user", today(18, 20)),
+      content:
+        "Add a webhook for our alerting tool. Investigate each alert and tell me what broke.",
+    },
+    cardRow(today(18, 20) + 1_000, CARDS["c-used"]),
+    CHECKOUT,
+    botSays(
+      today(18, 33),
+      "Checkout is failing for card payments. The errors began with the 18:24 deploy, which renamed **card_token**. I can open a fix.",
+    ),
+  ],
+  "e-any": [
+    request(today(18, 31), {
+      name: "Alerts",
+      title: null,
+      fields: [
+        { label: "monitor.name", value: "p95 latency" },
+        { label: "monitor.state", value: "alert" },
+        { label: "region", value: "eu-west" },
+        { label: "value", value: "2.31" },
+      ],
+      raw: '{"monitor":{"name":"p95 latency","state":"alert"},"region":"eu-west","value":2.31,"tags":["web","search"],"window":{"from":"18:26","to":"18:31"},"run":88412}',
+    }),
+    botSays(
+      today(18, 32),
+      "Search in eu-west is slow: 2.31 s at the 95th percentile since 18:26.",
+    ),
+    request(today(18, 40), {
+      name: "Backups",
+      title: null,
+      fields: [],
+      raw: "Backup finished with 2 warnings",
+    }),
+  ],
+  "wide-request": [
+    request(today(18, 40), {
+      name: "n".repeat(200),
+      title: "t".repeat(120),
+      fields: [{ label: "l".repeat(200), value: "v".repeat(200) }],
+      raw: "r".repeat(200),
+    }),
+  ],
+  "long-text": [
+    request(today(18, 40), {
+      name: "Backups",
+      title: null,
+      fields: [],
+      raw: Array.from(
+        { length: 30 },
+        (_, line) => `disk ${String(line)}: 2 warnings`,
+      ).join("\n"),
+    }),
+  ],
 };
 
 const sceneName = PARAMS.get("scene") ?? "";
-const scene = Object.hasOwn(CARDS, sceneName) ? CARDS[sceneName] : null;
-if (scene === null && !Object.hasOwn(REQUESTS, sceneName)) {
-  throw new Error(`no scene ${sceneName}`);
-}
+const conversation = Object.hasOwn(CONVERSATIONS, sceneName)
+  ? CONVERSATIONS[sceneName]
+  : null;
+const scene = CARDS[conversation === null ? sceneName : "c-used"];
 
 window.__webhookCalls = [];
 window.__openedAt = () => {
@@ -430,8 +373,14 @@ const epic = openFixtureSessionAtHost(
 );
 epic.store.setState({
   chats: {
-    allIds: [WORKER_ID],
+    allIds: [BOT_ID, WORKER_ID],
     byId: {
+      [BOT_ID]: chatProjection(BOT_ID, {
+        title: "On-call",
+        hostId: HOST_ID,
+        userId: PERSON_ID,
+        chatKind: "bot",
+      }),
       [WORKER_ID]: chatProjection(WORKER_ID, {
         title: "Alert watcher",
         hostId: HOST_ID,
@@ -462,7 +411,7 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: {
     "chat.triggerProposal": ({ action }) => {
       window.__webhookCalls.push(action);
-      if (scene === null || PARAMS.get("fail") === action) {
+      if (PARAMS.get("fail") === action) {
         return { kind: "error", code: "session-unavailable" };
       }
       return {
@@ -484,7 +433,7 @@ const session: TriggerProposalSession = {
   confirmation: () => null,
 };
 const queryClient = createPageQueryClient();
-const server = new CardServer(scene?.webhook ?? null);
+const server = cardServer(scene.webhook);
 useAuthStore.setState({
   status: "signed-in",
   contextMetadata: { userId: PERSON_ID, username: PERSON_ID },
@@ -493,39 +442,60 @@ if (sceneName === "l-recard") {
   useWebhookPressStore.getState().setToCopy(ALERTS.bindingId, ["key"]);
 }
 
+// Exported, though nothing imports it: `react(only-export-components)` reads a
+// file with components and no export as a mistake.
+export function Fixture(): ReactElement {
+  return (
+    <FixtureProviders
+      queryClient={queryClient}
+      runnerHost={runnerHost}
+      messengerFactory={messengerFactory}
+    >
+      <ViewerContext>
+        <EpicSessionContext value={epic}>
+          <BotConnectorSettingsClientContext value={server}>
+            <TriggerProposalContext value={session}>
+              <ProposalEditContext value={session.canEdit}>
+                <main className="flex h-safe-dvh flex-col bg-canvas text-canvas-foreground">
+                  {conversation === null ? (
+                    <div
+                      data-testid="webhook-scene"
+                      className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-4"
+                    >
+                      <WebhookCardLive
+                        blockId="webhook-block"
+                        stamp={scene.stamp}
+                        startedAt={DRAWN_AT}
+                      />
+                    </div>
+                  ) : (
+                    <div
+                      data-testid="webhook-scene"
+                      data-active="true"
+                      data-chat-keyboard-scroll-scope=""
+                      className="flex min-h-0 w-full flex-1 flex-col"
+                    >
+                      <Suspense fallback={null}>
+                        <WebhookConversation
+                          epicId={EPIC_ID}
+                          chatId={PARAMS.has("worker") ? WORKER_ID : BOT_ID}
+                          hostId={HOST_ID}
+                          bot={!PARAMS.has("worker")}
+                          messages={conversation}
+                        />
+                      </Suspense>
+                    </div>
+                  )}
+                </main>
+              </ProposalEditContext>
+            </TriggerProposalContext>
+          </BotConnectorSettingsClientContext>
+        </EpicSessionContext>
+      </ViewerContext>
+    </FixtureProviders>
+  );
+}
+
 const root = document.getElementById("root");
 if (root === null) throw new Error("fixture root was not found");
-createRoot(root).render(
-  <FixtureProviders
-    queryClient={queryClient}
-    runnerHost={runnerHost}
-    messengerFactory={messengerFactory}
-  >
-    <ViewerContext>
-      <EpicSessionContext value={epic}>
-        <BotConnectorSettingsClientContext value={server}>
-          <TriggerProposalContext value={session}>
-            <ProposalEditContext value={session.canEdit}>
-              <main className="min-h-screen bg-background text-foreground">
-                <div
-                  data-testid="webhook-scene"
-                  className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-4"
-                >
-                  {scene === null ? (
-                    REQUESTS[sceneName]
-                  ) : (
-                    <WebhookCardLive
-                      blockId="webhook-block"
-                      stamp={scene.stamp}
-                      startedAt={DRAWN_AT}
-                    />
-                  )}
-                </div>
-              </main>
-            </ProposalEditContext>
-          </TriggerProposalContext>
-        </BotConnectorSettingsClientContext>
-      </EpicSessionContext>
-    </ViewerContext>
-  </FixtureProviders>,
-);
+createRoot(root).render(<Fixture />);

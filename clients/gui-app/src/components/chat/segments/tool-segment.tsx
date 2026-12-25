@@ -80,11 +80,13 @@ import { FeedbackDraftCard } from "./feedback-draft-card";
 import { ConnectorProposalLive } from "./connector-proposal-live";
 import { DeferredTriggerProposal } from "./deferred-trigger-proposal";
 import { TriggerProposalLive } from "./trigger-proposal-live";
+import { WebhookCardLive } from "./webhook/webhook-card-live";
 import type {
   ConnectorProposalStamp,
   TriggerProposalStamp,
   DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
 import { ArtifactRow } from "./artifact-row";
 import { ToolImageGallery } from "./tool-image-gallery";
 import { genericToolRowName } from "./tool-row-display";
@@ -146,6 +148,8 @@ interface ToolSegmentProps {
   connectorProposal?: ConnectorProposalStamp;
   triggerProposal?: TriggerProposalStamp;
   deferredTriggerProposal?: DeferredTriggerProposalStamp;
+  // One of the bot's webhooks, as its card. Absent for every other call.
+  webhook?: WebhookStamp;
   // The skill change of a block the host wrote for one (null otherwise).
   // Routes the block to the skill card.
   skillChange: ToolCallSkillChange | null;
@@ -313,6 +317,15 @@ function renderToolStreamingFooter(props: {
 }
 
 function renderTriggerProposal(props: ToolSegmentProps) {
+  if (props.webhook !== undefined) {
+    return (
+      <WebhookCardLive
+        blockId={props.id}
+        stamp={props.webhook}
+        startedAt={props.startedAt}
+      />
+    );
+  }
   if (props.deferredTriggerProposal !== undefined) {
     return (
       <DeferredTriggerProposal
