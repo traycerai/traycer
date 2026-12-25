@@ -857,6 +857,9 @@ describe("useDragToDismissKeyboard", () => {
     });
 
     tap(button);
+    // A click on an iPhone comes up to about this long after its tap, and the
+    // field still has the focus then.
+    vi.advanceTimersByTime(100);
     expect(document.activeElement).toBe(input);
     fireEvent.click(button);
     vi.runAllTimers();
