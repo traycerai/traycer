@@ -13,6 +13,7 @@ import {
   type MountedTileRig,
 } from "@/components/epic-canvas/renderers/__tests__/chat-draft-tile-test-support";
 import type { ComponentProps } from "react";
+import { File as NodeFile } from "node:buffer";
 import { defaultScheduler, notifyManager } from "@tanstack/react-query";
 import { act, fireEvent, screen } from "@testing-library/react";
 import {
@@ -57,6 +58,10 @@ import {
   stoppedSandboxEntry,
 } from "@/lib/host/test-support/listed-computer-entries";
 import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  deviceFile,
+  docOfDeviceFiles,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
 import { commitSelection } from "@/stores/composer/commit-selection";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
@@ -1423,6 +1428,63 @@ describe("ChatDraftTile New bot draft", () => {
       worktreeIntent: { entries: [{ workspacePath: "/a/repo" }] },
     });
     await untilClockless(() => locks?.heldNames().length === 0);
+  });
+
+  it("refuses a New bot send with a file and no model chosen without asking or uploading to the computer", async () => {
+    vi.stubGlobal("File", NodeFile);
+    const file = await deviceFile("a.csv");
+    const { messenger } = await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [],
+      rows: [],
+      prepareDraft: async (created) => {
+        await changeChatDraft(created, (current) => ({
+          ...current,
+          files: [
+            {
+              hash: file.hash,
+              fileName: file.fileName,
+              mediaType: "text/plain",
+              file: new File([file.bytes], file.fileName, {
+                type: "text/plain",
+              }),
+            },
+          ],
+          content: docOfDeviceFiles([file]),
+        }));
+      },
+      handlers: {
+        ...claudeCatalog([], []),
+        "epic.createChat": (request) => ({
+          chatId: request.chatId,
+          resolution: "created",
+        }),
+      },
+    });
+    await untilClockless(
+      () =>
+        messenger.phases.some(
+          (phase) =>
+            phase.kind === "response" &&
+            phase.method === "agent.gui.listModels",
+        ) && composerBody().canSubmit,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(
+      await screen.findByText(
+        "Check the model and task folders before sending.",
+      ),
+    ).toBeTruthy();
+    expect(
+      messenger.calls.filter(
+        (call) =>
+          call.method === "drafts.findFiles" ||
+          call.method === "drafts.putBlob" ||
+          call.method === "epic.createChat",
+      ),
+    ).toEqual([]);
   });
 
   it("keeps showing the carried model while the send it went out with is unconfirmed", async () => {

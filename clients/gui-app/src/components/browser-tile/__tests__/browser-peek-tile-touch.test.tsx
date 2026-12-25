@@ -889,6 +889,36 @@ describe("BrowserPeekTile touch translation", () => {
     },
   );
 
+  it("takes its window listeners for lifts off when it unmounts with a finger still down", () => {
+    renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {});
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
+    const liftListeners = (calls: typeof added.mock.calls) =>
+      calls.filter(
+        ([type]) => type === "pointerup" || type === "pointercancel",
+      );
+    fireEvent.pointerDown(
+      overlayButton(),
+      besideRestingFinger({
+        pointerId: 4,
+        clientX: 400,
+        clientY: 300,
+        buttons: 1,
+      }),
+    );
+    const listening = liftListeners(added.mock.calls);
+    expect(listening.map(([type]) => type)).toEqual([
+      "pointerup",
+      "pointercancel",
+    ]);
+
+    cleanup();
+
+    expect(liftListeners(removed.mock.calls)).toEqual(
+      expect.arrayContaining(listening),
+    );
+  });
+
   it("notes a tap beside a resting finger as lost while the page cannot take it", () => {
     const stream = mountNativeTouchTile(
       CURRENT_SCREENCAST_LINE,

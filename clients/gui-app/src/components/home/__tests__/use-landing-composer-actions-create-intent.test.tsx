@@ -85,6 +85,16 @@ import {
 } from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { NO_FILES } from "@/lib/composer/message-files";
+import {
+  deviceFile,
+  docOfDeviceFiles,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 
 vi.mock(
   "@/hooks/host/use-host-directory-entry",
@@ -1512,6 +1522,116 @@ describe("useLandingComposerActions durable create intent", () => {
     expect(landingMocks.navigate).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { when: "still waiting", committed: false, told: 1 },
+    { when: "created from another window meanwhile", committed: true, told: 0 },
+  ])(
+    "tells $told time(s) that a Retry sent nothing for its file with the task $when",
+    async ({ committed, told }) => {
+      recordNegotiatedHostManifest(TEST_HOST_ID, {
+        "epic.create": { major: 1, minor: 7 },
+      });
+      const file = await deviceFile("a.csv");
+      const content = docOfDeviceFiles([file]);
+      const draftId = "draft-retry-file";
+      openDraftTab(draftId, SUBMITTED_PROMPT);
+      const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+      if (runtime === null) throw new Error("expected draft runtime");
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      onTestFinished(() => queryClient.clear());
+      // One client throughout, as the app's: the fixture makes one per render.
+      const { result: placement } = renderHook(() => useTestPlacementTarget());
+      const { result } = renderHook(
+        () => useLandingComposerActions(placement.current),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+      const asked = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<{
+        missing: string[];
+        unread: string[];
+      }>();
+      let asks = 0;
+      landingMocks.request.mockImplementation((method, payload) => {
+        if (method === "epic.create")
+          return Promise.resolve(
+            createIntentAnswer(payload, 2, () => ({
+              kind: "creating-task",
+              backend: "records",
+              retry: null,
+            })),
+          );
+        if (method !== "drafts.findFiles") return Promise.resolve({});
+        asks += 1;
+        if (asks === 1) return Promise.resolve({ missing: [], unread: [] });
+        asked.resolve();
+        return answer.promise;
+      });
+      const settled = Promise.withResolvers<boolean>();
+      act(() => {
+        result.current.beginTask({
+          runtime,
+          content,
+          hostId: TEST_HOST_ID,
+          toolbar: defaultToolbar(),
+          slashCatalog: null,
+        });
+      });
+      act(() => {
+        result.current.submit({
+          draftId,
+          editor: {
+            ...editorHandleForPrompt(SUBMITTED_PROMPT),
+            getJSON: () => content,
+          },
+          slashCatalog: null,
+          owner: null,
+          settled: settled.resolve,
+          toolbar: defaultToolbar(),
+        });
+      });
+      await act(async () => {
+        await settled.promise;
+        await locks.idle();
+      });
+      const { epicId, clientActionId } = sentIdsAt(0);
+      const row = handoffOf(epicId);
+      if (row === null) throw new Error("expected the saved opening");
+      // A team's computer refuses a file that nobody can supply.
+      installHostDirectoryRows([
+        sandboxHostEntry(TEST_HOST_ID, { id: "team-1", name: "Team" }),
+      ]);
+      onTestFinished(resetHostDirectoryRows);
+      vi.mocked(toast.error).mockClear();
+
+      await act(async () => {
+        const retry = result.current.retryOpening(row);
+        await asked.promise;
+        if (committed) {
+          useInitialChatHandoffStore.getState().recordOpeningAnswer(
+            row,
+            clientActionId,
+            createIntentAnswer(epicCreateCalls()[0][1], 3, (id) => ({
+              kind: "chat-committed",
+              chatKind: "bot",
+              task: taskFixture(id),
+              permissionState: "verified",
+              retry: null,
+            })),
+          );
+          await locks.idle();
+        }
+        answer.resolve({ missing: [file.hash], unread: [] });
+        await retry;
+      });
+
+      expect(handoffOf(epicId)?.opening?.committed).toBe(committed);
+      expect(epicCreateCalls()).toHaveLength(1);
+      expect(toast.error).toHaveBeenCalledTimes(told);
+    },
+  );
+
   it("Retry releases the pick made before the draft existed and keeps newer typing", async () => {
     recordNegotiatedHostManifest(TEST_HOST_ID, {
       "epic.create": { major: 1, minor: 7 },
@@ -1829,6 +1949,7 @@ describe("useLandingComposerActions durable create intent", () => {
           },
           {
             content: jsonContentForPrompt("from the other tab"),
+            files: NO_FILES,
             contentText: "from the other tab",
             attachments: [],
             settings: row.settings,

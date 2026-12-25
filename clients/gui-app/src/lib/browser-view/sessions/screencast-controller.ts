@@ -725,6 +725,8 @@ export interface ScreencastController {
   /** Only a single-finger mouse or wheel translation needs cancelling. */
   readonly cancelTouchForPinch: (pointerId: number) => boolean;
   readonly clearLocalArm: (notifyHost: boolean) => void;
+  /** For a tile that is gone: a lift that never came would keep it alive. */
+  readonly stopHearingLifts: () => void;
   /** The host ended this viewer: it answers nothing more. */
   readonly noteViewerEnded: () => void;
   /**
@@ -6902,13 +6904,16 @@ export function createScreencastController(options: {
     return true;
   };
 
-  /** On the window: a finger the page has lost can lift anywhere in the app. */
-  const onPageFingerLifted = (event: PointerEvent): void => {
-    fingersOnPage.delete(event.pointerId);
-    if (fingersOnPage.size > 0) return;
+  const stopHearingLifts = (): void => {
     window.removeEventListener("pointerup", onPageFingerLifted, true);
     window.removeEventListener("pointercancel", onPageFingerLifted, true);
   };
+
+  /** On the window: a finger the page has lost can lift anywhere in the app. */
+  function onPageFingerLifted(event: PointerEvent): void {
+    fingersOnPage.delete(event.pointerId);
+    if (fingersOnPage.size === 0) stopHearingLifts();
+  }
 
   const noteFingerDown = (
     event: ReactPointerEvent<HTMLButtonElement>,
@@ -8490,6 +8495,7 @@ export function createScreencastController(options: {
       settlePressWaiters();
     },
     clearLocalArm,
+    stopHearingLifts,
     noteViewerEnded: () => {
       failSentCopies(false);
       clearLocalArm(false);
