@@ -18,7 +18,7 @@ import {
   settledTaskChatRole,
   type TaskChatCensus,
   type TaskChatRole,
-} from "@/lib/bots-in-tasks";
+} from "@/lib/bots-in-tasks/classify-task-chat";
 import { keepHeldValues } from "@/stores/epics/open-epic/runtime/keep-held-values";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";

@@ -64,7 +64,6 @@ function TaskProposalTranscriptRow(
       const start = open(os);
       if (start === null) return undefined;
       return {
-        chatHostId: null,
         offReason: null,
         send: (prompt, log) => {
           start(prompt, null, log);
@@ -77,11 +76,10 @@ function TaskProposalTranscriptRow(
     (nextStepActions.canSend || offReason !== null)
   )
     askFor = () => ({
-      chatHostId: props.hostId,
       offReason,
       send: (prompt, log) => {
         // An ask pressed before the install began goes out once its log is
-        // stored, which may be after.
+        // read, which may be after.
         if (offReason !== null) {
           toast(offReason);
           return "refused";
@@ -89,7 +87,7 @@ function TaskProposalTranscriptRow(
         const sent = nextStepActions.onSend({
           id: stamp.versionId,
           prompt,
-          file: log?.attrs,
+          file: log ?? undefined,
         });
         if (typeof sent === "boolean") return sent ? "taken" : "refused";
         return sent.then((confirmed) => (confirmed ? "taken" : "elsewhere"));
