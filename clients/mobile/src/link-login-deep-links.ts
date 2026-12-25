@@ -83,10 +83,13 @@ export class MobileLinkLoginDeepLinks implements ILinkLoginDeepLinkSource {
   ): void {
     if (this.started) return;
     this.started = true;
+    const route = (url: string): void => {
+      if (connectorReturns?.offer(url) || connectorLinks?.offer(url)) return;
+      this.offer(url);
+    };
     void this.plugin
-      .addListener("appUrlOpen", ({ url }) => {
-        if (connectorReturns?.offer(url) || connectorLinks?.offer(url)) return;
-        this.offer(url);
+      .addListener("appUrlOpen", (event) => {
+        route(event.url);
       })
       .catch(() => {
         console.warn("[mobile] appUrlOpen listener failed");
@@ -94,15 +97,12 @@ export class MobileLinkLoginDeepLinks implements ILinkLoginDeepLinkSource {
     void this.plugin
       .getLaunchUrl()
       .then((launch) => {
-        const url = launch?.url ?? null;
-        // Told of no launch too: a link may be waiting to hear.
-        const isLink = connectorLinks?.launch(url) === true;
-        if (url === null || isLink || connectorReturns?.offer(url)) return;
-        this.offer(url);
+        if (launch !== undefined) {
+          route(launch.url);
+        }
       })
       .catch(() => {
         console.warn("[mobile] launch URL read failed");
-        connectorLinks?.launch(null);
       });
   }
 

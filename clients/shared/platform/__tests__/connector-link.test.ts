@@ -18,6 +18,17 @@ describe("parseConnectorLink", () => {
   });
 
   it.each([
+    { rest: "gitlab?press=a1b2", environmentId: null },
+    { rest: "gitlab?environment=env-a&press=a1b2", environmentId: "env-a" },
+    { rest: "gitlab?press=a1b2&environment=env-a", environmentId: "env-a" },
+  ])("reads $rest without its press", ({ rest, environmentId }) => {
+    expect(parseConnectorLink(link(rest), "traycer")).toEqual({
+      catalogueId: "gitlab",
+      environmentId,
+    });
+  });
+
+  it.each([
     {
       title: "another build's scheme",
       url: link("gitlab"),

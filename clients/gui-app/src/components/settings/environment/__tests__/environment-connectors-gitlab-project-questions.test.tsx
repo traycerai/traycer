@@ -12,6 +12,7 @@ import { botConnectorQueryKeys } from "@/lib/query-keys";
 import type { GitlabProjectsInUse } from "@traycer/protocol/environment/gitlab-projects";
 import {
   answerWith,
+  holdNext,
   settled,
 } from "./environment-connectors-plain-row-support";
 import type { TeamPageHarness } from "./team-configuration-test-support";
@@ -324,14 +325,13 @@ describe("a GitLab save somebody else got ahead of", () => {
     harness.cloudResponses.set(SAVE, () =>
       json(409, { code: "revision_conflict" }),
     );
-    answerWith(
-      harness,
-      CHOICES_READ,
-      json(200, { ...choicesOf(3, [2]), handle: SECOND_HANDLE }),
-    );
+    const reread = holdNext(harness, CHOICES_READ);
     tick("acme/app-3");
 
     fireEvent.click(button("Save 3 projects"));
+    await reread.asked();
+    expect(screen.queryByText(CHANGED_LINE)).toBeNull();
+    reread.release(json(200, { ...choicesOf(3, [2]), handle: SECOND_HANDLE }));
 
     expect(await screen.findByText(CHANGED_LINE)).toBeTruthy();
     expect(ticked()).toEqual(["acme/app-2", "acme/app-3"]);

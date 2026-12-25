@@ -9,20 +9,13 @@ const link = (catalogueId: string): ConnectorLink => ({
   environmentId: null,
 });
 
-/** A running app that no link launched. */
-function running(): MobileConnectorLinks {
-  const links = new MobileConnectorLinks("traycer-staging");
-  links.launch(null);
-  return links;
-}
-
 beforeEach(() => {
   window.localStorage.clear();
 });
 
 describe("MobileConnectorLinks", () => {
   it("keeps the last link until the app can open Settings, then hands it over once", () => {
-    const links = running();
+    const links = new MobileConnectorLinks("traycer-staging");
     expect(links.offer(url("slack"))).toBe(true);
     expect(links.offer(url("gitlab"))).toBe(true);
     const first = vi.fn();
@@ -35,19 +28,20 @@ describe("MobileConnectorLinks", () => {
     expect(second).not.toHaveBeenCalled();
   });
 
-  it("hands a link straight to whoever listens", () => {
-    const links = running();
+  it("hands a link straight to whoever listens, once for each press", () => {
+    const links = new MobileConnectorLinks("traycer-staging");
     const handler = vi.fn();
     links.onConnectorLink(handler);
 
-    links.offer(url("gitlab"));
-    links.offer(url("gitlab"));
+    links.offer(url("gitlab?press=a1"));
+    links.offer(url("gitlab?press=b2"));
+    links.offer(url("gitlab?press=b2"));
 
     expect(handler.mock.calls).toEqual([[link("gitlab")], [link("gitlab")]]);
   });
 
   it("answers only its own build's scheme", () => {
-    const links = running();
+    const links = new MobileConnectorLinks("traycer-staging");
     const handler = vi.fn();
     links.onConnectorLink(handler);
 
@@ -56,7 +50,7 @@ describe("MobileConnectorLinks", () => {
   });
 
   it("keeps a link again once its listener is gone", () => {
-    const links = running();
+    const links = new MobileConnectorLinks("traycer-staging");
     const gone = vi.fn();
     links.onConnectorLink(gone).dispose();
 
@@ -69,7 +63,7 @@ describe("MobileConnectorLinks", () => {
   });
 
   it("keeps the newer listener when an older one is disposed late", () => {
-    const links = running();
+    const links = new MobileConnectorLinks("traycer-staging");
     const older = links.onConnectorLink(vi.fn());
     const newer = vi.fn();
     links.onConnectorLink(newer);

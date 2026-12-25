@@ -189,7 +189,9 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const connectorLink = vi.fn();
     mod.registerDeepLinkHandling(authReturn, connectorReturn, connectorLink);
 
-    fireOpenUrl("traycer://settings/connectors/gitlab?environment=env-a");
+    fireOpenUrl(
+      "traycer://settings/connectors/gitlab?environment=env-a&press=a1b2",
+    );
     fireOpenUrl("traycer-dev://settings/connectors/gitlab");
     fireOpenUrl("traycer://auth/callback");
     fireOpenUrl(fakeConnectorLink("traycer"));

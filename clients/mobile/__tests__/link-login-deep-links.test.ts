@@ -287,7 +287,9 @@ describe("MobileLinkLoginDeepLinks", () => {
   });
 
   describe("connector link integration", () => {
-    const url = `${CONNECTOR_RETURN_SCHEME}://settings/connectors/gitlab`;
+    const pressed = (press: string) =>
+      `${CONNECTOR_RETURN_SCHEME}://settings/connectors/gitlab?press=${press}`;
+    const url = pressed("a1");
     const gitlab = { catalogueId: "gitlab", environmentId: null };
 
     /** One WebView's start: its own instances over the storage they share. */
@@ -308,50 +310,20 @@ describe("MobileLinkLoginDeepLinks", () => {
           if (openFirst) app.open(url);
           await app.launchRead;
           if (!openFirst) app.open(url);
-          return opened;
+          return { app, opened };
         };
 
         const first = await announce();
         const again = await announce();
 
-        expect(first.mock.calls).toEqual([[gitlab]]);
-        expect(again).not.toHaveBeenCalled();
+        expect(first.opened.mock.calls).toEqual([[gitlab]]);
+        expect(again.opened).not.toHaveBeenCalled();
+
+        again.app.open(pressed("b2"));
+
+        expect(again.opened.mock.calls).toEqual([[gitlab]]);
       },
     );
-
-    it("opens a link handled before when it is pressed while the launch is still being read", async () => {
-      const earlier = fakeApp(url);
-      startWebView(earlier);
-      await earlier.launchRead;
-      const app = fakeApp(undefined);
-      const opened = startWebView(app);
-
-      app.open(url);
-      await app.launchRead;
-
-      expect(opened.mock.calls).toEqual([[gitlab]]);
-    });
-
-    it("opens that link when the launch cannot be read", async () => {
-      const earlier = fakeApp(url);
-      startWebView(earlier);
-      await earlier.launchRead;
-      const app = fakeApp(undefined);
-      const failed = deferred<void>();
-      vi.spyOn(console, "warn").mockImplementation(() => failed.resolve());
-      const opened = startWebView({
-        ...app,
-        plugin: {
-          ...app.plugin,
-          getLaunchUrl: () => Promise.reject(new Error("no plugin")),
-        },
-      });
-
-      app.open(url);
-      await failed.promise;
-
-      expect(opened.mock.calls).toEqual([[gitlab]]);
-    });
 
     it("opens a link nobody had listened for when the next WebView is told of it", async () => {
       const app = fakeApp(url);
