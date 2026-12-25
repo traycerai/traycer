@@ -348,6 +348,8 @@ export interface ConnectorServiceOnlyEntry {
   id: ConnectorProviderId;
   name: string;
   connectScope: "environment" | "bot";
+  /** Null for a service the Connectors list does not offer. */
+  category: string | null;
 }
 
 export const CONNECTOR_SERVICE_ONLY_CATALOGUE: readonly ConnectorServiceOnlyEntry[] =
@@ -355,6 +357,7 @@ export const CONNECTOR_SERVICE_ONLY_CATALOGUE: readonly ConnectorServiceOnlyEntr
     id,
     name: connectorProviderLabel(id),
     connectScope: id === "webhook" || id === "telegram" ? "bot" : "environment",
+    category: id === "webhook" ? null : "Productivity",
   }));
 
 /** The direct-install provider behind each catalogue id that has one. */
@@ -530,6 +533,33 @@ export function canonicalizeMcpEndpointUrl(
     hostname,
     endpointHash: sha256HexUtf8(canonicalUrl),
   };
+}
+
+/** Keep the reserved endpoint out of custom connectors, including toolset routes. */
+export function isGithubMcpUrl(value: string | null): boolean {
+  if (!value) return false;
+  let url: URL;
+  try {
+    url = new URL(value);
+    if (
+      decodeURIComponent(url.hostname).toLowerCase().replace(/\.+$/, "") !==
+      "api.githubcopilot.com"
+    )
+      return false;
+  } catch {
+    return false;
+  }
+  let path = url.pathname;
+  for (let i = 0; i < 4; i++) {
+    if (/^\/+mcp(?:\/|$)/i.test(path.replaceAll("\\", "/"))) return true;
+    if (!path.includes("%")) return false;
+    try {
+      path = new URL(url.origin + decodeURIComponent(path)).pathname;
+    } catch {
+      return true;
+    }
+  }
+  return true;
 }
 
 /** Matches an HTTP(S) MCP URL to its built-in MCP catalogue entry, if any. */

@@ -141,7 +141,8 @@ export function itemLabel(item: {
     return separator === -1 ? item.key : item.key.slice(separator + 1);
   }
   if (item.kind === "pack_policy") return item.key;
-  // An MCP server's item is keyed by the server's name.
+  // An MCP server's item is keyed by the server's connectorKey: its name,
+  // unless the name has characters harnesses refuse.
   if (item.kind === "mcp_server") return item.key;
   if (item.kind === "managed_profile") return "A profile";
   return itemPageName(item.kind) ?? "A setting";
