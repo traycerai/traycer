@@ -303,7 +303,11 @@ const runner = new PersonalConnectorRunner({
     ),
 });
 
-const connectorReturn = connectorReturnRunner(runner);
+const connectorReturn = connectorReturnRunner(
+  runner,
+  new Map(),
+  () => undefined,
+);
 
 const LISTED_CHATS: ChatRecordSummaryV116[] = [
   listedBotRow({

@@ -31,7 +31,7 @@ import {
   connectorApprovalLine,
   useConnectorApproval,
 } from "./use-connector-approval";
-import { useRowPanel } from "./use-row-panel";
+import { useLastUsage, useRowPanel } from "./use-row-panel";
 
 /**
  * A connector's row while its service's own admin has to approve it. A
@@ -48,7 +48,7 @@ export function ConnectorApprovalRow(props: {
     wait,
     page.environmentId,
   );
-  const usedBy = connectorBots(service, page.usage);
+  const usedBy = connectorBots(service, useLastUsage(page.usage));
   const [open, setOpen] = useRowPanel(usedBy);
   const listed = open === "bots" ? listedBots(usedBy) : null;
   const { tone, line } = connectorApprovalLine(

@@ -1,8 +1,14 @@
 import { createRoot } from "react-dom/client";
+import { z } from "zod";
+import { CONNECTOR_LIST_SERVICES } from "@traycer/protocol/environment/connector-list";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { SentryWaitingReason } from "@traycer/protocol/environment/connector-installs";
-import type { ConnectorReturnDelivery } from "@traycer-clients/shared/platform/connector-return";
+import {
+  connectorAttemptRecordSchema,
+  type ConnectorAttemptRecord,
+  type ConnectorReturnDelivery,
+} from "@traycer-clients/shared/platform/connector-return";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
@@ -25,7 +31,8 @@ import { createPageQueryClient } from "./page-query-client";
 /**
  * The real Connectors page and the real connect flow over fake server
  * answers. `?scene=` picks what is connected, `?role=viewer` who looks, and
- * `?asked=teammate` that somebody else asked Sentry's admin.
+ * `?back=` is how the attempts begun before this opening of the page ended,
+ * and `?asked=teammate` that somebody else asked Sentry's admin.
  */
 interface ConnectorListProbe {
   readonly answer: (operation: string, answer: AttemptAnswer) => void;
@@ -35,11 +42,15 @@ interface ConnectorListProbe {
   readonly breakBrowser: () => void;
   /** Ends the latest attempt as the browser's trip would. */
   readonly finish: (id: string, account: string, bots: number) => void;
+  /** Connects a service with no attempt of this page's, as another would. */
+  readonly connect: (id: string) => void;
   /** Ends it with the service's tools alone connected. */
   readonly finishTools: (id: string) => void;
   readonly attempts: () => readonly string[];
   readonly deliver: (delivery: ConnectorReturnDelivery) => void;
   readonly rereadPage: () => Promise<void>;
+  readonly hold: (request: string) => void;
+  readonly release: () => void;
 }
 
 declare global {
@@ -107,6 +118,43 @@ function listening(lastEvent: ConnectorUsageBot["lastEvent"]): void {
 /** What is connected, by the name the page's address gives. */
 const SCENES: Readonly<Record<string, () => void>> = {
   empty: () => undefined,
+  one: () => {
+    world.connect("notion", null, 0);
+  },
+  twelve: () => {
+    world.connect("sentry", "Acme", 1);
+    world.change("sentry", { events: "disconnected" });
+    world.accounts = [githubAccount(1, "acme", {})];
+    world.setBots("github", 2);
+    world.connect("linear", "Acme", 2);
+    world.connect("slack", "Acme", 3);
+    world.connect("context7", null, 0);
+    world.change("context7", { on: false });
+    world.connect("notion", null, 0);
+    world.connect("figma", null, 0);
+    world.connect("vercel", null, 0);
+    world.connect("datadog", null, 0);
+    world.addCustom({ ...ACME_OAUTH, signedIn: true, on: true });
+    world.addCustom({ ...ACME_TOOLS, signedIn: true, on: false });
+    world.addCustom({ ...ACME_FILES, signedIn: true, on: true });
+  },
+  slackOnly: () => {
+    world.connect("slack", "Acme", 3);
+  },
+  customOnly: () => {
+    world.addCustom({ ...ACME_FILES, signedIn: true, on: true });
+  },
+  unreadServices: () => {
+    world.readsServices = false;
+    world.addCustom({ ...ACME_FILES, signedIn: true, on: true });
+  },
+  /** Nothing is left to add. */
+  all: () => {
+    world.accounts = [githubAccount(1, "acme", {})];
+    world.setBots("webhook", 1);
+    for (const { id } of CONNECTOR_LIST_SERVICES)
+      if (id !== "github" && id !== "webhook") world.connect(id, null, 0);
+  },
   settled: () => {
     world.addCustom({ ...ACME_OAUTH, signedIn: false, on: true });
     world.connect("slack", "Acme", 3);
@@ -229,10 +277,37 @@ const base = new ConnectorPageRunner({
     availability: "available",
   },
   onRequest: (request) => world.respond(request),
-  answerBots: (request) => Promise.resolve(world.respondToBots(request)),
+  answerBots: (request) => world.answerBots(request),
 });
 
-const connectorReturn = connectorReturnRunner(base);
+/** Where the attempts outlast the page, for `?back=` to find them. */
+const ATTEMPTS = "connector-list-attempts";
+const back = query.get("back");
+const saved = new Map<string, ConnectorAttemptRecord>(
+  back === null
+    ? []
+    : z
+        .array(connectorAttemptRecordSchema)
+        .parse(JSON.parse(sessionStorage.getItem(ATTEMPTS) ?? "[]"))
+        .map((record) => [record.attemptId, record]),
+);
+for (const { attemptId, provider, selection } of saved.values()) {
+  world.resume(attemptId, provider);
+  if (back === "connected" && selection.catalogueId !== null)
+    world.finish(selection.catalogueId, "Acme", 1);
+  if (back === "refused")
+    world.answer("status", {
+      kind: "result",
+      result: {
+        kind: "refused",
+        code: "connector_provider_refused",
+        reason: null,
+      },
+    });
+}
+const connectorReturn = connectorReturnRunner(base, saved, (records) =>
+  sessionStorage.setItem(ATTEMPTS, JSON.stringify(records)),
+);
 
 const TOOLS = [
   "search_documents",
@@ -297,10 +372,13 @@ window.__connectorList = {
   opened: connectorReturn.opened,
   breakBrowser: connectorReturn.breakBrowser,
   finish: (id, account, bots) => world.finish(id, account, bots),
+  connect: (id) => world.connect(id, null, 0),
   finishTools: (id) => world.finishTools(id),
   attempts: connectorReturn.attempts,
   deliver: connectorReturn.deliver,
   rereadPage: () => queryClient.invalidateQueries(),
+  hold: (request) => world.hold(request),
+  release: () => world.release(),
 };
 
 const root = document.getElementById("root");

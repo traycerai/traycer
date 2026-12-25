@@ -1137,9 +1137,8 @@ describe("Connect for Sentry in a bot's window", () => {
       });
     });
 
-    await bot.user.click(
-      await screen.findByRole("button", { name: "Webhook" }),
-    );
+    const webhook = await waitFor(() => connectorNamed("Webhook"));
+    await bot.user.click(within(webhook).getByRole("button"));
     await bot.user.click(
       await screen.findByRole("menuitem", { name: "Release Bot" }),
     );

@@ -15,17 +15,21 @@ interface ConnectorReturnRunner {
   readonly deliver: (delivery: ConnectorReturnDelivery) => void;
 }
 
+/** `saved` holds the attempts begun before, and `keep` gets each change to them. */
 export function connectorReturnRunner(
   base: IRunnerHost,
+  saved: Map<string, ConnectorAttemptRecord>,
+  keep: (records: readonly ConnectorAttemptRecord[]) => void,
 ): ConnectorReturnRunner {
-  const saved = new Map<string, ConnectorAttemptRecord>();
   const store: ConnectorReturnStore = {
     save: (_scope, record) => {
       saved.set(record.attemptId, record);
+      keep([...saved.values()]);
       return Promise.resolve();
     },
     remove: (_scope, attemptId) => {
       saved.delete(attemptId);
+      keep([...saved.values()]);
       return Promise.resolve();
     },
     restore: () => Promise.resolve([...saved.values()]),
