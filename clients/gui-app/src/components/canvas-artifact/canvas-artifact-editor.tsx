@@ -2194,7 +2194,12 @@ function CanvasEditorSurface({
                   // Clip, not hidden: a hidden box still scrolls when a
                   // board scrolls something of its own into view, and
                   // nothing would scroll the canvas back.
-                  activeFullscreen === null ? "overflow-clip" : "overflow-auto",
+                  // On touch, the scroll bar has its place from the start: the
+                  // width it took as a comment box opened read as a turned
+                  // phone, and the board shrank to what the box left.
+                  activeFullscreen === null
+                    ? "overflow-clip"
+                    : "overflow-auto pointer-coarse:[scrollbar-gutter:stable]",
                 )}
                 onPointerMove={(event) =>
                   pointer.publish(
