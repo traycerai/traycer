@@ -6,8 +6,13 @@ import type {
 /** What every read that is not a task's page carries around its rows. */
 export const UNPAGED_SANDBOX_ANSWER: Pick<
   HostSandboxUsageSummaryResponse,
-  "window" | "totals" | "nextCursor"
-> = { window: { fromAtMs: 0, toAtMs: 1 }, totals: null, nextCursor: null };
+  "window" | "totals" | "nextCursor" | "sortedBy"
+> = {
+  window: { fromAtMs: 0, toAtMs: 1 },
+  totals: null,
+  nextCursor: null,
+  sortedBy: null,
+};
 
 /**
  * A task read answered as the server answers it, from every row it holds. A
@@ -27,12 +32,14 @@ export function taskSandboxUsageAnswer(
       ...report,
       totals: null,
       nextCursor: null,
+      sortedBy: null,
       sandboxes: report.sandboxes.filter((row) => row.sandboxId === sandboxId),
     };
   if (report.coverage === "unavailable")
     return {
       ...report,
       nextCursor: null,
+      sortedBy: "charge",
       totals: { settledAmountMc: null, sandboxCount: null },
       sandboxes: [],
     };
@@ -50,6 +57,7 @@ export function taskSandboxUsageAnswer(
   const rows = charged.slice(start, start + page.limit);
   return {
     ...report,
+    sortedBy: "charge",
     totals: {
       settledAmountMc: charged.reduce(
         (sum, row) => sum + (row.settledAmountMc ?? 0),

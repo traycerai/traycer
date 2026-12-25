@@ -567,7 +567,7 @@ export function cleanUpQueueEditTileTest(): void {
   epicHarness.teardown();
   __getOpenEpicRegistryForTests().disposeAll();
   resetFocusedComposerControlsForTests();
-  closeChangeHost();
+  closeChangeHost("tab-queue-edit-steer");
 }
 
 export function renderChatTile(): { rerender: () => void } {

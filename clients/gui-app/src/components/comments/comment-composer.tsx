@@ -458,10 +458,14 @@ export function CommentComposer(props: CommentComposerProps) {
         setHasUserEdits(false);
       },
       focus() {
-        editor?.commands.focus();
+        // A composer that is opening is about to take the keyboard by itself.
+        // Asked as well, it would take it twice, the second time from whatever
+        // was given it in between.
+        if (editor === null || (focusOnMount && !editor.isInitialized)) return;
+        editor.commands.focus();
       },
     }),
-    [editor],
+    [editor, focusOnMount],
   );
 
   if (editor === null) return null;

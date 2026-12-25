@@ -124,13 +124,21 @@ function setup(response: SandboxListResponse) {
   );
   const rendered = renderHook(
     () => {
-      const live = useLiveChatSandboxState("epic", "chat", HOST, true);
+      const live = useLiveChatSandboxState({
+        epicId: "epic",
+        chatId: "chat",
+        hostId: HOST,
+        ownerReachable: true,
+        hostCopy: "none",
+        arrival: null,
+      });
       return {
         ...live,
         view: resolveChatSandbox(live.state, {
           reachable: live.reachable,
           ownedByViewer: true,
           environmentOwned: false,
+          startAsked: false,
         }),
         // A second list observer must receive the shared lifecycle answer.
         listedState: useSandboxList().data?.sandboxes[0]?.state,

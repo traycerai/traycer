@@ -1871,6 +1871,7 @@ describe("SecretInlineDeletePanel", () => {
   ): ReactElement => (
     <SecretInlineDeletePanel
       secretName="STRIPE_KEY"
+      computersLines={[]}
       impactLine={secretRemoveImpactLine(ENV_LABEL, "environment")}
       usedBy={overrides.usedBy ?? null}
       onOpenConnectors={() => undefined}

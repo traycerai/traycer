@@ -28,7 +28,7 @@ import {
 export function useAccountProfileRecolorForClient(
   client: HostClient<HostRpcRegistry> | null,
   providerId: RecolorProviderProfileRequest["providerId"],
-  profile: ProviderProfile,
+  profile: ProviderProfile | null,
   environmentId: string | undefined,
 ) {
   const local = useRecolorProviderProfileForClient(client);

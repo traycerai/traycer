@@ -92,7 +92,7 @@ export function extendTraycerSanitizeSchema(schema: Schema): Schema {
 
 /** Assistant-only image source protocols. Other markdown surfaces keep the
  * shared schema above, which deliberately owns only link destinations. */
-export function extendAssistantImageSanitizeSchema(schema: Schema): Schema {
+function extendAssistantImageSanitizeSchema(schema: Schema): Schema {
   const traycerSchema = extendTraycerSanitizeSchema(schema);
   return {
     ...traycerSchema,
@@ -106,6 +106,18 @@ export function extendAssistantImageSanitizeSchema(schema: Schema): Schema {
       ],
     },
   };
+}
+
+/** Whose pictures a body shows: only an assistant's own may name a file. */
+export type MarkdownImageRendering = "assistant" | "standard";
+
+/** What the sanitizer lets through, as an extension of Tailmark's schema. */
+export function markdownSanitizeSchema(
+  imageRendering: MarkdownImageRendering,
+): (schema: Schema) => Schema {
+  return imageRendering === "assistant"
+    ? extendAssistantImageSanitizeSchema
+    : extendTraycerSanitizeSchema;
 }
 
 /**

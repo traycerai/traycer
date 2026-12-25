@@ -2718,7 +2718,10 @@ describe("one finger dragging a zoomed page a phone holds", () => {
     debug.responses.set("DOM.resolveNode", { object: { objectId: "under" } });
     // One answer for both scripts: the list of hosts, and whose the drag is.
     debug.responses.set("Runtime.callFunctionOn", {
-      result: { value: "top", objectId: "hosts" },
+      result: {
+        value: { verdict: "top", isOnSlider: false, locked: null },
+        objectId: "hosts",
+      },
     });
     debug.responses.set("Runtime.getProperties", { result: [] });
     const lease = harness.session.acquire();

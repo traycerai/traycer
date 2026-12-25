@@ -29,6 +29,10 @@ import {
 } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import { resolveTabTitle } from "@/lib/browser-view/browser-tab-display";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import {
+  useHostAsleep,
+  useUnlessAsleep,
+} from "@/lib/host/asleep-sandbox-context";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useWorkspaceEntries } from "@/hooks/composer/use-workspace-entries";
 import { useWorktreeListBindingsForEpicForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
@@ -774,7 +778,8 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     titleSearchAsked: indexedArtifacts.asked,
   });
   const stepChrome = useMentionStepChrome({
-    active,
+    // A sleeping sandbox is asked for no refresh either.
+    active: useUnlessAsleep(readiness.hostId, active),
     step,
     githubChrome: github.chrome,
     artifactRefetch: artifactRefresh.refetch,
@@ -1028,12 +1033,14 @@ function useIndexedCurrentEpicArtifactEntries(args: {
   const asked =
     indexSession !== null && currentEpicId !== null && args.requested;
   const unanswered = asked && answer?.kind !== "answer";
+  // A sleeping sandbox answers no search, so nothing waits for it.
+  const asleep = useHostAsleep(sessionHostClient?.getActiveHostId() ?? null);
   return {
     entries,
     ranks,
     asked,
     unanswered,
-    waiting: unanswered && titleSearch.error === null,
+    waiting: unanswered && !asleep && titleSearch.error === null,
     failed: unanswered && titleSearch.error !== null,
     titleSearch,
   };

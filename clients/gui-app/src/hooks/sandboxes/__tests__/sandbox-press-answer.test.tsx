@@ -222,7 +222,14 @@ vi.mock("@/hooks/epic/use-task-hosts-view", () => ({
 }));
 
 function LiveChatStatus(): ReactNode {
-  const live = useLiveChatSandboxState("epic", "chat", HOST, true);
+  const live = useLiveChatSandboxState({
+    epicId: "epic",
+    chatId: "chat",
+    hostId: HOST,
+    ownerReachable: true,
+    hostCopy: "none",
+    arrival: null,
+  });
   return <ChatLine state={live.state} reachable={live.reachable} />;
 }
 function ExistingChatStatus(): ReactNode {
@@ -237,6 +244,7 @@ function ChatLine(props: {
     reachable: props.reachable,
     ownedByViewer: true,
     environmentOwned: false,
+    startAsked: false,
   });
   return (
     <section aria-label="Chat status">
