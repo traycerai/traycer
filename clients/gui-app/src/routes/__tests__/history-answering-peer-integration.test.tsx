@@ -52,7 +52,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { QueryClient } from "@tanstack/react-query";
+import { notifyManager, QueryClient } from "@tanstack/react-query";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { hostRpcRegistry } from "@traycer/protocol/host";
 import {
@@ -139,29 +139,23 @@ async function heldHistoryList() {
         undefined,
       ),
     );
-  const refreshBusy = () =>
-    screen.getByTestId("epics-list-refresh").getAttribute("aria-busy");
-  // Returns once the panel itself shows the read, so that an absent search
-  // spinner is not just a render that has yet to happen.
-  const startBackgroundRead = async (): Promise<void> => {
-    // History shows that the list is being read on this menu's Refresh item.
-    fireEvent.keyDown(screen.getByRole("button", { name: "More" }), {
-      key: "Enter",
-    });
-    await screen.findByTestId("epics-list-refresh");
+  // Returns once the request is out and the cache has told its observers, so
+  // that an absent search spinner is not just a render that has yet to happen.
+  // A background read changes nothing else on the panel that could be awaited.
+  const startBackgroundRead = async () => {
     const readsBefore = listReads();
     reply = deferred<ListTasksResponse>();
-    act(() => {
-      void queryClient.refetchQueries({ type: "active" });
-    });
-    await waitFor(() => {
-      expect(listReads()).toBeGreaterThan(readsBefore);
-      expect(refreshBusy()).toBe("true");
-    });
-  };
-  const finishRead = async (): Promise<void> => {
-    act(release);
-    await waitFor(() => expect(refreshBusy()).toBe("false"));
+    const read = queryClient.refetchQueries({ type: "active" });
+    await waitFor(() => expect(listReads()).toBeGreaterThan(readsBefore));
+    await act(
+      () => new Promise<void>((resolve) => notifyManager.schedule(resolve)),
+    );
+    return async (): Promise<void> => {
+      await act(async () => {
+        release();
+        await read;
+      });
+    };
   };
   return {
     queryClient,
@@ -169,7 +163,6 @@ async function heldHistoryList() {
     listReads,
     release,
     startBackgroundRead,
-    finishRead,
   };
 }
 
@@ -200,10 +193,10 @@ describe("History routes its loader, hook, and retained pages through one answer
       act(history.release);
       await screen.findByText("listed");
 
-      await history.startBackgroundRead();
+      const finishRead = await history.startBackgroundRead();
 
       expect(searchSpinner()).toBeNull();
-      await history.finishRead();
+      await finishRead();
     });
 
     it("shows the search spinner until a query is first answered, not while it is re-read", async () => {
@@ -220,10 +213,10 @@ describe("History routes its loader, hook, and retained pages through one answer
       act(history.release);
       await waitFor(() => expect(searchSpinner()).toBeNull());
 
-      await history.startBackgroundRead();
+      const finishRead = await history.startBackgroundRead();
 
       expect(searchSpinner()).toBeNull();
-      await history.finishRead();
+      await finishRead();
     });
   });
 

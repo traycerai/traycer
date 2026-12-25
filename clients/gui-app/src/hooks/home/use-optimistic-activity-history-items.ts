@@ -411,6 +411,26 @@ export function requestHistoryActivityRefresh(userId: string): void {
   changed(userId);
 }
 
+/**
+ * Counts all of a viewer's activity so far as read by one list. A list that
+ * comes on screen reads its page itself, so what happened while it was hidden
+ * owes it no second read.
+ */
+export function markHistoryActivityHandled(list: {
+  readonly hostId: string | null;
+  readonly userId: string;
+  readonly refreshScope: string;
+}): void {
+  const generation = generations.get(list.userId);
+  if (generation === undefined) return;
+  const scope = JSON.stringify([list.hostId, list.userId, list.refreshScope]);
+  settledGenerations.delete(scope);
+  settledGenerations.set(scope, generation);
+  if (settledGenerations.size <= MAX_SETTLED_REFRESH_SCOPES) return;
+  const oldest = settledGenerations.keys().next().value;
+  if (oldest !== undefined) settledGenerations.delete(oldest);
+}
+
 /** Settles in the durable clock domain; the browser clock only places the row. */
 function durableKeyCatchesUp(stamp: ActivityStamp, durableAt: number): boolean {
   // A matching accepted record can confirm a key learned during this edge.

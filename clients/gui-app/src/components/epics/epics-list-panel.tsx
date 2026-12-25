@@ -37,8 +37,10 @@ import type { UnsupportedHistoryFilterReason } from "@/lib/cloud-epic-tasks-quer
 import { MobileHistory } from "@/components/epics/mobile/mobile-history";
 import { MobileHistoryDeleteSheet } from "@/components/epics/mobile/mobile-history-delete-sheet";
 import { useHistoryOpenItem } from "@/components/epics/use-history-open-item";
+import { useOnScreenHistoryRefresh } from "@/hooks/home/use-on-screen-history-refresh";
 import { useOptimisticActivityHistoryItems } from "@/hooks/home/use-optimistic-activity-history-items";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useOnScreen } from "@/hooks/ui/use-on-screen";
 import type { HistoryMessageHitsInputs } from "@/components/epics/history-message-hits";
 import { HistoryPageLayout } from "@/components/epics/history-page-layout";
 import {
@@ -310,6 +312,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     currentUserId,
     activityRefreshScope,
   } = history;
+  const onScreen = useOnScreen();
 
   const poolConfigured = readProcessHostRpcTierPlan().pool !== null;
   const servingPeerId = useServingPeerHostId();
@@ -339,7 +342,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     userId: currentUserId,
     hostId,
     enabled: variant !== "picker" && !hasActiveFilters && sort === "recent",
-    refreshEnabled: sort === "recent",
+    refreshEnabled: sort === "recent" && onScreen,
     refreshScope: activityRefreshScope,
     refetch: refetchTasks,
   });
@@ -398,6 +401,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     deletePeerId,
     history,
   });
+  useOnScreenHistoryRefresh({ onScreen, ticks: !selectionMode, history });
   const refreshHistory = useCallback(() => {
     abortSelectAll();
     return refetchRef.current();

@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 import { useAnsweringHostClient } from "@/hooks/host/use-pool-tier";
@@ -174,6 +175,8 @@ const EMPTY_FIRST_PAGE: ListTasksResponse = { tasks: [], hasMore: false };
 export interface CloudEpicTasksQueryResult {
   readonly hostId: string | null;
   readonly currentUserId: string | null;
+  /** The peer, account and request this list is for, as one key. */
+  readonly pageIdentity: string;
   readonly tasks: readonly HistoryListedTask[];
   readonly query: CloudEpicTasksFirstPageQuery;
   /**
@@ -189,7 +192,11 @@ export interface CloudEpicTasksQueryResult {
   readonly presentsCachedPage: boolean;
   /** `query.isPending`, except while the cached page is shown in its place. */
   readonly firstPagePending: boolean;
-  /** `query.error`, except while the cached page is shown in its place. */
+  /**
+   * `query.error`, while there is nothing to show in its place: neither the
+   * cached page, nor rows that only a read the list made itself failed to
+   * replace. A failed {@link refetch} is always stated.
+   */
   readonly firstPageError: Error | null;
   readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
   readonly fetchNextPage: () => void;
@@ -215,6 +222,8 @@ export interface CloudEpicTasksQueryResult {
    * caller awaiting it to end a spinner is not left hanging.
    */
   readonly refetch: () => Promise<unknown>;
+  /** A {@link refetch} is in flight, as against a read the list made itself. */
+  readonly isRefreshing: boolean;
   /**
    * The activity reconciliation's refresh, under the same refusals as
    * `refetch`. On the Recent order it keeps the pages loaded with "Show more"
@@ -223,6 +232,18 @@ export interface CloudEpicTasksQueryResult {
    * see `readPageForActivity`.
    */
   readonly refetchKeepingPages: (notBefore: number) => Promise<unknown>;
+  /**
+   * The read a list on screen makes of itself, through
+   * `refetchKeepingPages`. It replaces a page that is held and at least
+   * `minAgeMs` old, and nothing else: a first load and its retry are not its
+   * to send, and a read already in flight answers for it.
+   *
+   * It also leaves alone an order that cannot keep the pages loaded with
+   * "Show more" while there are any. The list then goes stale until something
+   * else reads it, which is accepted on purpose: a read would put the person
+   * back on the first page.
+   */
+  readonly refetchOnScreen: (minAgeMs: number) => Promise<unknown>;
   /**
    * The local-first revalidation leg is outstanding: the rendered first page is
    * a renderable LOCAL snapshot whose cloud half has not landed.
@@ -340,6 +361,51 @@ function resolveInitialLegAdmission(input: {
   return {
     dispatchable: scopeReady && input.mayDispatchInitialLeg,
     refused: scopeReady && !input.mayDispatchInitialLeg,
+  };
+}
+
+interface AskedRefresh {
+  readonly identity: string;
+  /** Once it failed, when the page it left in place was read. */
+  readonly failedOver: number | null;
+}
+
+/**
+ * Follows the refreshes a person asks of this list, so that they are shown
+ * running and failing while the list's own re-reads are not.
+ */
+function useAskedRefresh(
+  identity: string,
+  query: CloudEpicTasksFirstPageQuery,
+): {
+  readonly isRefreshing: boolean;
+  /** The page still held is the one the last refresh failed to replace. */
+  readonly refreshFailed: boolean;
+  readonly follow: (
+    read: Promise<CloudEpicTasksFirstPageQuery>,
+  ) => Promise<CloudEpicTasksFirstPageQuery>;
+} {
+  const [latest, setLatest] = useState<AskedRefresh | null>(null);
+  const asked = latest?.identity === identity ? latest : null;
+  const follow = useCallback(
+    async (read: Promise<CloudEpicTasksFirstPageQuery>) => {
+      const refresh: AskedRefresh = { identity, failedOver: null };
+      setLatest(refresh);
+      const result = await read;
+      setLatest((current) => {
+        if (current !== refresh) return current;
+        return result.isError
+          ? { identity, failedOver: result.dataUpdatedAt }
+          : null;
+      });
+      return result;
+    },
+    [identity],
+  );
+  return {
+    isRefreshing: asked?.failedOver === null && query.isFetching,
+    refreshFailed: asked?.failedOver === query.dataUpdatedAt,
+    follow,
   };
 }
 
@@ -468,7 +534,6 @@ export function useCloudEpicTasksQueryForClient(
     firstPage: sourcePage,
     presentsCachedPage,
     firstPagePending,
-    firstPageError,
   } = presentFirstPage(query, replicaPage);
   const projectPoolPage = usePoolHistoryProjection({
     hostId,
@@ -1038,6 +1103,11 @@ export function useCloudEpicTasksQueryForClient(
     ],
   );
 
+  const {
+    isRefreshing,
+    refreshFailed,
+    follow: followRefresh,
+  } = useAskedRefresh(identity, query);
   const refetch = useCallback(() => {
     // `refetch()` is a caller OVERRIDE of `enabled` in TanStack v5 -
     // `refetch → fetch → #executeFetch`, with no gate consulted - so the
@@ -1057,8 +1127,14 @@ export function useCloudEpicTasksQueryForClient(
       return Promise.resolve(undefined);
     }
     endCloudEpicTasksKeptPagesRead(identity);
-    return queryRefetch();
-  }, [identity, initialLegRefused, mayDispatchInitialLegNow, queryRefetch]);
+    return followRefresh(queryRefetch());
+  }, [
+    followRefresh,
+    identity,
+    initialLegRefused,
+    mayDispatchInitialLegNow,
+    queryRefetch,
+  ]);
 
   const currentTargetRef = useRef<{
     readonly identity: string;
@@ -1175,6 +1251,40 @@ export function useCloudEpicTasksQueryForClient(
       userId,
     ],
   );
+  const refetchOnScreen = useCallback(
+    (minAgeMs: number) => {
+      const held =
+        hostId === null || userId === null
+          ? undefined
+          : queryClient.getQueryState<ListTasksResponse>(
+              cloudEpicTasksQueryKey(hostId, userId, effectiveRequest),
+            );
+      const isReplaceable =
+        held?.data !== undefined &&
+        held.fetchStatus === "idle" &&
+        !isPendingLocalFirstResponse(held.data) &&
+        Date.now() - held.dataUpdatedAt >= minAgeMs;
+      const losesPages =
+        !keepsPages &&
+        (hasInFlightCloudEpicTasksNextPage(identity) ||
+          (
+            useCloudEpicTasksPagesStore.getState().pagesByIdentity[identity] ??
+            EMPTY_PAGES
+          ).length > 0);
+      return isReplaceable && !losesPages
+        ? refetchKeepingPages(Date.now())
+        : Promise.resolve(undefined);
+    },
+    [
+      effectiveRequest,
+      hostId,
+      identity,
+      keepsPages,
+      queryClient,
+      refetchKeepingPages,
+      userId,
+    ],
+  );
   useEffect(() => {
     if (!initialLeg.dispatchable) return;
     listenForSharedPageReads();
@@ -1195,6 +1305,7 @@ export function useCloudEpicTasksQueryForClient(
     return {
       hostId,
       currentUserId: userId,
+      pageIdentity: identity,
       tasks: EMPTY_TASKS,
       query,
       firstPage: undefined,
@@ -1209,7 +1320,9 @@ export function useCloudEpicTasksQueryForClient(
       hasUnloadedItems: false,
       isFetchingNextPage,
       refetch,
+      isRefreshing,
       refetchKeepingPages,
+      refetchOnScreen,
       isCloudPagePending: false,
       completeness: null,
       initialLegRefused,
@@ -1219,12 +1332,17 @@ export function useCloudEpicTasksQueryForClient(
   return {
     hostId,
     currentUserId: userId,
+    pageIdentity: identity,
     tasks,
     query,
     firstPage,
     presentsCachedPage,
     firstPagePending,
-    firstPageError,
+    firstPageError: statedFirstPageError(
+      query,
+      presentsCachedPage,
+      refreshFailed,
+    ),
     filterUnsupported: null,
     fetchNextPage,
     nextCursor: lastNextCursor,
@@ -1233,7 +1351,9 @@ export function useCloudEpicTasksQueryForClient(
     hasUnloadedItems: lastPage?.hasMore === true,
     isFetchingNextPage,
     refetch,
+    isRefreshing,
     refetchKeepingPages,
+    refetchOnScreen,
     isCloudPagePending:
       !isPlaceholderData && isPendingLocalFirstResponse(queryData),
     completeness,
@@ -1388,7 +1508,6 @@ function presentFirstPage(
   firstPage: ListTasksResponse | undefined;
   presentsCachedPage: boolean;
   firstPagePending: boolean;
-  firstPageError: Error | null;
 } {
   // An empty cached page has nothing to stand in with: presenting it would
   // claim an empty account (and a zero count) before the request answers.
@@ -1400,8 +1519,17 @@ function presentFirstPage(
     firstPage: query.data ?? (presentsCachedPage ? replicaPage : undefined),
     presentsCachedPage,
     firstPagePending: query.isPending && !presentsCachedPage,
-    firstPageError: presentsCachedPage ? null : query.error,
   };
+}
+
+/** See {@link CloudEpicTasksQueryResult.firstPageError}. */
+function statedFirstPageError(
+  query: CloudEpicTasksFirstPageQuery,
+  presentsCachedPage: boolean,
+  refreshFailed: boolean,
+): Error | null {
+  if (presentsCachedPage) return null;
+  return query.data === undefined || refreshFailed ? query.error : null;
 }
 
 function collectPageTasks(

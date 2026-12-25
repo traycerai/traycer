@@ -92,7 +92,11 @@ const stableMocks = vi.hoisted(() => {
       checking: false,
       errored: false,
     },
-    cloudTasksResult: { tasks: [] },
+    cloudTasksResult: {
+      tasks: [],
+      pageIdentity: "mention-page",
+      refetchOnScreen: vi.fn(() => Promise.resolve(undefined)),
+    },
     worktreeResult: { rows: [] },
     terminalResult: {
       data: undefined,
@@ -433,6 +437,20 @@ describe("useMentionItems mounted publication", () => {
     openMention(pickerStore, 1, "analyst");
     renderMentionItems(pickerStore, "team-task");
     expect(pickerStore.getState()).toMatchObject({ open: true, items: [] });
+  });
+
+  it("reads the task list once as the picker becomes active", () => {
+    const { refetchOnScreen } = stableMocks.cloudTasksResult;
+    refetchOnScreen.mockClear();
+    const pickerStore = createComposerPickerStore();
+    renderMentionItems(pickerStore, null);
+    expect(refetchOnScreen).not.toHaveBeenCalled();
+
+    act(() => openMention(pickerStore, 1, ""));
+    expect(refetchOnScreen).toHaveBeenCalledTimes(1);
+
+    act(() => pickerStore.getState().closeSession(1));
+    expect(refetchOnScreen).toHaveBeenCalledTimes(1);
   });
 
   it("subscribes to the host directory only while the picker is active", async () => {

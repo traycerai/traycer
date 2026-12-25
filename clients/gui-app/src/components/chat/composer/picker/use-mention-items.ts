@@ -38,6 +38,7 @@ import { useWorkspaceEntries } from "@/hooks/composer/use-workspace-entries";
 import { useWorktreeListBindingsForEpicForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useHostDirectory, type HostRpcRegistry } from "@/lib/host";
+import { useOnScreenListRefresh } from "@/hooks/home/use-on-screen-list-refresh";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
@@ -413,9 +414,9 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   // tasks-cache subscription at all, so background cache ticks can't recompute
   // the enrichment memos below (which would mint fresh array identities even
   // when nothing is shown).
-  const { tasks: cachedEpicTasks } = useCloudEpicTasksQuery(undefined, {
-    enabled: active,
-  });
+  const epicTasks = useCloudEpicTasksQuery(undefined, { enabled: active });
+  const cachedEpicTasks = epicTasks.tasks;
+  useOnScreenListRefresh({ onScreen: active, ticks: false, list: epicTasks });
   const localEpicSuggestions = useMemo(
     () =>
       active

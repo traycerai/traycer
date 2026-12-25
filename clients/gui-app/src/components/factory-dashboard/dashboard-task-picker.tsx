@@ -16,6 +16,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
+import { useOnScreenListRefresh } from "@/hooks/home/use-on-screen-list-refresh";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { listCloudTasksRequestForHistorySearch } from "@/lib/cloud-epic-tasks-query";
 import { epicDisplayTitle } from "@/lib/display-title";
@@ -99,6 +100,8 @@ function TaskList(props: {
     [wanted],
   );
   const list = useCloudEpicTasksQuery(request, { enabled: true });
+  // This list is mounted only while the popover is open.
+  useOnScreenListRefresh({ onScreen: true, ticks: false, list });
   const rows = useMemo(
     () => list.tasks.flatMap((task) => copyTargetOf(task, epicId)),
     [epicId, list.tasks],

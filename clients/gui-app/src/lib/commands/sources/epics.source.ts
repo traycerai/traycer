@@ -36,6 +36,7 @@ import { usePaletteLiveQuery } from "@/lib/commands/palette-query-context";
 import { parseScopePrefix } from "@/lib/commands/scopes";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useHistoryQuery } from "@/hooks/home/use-history-query";
+import { useOnScreenListRefresh } from "@/hooks/home/use-on-screen-list-refresh";
 import { usePendingDeleteEpicIds } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import type {
   CommandContext,
@@ -78,6 +79,8 @@ function useEpicsItems(_ctx: CommandContext): ReadonlyArray<CommandItem> {
     nowMs: null,
     filterOptions: false,
   });
+  // The sources are mounted only while the palette is open.
+  useOnScreenListRefresh({ onScreen: true, ticks: false, list: history });
 
   const historyItems = history.data?.items;
   // A task whose delete is in flight is still in both lists until the host

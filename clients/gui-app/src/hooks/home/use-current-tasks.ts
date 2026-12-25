@@ -14,7 +14,9 @@ import {
 import { useLocalHomedOpenTaskRows } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useOpenTabEpicIds } from "@/hooks/home/use-open-tab-epic-ids";
+import { useOnScreenListRefresh } from "@/hooks/home/use-on-screen-list-refresh";
 import { useRecentLocalHomes } from "@/hooks/home/use-optimistic-activity-history-items";
+import { useOnScreen } from "@/hooks/ui/use-on-screen";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
 import {
   historyPageFromAddress,
@@ -131,6 +133,8 @@ function useCurrentTaskPins(nowMs: number): CurrentTaskPins {
   const cloudTasks = useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, {
     enabled: true,
   });
+  const onScreen = useOnScreen();
+  useOnScreenListRefresh({ onScreen, ticks: true, list: cloudTasks });
   const viewerUserId = useCloudChatViewerId();
   const pinnedQuery = useEpicListPinned();
   const pinnedPeerId = useEpicListPinnedPeerId();
