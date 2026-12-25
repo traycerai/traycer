@@ -102,6 +102,7 @@ export const botConnectorQueryKeys = {
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
     rename: { readonly title: string; readonly at: number } | null,
+    naming: boolean,
   ): readonly unknown[] => [
     "bot-connector-settings",
     "mentions",
@@ -109,6 +110,7 @@ export const botConnectorQueryKeys = {
     ...botParts(bot),
     "renamed",
     rename,
+    naming,
   ],
   mentionName: (
     scope: BotConnectorReadScope,

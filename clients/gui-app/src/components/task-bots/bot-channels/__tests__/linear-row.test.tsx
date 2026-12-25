@@ -279,8 +279,9 @@ describe("Linear's row", () => {
 
     async function showOnFakeTime(server: Server) {
       vi.useFakeTimers();
-      mountReviewer(server, EDITABLE);
+      const view = mountReviewer(server, EDITABLE);
       await advance(100);
+      return view;
     }
 
     it("reads each second while the name is being registered, then shows it", async () => {
@@ -300,6 +301,64 @@ describe("Linear's row", () => {
       const settled = reads(server);
       await advance(20_000);
       expect(reads(server)).toBe(settled);
+    });
+
+    it("gives up after a minute, says the name is unavailable and reads no more", async () => {
+      const server = linearServer({ ...ADDED, choice: UNNAMED });
+      server.state.waitingNames = ["linear"];
+      await showOnFakeTime(server);
+
+      await advance(61_000);
+      expect(screen.getByText("Name unavailable")).toBeTruthy();
+      const settled = reads(server);
+      await advance(20_000);
+      expect(reads(server)).toBe(settled);
+    });
+
+    it("says the name is unavailable as soon as a read fails, and reads no more", async () => {
+      const server = linearServer({ ...ADDED, choice: UNNAMED });
+      server.state.waitingNames = ["linear"];
+      await showOnFakeTime(server);
+      expect(screen.queryByText("Name unavailable")).toBeNull();
+
+      server.state.mentionsFailure = { kind: "unavailable" };
+      await advance(1_000);
+      expect(screen.getByText("Name unavailable")).toBeTruthy();
+      const settled = reads(server);
+      await advance(20_000);
+      expect(reads(server)).toBe(settled);
+    });
+
+    it("reads again for a name being registered right after a rename settled", async () => {
+      const server = linearServer({ ...ADDED, choice: named("Reviewer") });
+      const view = await showOnFakeTime(server);
+      act(() => {
+        useBotRenameStore
+          .getState()
+          .note(BOT.taskId, BOT.botChatId, "Release Bot");
+      });
+      await advance(2_100);
+      server.state.mentions = [named("Release Bot")];
+      await advance(1_000);
+      expect(screen.getByText("@traycerai Release Bot")).toBeTruthy();
+
+      server.state.mentions = [UNNAMED];
+      server.state.waitingNames = ["linear"];
+      // Only the settings' own read learns of it.
+      act(
+        () =>
+          void view.queryClient.invalidateQueries({
+            predicate: (query) => !query.queryKey.includes("renamed"),
+          }),
+      );
+      await advance(1_000);
+      expect(screen.queryByText("@traycerai Release Bot")).toBeNull();
+      expect(screen.queryByText("Name unavailable")).toBeNull();
+
+      server.state.mentions = [named("Release Bot")];
+      server.state.waitingNames = [];
+      await advance(2_000);
+      expect(screen.getByText("@traycerai Release Bot")).toBeTruthy();
     });
 
     it("says the name is unavailable when none is being registered", async () => {
