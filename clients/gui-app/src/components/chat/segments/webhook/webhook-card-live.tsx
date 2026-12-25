@@ -1,3 +1,4 @@
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   use,
   useEffect,
@@ -17,6 +18,8 @@ import {
   type TriggerProposalSession,
 } from "@/components/chat/segments/trigger-proposal-context";
 import { openBotWebhook } from "@/components/task-bots/bot-settings-dialog-store";
+import { useBotConnectorRight } from "@/components/task-bots/bot-channels/use-bot-mentions";
+import { AskAdminLine } from "@/components/task-bots/bot-triggers/ask-admin-line";
 import { useWebhookActions } from "@/components/task-bots/bot-triggers/webhook/use-webhook-actions";
 import type { WebhookActions } from "@/components/task-bots/bot-triggers/webhook/webhook-actions";
 import { WebhookAddressAndKey } from "@/components/task-bots/bot-triggers/webhook/webhook-copy-field";
@@ -168,7 +171,8 @@ function BotWebhookCard(
   return (
     <PlainCard {...shared}>
       {canEdit ? (
-        <Answers
+        <EditorAnswers
+          bot={bot}
           body={view.body}
           answer={answer}
           publishedCopy={publishedCopy}
@@ -176,6 +180,30 @@ function BotWebhookCard(
         />
       ) : null}
     </PlainCard>
+  );
+}
+
+/**
+ * The answers, once the person's connector right is read. Only someone who can
+ * edit the bot has answers, so only they make that read.
+ */
+function EditorAnswers(props: {
+  readonly bot: ConnectorBotKey;
+  readonly body: WebhookCardBody;
+  readonly answer: WebhookCardAnswer;
+  readonly publishedCopy: boolean;
+  readonly onPress: () => void;
+}): ReactNode {
+  const right = useBotConnectorRight(props.bot);
+  if (right === "unread") return null;
+  return (
+    <Answers
+      body={props.body}
+      mayAdd={right === "may"}
+      answer={props.answer}
+      publishedCopy={props.publishedCopy}
+      onPress={props.onPress}
+    />
   );
 }
 
@@ -244,15 +272,17 @@ function Outcome(props: {
 
 /**
  * The card's answers for a person who can edit the bot. In a published copy
- * the ones its computer has to take stay in view, disabled.
+ * the ones its computer has to take stay in view, disabled. Without the
+ * connector right none of them adds.
  */
 function Answers(props: {
   readonly body: WebhookCardBody;
+  readonly mayAdd: boolean;
   readonly answer: WebhookCardAnswer;
   readonly publishedCopy: boolean;
   readonly onPress: () => void;
 }): ReactNode {
-  const { body, answer, publishedCopy } = props;
+  const { body, mayAdd, answer, publishedCopy } = props;
   const button = (
     label: string,
     variant: "ghost" | "outline" | "default",
@@ -281,18 +311,38 @@ function Answers(props: {
     sends: "allow" as const,
     press: publishedCopy ? null : () => answer.allow(always),
   });
+  const askAdmin = <AskAdminLine shown={!mayAdd} className="m-0" />;
   if (body.kind === "failed") {
     return (
-      <Outcome
-        body={body}
-        action={button("Try again", "outline", allow(answer.askedAlways))}
-      />
+      <>
+        <Outcome
+          body={body}
+          action={
+            mayAdd
+              ? button("Try again", "outline", allow(answer.askedAlways))
+              : null
+          }
+        />
+        {askAdmin}
+      </>
     );
   }
   if (body.kind !== "ask" && body.kind !== "ask-resume") {
     return <Outcome body={body} action={null} />;
   }
   const paused = body.kind === "ask-resume" ? body.webhook : null;
+  const addingAnswers = (): ReactNode =>
+    body.kind === "ask" ? (
+      <>
+        {body.always ? button("Always allow", "outline", allow(true)) : null}
+        {button("Allow", "default", allow(false))}
+      </>
+    ) : (
+      button("Resume", "default", {
+        sends: "resume",
+        press: paused === null ? null : () => answer.resume(paused),
+      })
+    );
   return (
     <>
       {answer.failure === null ? null : (
@@ -302,6 +352,7 @@ function Answers(props: {
           action={null}
         />
       )}
+      {askAdmin}
       <WebhookCardAnswers>
         {answer.settles || publishedCopy
           ? button("Not now", "ghost", {
@@ -309,15 +360,7 @@ function Answers(props: {
               press: publishedCopy ? null : answer.dismiss,
             })
           : null}
-        {body.kind === "ask" && body.always
-          ? button("Always allow", "outline", allow(true))
-          : null}
-        {body.kind === "ask"
-          ? button("Allow", "default", allow(false))
-          : button("Resume", "default", {
-              sends: "resume",
-              press: paused === null ? null : () => answer.resume(paused),
-            })}
+        {mayAdd ? addingAnswers() : null}
       </WebhookCardAnswers>
     </>
   );

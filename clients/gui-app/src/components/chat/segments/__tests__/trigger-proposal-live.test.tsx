@@ -37,6 +37,7 @@ import type { GithubConnectorAccount } from "@traycer/protocol/environment/conne
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
+import { mentionsAnswer } from "@/components/chat/segments/__tests__/connector-right-fixture";
 import { TriggerProposalLive } from "@/components/chat/segments/trigger-proposal-live";
 import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
@@ -91,6 +92,8 @@ const state = vi.hoisted(() => ({
   standingReadHold: null as Promise<void> | null,
   standingWriteFailure: false,
   dismissed: false,
+  /** Set for a person without the connector right. */
+  noConnectorRight: false,
   requests: [] as unknown[],
   allowWrites: [] as unknown[],
   dismissRequests: [] as unknown[],
@@ -338,6 +341,8 @@ function answer(
           descriptors: descriptors(state.installKeys, state.descriptorProvider),
         },
       };
+    case "mentions.list":
+      return mentionsAnswer(!state.noConnectorRight);
     case "bindings.allow": {
       state.allowWrites.push(request.write);
       if (state.allowFailure !== null) return state.allowFailure;
@@ -481,6 +486,7 @@ beforeEach(() => {
   state.standingReadHold = null;
   state.standingWriteFailure = false;
   state.dismissed = false;
+  state.noConnectorRight = false;
   state.requests = [];
   state.allowWrites = [];
   state.dismissRequests = [];
@@ -508,6 +514,22 @@ afterEach(() => {
 });
 
 describe("TriggerProposalLive", () => {
+  it.each([
+    { step: "Allow", installKeys: ["sentry-install-1"] },
+    { step: "Connect", installKeys: [] },
+  ])(
+    "offers no $step without the connector right, and says who can",
+    async ({ step, installKeys }) => {
+      state.noConnectorRight = true;
+      state.installKeys = installKeys;
+      mount(PROPOSAL, { canEdit: true });
+
+      await screen.findByText("Ask a team admin to change the triggers.");
+
+      expect(screen.queryByRole("button", { name: step })).toBeNull();
+    },
+  );
+
   function mountFocusedAssistant(input: {
     readonly proposal: TriggerProposalStamp;
     readonly canEdit: boolean;
@@ -780,7 +802,7 @@ describe("TriggerProposalLive", () => {
       };
       mountView(proposal);
       await screen.findByText("Connection changed");
-      fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
       await screen.findByTestId("connector-settings-visit");
       fireEvent.click(
         screen.getByRole("button", { name: "Finish connection" }),

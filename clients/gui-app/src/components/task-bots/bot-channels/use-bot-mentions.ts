@@ -109,6 +109,24 @@ function factsOf(
   };
 }
 
+type BotConnectorRight = "unread" | "may" | "may_not";
+
+function connectorRight(
+  described: boolean,
+  listing: MentionListing | undefined,
+): BotConnectorRight {
+  if (!described || listing === undefined) return "unread";
+  return factsOf(listing).canEdit ? "may" : "may_not";
+}
+
+/**
+ * Whether the person may change what the bot is connected to, as Edit bot
+ * reads it, for a surface that offers nothing until that has answered.
+ */
+export function useBotConnectorRight(bot: ConnectorBotKey): BotConnectorRight {
+  return useMentionReads(bot).right;
+}
+
 /** The mentions read follows the services', so both are waited for. */
 function rightUnread(
   services: { readonly isPending: boolean; readonly isSuccess: boolean },
@@ -174,6 +192,7 @@ function useMentionReads(bot: ConnectorBotKey) {
     queryKey,
     stamp,
     failed,
+    right: connectorRight(descriptors.data !== undefined, mentions.data),
     facts: {
       ...factsOf(mentions.data),
       canEditUnread: rightUnread(descriptors, mentions),
