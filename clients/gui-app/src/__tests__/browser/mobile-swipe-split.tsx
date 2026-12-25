@@ -33,6 +33,7 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
@@ -187,7 +188,12 @@ createRoot(container).render(
             <TooltipProvider>
               <ResolvedThemeContext.Provider value={RESOLVED_THEME}>
                 <EpicSessionContext.Provider value={epicHandle}>
-                  <SwipeSplit />
+                  {/* The epic shell's: the drawer's Artifacts tab needs it. */}
+                  <SnapshotLoadingProvider
+                    value={{ snapshotLoaded: true, snapshotFetchError: null }}
+                  >
+                    <SwipeSplit />
+                  </SnapshotLoadingProvider>
                 </EpicSessionContext.Provider>
               </ResolvedThemeContext.Provider>
             </TooltipProvider>
