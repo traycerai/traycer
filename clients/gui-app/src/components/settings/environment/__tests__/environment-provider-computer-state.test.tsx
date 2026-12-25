@@ -559,6 +559,40 @@ describe("a local sign-in on an environment's Providers page", () => {
     });
   });
 
+  it("asks a signed-out OpenCode to sign in on its computer, with no empty limits card beside it", async () => {
+    const harness = mountTeamPageThroughBoundary(
+      "editor",
+      {
+        ...handlers(() => [providerEnabledItem("opencode", true, 1)]),
+        "environment.host.list": () => ({ hosts: [LOCAL_SIGN_IN_HOST] }),
+        "providers.list": () => ({
+          providers: [{ ...signedOutLocally(), providerId: "opencode" }],
+          native: null,
+          offersSignIns: true,
+        }),
+      },
+      "providers",
+    );
+    const methods = {
+      "providers.list": { major: 10, minor: 20 },
+      ...LOGIN_METHODS,
+    };
+    negotiateMethods(methods);
+    negotiateMethodsOn(LOCAL_SIGN_IN_HOST.hostId, methods);
+    await admit();
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^OpenCode/ }),
+    );
+
+    expect(await screen.findByText("Not signed in")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Sign in on Mac mini" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("No rate limits reported.")).toBeNull();
+  });
+
   it("is offered to Personal on a computer that serves the window read-only", async () => {
     await mountReadOnlyPersonal("owner");
 
