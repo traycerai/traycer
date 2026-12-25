@@ -18,6 +18,8 @@ function renderCard(props: {
     <ConnectorProposalCard
       blockId="proposal-block"
       name="Slack"
+      addedBot={undefined}
+      place={undefined}
       returnControls={null}
       waiting={false}
       workspace={null}
@@ -44,6 +46,8 @@ function renderTitled(props: {
     <ConnectorProposalCard
       blockId="proposal-block"
       name="Slack"
+      addedBot={undefined}
+      place={undefined}
       returnControls={null}
       waiting={false}
       workspace={null}

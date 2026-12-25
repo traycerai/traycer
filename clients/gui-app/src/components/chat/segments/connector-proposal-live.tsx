@@ -36,6 +36,7 @@ import type {
   EnvironmentConnectorsResponse,
 } from "@traycer/protocol/environment/connector-installs";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
+import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -56,23 +57,19 @@ import {
   type ConnectorServicesRenderedContinuation,
   type ConnectorServicesResult,
 } from "@/hooks/environment/use-connector-services";
-import { useHostMutation } from "@/hooks/host/use-host-query";
-import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
-import {
-  connectorProposalMutationKeys,
-  connectorProposalQueryKeys,
-} from "@/lib/query-keys";
+import { connectorProposalQueryKeys } from "@/lib/query-keys";
 import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import type { ChatSessionAddress } from "@/stores/chats/session-registry";
-import { proposalFindUnitId } from "./proposal-card-text";
 import type { RenderProposalRequest } from "./request-shell";
-import { ConnectorProposalCard } from "./connector-proposal-card";
+import {
+  ConnectorProposalCard,
+  DismissedConnectorProposal,
+} from "./connector-proposal-card";
 import {
   useUnifiedConnectorConnect,
   type UnifiedConnectorConnect,
@@ -86,10 +83,12 @@ import {
   type ProposalEnvironmentResolver,
   type ProposalServicesRead,
 } from "./connector-proposal-policy";
-
-function chatIdOf(address: ChatSessionAddress): string {
-  return typeof address === "string" ? address : address.chatId;
-}
+import { TelegramProposal } from "./telegram-proposal";
+import {
+  proposalDismissRequest,
+  proposalSubjectOf,
+  useProposalDismiss,
+} from "./use-connector-proposal-dismiss";
 
 function environmentReadOf(
   enabled: boolean,
@@ -132,28 +131,13 @@ function proposalPlacementRead(
   return { kind: "environment", environmentId: placement.environmentId };
 }
 
-function environmentSubjectOf(session: ChatTileSessionValue | null): {
-  readonly taskId: string;
-  readonly chatId: string;
-  readonly ownerUserId: null;
-} {
-  if (session === null) {
-    return { taskId: "", chatId: "", ownerUserId: null };
-  }
-  return {
-    taskId: session.epicId,
-    chatId: chatIdOf(session.address),
-    ownerUserId: null,
-  };
-}
-
 function useProposalEnvironmentRead(
   session: ChatTileSessionValue | null,
   dismissed: boolean,
   catalogueId: string,
   resolver: ProposalEnvironmentResolver | undefined,
 ): ProposalEnvironmentRead {
-  const subject = environmentSubjectOf(session);
+  const subject = proposalSubjectOf(session);
   const taskId = subject.taskId;
   const chatId = subject.chatId;
   const ownerUserId = subject.ownerUserId;
@@ -482,6 +466,7 @@ interface ProposalProps {
   readonly blockId: string;
   readonly catalogueId: string;
   readonly dismissed: boolean;
+  readonly place: ConnectorProposalStamp["place"];
   readonly environmentResolver: ProposalEnvironmentResolver | undefined;
   readonly connect: UnifiedConnectorConnect | null | undefined;
   readonly dismiss:
@@ -490,6 +475,15 @@ interface ProposalProps {
 }
 
 export function ConnectorProposalLive(props: ProposalProps) {
+  if (props.catalogueId === "telegram")
+    return (
+      <TelegramProposal
+        blockId={props.blockId}
+        dismissed={props.dismissed}
+        place={props.place}
+        renderRequest={props.renderRequest}
+      />
+    );
   return props.catalogueId === "github" ? (
     <GithubProposal {...props} />
   ) : (
@@ -500,45 +494,6 @@ export function ConnectorProposalLive(props: ProposalProps) {
 function GithubProposal(props: ProposalProps) {
   const ownership = useWindowHostOwnership();
   return <LiveCard {...props} restrictPersonal={ownership !== "not-team"} />;
-}
-
-function useProposalDismiss(
-  session: ChatTileSessionValue | null,
-  blockId: string,
-) {
-  const binding = useHostBinding();
-  const environmentSubject = environmentSubjectOf(session);
-  const sessionHostId = session === null ? null : session.hostId;
-  const client = useMemo(
-    () =>
-      sessionHostId === null
-        ? null
-        : resolveNamedHostClient(binding, sessionHostId),
-    [binding, sessionHostId],
-  );
-  // A host without the method is offered no Dismiss.
-  const dismissSupported = useHostSupportsMethod(
-    sessionHostId,
-    "chat.connectorProposal",
-  );
-  const dismissMutation = useHostMutation({
-    client,
-    method: "chat.connectorProposal",
-    mapVariables: (request: ChatConnectorProposalRequest) => request,
-    options: {
-      mutationKey: connectorProposalMutationKeys.dismiss({
-        hostId: sessionHostId ?? "",
-        epicId: environmentSubject.taskId,
-        chatId: environmentSubject.chatId,
-        blockId,
-      }),
-    },
-  });
-
-  return {
-    dismissMutation,
-    hostCanDismiss: client !== null && dismissSupported,
-  };
 }
 
 function LiveCard(
@@ -673,12 +628,7 @@ function LiveCard(
 
   function onDismiss(): void {
     if (dismissDisabled || session === null) return;
-    const request: ChatConnectorProposalRequest = {
-      epicId: session.epicId,
-      chatId: chatIdOf(session.address),
-      blockId: props.blockId,
-      action: "dismiss",
-    };
+    const request = proposalDismissRequest(session, props.blockId);
     if (props.dismiss !== undefined) {
       props.dismiss(request);
       return;
@@ -743,9 +693,14 @@ function LiveCard(
   }
 
   if (view.kind === "hidden") {
-    return dismissed
-      ? dismissedConnector(blockId, catalogueId, props.renderRequest)
-      : null;
+    const name = connectorCatalogueName(catalogueId);
+    return dismissed && name !== null ? (
+      <DismissedConnectorProposal
+        blockId={blockId}
+        name={name}
+        renderRequest={props.renderRequest}
+      />
+    ) : null;
   }
   return (
     <ConnectorProposalCard
@@ -753,6 +708,8 @@ function LiveCard(
       readOnly={readOnly}
       renderRequest={props.renderRequest}
       name={view.name}
+      addedBot={undefined}
+      place={undefined}
       environmentLabel={environmentLabel}
       returnControls={proposalReturnControls({
         controls: presentation.controls,
@@ -777,28 +734,4 @@ function LiveCard(
       onDismiss={onDismiss}
     />
   );
-}
-
-function dismissedConnector(
-  blockId: string,
-  catalogueId: string,
-  renderRequest: RenderProposalRequest | undefined,
-) {
-  const name = connectorCatalogueName(catalogueId);
-  if (name === null || renderRequest === undefined) return null;
-  return renderRequest({
-    kind: "Connector",
-    readOnly: true,
-    subject: name,
-    verdict: "Dismissed",
-    body: (
-      <span
-        data-testid="connector-proposal"
-        data-chat-find-unit={proposalFindUnitId(blockId)}
-      >
-        {name}
-      </span>
-    ),
-    footer: null,
-  });
 }

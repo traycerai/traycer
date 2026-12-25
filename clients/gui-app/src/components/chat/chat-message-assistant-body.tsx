@@ -790,6 +790,7 @@ function courierRequestItem(
           blockId={segment.id}
           catalogueId={connector.catalogueId}
           dismissed={connector.dismissed}
+          place={connector.place}
           environmentResolver={undefined}
           connect={undefined}
           dismiss={undefined}

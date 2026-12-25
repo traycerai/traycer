@@ -9,6 +9,9 @@ import type {
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type { RenderProposalRequest } from "@/components/chat/segments/request-shell";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   recordNegotiatedHostMethods,
@@ -315,6 +318,14 @@ export function renderLive(props: {
   readonly focusedSegment?: ToolSegment;
   /** Mounts the signed-in app's own Connect runtime over this runner. */
   readonly runner?: IRunnerHost;
+  /** The bot whose conversation this is; absent is a chat without one. */
+  readonly bot?: ConnectorBotKey;
+  readonly dismissed?: boolean;
+  readonly place?: ConnectorProposalStamp["place"];
+  /** Draws the card as a bot's conversation does. */
+  readonly renderRequest?: RenderProposalRequest;
+  /** Providers a card needs beyond the harness's own. */
+  readonly around?: (tree: ReactNode) => ReactNode;
 }): LiveRender {
   if (harness.runtime === null) throw new Error("auth runtime was not started");
   const client = new QueryClient({
@@ -337,7 +348,7 @@ export function renderLive(props: {
   const shown = {
     primary: true,
     primaryBlockId: props.blockId ?? BLOCK_ID,
-    primaryDismissed: false,
+    primaryDismissed: props.dismissed ?? false,
     viewer: props.viewer ?? false,
     canEdit: props.canEdit ?? true,
   };
@@ -354,9 +365,11 @@ export function renderLive(props: {
       blockId={blockId}
       catalogueId={catalogueId ?? CATALOGUE_ID}
       dismissed={dismissed}
+      place={props.place}
       environmentResolver={props.environmentResolver}
       connect={props.connect}
       dismiss={props.dismiss}
+      renderRequest={props.renderRequest}
     />
   );
   const primaryProposal = (): ReactNode =>
@@ -397,7 +410,7 @@ export function renderLive(props: {
       <RunnerHostScope runner={props.runner}>
         <OwnEnvironmentAuthProvider binding={holder.binding}>
           <TriggerProposalProvider
-            bot={null}
+            bot={props.bot ?? null}
             hostId={HOST_ID}
             canEdit={shown.canEdit}
           >
@@ -423,39 +436,41 @@ export function renderLive(props: {
       </RunnerHostScope>
     </QueryClientProvider>
   );
-  const rendered = render(tree());
+  const whole = (): ReactNode =>
+    props.around === undefined ? tree() : props.around(tree());
+  const rendered = render(whole());
   return {
     queryClient: client,
     rebind(binding: HostRuntimeBinding<HostRpcRegistry>): void {
       holder.binding = binding;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     moveHost(hostId: string): void {
       hostHolder.hostId = hostId;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     dismissPrimary(): void {
       shown.primaryDismissed = true;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     makeViewer(): void {
       shown.viewer = true;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     makeNonEditor(): void {
       shown.canEdit = false;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     replacePrimaryBlock(blockId: string): void {
       shown.primaryBlockId = blockId;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     unmount(): void {
       rendered.unmount();
     },
     unmountPrimary(): void {
       shown.primary = false;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
   };
 }
