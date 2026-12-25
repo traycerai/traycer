@@ -1627,6 +1627,11 @@ function CanvasEditorSurface({
       ...frameEvents,
       onZoom: zoomAt,
       onPan: (gesture) => panBy(gesture.dx, gesture.dy),
+      onHitShown: (clientY) => {
+        const stage = stageRef.current?.getBoundingClientRect();
+        if (stage !== undefined)
+          panBy(0, clientY - stage.top - stage.height / 2);
+      },
       onPageError: (path, error) => {
         setPageErrors((previous) => ({ ...previous, [path]: error }));
         frameEvents?.onPageError?.(path, error);
