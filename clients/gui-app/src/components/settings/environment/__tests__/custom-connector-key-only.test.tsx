@@ -212,6 +212,7 @@ describe("A service that takes only a key", () => {
           visit={{
             catalogueId: "square",
             environmentId: "env-a",
+            claimStart: () => false,
             onReturn: () => undefined,
           }}
         />,
