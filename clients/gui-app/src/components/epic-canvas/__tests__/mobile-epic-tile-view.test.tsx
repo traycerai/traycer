@@ -1488,7 +1488,8 @@ describe("<MobileEpicTileView /> with two tiles and chats painted by the stable 
     });
 
     it("engages the second chat when two tiles return with focus held in its retained input", () => {
-      // Everywhere else a hidden chat hands the focus back.
+      // The installed app, which alone shows two chats beside each other. A hidden
+      // chat elsewhere hands the focus back.
       setMobileApp(true);
       onTestFinished(() => setMobileApp(false));
       mountTwoChats();

@@ -112,14 +112,14 @@ const {
   pointerDownSpy: vi.fn(),
 }));
 
-// `useEpicCanvasStore` is used as a selector hook by the chip's drag source, so
-// the mock is a callable with `getState` for compatibility with callers that
-// still read the store imperatively.
 // An embedded page's frame follows the real canvas store, which stands in here.
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
   SandboxFrame: () => null,
 }));
 
+// `useEpicCanvasStore` is used as a selector hook by the chip's drag source, so
+// the mock is a callable with `getState` for compatibility with callers that
+// still read the store imperatively.
 vi.mock("@/stores/epics/canvas/store", () => {
   const canvasState = {
     resolveTargetTabForEpic,
