@@ -24,6 +24,7 @@ const WATCHING: Scene = {
   message:
     "I’m watching all projects for new issues, about 212 a week. 38 are open now.",
   nextSteps: ["Look at the worst one"],
+  onReply: false,
 };
 const HANDED_OVER: Scene = {
   line: {
@@ -32,16 +33,19 @@ const HANDED_OVER: Scene = {
     receiver: { chatId: "worker-1", name: "Sentry triage" },
   },
   message: "Done. My worker Sentry triage gets them now.",
+  onReply: false,
 };
 const HANDED_BACK: Scene = {
   line: { kind: "receiver", provider: "sentry", receiver: null },
   message: "Sentry triage was deleted. I get the Sentry issues again.",
+  onReply: true,
 };
 
 interface Scene {
   readonly line: ConnectorLine;
   readonly message: string;
   readonly nextSteps?: string[];
+  readonly onReply: boolean;
 }
 
 function sceneNamed(name: string | null): Scene {
@@ -49,29 +53,32 @@ function sceneNamed(name: string | null): Scene {
   return name === "handed-back" ? HANDED_BACK : WATCHING;
 }
 
-function told({ line, message, nextSteps }: Scene) {
+function told({ line, message, nextSteps, onReply }: Scene) {
+  const reply = savedToolCall("reply-1", "traycer_reply", 1_020, {
+    detail: "Reply",
+    stamps: {
+      ...(nextSteps === undefined ? {} : { nextSteps }),
+      ...(onReply ? { connectorLine: line } : {}),
+      agentMessageSend: {
+        receiverAgentId: COURIER_PERSON_RECIPIENT,
+        message,
+        responseId: null,
+        expectReply: false,
+      },
+    },
+  });
+  if (onReply) return [reply];
   return [
-    savedToolCall("trigger-call-1", "traycer_set_trigger", 1_010, {
+    savedToolCall("trigger-call-1", "traycer_propose_trigger", 1_010, {
       detail: "Set a trigger",
       stamps: { connectorLine: line },
     }),
-    savedToolCall("reply-1", "traycer_reply", 1_020, {
-      detail: "Reply",
-      stamps: {
-        ...(nextSteps === undefined ? {} : { nextSteps }),
-        agentMessageSend: {
-          receiverAgentId: COURIER_PERSON_RECIPIENT,
-          message,
-          responseId: null,
-          expectReply: false,
-        },
-      },
-    }),
+    reply,
   ];
 }
 
 const ASKED = [
-  savedToolCall("trigger-call-1", "traycer_set_trigger", 1_010, {
+  savedToolCall("trigger-call-1", "traycer_propose_trigger", 1_010, {
     detail: "Set a trigger",
     stamps: {
       triggerProposal: {
@@ -99,6 +106,11 @@ const messages = [
 ];
 mountFixturePage(() => (
   <OutsideEventBot bindingId={TRIGGER_ID} paused={false} added={!asks}>
-    <SavedConversation botName={BOT_NAME} kind="bot" messages={messages} />
+    <SavedConversation
+      botName={BOT_NAME}
+      kind="bot"
+      messages={messages}
+      hidden={null}
+    />
   </OutsideEventBot>
 ));

@@ -1528,6 +1528,11 @@ describe("PublishedChatTile - footer ownership", () => {
     await waitFor(() => {
       expect(fixtureState.queryClient.isFetching()).toBe(0);
     });
+    expect(
+      runtime.messenger?.calls.some(
+        (call) => call.method === "epic.listCollaborators",
+      ),
+    ).toBe(true);
     expect(footerText()).toBe(
       "This agent belongs to another collaborator — showing this device's synced copy.",
     );

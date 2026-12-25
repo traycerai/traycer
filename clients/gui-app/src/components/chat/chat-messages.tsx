@@ -312,15 +312,10 @@ import {
   joinCourierLinesAcrossRows,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
-import {
-  foldOutsideExchanges,
-  unfoldedOutsideRows,
-} from "@/components/courier/courier-outside-folds";
+import { waitingOutsideEvents } from "@/components/courier/courier-outside-folds";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
-import {
-  outsideFoldOpenId,
-  useOpenOutsideEvents,
-} from "@/components/courier/outside-fold-open";
+import { outsideFoldOpenId } from "@/components/courier/outside-fold-open";
+import { useFoldedOutsideRows } from "@/components/courier/use-folded-outside-rows";
 import {
   createCourierOmittedRowMemory,
   extendVisibleOrdinalRangeForHydratedOmittedRows,
@@ -3670,22 +3665,48 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       transcriptWindow,
     ],
   );
-  const openOutsideEvents = useOpenOutsideEvents(activityGroupOpenStore);
+  const waitingEvents = useMemo(
+    () =>
+      waitingOutsideEvents({
+        messages,
+        turnEvents: outsideEvents,
+        judgingApprovalIds,
+      }),
+    [judgingApprovalIds, messages, outsideEvents],
+  );
+  const chatTimelineRef = useRef<LegendListRef | null>(null);
+  const endInset = composerOverlayHeight;
+  const committedEndInsetRef = useRef(endInset);
+  useLayoutEffect(() => {
+    committedEndInsetRef.current = endInset;
+  }, [endInset]);
+  const isRowOnScreen = useCallback((rowKey: string): boolean => {
+    const scrollNode = chatTimelineRef.current?.getScrollableNode();
+    if (scrollNode === undefined) return false;
+    const row = queryMountedChatRowRoot(scrollNode, rowKey);
+    if (row === null) return false;
+    const view = scrollNode.getBoundingClientRect();
+    const box = row.getBoundingClientRect();
+    // Under the message box nothing is in view.
+    const viewBottom = view.bottom - committedEndInsetRef.current;
+    return box.bottom > view.top && box.top < viewBottom;
+  }, []);
+  const readerFollowsEndRef = useRef<() => boolean>(() => true);
+  const readerFollowsEnd = useCallback(() => readerFollowsEndRef.current(), []);
   const {
     rows: chatRows,
     closedOver: closedOutsideRows,
     hiddenRowIds: foldedOutsideRowIds,
-  } = useMemo(
-    () =>
-      projectBotRows
-        ? foldOutsideExchanges({
-            rows: unfoldedChatRows,
-            turnEvents: outsideEvents,
-            openEvents: new Set(openOutsideEvents),
-          })
-        : unfoldedOutsideRows(unfoldedChatRows),
-    [openOutsideEvents, outsideEvents, projectBotRows, unfoldedChatRows],
-  );
+  } = useFoldedOutsideRows({
+    folds: projectBotRows,
+    rows: unfoldedChatRows,
+    turnEvents: outsideEvents,
+    waitingEvents,
+    openStore: activityGroupOpenStore,
+    visible,
+    isOnScreen: isRowOnScreen,
+    followsEnd: readerFollowsEnd,
+  });
   const dependentOmittedRowIds = useMemo(
     () =>
       foldedOutsideRowIds.size === 0
@@ -3861,7 +3882,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     () => transcriptRowSliceRows(chatRows, resolvedRowSlice),
     [chatRows, resolvedRowSlice],
   );
-  const chatTimelineRef = useRef<LegendListRef | null>(null);
   const listIndex = useMemo(() => {
     const next = indexTranscriptRows(
       listRows,
@@ -4366,6 +4386,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     : "free-scrolling";
   const timelineScrollModeRef =
     useRef<ChatTimelineScrollMode>(initialScrollMode);
+  useLayoutEffect(() => {
+    readerFollowsEndRef.current = () =>
+      timelineScrollModeRef.current === "following-end";
+  }, []);
   const logMount = useEffectEvent((): void => {
     appLogger.info("[transcript] mounted", {
       epicId,
@@ -5214,11 +5238,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // (ChatEmptyState instead), so this - not just `messages` identity - is
   // the signal that tracks whether a real scroll node can exist right now.
   const hasContent = chatRows.length > 0;
-  const endInset = composerOverlayHeight;
-  const committedEndInsetRef = useRef(endInset);
-  useLayoutEffect(() => {
-    committedEndInsetRef.current = endInset;
-  }, [endInset]);
 
   const reconcileInvalidTimelineLanding = useCallback((): void => {
     setTimelineMode("free-scrolling", true);

@@ -20,7 +20,7 @@ import {
   SENTRY_NEW_ISSUE_DESCRIPTOR,
   formSaveButton,
 } from "./bot-settings-dialog-trigger-support";
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -86,6 +86,31 @@ const connectorsRole = vi.hoisted(() => ({ mayChange: false }));
 vi.mock("@/hooks/environment/use-may-change-connectors", () => ({
   useMayChangeConnectors: () => connectorsRole.mayChange,
 }));
+
+/** A computer whose team has Sam in it; no computer's, unless a case says so. */
+const samsTeam = vi.hoisted((): { hostId: string | null } => ({
+  hostId: null,
+}));
+vi.mock("@/hooks/identity/use-host-team-people", async () => {
+  const { PersonMembersContext } =
+    await import("@/hooks/identity/use-person-identity");
+  return {
+    HostTeamPeopleProvider: (props: {
+      readonly hostId: string;
+      readonly children: ReactNode;
+    }) => (
+      <PersonMembersContext
+        value={(userId) =>
+          props.hostId === samsTeam.hostId && userId === "user-sam"
+            ? { displayName: "Sam Rivera", avatarUrl: null }
+            : null
+        }
+      >
+        {props.children}
+      </PersonMembersContext>
+    ),
+  };
+});
 
 /** Presses Edit on `service`'s stored row, once that row can be edited. */
 async function editTriggerService(
@@ -308,6 +333,21 @@ describe("the bot settings dialog's Triggers section", () => {
       await screen.findByRole("group", { name: "New Jira trigger" }),
     ).toBeTruthy();
     expect(opsOf(server, "bindings.create")).toEqual([]);
+  });
+
+  it("names who made a trigger from the team of the bot's computer", async () => {
+    samsTeam.hostId = HOST_ID;
+    onTestFinished(() => {
+      samsTeam.hostId = null;
+    });
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      descriptors: [LINEAR_DESCRIPTOR],
+      bindings: [{ ...LINEAR_ROW, createdByUserId: "user-sam" }],
+    });
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+
+    expect(await screen.findByText("By hand · Sam Rivera")).toBeTruthy();
   });
 
   it("opens a service's Connect page from Reconnect, and comes back to its trigger", async () => {

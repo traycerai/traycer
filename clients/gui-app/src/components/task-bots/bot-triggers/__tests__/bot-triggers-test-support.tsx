@@ -724,6 +724,8 @@ export interface MountOptions {
   /** Given, the section offers "Ask in chat", as the editor does. */
   readonly onAsk?: (() => void) | null;
   readonly sandboxRemoved?: boolean;
+  /** Whether the section is on the screen; it is, unless a suite says not. */
+  readonly shown?: boolean;
   readonly projectOff?: (binding: ConnectorBindingDetails) => boolean;
   readonly canEdit?: boolean;
   /** When set, this client is the session instead of `server.client`. */
@@ -780,6 +782,7 @@ function Harness(props: MountOptions) {
         hostId={BOT_HOST}
         bot={props.bot}
         sandboxRemoved={props.sandboxRemoved}
+        shown={props.shown ?? true}
         projectOff={props.projectOff ?? (() => false)}
         onConnectors={props.onConnectors}
         onReconnect={props.onReconnect ?? (() => undefined)}
