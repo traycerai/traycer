@@ -3259,7 +3259,8 @@ function promptChatTitleOfKnown(
     known === null ||
     (known.kind !== "approval" &&
       known.kind !== "interview" &&
-      known.kind !== "agent_request")
+      known.kind !== "agent_request" &&
+      known.kind !== "bot_service")
   ) {
     return null;
   }
@@ -3351,9 +3352,11 @@ function navigationPayloadFromKnown(
     return navigationPayloadForTaskMoveRow(known, epicId);
   }
   if (isCollabRowPayload(known)) return navigationPayloadForCollabRow(known);
-  if (isChatRowPayload(known)) return navigationPayloadForChatRow(known);
   if (isCloudNoticePayload(known)) {
     return navigationPayloadForCloudNotice(known);
+  }
+  if (isOwnChatPayload(known)) {
+    return { kind: "chat", epicId: known.epicId, chatId: known.chatId };
   }
   switch (known.kind) {
     case "chat":
@@ -3365,6 +3368,13 @@ function navigationPayloadFromKnown(
         chatId: known.chatId,
         requestId: known.requestId,
         requestBlockId: known.blockId,
+      };
+    case "bot_told":
+      return {
+        kind: "chat",
+        epicId: known.epicId,
+        chatId: known.chatId,
+        messageId: known.messageId,
       };
     case "epic":
       // Old terminal-agent-stopped rows use the persisted `epic` payload
@@ -3413,40 +3423,27 @@ function navigationPayloadFromKnown(
   }
 }
 
-const CHAT_ROW_PAYLOAD_KINDS = [
+/** Rows whose click opens the chat they name, and nothing in it. */
+const OWN_CHAT_PAYLOAD_KINDS = [
   "agent_stalled",
   "workspace_operation_failed",
   "managed_command_delivery_parked",
-  "bot_told",
+  "bot_service",
 ] as const satisfies readonly HostNotificationKnownPayload["kind"][];
 
-type ChatRowPayload = Extract<
+type OwnChatPayload = Extract<
   HostNotificationKnownPayload,
-  { readonly kind: (typeof CHAT_ROW_PAYLOAD_KINDS)[number] }
+  { readonly kind: (typeof OWN_CHAT_PAYLOAD_KINDS)[number] }
 >;
 
-const CHAT_ROW_PAYLOAD_KIND_SET: ReadonlySet<
+const OWN_CHAT_PAYLOAD_KIND_SET: ReadonlySet<
   HostNotificationKnownPayload["kind"]
-> = new Set(CHAT_ROW_PAYLOAD_KINDS);
+> = new Set(OWN_CHAT_PAYLOAD_KINDS);
 
-function isChatRowPayload(
+function isOwnChatPayload(
   known: HostNotificationKnownPayload,
-): known is ChatRowPayload {
-  return CHAT_ROW_PAYLOAD_KIND_SET.has(known.kind);
-}
-
-/** Opens the chat the row names; a bot's told answer, on that answer. */
-function navigationPayloadForChatRow(
-  known: ChatRowPayload,
-): NotificationPayload {
-  const chat = {
-    kind: "chat" as const,
-    epicId: known.epicId,
-    chatId: known.chatId,
-  };
-  return known.kind === "bot_told"
-    ? { ...chat, messageId: known.messageId }
-    : chat;
+): known is OwnChatPayload {
+  return OWN_CHAT_PAYLOAD_KIND_SET.has(known.kind);
 }
 
 type TaskMoveRowPayload = Extract<

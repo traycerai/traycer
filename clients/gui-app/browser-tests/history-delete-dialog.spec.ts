@@ -27,12 +27,12 @@ test.use({ viewport: VIEWPORT });
 test("keeps its title and buttons in view while what a delete loses scrolls", async ({
   page,
 }) => {
-  await openDeleteAll(page, 300);
+  await openDeleteAll(page, 100);
   const dialog = page.getByRole("dialog");
   const pinned = [
-    dialog.getByRole("heading", { name: "Delete 300 tasks?" }),
+    dialog.getByRole("heading", { name: "Delete 100 tasks?" }),
     dialog.getByRole("button", { name: "Cancel" }),
-    dialog.getByRole("button", { name: "Delete 300 tasks" }),
+    dialog.getByRole("button", { name: "Delete 100 tasks" }),
   ];
   const lastGroup = dialog.getByText("12 that couldn't be checked");
   const expectPinned = async (): Promise<void> => {

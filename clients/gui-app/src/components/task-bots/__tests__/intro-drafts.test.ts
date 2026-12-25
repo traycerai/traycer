@@ -18,6 +18,8 @@ import {
 // The composer's host when a draft opens.
 vi.mock("@/lib/composer/composer-host-snapshot", () => ({
   readComposerHostIdSnapshot: () => "host-a",
+  readComposerPickSnapshot: () => "host-a",
+  readComposerPlacementSnapshot: () => ({ hostId: "host-a", byRule: false }),
 }));
 // The new-draft navigation: the test makes the draft it would have made.
 vi.mock("@/lib/tab-navigation", async (importOriginal) => ({

@@ -21,6 +21,7 @@ import {
   createServer,
   endTriggersTest,
   FakeClient,
+  MAIN_ONLY,
   renderTriggers,
   startTriggersTest,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
@@ -366,7 +367,7 @@ describe("Without asking", () => {
 
   it("comes after the triggers in the Triggers section", async () => {
     cleanup();
-    const triggers = createServer({});
+    const triggers = createServer({ bindings: [MAIN_ONLY] });
     const session = new FakeClient((request) => {
       if (
         request.op === "standing.list" ||
@@ -381,10 +382,10 @@ describe("Without asking", () => {
     });
     renderTriggers(triggers, { ...BASE, client: session });
 
-    const save = await screen.findByRole("button", { name: "Save" });
+    const service = await screen.findByTestId("bot-trigger-service-linear");
     const list = await screen.findByRole("region", { name: "Without asking" });
 
-    expect(save.compareDocumentPosition(list)).toBe(
+    expect(service.compareDocumentPosition(list)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
   });

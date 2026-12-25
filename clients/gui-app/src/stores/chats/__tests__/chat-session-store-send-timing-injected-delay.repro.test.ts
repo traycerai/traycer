@@ -51,6 +51,7 @@ import {
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { appLogger } from "@/lib/logger";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const REPRO_ENABLED = process.env.TRAYCER_SEND_TIMING_REPRO === "1";
 const INJECTED_ROUND_TRIP_MS = 12_000;
@@ -270,7 +271,7 @@ describe.skipIf(!REPRO_ENABLED)(
           emitSnapshot(callbacks);
 
           const action = harness.handle.store.getState().sendMessage({
-            content: CONTENT,
+            content: sendable(CONTENT),
             sender: { type: "user", userId: OWNER_ID },
             settings: SETTINGS,
             attachments: [],

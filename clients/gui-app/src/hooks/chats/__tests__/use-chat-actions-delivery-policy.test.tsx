@@ -7,6 +7,7 @@ import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { useChatActions } from "@/hooks/chats/use-chat-actions";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * Pins that `useChatActions.sendMessage` forwards `deliveryPolicy` to the
@@ -59,7 +60,7 @@ describe("useChatActions deliveryPolicy threading", () => {
 
     const { result } = renderHook(() => useChatActions(handle));
     result.current.sendMessage({
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: "owner-1" },
       settings: SETTINGS,
       attachments: [],

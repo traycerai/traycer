@@ -99,7 +99,10 @@ import { toast } from "sonner";
 import { ChatSendButton } from "@/components/chat/chat-send-button";
 import { useChatSendOffReason } from "@/components/chat/chat-send-off-reason-context";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
-import { useCourierOtherPerson } from "@/components/courier/courier-other-person";
+import {
+  CourierOtherPersonContext,
+  useCourierOtherPerson,
+} from "@/components/courier/courier-other-person";
 import {
   BubbleActionButton,
   CourierBubbleActions,
@@ -123,13 +126,19 @@ import {
   useCourierChatScope,
   type CourierChatScope,
 } from "@/components/courier/courier-chat-scope";
+import { CourierQuietLine } from "@/components/courier/courier-quiet-line";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
 import { SlackMark } from "@/components/icons/slack-mark";
+import { externalBatchContent } from "@/components/chat/external-batch-content";
+import { ExternalEventCard } from "@/components/chat/external-event-card";
 import {
+  drawnExternalEvent,
+  externalBatchLine,
   externalSenderName,
   omittedSlackFileNames,
   slackSenderName,
+  type ExternalEvent,
 } from "@/components/chat/external-sender-label";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
@@ -152,8 +161,10 @@ import {
   useSetA2AReceivedOpen,
 } from "@/stores/chats/a2a-open-store-context";
 import {
+  useCardFind,
   useChatCollapsibleTileInstanceId,
   useChatFindForcedOpen,
+  useOpenedByFind,
   useSetChatFindForcedOpen,
 } from "@/stores/chats/chat-find-force-store-context";
 import type {
@@ -294,7 +305,7 @@ export function UserMessageBody({
 
   if (message.externalMessage !== undefined) {
     return (
-      <ExternalMessageDisplayView
+      <ExternalMessageView
         message={message}
         external={message.externalMessage}
       />
@@ -360,13 +371,70 @@ export function UserMessageBody({
     );
   }
 
-  return <UserMessageDisplayView message={message} actions={actions} />;
+  return (
+    <UserMessageDisplayView message={message} actions={actions} batch={false} />
+  );
 }
 
-function ExternalMessageDisplayView(props: {
+interface ExternalMessageProps {
   readonly message: ChatMessageModel;
   readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
+}
+
+/** An outside message: an event's card, the line of several, or its text. */
+function ExternalMessageView(props: ExternalMessageProps): ReactNode {
+  const { message, external } = props;
+  const event = drawnExternalEvent(message);
+  if (event !== null) {
+    return (
+      <ExternalEventDisplayView
+        message={message}
+        sender={external.sender}
+        event={event}
+      />
+    );
+  }
+  const line = externalBatchLine(message);
+  if (line === null) return <ExternalMessageDisplayView {...props} />;
+  return (
+    <ExternalBatchDisplayView
+      message={message}
+      provider={external.sender.provider}
+      line={line}
+    />
+  );
+}
+
+/** Several events told in one message: one quiet line that opens to its text. */
+function ExternalBatchDisplayView(props: {
+  readonly message: ChatMessageModel;
+  readonly provider: string;
+  readonly line: string;
 }): ReactNode {
+  const { message, provider, line } = props;
+  const [open, setOpen] = useOpenedByFind(
+    useCardFind(message.id),
+    useState(false),
+  );
+  return (
+    <CourierOtherPersonContext value>
+      <div className="flex w-full min-w-0 flex-col gap-1.5">
+        <CourierQuietLine
+          provider={provider}
+          text={line}
+          findUnitId={chatFindMessageSenderUnitId(message.id)}
+          onOpen={() => setOpen(!open)}
+          expanded={open}
+        />
+        {open ? (
+          <UserMessageDisplayView message={message} actions={null} batch />
+        ) : null}
+      </div>
+    </CourierOtherPersonContext>
+  );
+}
+
+function ExternalMessageDisplayView(props: ExternalMessageProps): ReactNode {
   const { message, external } = props;
   // A bot's conversation draws the time inside the bubble instead.
   const courierSkin = useCourierSkin();
@@ -388,8 +456,81 @@ function ExternalMessageDisplayView(props: {
           />
         )}
       </div>
-      <UserMessageDisplayView message={message} actions={null} />
+      <UserMessageDisplayView message={message} actions={null} batch={false} />
     </div>
+  );
+}
+
+/**
+ * An event's card where its message stands. It offers what the message's own
+ * bubble does: Copy, and in a bot's conversation Reply and a thread, with the
+ * event's whole text.
+ */
+function ExternalEventDisplayView(props: {
+  readonly message: ChatMessageModel;
+  readonly sender: NonNullable<ChatMessageModel["externalMessage"]>["sender"];
+  readonly event: ExternalEvent;
+}): ReactNode {
+  const { message, sender, event } = props;
+  const [card, setCard] = useState<HTMLDivElement | null>(null);
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
+  const courierSkin = useCourierSkin();
+  const touch = useCourierTouchLine();
+  const scoped = useCourierChatScope() !== null;
+  const copyText = useMemo(() => userMessageCopyText(message), [message]);
+  const courierLine: Omit<UserMessageCourierInput, "place"> = {
+    messageId: message.id,
+    at: message.sentAt ?? message.createdAt,
+    unstored: false,
+    steered: message.steerBadge?.status === "steered",
+    copyText,
+    structuredContent: message.structuredContent,
+    onEdit: null,
+    details: true,
+    author: userMessageReplyAuthor(message),
+    shownSentAt: userMessageShownSentAt(message),
+    bubble: card,
+    column,
+  };
+  return (
+    // Nobody in this chat wrote it, so it stands where the others' messages do.
+    <CourierOtherPersonContext value>
+      <div
+        ref={setColumn}
+        className={userMessageColumnClass(courierSkin, true)}
+        data-user-message-display=""
+        data-courier-bubble-group=""
+      >
+        <div
+          ref={setCard}
+          data-courier-bubble-box=""
+          tabIndex={userBubbleTabIndex({
+            courierSkin,
+            scoped,
+            unstored: false,
+            copyText,
+            touch,
+          })}
+          className="relative w-full max-w-160 min-w-0 outline-none"
+        >
+          <ExternalEventCard
+            messageId={message.id}
+            sender={sender}
+            event={event}
+            sentAt={courierLine.shownSentAt}
+          />
+          <UserMessageCornerActions
+            confirmingDelete={false}
+            actions={null}
+            copyText={copyText}
+            structuredContent={message.structuredContent}
+          />
+          <UserMessageCourierLine place="edge" {...courierLine} />
+        </div>
+        <CourierPersonMessageReaction messageId={message.id} />
+        <UserMessageCourierLine place="below" {...courierLine} />
+      </div>
+    </CourierOtherPersonContext>
   );
 }
 
@@ -1045,6 +1186,14 @@ function userMessageShownSentAt(message: ChatMessageModel): number {
   );
 }
 
+/** The message as displayed, so each image is named by the label its chip shows. */
+function userMessageCopyText(message: ChatMessageModel): string {
+  const content = userMessageDisplayContent(message);
+  return content === null
+    ? message.content
+    : composerClipboardPlainText(content);
+}
+
 function userMessageReplyAuthor(message: ChatMessageModel): string {
   return message.externalMessage === undefined
     ? courierBubbleAuthor(message)
@@ -1068,12 +1217,18 @@ function userBubbleTabIndex(input: {
   return courierBubbleTabIndex(input.touch);
 }
 
+/**
+ * `batch`: the text tells of several events, so it stands at its full height,
+ * as `externalBatchContent` draws it.
+ */
 function UserMessageDisplayView({
   message,
   actions,
+  batch,
 }: {
   message: ChatMessageModel;
   actions: ChatMessageUserActions | null;
+  batch: boolean;
 }): ReactNode {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
@@ -1082,7 +1237,11 @@ function UserMessageDisplayView({
   // in the commit that mounts it, and one first drawn at its full height moves
   // the reader by that height.
   const [isOverflowing, setIsOverflowing] = useState<boolean | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const findUnitId = chatFindMessageContentUnitId(message.id);
+  const [expanded, setExpanded] = useOpenedByFind(
+    useCardFind(findUnitId),
+    useState(false),
+  );
   const courierSkin = useCourierSkin();
   const pointerBubbles = useCourierPointerBubbles();
   const touch = useCourierTouchLine();
@@ -1102,23 +1261,19 @@ function UserMessageDisplayView({
     const el = contentRef.current;
     if (el === null) return;
     const check = (): void => {
-      const next = el.scrollHeight > DISPLAY_MAX_HEIGHT_PX;
+      const next = !batch && el.scrollHeight > DISPLAY_MAX_HEIGHT_PX;
       setIsOverflowing((prev) => (prev === next ? prev : next));
     };
     const observer = new ResizeObserver(check);
     observer.observe(el);
     check();
     return () => observer.disconnect();
-  }, [timesShown]);
+  }, [timesShown, batch]);
 
-  const toggleExpanded = useCallback(() => {
-    setExpanded((prev) => !prev);
-  }, []);
-
-  const displayContent = useMemo(
-    () => userMessageDisplayContent(message),
-    [message],
-  );
+  const displayContent = useMemo(() => {
+    const content = userMessageDisplayContent(message);
+    return batch ? externalBatchContent(content) : content;
+  }, [message, batch]);
   const replyQuote = useCourierReplyQuote(displayContent);
   const body = (
     <UserMessageDisplayBody
@@ -1134,16 +1289,7 @@ function UserMessageDisplayView({
   // keeps measuring the (now uncapped) content, so the toggle stays visible.
   const clamped = isOverflowing === true && !expanded;
   const capped = isOverflowing !== false && !expanded;
-  const findUnitId = chatFindMessageContentUnitId(message.id);
-  // From the content as displayed, so each image is named by the label its
-  // chip shows.
-  const copyText = useMemo(
-    () =>
-      displayContent === null
-        ? message.content
-        : composerClipboardPlainText(displayContent),
-    [displayContent, message.content],
-  );
+  const copyText = useMemo(() => userMessageCopyText(message), [message]);
   const resolveImageBytes = useSentImageBytesResolver();
   const [imageBytes] = useState(createSentImageBytes);
   useSentMessageSelection(contentRef, resolveImageBytes, imageBytes);
@@ -1240,7 +1386,10 @@ function UserMessageDisplayView({
               </SentImageBytesContext.Provider>
             </div>
             {isOverflowing === true ? (
-              <ShowMoreToggle expanded={expanded} onToggle={toggleExpanded} />
+              <ShowMoreToggle
+                expanded={expanded}
+                onToggle={() => setExpanded(!expanded)}
+              />
             ) : null}
           </UserMessageStamp>
         </UserMessageBubble>

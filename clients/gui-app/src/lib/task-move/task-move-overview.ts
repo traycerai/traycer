@@ -14,6 +14,7 @@ import {
   type HostSandboxState,
 } from "@traycer/protocol/host/host-status";
 import type { EpicCollaboratorsView } from "@/hooks/epics/use-epic-collaborators-query";
+import { displayPersonName } from "@/lib/identity/person-name";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
 import {
   buildPreMoveSetup,
@@ -32,18 +33,6 @@ import {
  * Everything rendered in the single-screen review, breadcrumb details view,
  * and `start` payload is derived here so UI and wire state stay aligned.
  */
-
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-/** Display name only: rejects blank strings and raw email addresses. */
-export function displayPersonName(
-  value: string | null | undefined,
-): string | null {
-  if (value === null || value === undefined) return null;
-  const trimmed = value.trim();
-  if (trimmed.length === 0 || EMAIL_PATTERN.test(trimmed)) return null;
-  return trimmed;
-}
 
 /** People by user id (display names only, never emails) and teams by environment id. */
 export function namesOf(
@@ -176,6 +165,8 @@ export interface MoveInputs {
   readonly runningShellChatIds: ReadonlySet<string>;
   readonly destinationAccess: MoveDestinationAccess;
   readonly destinationSecrets: DestinationSecretsRead;
+  /** The service gives the destination's secrets to its computers too. */
+  readonly secretsReachComputers: boolean;
   readonly destinationConnectors: DestinationConnectorsRead;
 }
 
@@ -1328,6 +1319,7 @@ export function buildMoveOverview(
               label: target.label,
               sandbox: target.sandbox,
             },
+      secretsReachComputers: inputs.secretsReachComputers,
     },
     destinationSecrets: inputs.destinationSecrets,
     destinationConnectors: inputs.destinationConnectors,
