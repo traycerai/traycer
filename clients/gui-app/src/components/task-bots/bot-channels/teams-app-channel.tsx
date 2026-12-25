@@ -244,6 +244,7 @@ function TeamsTrip(props: {
             view={view}
             onEnterCode={() => setTyping(view.phase)}
             onCopyRequest={teams.copyTripRequest}
+            onCancel={returnActions(view).cancel}
           />
         )
       }

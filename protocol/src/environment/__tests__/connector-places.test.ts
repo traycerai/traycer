@@ -34,6 +34,7 @@ const ANSWER = {
     place: ["mentions", "everything"],
     thread: ["mentions", "replies", "everything"],
   },
+  canEdit: false,
   nextCursor: "page-2",
 };
 const BOT = { taskId: "task-1", botOwnerKey: "owner-1", botChatId: "chat-1" };

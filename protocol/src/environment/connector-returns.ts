@@ -138,10 +138,6 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       teamsApproval: teamsApprovalSchema.optional(),
       /** The bot whose row began it, which hears an administrator's answer. */
       botAddress: connectorBotAddressSchema.optional(),
-      /** The bot whose Add started this. A person who cancels in Slack ends that
-       * bot's wait too. Send it once the server has answered that the bot waits:
-       * an older sign-in service refuses it. */
-      botChatId: z.string().min(1).max(255).optional(),
     })
     .refine((selection) => {
       const { catalogueId, part, offer, actionSnapshot, serverId } = selection;
@@ -153,11 +149,6 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       if (
         selection.botAddress !== undefined &&
         selection.teamsApproval === undefined
-      )
-        return false;
-      if (
-        selection.botChatId !== undefined &&
-        (catalogueId !== "slack" || part === "person" || part === "tools")
       )
         return false;
       if (catalogueId === "github") {

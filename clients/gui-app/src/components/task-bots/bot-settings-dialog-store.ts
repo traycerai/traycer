@@ -58,6 +58,8 @@ export interface BotSettingsTarget {
   /** The service whose "Listening in" opens with Channels, until it has. */
   readonly listening?: ConnectorProviderId;
   readonly webhook?: BotWebhookOpening;
+  /** The service that Channels starts adding the bot to, until it has. */
+  readonly adding?: ConnectorProviderId;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
   /** The control that opened the settings, which closing returns focus to. */
@@ -70,7 +72,8 @@ export interface PendingUsage {
   readonly bot: ConnectorBotKey;
   readonly initialTab: "channels" | "triggers";
   readonly webhook?: BotWebhookOpening;
-  readonly opener: HTMLElement;
+  readonly adding: ConnectorProviderId | null;
+  readonly opener: HTMLElement | null;
 }
 
 interface BotSettingsDialogState {
@@ -103,7 +106,7 @@ export function openUsageBotSettings(
   initialTab: "channels" | "triggers",
   opener: HTMLElement,
 ): boolean {
-  return requestUsageBotSettings({ bot, initialTab, opener });
+  return requestUsage({ bot, initialTab, adding: null, opener });
 }
 
 /** {@link openBotWebhook} for a bot whose task may still be opening. */
@@ -112,15 +115,34 @@ export function openUsageBotWebhook(
   webhook: BotWebhookOpening,
   opener: HTMLElement,
 ): boolean {
-  return requestUsageBotSettings({
+  return requestUsage({
     bot,
     initialTab: "triggers",
     webhook,
+    adding: null,
     opener,
   });
 }
 
-function requestUsageBotSettings(pendingUsage: PendingUsage): boolean {
+/**
+ * The bot's Channels, adding it to `provider` as they open. As with
+ * `openUsageBotSettings` its task may still be opening. Null when settings are
+ * open already.
+ */
+export function openBotAdding(
+  bot: ConnectorBotKey,
+  provider: ConnectorProviderId,
+): PendingUsage | null {
+  const request = {
+    bot,
+    initialTab: "channels",
+    adding: provider,
+    opener: null,
+  } as const;
+  return requestUsage(request) ? request : null;
+}
+
+function requestUsage(pendingUsage: PendingUsage): boolean {
   if (useBotSettingsDialogStore.getState().target !== null) return false;
   useBotSettingsDialogStore.setState({ pendingUsage });
   return true;
@@ -174,7 +196,7 @@ export function settleUsageBotSettings(
     useBotSettingsDialogStore.setState({ pendingUsage: null });
     return;
   }
-  const { bot, initialTab, webhook, opener } = request;
+  const { bot, initialTab, webhook, adding, opener } = request;
   openBotView({
     taskId: bot.taskId,
     botChatId: bot.botChatId,
@@ -182,6 +204,7 @@ export function settleUsageBotSettings(
     usageTabId: tabId,
     initialTab,
     ...(webhook === undefined ? {} : { webhook }),
+    ...(adding === null ? {} : { adding }),
     opener,
     view: "settings",
     releaseAnchor: null,
@@ -280,6 +303,15 @@ export function takeBotWebhookOpening(webhook: BotWebhookOpening): boolean {
   return true;
 }
 
+/** Claims the add these settings were opened for. Only the first claim gets it. */
+export function takeBotAdding(): boolean {
+  const { target } = useBotSettingsDialogStore.getState();
+  if (target?.adding === undefined) return false;
+  const { adding: _taken, ...rest } = target;
+  useBotSettingsDialogStore.setState({ target: rest });
+  return true;
+}
+
 /** An opening of the bot's settings, or of one of their confirms alone. */
 interface BotViewRequest {
   readonly taskId: string;
@@ -288,6 +320,7 @@ interface BotViewRequest {
   readonly initialTab?: "profile" | "channels" | "triggers";
   readonly listening?: ConnectorProviderId;
   readonly webhook?: BotWebhookOpening;
+  readonly adding?: ConnectorProviderId;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
   /** The control that opened it, which closing returns focus to. */
@@ -327,6 +360,7 @@ function openBotView(request: BotViewRequest): void {
         ? {}
         : { listening: request.listening }),
       ...(request.webhook === undefined ? {} : { webhook: request.webhook }),
+      ...(request.adding === undefined ? {} : { adding: request.adding }),
       opener,
       anchor: anchorLease(
         request.usageTabId === undefined

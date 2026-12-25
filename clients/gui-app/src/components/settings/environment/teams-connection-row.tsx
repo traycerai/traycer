@@ -261,7 +261,7 @@ function TeamsMenu(props: {
           : [
               {
                 ...menuItem(disconnect, (menu) =>
-                  page.onDisconnect(service, menu),
+                  page.onDisconnect(service, menu, null),
                 ),
                 destructive: true,
               },

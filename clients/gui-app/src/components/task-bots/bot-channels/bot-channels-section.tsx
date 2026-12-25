@@ -77,6 +77,7 @@ import { TeamsAppChannel } from "./teams-app-channel";
 import { addedTeams, teamsAppInTeams } from "./teams-row";
 import { TelegramChannel } from "./telegram-channel";
 import { useKeyboardStays } from "./use-keyboard-stays";
+import { useAskedSlackAdd } from "./use-asked-slack-add";
 import type { SlackRow } from "./use-slack-row";
 import { teamsRowShown, useTeamsRow } from "./use-teams-row";
 import { SandboxRemovedLine } from "../sandbox-removed-line";
@@ -904,6 +905,7 @@ function ChannelList(
       ),
     };
   }
+  useAskedSlackAdd(slack, form, chatsRead && !locked);
   function ownTeams(): ListedService | AddableService | null {
     if (!form.teamsApp.own) return null;
     if (!teamsRowShown(teams))

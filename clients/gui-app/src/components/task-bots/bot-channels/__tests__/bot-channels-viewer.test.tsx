@@ -347,7 +347,7 @@ describe("a bot's Slack row for somebody who may not change the bot", () => {
 
   it("offers only the request while the bot waits for approval", async () => {
     const server = slackServer({
-      waiting: { for: "bot", turnedDown: false, finishUrl: null },
+      waiting: { for: "bot", turnedDown: false },
       requestText: REQUEST,
     });
     await open(server);

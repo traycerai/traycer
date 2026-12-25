@@ -40,6 +40,7 @@ import {
   offeredBy,
   waitForOffer,
 } from "./connector-list-test-support";
+import { disconnectEntry } from "./environment-connectors-plain-row-fixtures";
 
 /** What a partly connected row offers, with no server of its own in the list. */
 const PARTLY_ACTIONS = ["Reconnect", "Disconnect"];
@@ -201,10 +202,11 @@ async function mountService(state: ServiceState): Promise<MountedService> {
   // A sign-in never finished, beside bots not yet approved, is part of the
   // service's own row, which has no server to list tools of.
   const folded = state.server === "signed_out" && state.events === WAITING;
-  const offered =
-    state.server === "absent" || folded
-      ? PARTLY_ACTIONS
-      : PARTLY_SERVER_ACTIONS;
+  const offered = (
+    state.server === "absent" || folded ? PARTLY_ACTIONS : PARTLY_SERVER_ACTIONS
+  ).map((action) =>
+    action === "Disconnect" ? disconnectEntry(entry.name) : action,
+  );
   return { harness, name: entry.name, offered, ...returns };
 }
 
@@ -230,7 +232,7 @@ async function expectDisconnectAsks(mounted: MountedService): Promise<void> {
   const { harness, name } = mounted;
   await settled(harness);
   const start = harness.cloudRequests.length;
-  await press(name, "Disconnect");
+  await press(name, disconnectEntry(name));
   const question = within(
     await screen.findByRole("dialog", { name: `Disconnect ${name}?` }),
   );
@@ -379,7 +381,7 @@ describe("a partly connected service", () => {
     await settled(harness);
     const start = harness.cloudRequests.length;
 
-    await press(name, "Disconnect");
+    await press(name, disconnectEntry(name));
     await screen.findByRole("dialog", { name: `Disconnect ${name}?` });
     expect(cloudWrites(harness, start)).toEqual([]);
     confirmDisconnect();

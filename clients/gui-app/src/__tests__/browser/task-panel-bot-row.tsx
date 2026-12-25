@@ -52,6 +52,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { setPausedServices } from "@/stores/task-bots/paused-services-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -857,6 +858,10 @@ if (SURFACE !== null) {
 }
 useDesktopDialogStore.setState({ reportIssueAvailable: true });
 
+/** `?paused`: Slack holds back the idle bot's messages. */
+if (PARAMS.has("paused"))
+  setPausedServices(EPIC_ID, new Map([[IDLE_BOT_ID, "Slack"]]));
+
 /**
  * `?settings-dialog` also mounts the bot settings dialog the menu's Edit bot
  * opens, on a host that supports the writes it makes.
@@ -872,9 +877,10 @@ const SETTINGS_CHANNELS = PARAMS.get("settings-channels");
  */
 const SETTINGS_SLACK_APP = PARAMS.get("settings-slack-app");
 /**
- * `&settings-listening=<set|long|none>` answers what the bot hears in Slack:
- * a channel with a worker and a thread, the same with long names, or nothing
- * set. Without it the server has no such list.
+ * `&settings-listening=<set|long|none|refused>` answers what the bot hears in
+ * Slack: a channel with a worker and a thread, the same with long names,
+ * nothing set, or the first to an owner who may not change it. Without it the
+ * server has no such list.
  */
 const SETTINGS_LISTENING = PARAMS.get("settings-listening");
 const SETTINGS_NAME_TAKEN = PARAMS.has("settings-name-taken");
@@ -1054,6 +1060,7 @@ function placesOf(view: "set" | "all"): ConnectorPlacesResponse {
       place: ["mentions", "replies", "everything"],
       thread: ["mentions", "replies"],
     },
+    canEdit: SETTINGS_LISTENING !== "refused",
     nextCursor: null,
   } satisfies ConnectorPlacesResponse;
   if (view === "set") return set;
