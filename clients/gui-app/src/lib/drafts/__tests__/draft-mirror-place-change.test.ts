@@ -11,12 +11,15 @@ import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import {
   acquireDraftMirrorSession,
+  bindComposerDraftHost,
   draftMirrorSessionCountForTests,
   releaseDraftMirrorSession,
   resetDraftMirrorCoordinatorForTests,
   unbindComposerDraftHost,
   unbindNewChatDraftHost,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import type { CheckedDraftCommand } from "@/lib/drafts/checked-draft-delete";
+import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import {
@@ -37,7 +40,9 @@ import {
 } from "@/lib/drafts/__tests__/fake-draft-cloud";
 import {
   landingDocument,
+  negotiateDraftDeleteVersions,
   replicaDocument,
+  SUPPORTED_DELETE_VERSIONS,
   typed,
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { signallingDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
@@ -61,31 +66,89 @@ const COMPUTER = "host-changing-owner";
 const RIGS = draftKindRigs(COMPUTER);
 const [, COMPOSER, QUESTION, NEW_CHAT] = RIGS;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isDraftWriteParam(
+  params: unknown,
+): params is { readonly draft: DraftWrite } {
+  return isRecord(params) && "draft" in params && isRecord(params.draft);
+}
+
+function isCheckedDeleteParam(params: unknown): params is CheckedDraftCommand {
+  return (
+    isRecord(params) &&
+    typeof params.storeId === "string" &&
+    typeof params.hostId === "string" &&
+    typeof params.draftId === "string" &&
+    typeof params.expectedRevision === "number" &&
+    typeof params.operationId === "string"
+  );
+}
+
+function isDraftIdParam(
+  params: unknown,
+): params is { readonly draftId: string } {
+  return isRecord(params) && typeof params.draftId === "string";
+}
+
 /** A person's computer, which keeps and numbers its drafts itself. */
 class FakeComputer {
   rows: DraftDocument[] = [];
   readonly upserts: DraftWrite[] = [];
+  readonly deletes: string[] = [];
+  readonly checkedDeletes: CheckedDraftCommand[] = [];
   refusesUpserts = false;
   /** What an upsert waits for before it is answered. */
   answersAfter: Promise<void> = Promise.resolve();
   readonly client = withDraftTestRequestMethods({
-    request: (method: string, params: { readonly draft: DraftWrite }) => {
+    getRequestContextUserId: () => "user-1",
+    getActiveHostId: () => COMPUTER,
+    request: (method: string, params: unknown) => {
       if (method === "drafts.list")
         return Promise.resolve({
           drafts: this.rows,
           tombstones: [],
           snapshotSeq: 0,
           scopeId: null,
+          storeId: "store-personal",
         });
       if (method === "drafts.upsert") {
         if (this.refusesUpserts) return Promise.reject(new Error("offline"));
+        if (!isDraftWriteParam(params))
+          return Promise.reject(new Error("invalid upsert params"));
         this.upserts.push(params.draft);
         const draft = cloudDocumentFor(
           COMPUTER,
           params.draft,
           params.draft.revision + 1,
         );
+        this.rows = [
+          ...this.rows.filter((row) => row.draftId !== draft.draftId),
+          draft,
+        ];
         return this.answersAfter.then(() => ({ draft }));
+      }
+      if (method === "drafts.deleteChecked") {
+        if (!isCheckedDeleteParam(params))
+          return Promise.reject(new Error("invalid deleteChecked params"));
+        this.checkedDeletes.push(params);
+        const existing = this.rows.find(
+          (row) => row.draftId === params.draftId,
+        );
+        const status = existing?.kind === "interview" ? "conflict" : "deleted";
+        if (status === "deleted") {
+          this.rows = this.rows.filter((row) => row.draftId !== params.draftId);
+        }
+        return Promise.resolve({ operationId: params.operationId, status });
+      }
+      if (method === "drafts.delete") {
+        if (isDraftIdParam(params)) {
+          this.deletes.push(params.draftId);
+          this.rows = this.rows.filter((row) => row.draftId !== params.draftId);
+        }
+        return Promise.resolve({ deleted: true });
       }
       return Promise.resolve({ deleted: true });
     },
@@ -203,6 +266,7 @@ afterEach(() => {
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   resetLandingDraftRetirementsForTests();
   resetDraftBlobTransportForTests();
+  resetNegotiatedManifests();
   forgetDraftComputers();
   useAuthStore.getState().setSignedOut();
   binding.current = null;
@@ -626,5 +690,141 @@ describe("a question's cleared answers in the cloud", () => {
       { draftId, expectedRevision: 1 },
     ]);
     expect(cloud.document(draftId)).toBeNull();
+  });
+
+  it("deletes at its installed revision, not an uninstalled listing revision, when dirty", async () => {
+    const { session, draftId } = await answerAndSave();
+    cloud.handlers.save = () => {
+      throw draftRpcError("RPC_ERROR", "drafts.saveForHost");
+    };
+    QUESTION.type(COMPUTER, "unsaved local edit");
+    await settle();
+
+    cloud.put(QUESTION.document(draftId, 2, "answered elsewhere"));
+    await session.refresh();
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await session.refresh();
+
+    expect(cloud.deletes).toEqual([{ draftId, expectedRevision: 1 }]);
+    const stored = cloud.document(draftId);
+    if (stored === null) throw new Error("the newer answers were removed");
+    expect(stored.revision).toBe(2);
+    expect(QUESTION.textOf(stored)).toBe("answered elsewhere");
+    expect(QUESTION.held()).toMatchObject({
+      text: "answered elsewhere",
+      hostRevision: 2,
+    });
+  });
+
+  it("deletes at the stored revision when cleared before the first cloud listing finishes", async () => {
+    const { draftId } = await answerAndSave();
+    releaseDraftMirrorSession(COMPUTER);
+
+    const firstList = Promise.withResolvers<void>();
+    cloud.handlers.list = async (request) => {
+      await firstList.promise;
+      return cloud.serve.list(request);
+    };
+    acquireDraftMirrorSession({
+      hostId: COMPUTER,
+      client: cloud.client,
+      streamClient: null,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+    });
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await settle();
+    firstList.resolve();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(cloud.deletes).toEqual([{ draftId, expectedRevision: 1 }]);
+    expect(cloud.document(draftId)).toBeNull();
+  });
+
+  it("deletes at revision 1 after a first save whose RPC answer was lost", async () => {
+    await openInCloud();
+    cloud.handlers.save = (request) => {
+      cloud.serve.save(request);
+      throw draftRpcError("RPC_ERROR", "drafts.saveForHost");
+    };
+
+    const draftId = QUESTION.type(COMPUTER, "first answer");
+    await settle();
+    expect(cloud.document(draftId)).toMatchObject({ revision: 1 });
+    expect(QUESTION.held()).toMatchObject({ hostRevision: 0 });
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(cloud.deletes).toEqual([{ draftId, expectedRevision: 1 }]);
+    expect(cloud.document(draftId)).toBeNull();
+  });
+
+  it("keeps newer answers saved elsewhere after a first save whose RPC answer was lost", async () => {
+    const session = await openInCloud();
+    cloud.handlers.save = (request) => {
+      cloud.serve.save(request);
+      throw draftRpcError("RPC_ERROR", "drafts.saveForHost");
+    };
+
+    const draftId = QUESTION.type(COMPUTER, "first answer");
+    await settle();
+    cloud.put(QUESTION.document(draftId, 2, "edited elsewhere"));
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await session.refresh();
+
+    expect(cloud.deletes).toEqual([{ draftId, expectedRevision: 1 }]);
+    const stored = cloud.document(draftId);
+    if (stored === null) throw new Error("the newer answers were removed");
+    expect(stored.revision).toBe(2);
+    expect(QUESTION.textOf(stored)).toBe("edited elsewhere");
+    expect(QUESTION.held()).toMatchObject({
+      text: "edited elsewhere",
+      hostRevision: 2,
+    });
+  });
+});
+
+describe("a question's cleared answers on a personal computer", () => {
+  it("uses drafts.delete rather than drafts.deleteChecked even with storeId and deleteChecked negotiated", async () => {
+    negotiateDraftDeleteVersions(COMPUTER, SUPPORTED_DELETE_VERSIONS);
+    const session = await openOnComputer();
+    const draftId = QUESTION.type(COMPUTER, "answered on computer");
+    await settle();
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await settle();
+    await session.refresh();
+
+    expect(computer.checkedDeletes).toEqual([]);
+    expect(computer.deletes).toContain(draftId);
+    expect(QUESTION.held()).toBeNull();
+  });
+});
+
+describe("a cloud save conflict after the draft left this host", () => {
+  it("does not renumber the draft when it is no longer collected for this host", async () => {
+    cloud.put(COMPOSER.document("draft-moved-away", 1, "cloud"));
+    await openInCloud();
+
+    const answered = Promise.withResolvers<void>();
+    cloud.handlers.save = async (request) => {
+      await answered.promise;
+      return cloud.serve.save(request);
+    };
+    COMPOSER.type(COMPUTER, "local edit");
+    await settle();
+
+    unbindComposerDraftHost(RIG_ADDRESS, COMPUTER);
+    bindComposerDraftHost(RIG_ADDRESS, "host-other");
+    cloud.put(COMPOSER.document("draft-moved-away", 2, "newer"));
+    answered.resolve();
+    await settle();
+
+    expect(COMPOSER.held()).toMatchObject({ hostRevision: 1 });
   });
 });

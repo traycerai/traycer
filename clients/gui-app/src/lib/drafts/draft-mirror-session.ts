@@ -379,8 +379,11 @@ export class DraftMirrorSession {
     }
   >();
   private readonly retiredDraftIds = new Set<string>();
-  /** Retired by `discardOnHostOutcome`: sent again only at a held revision. */
-  private readonly discardedDraftIds = new Set<string>();
+  /**
+   * Retired by `discardOnHostOutcome`: sent again only at the revision this
+   * device last held (0 until known from a save or unanswered first save).
+   */
+  private readonly discardedDraftRevisions = new Map<string, number>();
 
   private snapshotSeq = 0;
   private listedStoreId: string | null = null;
@@ -473,6 +476,12 @@ export class DraftMirrorSession {
   private readonly held = new Map<string, HeldDraft>();
   /** The revision each draft's last save from here got. */
   private readonly savedHere = new Map<string, number>();
+  /** Highest revision installed or saved here, never an unseen listed row. */
+  private readonly installedRevisions = new Map<string, number>();
+  /** Drafts whose `hostRevision` was bumped on a conflict without installing. */
+  private readonly rebasedDraftIds = new Set<string>();
+  /** Cloud drafts whose first save (`0 -> 1`) ended without an answer. */
+  private readonly unansweredFirstSaves = new Set<string>();
   private readonly pending = new Map<string, PendingFlush>();
   private streamSession: IStreamSession | null = null;
   private closed = false;
@@ -737,6 +746,7 @@ export class DraftMirrorSession {
     draftId: string,
     press: WritePress | null,
   ): Promise<DraftDeleteOutcome> {
+    this.discardedDraftRevisions.delete(draftId);
     const selection =
       press === null ? (this.sink.composerReceipt?.(draftId) ?? null) : null;
     return this.removeOnHost(draftId, "delete", selection, () =>
@@ -745,11 +755,27 @@ export class DraftMirrorSession {
   }
 
   /**
-   * For answers the person cleared: deleted only at the revision this session
+   * For answers the person cleared: deleted only at the revision this device
    * last held, so that answers another device saved since are kept.
    */
-  discardOnHostOutcome(draftId: string): Promise<DraftDeleteOutcome> {
-    this.discardedDraftIds.add(draftId);
+  discardOnHostOutcome(
+    draftId: string,
+    stored: (DraftNumbering & { readonly hostRevision: number }) | null,
+  ): Promise<DraftDeleteOutcome> {
+    if (this.keptInCloud()) {
+      const storedRevision =
+        stored !== null &&
+        sameDraftNumbering(stored, this.numbering) &&
+        !this.rebasedDraftIds.has(draftId)
+          ? stored.hostRevision
+          : 0;
+      const knownRevision = Math.max(
+        this.discardedDraftRevisions.get(draftId) ?? 0,
+        this.installedRevisions.get(draftId) ?? 0,
+        storedRevision,
+      );
+      this.discardedDraftRevisions.set(draftId, knownRevision);
+    }
     return this.removeOnHost(draftId, "delete", null, () =>
       this.runDiscardOnHost(draftId),
     );
@@ -762,13 +788,15 @@ export class DraftMirrorSession {
     if (this.capabilityMissing) return "unsupported";
     const storeId = this.listedStoreId;
     if (
+      !this.keptInCloud() ||
       storeId === null ||
       !this.rpc.deleteChecked ||
       !canCheckDraftDelete(this.hostId, draftId)
     )
       return this.sendHostDelete(draftId, signal, null);
-    const expectedRevision = this.revisionOfHeld(draftId);
+    const expectedRevision = this.expectedDiscardRevision(draftId);
     if (expectedRevision === 0) return "absent";
+    this.discardedDraftRevisions.set(draftId, expectedRevision);
     const result = await this.rpc.deleteChecked(
       {
         storeId,
@@ -783,10 +811,13 @@ export class DraftMirrorSession {
     if (result === "conflict") {
       // Saved elsewhere since: it stays, and comes back here with a listing.
       this.retiredDraftIds.delete(draftId);
-      this.discardedDraftIds.delete(draftId);
+      this.discardedDraftRevisions.delete(draftId);
+      this.unansweredFirstSaves.delete(draftId);
       return "failed";
     }
     if (result !== "deleted") return "failed";
+    this.discardedDraftRevisions.delete(draftId);
+    this.forgetDraftRevisionState(draftId);
     this.held.set(draftId, {
       kind: "tombstone",
       revision: expectedRevision + 1,
@@ -1072,6 +1103,8 @@ export class DraftMirrorSession {
       if (!draftMirrorWriteIsCurrent(signal) || deletePressEnded(press))
         return "failed";
       if (!response.deleted) return "absent";
+      this.discardedDraftRevisions.delete(draftId);
+      this.forgetDraftRevisionState(draftId);
       this.held.set(draftId, {
         kind: "tombstone",
         revision: this.revisionOfHeld(draftId) + 1,
@@ -1177,6 +1210,32 @@ export class DraftMirrorSession {
   private forgetStore(): void {
     this.held.clear();
     this.savedHere.clear();
+    this.installedRevisions.clear();
+    this.rebasedDraftIds.clear();
+    this.unansweredFirstSaves.clear();
+  }
+
+  private expectedDiscardRevision(draftId: string): number {
+    const knownRevision = Math.max(
+      this.discardedDraftRevisions.get(draftId) ?? 0,
+      this.installedRevisions.get(draftId) ?? 0,
+    );
+    if (knownRevision > 0) return knownRevision;
+    return this.unansweredFirstSaves.has(draftId) ? 1 : 0;
+  }
+
+  private rememberInstalledRevision(draftId: string, revision: number): void {
+    if (revision <= 0) return;
+    this.rebasedDraftIds.delete(draftId);
+    if (revision > (this.installedRevisions.get(draftId) ?? 0)) {
+      this.installedRevisions.set(draftId, revision);
+    }
+  }
+
+  private forgetDraftRevisionState(draftId: string): void {
+    this.installedRevisions.delete(draftId);
+    this.rebasedDraftIds.delete(draftId);
+    this.unansweredFirstSaves.delete(draftId);
   }
 
   private sameSnapshotStore(listed: DraftsListResponseV22): boolean {
@@ -1414,6 +1473,7 @@ export class DraftMirrorSession {
 
   /** A draft the cloud holds as this device does, listed without its content. */
   private holdUnchangedRow(draftId: string, revision: number): void {
+    this.rememberInstalledRevision(draftId, revision);
     if (this.revisionOfHeld(draftId) > revision) return;
     const held = this.held.get(draftId);
     if (held?.kind === "row" && held.revision === revision) return;
@@ -1429,8 +1489,8 @@ export class DraftMirrorSession {
   private deleteAgain(liveDraftIds: readonly string[]): void {
     for (const draftId of liveDraftIds) {
       if (!this.retiredDraftIds.has(draftId)) continue;
-      void (this.discardedDraftIds.has(draftId)
-        ? this.discardOnHostOutcome(draftId)
+      void (this.discardedDraftRevisions.has(draftId)
+        ? this.discardOnHostOutcome(draftId, null)
         : this.deleteOnHostOutcome(draftId, null));
     }
   }
@@ -1540,6 +1600,7 @@ export class DraftMirrorSession {
 
   /** The draft's next save is made on `hostRevision` of this place. */
   private countFrom(draftId: string, hostRevision: number): void {
+    if (hostRevision > 0) this.rebasedDraftIds.add(draftId);
     this.sink.renumber(draftId, {
       ...this.numbering,
       hostRevision,
@@ -1676,6 +1737,7 @@ export class DraftMirrorSession {
       return;
     }
     delete row.uninstalled;
+    this.rememberInstalledRevision(document.draftId, document.revision);
     if (
       storeId &&
       storeId === this.listedStoreId &&
@@ -1726,6 +1788,7 @@ export class DraftMirrorSession {
     storeSeq: number,
   ): void {
     this.flushEditBeforeDelete(draftId);
+    this.forgetDraftRevisionState(draftId);
     this.held.set(draftId, { kind: "tombstone", revision, storeSeq });
     if (this.sink.isDirty(draftId)) return;
     this.sink.applyDelete(draftId, revision, this.hostId);
@@ -1937,7 +2000,23 @@ export class DraftMirrorSession {
     }
 
     if (entry.changed.has(draftId)) return "refresh";
-    return this.rpc.upsert(prepared, signal, entry.supersedesRevision ?? null);
+    try {
+      return await this.rpc.upsert(
+        prepared,
+        signal,
+        entry.supersedesRevision ?? null,
+      );
+    } catch (error: unknown) {
+      if (
+        this.keptInCloud() &&
+        prepared.revision === 0 &&
+        cloudSaveRefusal(error) === null &&
+        !isDraftsCapabilityMissing(error)
+      ) {
+        this.unansweredFirstSaves.add(draftId);
+      }
+      throw error;
+    }
   }
 
   private async latestWrite(
@@ -2046,9 +2125,14 @@ export class DraftMirrorSession {
         // Read again: the chat or dialog may have closed since it was sent.
         const writes = await this.sink.collectDirtyWrites(this.hostId);
         const live = writes.find((item) => item.write.draftId === draftId);
-        if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
+        if (
+          !this.isCurrentWrite(signal) ||
+          this.writeIsRetired(draftId) ||
+          live === undefined ||
+          !this.sink.isDirty(draftId)
+        )
           return;
-        if (this.waitsForOpening(live ?? entry, refusal.storedRevision)) {
+        if (this.waitsForOpening(live, refusal.storedRevision)) {
           this.clearTimer(draftId);
           return;
         }
@@ -2085,6 +2169,8 @@ export class DraftMirrorSession {
       return;
     }
     this.savedHere.set(draftId, response.draft.revision);
+    this.unansweredFirstSaves.delete(draftId);
+    this.rememberInstalledRevision(draftId, response.draft.revision);
     // A committed write still advances the host frontier after retirement.
     // Deletion derives its tombstone from this frontier, and another stream
     // may already have delivered a newer row or tombstone while RPC awaited.
@@ -2376,6 +2462,11 @@ export class DraftMirrorSession {
     if (queued.length === 0) return true;
     const landed = await Promise.all(queued.map((row) => row.landed));
     if (stillCurrent()) {
+      queued.forEach(({ document }, index) => {
+        if (landed[index]) {
+          this.rememberInstalledRevision(document.draftId, document.revision);
+        }
+      });
       const allowed =
         listing.allowedSyncs?.(
           queued.flatMap(({ document }, i) =>
