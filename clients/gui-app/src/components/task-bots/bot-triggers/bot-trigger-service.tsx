@@ -23,8 +23,8 @@ import {
 } from "@/components/ui/select";
 import {
   ALL_SCOPE,
-  bindingBelongsToCard,
   installReady,
+  listedBindings,
   serviceLabels,
   canPauseBinding,
   shownLabel,
@@ -97,8 +97,12 @@ function triggerServiceChrome(
   service: BotTriggerServiceAdvertisement,
   scope: BotTriggerScopeOptions,
   controller: BotTriggersController,
-  sandboxRemoved: boolean,
+  held: {
+    readonly sandboxRemoved: boolean;
+    readonly holdsConnect: boolean;
+  },
 ) {
+  const { sandboxRemoved } = held;
   const optionsClosed = scope.status === "not_connected";
   const inactive = !service.connected || optionsClosed || !controller.canEdit;
   const removeDisabled = controller.saving || inactive;
@@ -106,7 +110,10 @@ function triggerServiceChrome(
     removeDisabled,
     editDisabled: removeDisabled || sandboxRemoved,
     allowPause: controller.supportsPause && !optionsClosed && !sandboxRemoved,
-    showConnectors: !sandboxRemoved && (!service.connected || optionsClosed),
+    showConnectors:
+      !held.holdsConnect &&
+      !sandboxRemoved &&
+      (!service.connected || optionsClosed),
     ...serviceLabels(service),
   };
 }
@@ -117,6 +124,10 @@ export function BotTriggerService(props: {
   readonly controller: BotTriggersController;
   /** Only removing still works once the bot's sandbox is gone. */
   readonly sandboxRemoved: boolean;
+  /** The server refuses this person every change, so nothing offers one. */
+  readonly readOnly: boolean;
+  /** Keeps out the read of place names. */
+  readonly readsHeld: boolean;
   readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
   readonly listKey: string;
   readonly newTriggerRef: Ref<HTMLDivElement>;
@@ -124,7 +135,7 @@ export function BotTriggerService(props: {
 }) {
   const { service, controller, sandboxRemoved } = props;
   const { ready, draftKey, newDraft, scope, places, optionsClosed } =
-    useTriggerServiceScope(props.bot, service, controller);
+    useTriggerServiceScope(props.bot, service, controller, props.readsHeld);
   const {
     removeDisabled,
     editDisabled,
@@ -133,17 +144,11 @@ export function BotTriggerService(props: {
     provider,
     account,
     serviceName,
-  } = triggerServiceChrome(service, scope, controller, sandboxRemoved);
-  const rows = controller.bindings.filter(
-    (binding) =>
-      bindingBelongsToCard(binding, service) &&
-      binding.triggers.some(
-        (trigger) =>
-          !service.descriptor.triggers.some(
-            (def) => def.kind === trigger.kind && def.addressesBot,
-          ),
-      ),
-  );
+  } = triggerServiceChrome(service, scope, controller, {
+    sandboxRemoved,
+    holdsConnect: props.readOnly,
+  });
+  const rows = listedBindings(controller.bindings, service);
   const adding =
     (!sandboxRemoved && isPicked(controller.adding, service)) ||
     (newDraft !== null && hasNewDraftEdit(newDraft));
@@ -192,6 +197,8 @@ export function BotTriggerService(props: {
             disabled={editDisabled}
             removeDisabled={removeDisabled}
             listKey={props.listKey}
+            readOnly={props.readOnly}
+            namesHeld={props.readsHeld}
             onDraft={controller.setExisting}
           />
         );
@@ -246,11 +253,15 @@ function ExistingTrigger(props: {
   readonly disabled: boolean;
   readonly removeDisabled: boolean;
   readonly listKey: string;
+  readonly readOnly: boolean;
+  readonly namesHeld: boolean;
   readonly onDraft: (draft: ExistingBindingDraft) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const { binding, draft, descriptor } = props;
-  const label = scopeLabel(binding.provider, props.options, draft.scopeKey);
+  const label = props.namesHeld
+    ? unreadScopeLabel(binding.provider, descriptor, draft.scopeKey)
+    : scopeLabel(binding.provider, descriptor, props.options, draft.scopeKey);
   const mentions = mixedMentions(descriptor, binding);
   return (
     <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-border/60 p-3">
@@ -269,26 +280,18 @@ function ExistingTrigger(props: {
         {draft.paused ? (
           <span className="text-ui-xs text-muted-foreground">Paused</span>
         ) : null}
-        {props.allowPause ? (
-          <Switch
-            aria-label={`${draft.paused ? "Resume" : "Pause"} ${label}`}
-            checked={!draft.paused}
+        {props.readOnly ? null : (
+          <TriggerRowControls
+            paused={draft.paused}
+            label={label}
+            allowPause={props.allowPause}
             disabled={props.disabled}
-            onCheckedChange={(enabled) =>
-              props.onDraft({ ...draft, paused: !enabled })
-            }
+            removeDisabled={props.removeDisabled}
+            editing={editing}
+            onPaused={(paused) => props.onDraft({ ...draft, paused })}
+            onEditing={setEditing}
           />
-        ) : null}
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          disabled={props.removeDisabled}
-          aria-expanded={editing}
-          onClick={() => setEditing(!editing)}
-        >
-          {editing ? "Done" : "Edit"}
-        </Button>
+        )}
       </div>
       {editing ? (
         <>
@@ -328,6 +331,41 @@ function ExistingTrigger(props: {
         </>
       ) : null}
     </div>
+  );
+}
+
+/** A stored trigger's pause switch and its way into the editor. */
+function TriggerRowControls(props: {
+  readonly paused: boolean;
+  readonly label: string;
+  readonly allowPause: boolean;
+  readonly disabled: boolean;
+  readonly removeDisabled: boolean;
+  readonly editing: boolean;
+  readonly onPaused: (paused: boolean) => void;
+  readonly onEditing: (editing: boolean) => void;
+}) {
+  return (
+    <>
+      {props.allowPause ? (
+        <Switch
+          aria-label={`${props.paused ? "Resume" : "Pause"} ${props.label}`}
+          checked={!props.paused}
+          disabled={props.disabled}
+          onCheckedChange={(enabled) => props.onPaused(!enabled)}
+        />
+      ) : null}
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        disabled={props.removeDisabled}
+        aria-expanded={props.editing}
+        onClick={() => props.onEditing(!props.editing)}
+      >
+        {props.editing ? "Done" : "Edit"}
+      </Button>
+    </>
   );
 }
 
@@ -417,15 +455,31 @@ export function TriggerSaveButton(props: {
 function scopeLabels(kind: string) {
   switch (kind) {
     case "project":
-      return { prompt: "Choose a project", plural: "projects" };
+      return {
+        prompt: "Choose a project",
+        singular: "project",
+        plural: "projects",
+      };
     case "repo":
-      return { prompt: "Choose a repository", plural: "repositories" };
+      return {
+        prompt: "Choose a repository",
+        singular: "repository",
+        plural: "repositories",
+      };
     case "team":
-      return { prompt: "Choose a team", plural: "teams" };
+      return {
+        prompt: "Choose a team",
+        singular: "team",
+        plural: "teams",
+      };
     case "service":
-      return { prompt: "Choose a service", plural: "services" };
+      return {
+        prompt: "Choose a service",
+        singular: "service",
+        plural: "services",
+      };
     default:
-      return { prompt: "Choose a scope", plural: "scopes" };
+      return { prompt: "Choose a scope", singular: "place", plural: "scopes" };
   }
 }
 
@@ -760,9 +814,7 @@ function placesOf(
     return options;
   const all = options.find((option) => option.key === ALL_SCOPE) ?? {
     key: ALL_SCOPE,
-    label:
-      descriptor.mentionScope?.label ??
-      `All ${scopeLabels(placeKind(descriptor)).plural}`,
+    label: allPlacesLabel(descriptor),
   };
   return [all, ...options.filter((option) => option.key !== ALL_SCOPE)];
 }
@@ -814,6 +866,7 @@ function useTriggerServiceScope(
   bot: ConnectorBotKey,
   service: BotTriggerServiceAdvertisement,
   controller: BotTriggersController,
+  readsHeld: boolean,
 ) {
   const ready = installReady(service);
   const draftKey =
@@ -827,7 +880,7 @@ function useTriggerServiceScope(
     provider: service.provider,
     installKey: service.installKey ?? "",
     scopeKind,
-    enabled: ready && newDraft !== null && scopeKind.length > 0,
+    enabled: !readsHeld && ready && newDraft !== null && scopeKind.length > 0,
   });
   const places = placesOf(service.descriptor, scope);
   useTriggerDraftScopeEffects({
@@ -858,11 +911,34 @@ function mixedMentions(
 
 function scopeLabel(
   provider: ConnectorProviderId,
+  descriptor: ConnectorBindingSchema,
   options: BotTriggerScopeOptions["options"],
   key: string,
 ): string {
   const match = options.find((option) => option.key === key);
-  return shownLabel(match?.label ?? "", unnamedPlace(provider, key));
+  const unnamed =
+    key === ALL_SCOPE
+      ? allPlacesLabel(descriptor)
+      : unnamedPlace(provider, key);
+  return shownLabel(match?.label ?? "", unnamed);
+}
+
+/** What a row watches, where the place's name is not read: never its key. */
+function unreadScopeLabel(
+  provider: ConnectorProviderId,
+  descriptor: ConnectorBindingSchema,
+  key: string,
+): string {
+  if (provider === "webhook") return "Incoming webhook";
+  if (key === ALL_SCOPE) return allPlacesLabel(descriptor);
+  return `1 ${scopeLabels(placeKind(descriptor)).singular}`;
+}
+
+function allPlacesLabel(descriptor: ConnectorBindingSchema): string {
+  return (
+    descriptor.mentionScope?.label ??
+    `All ${scopeLabels(placeKind(descriptor)).plural}`
+  );
 }
 
 function TriggerSummary({

@@ -38,11 +38,16 @@ import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connec
 import {
   DISABLED_SLACK,
   NOT_CONNECTED_SLACK,
+  UNCONNECTED_GITHUB,
   binding,
   createServer,
   opsOf,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  placeRow,
+  placesPage,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import {
   closeBotSettings,
   openBotConfirm,
@@ -115,6 +120,8 @@ const JIRA_ROW: ConnectorBindingWrite = {
   installKey: "J1",
   ...KEY,
 };
+
+const ASK_AN_ADMIN = "Ask a team admin to change the triggers.";
 
 /** Route the real settings command without mounting the live settings panels. */
 function SettingsBridge() {
@@ -705,6 +712,94 @@ describe("the bot settings dialog's Triggers section", () => {
 
     expect(useBotSettingsDialogStore.getState().target).toBe(opening);
     expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("lists stored triggers read only for a person who may not change the bot's connectors", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [LINEAR_ROW, { ...JIRA_ROW, scopeKey: "all" }],
+      descriptors: [UNCONNECTED_GITHUB, LINEAR_DESCRIPTOR, JIRA_DESCRIPTOR],
+      optionsClosed: ["J1"],
+      canEditMentions: false,
+    });
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const region = within(
+      await screen.findByRole("region", { name: "Triggers" }),
+    );
+
+    await waitFor(() => {
+      expect(opsOf(server, "mentions.list").length).toBeGreaterThan(0);
+      expect(dialogState.queryClient.isFetching()).toBe(0);
+    });
+    for (const [provider, row] of [
+      ["linear", "1 repository"],
+      ["jira", "All repositories"],
+    ]) {
+      const card = await region.findByTestId(`bot-trigger-service-${provider}`);
+      expect(within(card).getByText(row)).toBeTruthy();
+    }
+    expect(region.queryByRole("button", { name: "Add by hand" })).toBeNull();
+    expect(region.queryByRole("button", { name: "Ask in chat" })).toBeNull();
+    expect(region.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(region.queryByRole("button", { name: "Connect Jira" })).toBeNull();
+    expect(region.queryByRole("switch")).toBeNull();
+    expect(region.queryByText(ASK_AN_ADMIN)).toBeNull();
+    // Channels reads Slack's own list; Triggers reads none.
+    expect(
+      opsOf(server, "options.list").filter(
+        (request) => request.query.provider !== "slack",
+      ),
+    ).toEqual([]);
+  });
+
+  it.each([
+    { canEditMentions: false, lines: 1 },
+    { canEditMentions: true, lines: 0 },
+  ])(
+    "with no trigger to list and canEdit $canEditMentions, draws $lines admin lines",
+    async ({ canEditMentions, lines }) => {
+      const server = createServer({
+        channels: [DISABLED_SLACK],
+        bindings: [],
+        descriptors: [UNCONNECTED_GITHUB, LINEAR_DESCRIPTOR],
+        canEditMentions,
+      });
+      openDialogAtTab(server, OWNER_ID, false, "triggers");
+      const region = within(
+        await screen.findByRole("region", { name: "Triggers" }),
+      );
+
+      await waitFor(() => {
+        expect(opsOf(server, "bindings.list").length).toBeGreaterThan(0);
+        expect(opsOf(server, "places.list").length).toBeGreaterThan(0);
+        expect(opsOf(server, "mentions.list").length).toBeGreaterThan(0);
+        expect(dialogState.queryClient.isFetching()).toBe(0);
+        expect(region.queryByTestId("bot-triggers-loading")).toBeNull();
+      });
+      expect(region.queryAllByText(ASK_AN_ADMIN)).toHaveLength(lines);
+    },
+  );
+
+  it("draws no admin line beside a place the bot listens in", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [],
+      descriptors: [UNCONNECTED_GITHUB, LINEAR_DESCRIPTOR],
+      places: placesPage({
+        places: [placeRow({ place: "C1", name: "eng", level: "everything" })],
+      }),
+      canEditMentions: false,
+    });
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const region = within(
+      await screen.findByRole("region", { name: "Triggers" }),
+    );
+
+    expect(await region.findByText(/eng/)).toBeTruthy();
+    await waitFor(() => {
+      expect(dialogState.queryClient.isFetching()).toBe(0);
+    });
+    expect(region.queryByText(ASK_AN_ADMIN)).toBeNull();
   });
 });
 

@@ -669,6 +669,8 @@ function ConnectorSections(props: {
           }}
           webhooks={webhooks}
           onLeave={props.onLeave}
+          noRight={!props.connectors.mentions.canEdit}
+          rightUnread={props.connectors.mentions.canEditUnread}
           bot={channels.bot}
           sandboxRemoved={sandboxRemoved}
           projectOff={(binding) =>
@@ -746,13 +748,13 @@ function BotSettingsFormWithConnectors(
     services: [],
     now: () => new Date().toISOString(),
     newId: () => crypto.randomUUID(),
-    canEdit,
+    canEdit: canEdit && mentions.canEdit,
     removalsOnly: sandboxRemoved,
   });
   const webhooks = useBotWebhooksForm({
     bot,
     hostId: props.hostId,
-    canEdit,
+    canEdit: canEdit && mentions.canEdit,
     removalsOnly: sandboxRemoved,
     opening: webhook,
   });

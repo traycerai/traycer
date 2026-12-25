@@ -48,6 +48,8 @@ export interface BotMentionsForm {
   readonly answersChats: boolean;
   /** False for a bot's owner who may not change what it is connected to. */
   readonly canEdit: boolean;
+  /** The answer that says `canEdit` is still on its way. */
+  readonly canEditUnread: boolean;
   readonly active: MentionService | null;
   readonly names: MentionNames;
   readonly failed: boolean;
@@ -162,7 +164,10 @@ function useMentionReads(bot: ConnectorBotKey) {
     queryKey,
     stamp,
     failed,
-    facts: factsOf(mentions.data),
+    facts: {
+      ...factsOf(mentions.data),
+      canEditUnread: supported && mentions.isPending,
+    },
     notFound: isBotConnectorNotFound(descriptors.error ?? mentions.error),
     pending,
     live:

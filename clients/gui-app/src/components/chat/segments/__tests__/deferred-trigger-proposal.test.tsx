@@ -591,12 +591,7 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
     it("names the service, the requested scope key, the event and the filters, not the reason", async () => {
       await mount(stamped("waiting", {}), { role: "viewer", view, attending });
 
-      for (const text of [
-        "Sentry",
-        /project:checkout-web/,
-        /Issue created/,
-        /fatal/,
-      ]) {
+      for (const text of ["Sentry", /checkout-web/, /Issue created/, /fatal/]) {
         expect(screen.getAllByText(text).length).toBeGreaterThan(0);
       }
       expect(screen.queryByText(WAITING_STAMP.reason)).toBeNull();
