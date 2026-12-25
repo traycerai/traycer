@@ -82,7 +82,10 @@ export function ServiceRow(props: {
   const statusId = useId();
   const name = connectorProviderLabel(provider);
   const line = useStatusLine(status);
-  const [hovered, setHovered] = useState(false);
+  const [said, setSaid] = useState(false);
+  // A label asked for on a whole line, or one that fits again, would come up
+  // by itself the next time the line is cut.
+  if (said && !line.cut) setSaid(false);
   return (
     <div
       data-service={provider}
@@ -107,8 +110,8 @@ export function ServiceRow(props: {
         // The label never changes to none, which would remount the button.
         <TooltipWrapper
           label={line.whole}
-          open={hovered ? line.cut : false}
-          onOpenChange={setHovered}
+          open={said}
+          onOpenChange={(open) => setSaid(open && line.cut)}
           side="top"
           sideOffset={undefined}
           align="start"

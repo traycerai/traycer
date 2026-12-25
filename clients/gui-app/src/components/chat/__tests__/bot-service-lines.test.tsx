@@ -1084,6 +1084,34 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
       expect(teamsSends(server)).toEqual([]);
     });
 
+    it("keeps the row in Edit bot when a later channels read fails", async () => {
+      const { server } = mountAnswered(
+        { ...NONE_APP, access: "each" },
+        "approved",
+        "env-answered-9",
+      );
+      const view = mount(server.base, {
+        ...EDITABLE,
+        bot: BOT_KEY,
+        botName: "Reviewer",
+      });
+      const channels = await screen.findByRole("region", { name: "Channels" });
+      await within(channels).findByRole("button", { name: "Add to Teams" });
+
+      server.base.state.channelsFailure = { kind: "unavailable" };
+      await act(() => view.queryClient.invalidateQueries());
+
+      await screen.findByText("Couldn't load Channels.", undefined, {
+        timeout: 10_000,
+      });
+      expect(
+        within(screen.getByRole("region", { name: "Channels" })).getByRole(
+          "button",
+          { name: "Add to Teams" },
+        ),
+      ).toBeDefined();
+    });
+
     it("keeps the row in Edit bot after the list of teams is closed", async () => {
       const { server } = mountAnswered(NONE_APP, "approved", "env-answered-8");
       const user = userEvent.setup();
@@ -1177,7 +1205,10 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
       expect(buttons()).toEqual(["Dismiss"]);
     });
 
-    it.each<{ readonly app: string; readonly teamsApp: TeamsAppState }>([
+    const UNREAD_APPS: ReadonlyArray<{
+      readonly app: string;
+      readonly teamsApp: TeamsAppState;
+    }> = [
       // Somebody who may add this bot would send it in by itself.
       {
         app: "approved",
@@ -1191,12 +1222,20 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
       },
       // Somebody who may not would read whom to ask.
       { app: "teammate", teamsApp: TEAMS_PAGE_STATES.teammate.app },
-    ])(
-      "offers and sends nothing for $app until the server says it takes their changes",
-      async ({ app, teamsApp }) => {
-        const environmentId = `env-unread-${app}`;
+    ];
+
+    it.each(
+      UNREAD_APPS.flatMap((entry) =>
+        (["failed", "pending"] as const).map((read) => ({ ...entry, read })),
+      ),
+    )(
+      "offers and sends nothing for $app while the channels read has $read",
+      async ({ app, teamsApp, read }) => {
+        const environmentId = `env-unread-${app}-${read}`;
         const server = new SlackChatServer(NONE);
-        server.base.state.channelsFailure = { kind: "unavailable" };
+        if (read === "failed")
+          server.base.state.channelsFailure = { kind: "unavailable" };
+        else server.base.state.channelsGate = new Promise(() => undefined);
         // Edit bot then draws its list without the channels read.
         server.base.state.descriptors = [GITLAB_DESCRIPTOR];
         server.base.state.mentionsFailure = { kind: "unavailable" };
@@ -1229,8 +1268,10 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
                 "teams-app.get",
               ]),
             );
-            expect(queryClient.isFetching()).toBe(0);
-            expect(editBot.queryClient.isFetching()).toBe(0);
+            // A pending channels read is the one thing still out.
+            const out = read === "pending" ? 1 : 0;
+            expect(queryClient.isFetching()).toBe(out);
+            expect(editBot.queryClient.isFetching()).toBe(out);
           },
           { timeout: 10_000 },
         );

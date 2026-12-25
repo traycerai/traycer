@@ -453,7 +453,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
           openPanel("add");
           return;
         }
-        // Edit bot has a row only for a bot that somebody is adding.
+        // From this press on the bot is being added, in Edit bot too.
         if (!hasApp(app)) begin?.();
         args.onPick();
       },
