@@ -96,6 +96,16 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+const AT_ROW_5: ViewOpening = {
+  savedPlace: {
+    mode: "free-scrolling",
+    anchorMessageId: "u-5",
+    anchorIndex: null,
+    offset: 0,
+  },
+  oldHistory: null,
+};
+
 describe("useTranscriptOnScreen", () => {
   it.each(["detailed", "focused"] as const)(
     "keeps the %s view until the other is ready, then moves index and session in one render",
@@ -232,16 +242,6 @@ describe("useTranscriptOnScreen", () => {
     expect(result.current.session).toBe(handle.store);
     handle.dispose();
   });
-
-  const AT_ROW_5: ViewOpening = {
-    savedPlace: {
-      mode: "free-scrolling",
-      anchorMessageId: "u-5",
-      anchorIndex: null,
-      offset: 0,
-    },
-    oldHistory: null,
-  };
 
   it.each(["detailed", "focused"] as const)(
     "keeps the %s view until the saved place of the other has its rows",
@@ -797,5 +797,290 @@ describe("useTranscriptOnScreen", () => {
 
     expect(result.current.index).toBe("detailed");
     handle.dispose();
+  });
+});
+
+describe("useTranscriptOnScreen where no stream can bring the view asked for", () => {
+  const chat = chatOf(10, () => false);
+  /** Closed for good, and away from a computer that does not come back. */
+  const LOST = ["closed", "reconnecting"] as const;
+
+  function wait(ms: number): void {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  }
+
+  function connection(
+    harness: Harness,
+    status: "open" | (typeof LOST)[number],
+  ): void {
+    act(() =>
+      streamAt(harness.session, 0).callbacks.onConnectionStatus(
+        status,
+        status === "closed"
+          ? {
+              kind: "fatalError",
+              signInVerdict: null,
+              details: {
+                code: "CHAT_NOT_VISIBLE",
+                reason: "Chat is not visible",
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+              },
+            }
+          : null,
+        null,
+        null,
+      ),
+    );
+  }
+
+  /**
+   * A chat whose stream answers whether the host has a Focused index only while
+   * it is connected, as the app's own does.
+   */
+  function negotiatingHarness(opensIn: TranscriptIndex): Harness {
+    const session = fakeStreams(true, null);
+    const beside = fakeStreams(true, null);
+    const handle = createChatSessionStore({
+      ...storeOptions(session),
+      streamClientFactory: (epicId, chatId, callbacks) => {
+        let connected = false;
+        const client = session.factory(epicId, chatId, {
+          ...callbacks,
+          onConnectionStatus: (status, ...rest) => {
+            connected = status === "open";
+            callbacks.onConnectionStatus(status, ...rest);
+          },
+        });
+        return {
+          ...client,
+          focusedIndexProtocolSupported: () => connected,
+        };
+      },
+      transcriptViews: { opensIn, streamClientFactory: beside.factory },
+    });
+    return { handle, session, beside };
+  }
+
+  /** `opensIn` on screen, its session sent the rows from `tailFrom` down. */
+  function onScreenIn(
+    harness: Harness,
+    opensIn: TranscriptIndex,
+    tailFrom: number,
+  ) {
+    vi.useFakeTimers();
+    deliver(streamAt(harness.session, 0), opensIn, chat, tailFrom);
+    const drawn = draw(
+      { handle: harness.handle, wanted: opensIn },
+      AT_THE_NEWEST,
+    );
+    const press = (wanted: TranscriptIndex): void => {
+      drawn.rerender({ handle: harness.handle, wanted });
+    };
+    return { ...drawn, press };
+  }
+
+  /** `index` is drawn from the press on, with no loading state, and stays. */
+  function expectDrawn(
+    run: { readonly renders: readonly Drawn[] },
+    since: number,
+    index: TranscriptIndex,
+  ): void {
+    wait(60_000);
+    const drawn = run.renders.slice(since);
+    expect(drawn.at(-1)).toMatchObject({ index, loaded: true });
+    expect(drawn.filter((render) => !render.loaded)).toEqual([]);
+  }
+
+  it.each(LOST)(
+    "keeps Focused on screen for Detailed, never opened, while %s",
+    (status) => {
+      const harness = negotiatingHarness("focused");
+      const run = onScreenIn(harness, "focused", 0);
+      connection(harness, status);
+      const since = run.renders.length;
+
+      run.press("detailed");
+
+      expectDrawn(run, since, "focused");
+      run.press("focused");
+      expectDrawn(run, since, "focused");
+      harness.handle.dispose();
+    },
+  );
+
+  it.each(LOST)(
+    "draws Focused at once from the full index, never opened, while %s",
+    (status) => {
+      const harness = negotiatingHarness("detailed");
+      const run = onScreenIn(harness, "detailed", 0);
+      connection(harness, status);
+      const since = run.renders.length;
+
+      run.press("focused");
+
+      expect(run.result.current).toMatchObject({
+        index: "focused",
+        loaded: true,
+        session: harness.handle.store,
+      });
+      expectDrawn(run, since, "focused");
+      run.press("detailed");
+      expectDrawn(run, run.renders.length - 1, "detailed");
+      harness.handle.dispose();
+    },
+  );
+
+  it.each(LOST)(
+    "keeps Detailed where the rows held lack the screen Focused opens on, while %s",
+    (status) => {
+      const harness = negotiatingHarness("detailed");
+      const run = onScreenIn(harness, "detailed", 9);
+      connection(harness, status);
+      const since = run.renders.length;
+
+      run.press("focused");
+
+      expectDrawn(run, since, "detailed");
+      harness.handle.dispose();
+    },
+  );
+
+  it.each(LOST)(
+    "keeps Focused, on screen from the full index without its saved place's rows, while %s",
+    (status) => {
+      vi.useFakeTimers();
+      const harness = createHarness("detailed", false);
+      const { handle } = harness;
+      deliver(streamAt(harness.session, 0), "detailed", chat, 9);
+      const run = draw({ handle, wanted: "focused" }, AT_ROW_5);
+      wait(2_000);
+      expect(run.result.current).toMatchObject({
+        index: "focused",
+        loaded: true,
+      });
+
+      connection(harness, status);
+
+      expectDrawn(run, run.renders.length - 1, "focused");
+      handle.dispose();
+    },
+  );
+
+  it.each(LOST)(
+    "opens a chat in Focused from the full index, though its saved place's rows are not held, while %s",
+    (status) => {
+      vi.useFakeTimers();
+      const harness = negotiatingHarness("detailed");
+      const { handle } = harness;
+      deliver(streamAt(harness.session, 0), "detailed", chat, 9);
+      connection(harness, status);
+
+      const run = draw({ handle, wanted: "focused" }, AT_ROW_5);
+
+      expectDrawn(run, 0, "focused");
+      handle.dispose();
+    },
+  );
+
+  it.each(LOST)(
+    "goes back to the rows it had where the window gets no snapshot before it is %s",
+    (status) => {
+      const harness = negotiatingHarness("focused");
+      const run = onScreenIn(harness, "focused", 0);
+      run.press("detailed");
+      wait(2_000);
+      expect(run.result.current).toMatchObject({
+        index: "detailed",
+        loaded: false,
+      });
+
+      connection(harness, status);
+
+      expectDrawn(run, run.renders.length - 1, "focused");
+      harness.handle.dispose();
+    },
+  );
+
+  it.each(LOST)(
+    "draws Focused from the full index where its window got no snapshot before it is %s",
+    (status) => {
+      const harness = negotiatingHarness("detailed");
+      const run = onScreenIn(harness, "detailed", 0);
+      run.press("focused");
+      wait(500);
+      expect(harness.beside.opened).toHaveLength(1);
+
+      connection(harness, status);
+
+      expectDrawn(run, run.renders.length - 1, "focused");
+      harness.handle.dispose();
+    },
+  );
+
+  it("keeps the view on screen where the other one's stream cannot be built", () => {
+    const session = fakeStreams(true, null);
+    const handle = createChatSessionStore({
+      ...storeOptions(session),
+      transcriptViews: {
+        opensIn: "focused",
+        streamClientFactory: () => {
+          throw new Error("no stream");
+        },
+      },
+    });
+    const harness = { handle, session, beside: fakeStreams(true, null) };
+    const run = onScreenIn(harness, "focused", 0);
+    const since = run.renders.length;
+
+    run.press("detailed");
+
+    expectDrawn(run, since, "focused");
+    handle.dispose();
+  });
+
+  it("keeps the view on screen where the other one's stream closes again once reopened", async () => {
+    const harness = createHarness("focused", true);
+    const run = onScreenIn(harness, "focused", 0);
+    run.press("detailed");
+    const close = async (): Promise<void> => {
+      await act(async () => {
+        streamAt(harness.beside, -1).callbacks.onConnectionStatus(
+          "closed",
+          null,
+          null,
+          null,
+        );
+        await Promise.resolve();
+      });
+    };
+    await close();
+    expect(harness.beside.opened).toHaveLength(2);
+    const since = run.renders.length;
+
+    await close();
+
+    expectDrawn(run, since, "focused");
+    harness.handle.dispose();
+  });
+
+  it("takes the view asked for once the connection is back", () => {
+    const harness = createHarness("focused", true);
+    const run = onScreenIn(harness, "focused", 0);
+    connection(harness, "reconnecting");
+    run.press("detailed");
+    wait(60_000);
+
+    connection(harness, "open");
+    act(() => deliver(streamAt(harness.beside, 0), "detailed", chat, 0));
+
+    expect(run.result.current).toMatchObject({
+      index: "detailed",
+      loaded: true,
+      session: viewsOf(harness).storeOf("detailed"),
+    });
+    harness.handle.dispose();
   });
 });

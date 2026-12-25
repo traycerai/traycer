@@ -73,7 +73,13 @@ export interface ChatTranscriptViews {
    * holds say nothing about what it will show.
    */
   behind(index: TranscriptIndex): boolean;
-  /** Runs when an answer of `storeOf`, `ready` or `behind` changes. */
+  /**
+   * Whether that view has no window with a snapshot of its own and, as things
+   * stand, no stream can bring one: none can be opened, or the open one gets no
+   * answer. Never for the view the session's own stream serves.
+   */
+  outOfReach(index: TranscriptIndex): boolean;
+  /** Runs when an answer of `storeOf`, `ready`, `behind` or `outOfReach` changes. */
   subscribe(listener: () => void): () => void;
 }
 
@@ -303,6 +309,8 @@ export function createChatTranscriptViews(input: {
   let triedOn: number | null = null;
   // The same for a stream that closed for good beside a session that is open.
   let restartedOn: number | null = null;
+  // Whether that reopening is still to come.
+  let restartDue = false;
   // The view the person last asked for, which no background load may end.
   let askedByPerson: TranscriptIndex | null = null;
   // The releases of the holds that keep a view's stream open.
@@ -362,10 +370,32 @@ export function createChatTranscriptViews(input: {
     if (behind(index)) return false;
     return drawable(storeOf(index).getState());
   };
+  const outOfReach = (index: TranscriptIndex): boolean => {
+    if (index === sessionIndex()) return false;
+    const beside = windowState(index);
+    if (beside?.snapshotLoaded === true) return false;
+    const { connectionStatus, connectionEpoch } = session.getState();
+    // No window opens, or gets an answer, beside a session that is not open.
+    if (connectionStatus !== "open") return true;
+    if (beside !== null) {
+      return (
+        beside.connectionStatus === "closed" &&
+        restartedOn === connectionEpoch &&
+        !restartDue
+      );
+    }
+    // Its stream could not be built. A window that is not needed, as one serves
+    // both views, is not that.
+    return (
+      (index === "detailed" || focusedCanOpen()) && triedOn === connectionEpoch
+    );
+  };
 
   const answers = (): readonly [
     StoreApi<ChatSessionState>,
     StoreApi<ChatSessionState>,
+    boolean,
+    boolean,
     boolean,
     boolean,
     boolean,
@@ -377,6 +407,8 @@ export function createChatTranscriptViews(input: {
     ready("focused"),
     behind("detailed"),
     behind("focused"),
+    outOfReach("detailed"),
+    outOfReach("focused"),
   ];
   let told = answers();
   const tell = (): void => {
@@ -470,9 +502,13 @@ export function createChatTranscriptViews(input: {
     const { connectionStatus, connectionEpoch } = session.getState();
     if (connectionStatus !== "open" || restartedOn === connectionEpoch) return;
     restartedOn = connectionEpoch;
+    restartDue = true;
     // After the store's own write, which is what reported the close.
     queueMicrotask(() => {
+      restartDue = false;
       if (windowStreamClosed()) restartStream();
+      // A stream that could not be reopened has written nothing.
+      if (!disposed) publish();
     });
   };
 
@@ -555,6 +591,7 @@ export function createChatTranscriptViews(input: {
       storeOf,
       ready,
       behind,
+      outOfReach,
       open,
       openAgain: (index) => {
         open(index);

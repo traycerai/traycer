@@ -227,6 +227,7 @@ export function chat(input: {
     openHeld: () => () => undefined,
     ready: (index: Index) => index !== input.index || behindReady,
     behind: (index: Index) => index === input.index && behindEnded,
+    outOfReach: () => false,
     rest: (index: Index) => {
       if (index === input.index) behindRests = true;
     },

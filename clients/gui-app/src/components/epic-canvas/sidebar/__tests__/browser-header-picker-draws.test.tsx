@@ -39,7 +39,11 @@ vi.mock("@/lib/browser-view/sessions/browser-sessions-session", () => ({
     args: BrowserSessionsSessionArgs,
   ): BrowserSessionsSession => {
     harness.callbacks.push(args.callbacks);
-    return { send: () => undefined, close: () => undefined };
+    return {
+      send: () => undefined,
+      close: () => undefined,
+      askMainAgain: () => undefined,
+    };
   },
 }));
 // The header asks this once per draw and nothing else here does, so its calls

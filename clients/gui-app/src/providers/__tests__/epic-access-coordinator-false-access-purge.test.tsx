@@ -20,7 +20,10 @@ import {
 } from "vitest";
 import * as Y from "yjs";
 import { hostRpcRegistry } from "@traycer/protocol/host";
-import type { TaskContextResult } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  GET_TASK_CONTEXTS_MAX_IDS,
+  type TaskContextResult,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -1074,6 +1077,47 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
       ),
     ).toEqual([]);
     expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("asks about more tasks than one request takes in several, and a failed one leaves only its own open", async () => {
+    const registry = __getOpenEpicRegistryForTests();
+    const epicIds = Array.from(
+      { length: 2 * GET_TASK_CONTEXTS_MAX_IDS + 1 },
+      (_, index) => `epic-many-${String(index).padStart(3, "0")}`,
+    );
+    cleanups.push(() => {
+      for (const epicId of epicIds) heldBodyJournal.purgeEpic("user-1", epicId);
+    });
+    for (const [index, epicId] of epicIds.entries()) {
+      heldBodyJournal.hold("user-1", epicId, makeBodyCut(index + 1));
+      registry.openAccessQuestion("user-1", epicId);
+    }
+    await heldBodyJournal.flush();
+    expect(await journalKeys()).toHaveLength(epicIds.length);
+
+    let isOnline = false;
+    mocks.poolReady.current = true;
+    const asked = installCloud((taskIds) =>
+      isOnline || !taskIds.includes(epicIds[0])
+        ? Promise.resolve(Object.fromEntries(taskIds.map((id) => [id, DENIED])))
+        : Promise.reject(new Error("no connection")),
+    );
+    await restartApp("user-1");
+    await waitFor(async () =>
+      expect((await journalKeys()).map((key) => key[1])).toEqual(
+        epicIds.slice(0, GET_TASK_CONTEXTS_MAX_IDS),
+      ),
+    );
+    expect(asked.mock.calls.map(([taskIds]) => taskIds.length)).toEqual([
+      GET_TASK_CONTEXTS_MAX_IDS,
+      GET_TASK_CONTEXTS_MAX_IDS,
+      1,
+    ]);
+
+    isOnline = true;
+    act(() => mocks.emitReadiness());
+    await waitFor(async () => expect(await journalKeys()).toEqual([]));
+    expect(asked).toHaveBeenCalledTimes(4);
   });
 
   it("deletes after a restart although the memory of the account is dropped while the cloud answers", async () => {

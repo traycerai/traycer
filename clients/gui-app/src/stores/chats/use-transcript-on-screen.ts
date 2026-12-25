@@ -21,6 +21,7 @@ import {
 } from "@/stores/chats/transcript-window";
 import type { ViewOpening } from "@/stores/chats/opening-screen";
 import {
+  holdsFirstScreen,
   useFirstScreenLoaded,
   type HeldRowsStanding,
 } from "@/stores/chats/use-first-screen-loaded";
@@ -96,6 +97,12 @@ export function useTranscriptAround<Session>(
  * goes for a view whose own window comes to serve it while it is on screen: the
  * rows it was drawn from until then stay as long.
  *
+ * Where no stream can bring the wanted view, nothing is waited for and no
+ * loading state is shown: the rows the chat holds are drawn. They are drawn in
+ * that view where it is the one on screen, or the one the chat opens in, and
+ * has its snapshot, and else where they make its opening screen; otherwise in
+ * the other one.
+ *
  * `wanted` is `null` while it is not known which view the chat shows. What is
  * on screen then stays, and with nothing there no view is opened or drawn.
  *
@@ -124,7 +131,10 @@ export function useTranscriptOnScreen(
     wanted,
     next,
   );
-  const replaces = onScreen !== null && onScreen !== next;
+  const heldOnly = useSyncExternalStore(subscribe, () =>
+    drawnFromHeld({ handle, next, opening, onScreen }),
+  );
+  const replaces = heldOnly === null && onScreen !== null && onScreen !== next;
   const atTheNewest = useMemo(
     () => ({ ...opening, savedPlace: null }),
     [opening],
@@ -134,10 +144,19 @@ export function useTranscriptOnScreen(
     index: next,
     opening: newestFirst && !replaces && !late ? atTheNewest : opening,
     replaces: replaces || late,
-    standing: standingOf({ known: known !== null, behind, replaces, late }),
+    standing: standingOf({
+      held: heldOnly !== null,
+      known: known !== null,
+      behind,
+      replaces,
+      late,
+    }),
   });
-  const index = useSyncExternalStore(subscribe, () =>
-    indexOnScreen({ handle, next, nextLoaded, carried, onScreen }),
+  const index = useSyncExternalStore(
+    subscribe,
+    () =>
+      heldOnly ??
+      indexOnScreen({ handle, next, nextLoaded, carried, onScreen }),
   );
   const keepsRows = onScreen === index && index === next && !nextLoaded;
   const session = useSyncExternalStore(subscribe, () =>
@@ -152,16 +171,41 @@ export function useTranscriptOnScreen(
 }
 
 /**
+ * The view to draw at once from the rows the chat holds, where no stream can
+ * bring the wanted one. `null` where one can, or nothing is held.
+ */
+function drawnFromHeld(input: {
+  readonly handle: ChatSessionStoreHandle;
+  readonly next: TranscriptIndex;
+  readonly opening: ViewOpening;
+  readonly onScreen: TranscriptIndex | null;
+}): TranscriptIndex | null {
+  const { handle, next, opening, onScreen } = input;
+  const views = handle.transcripts ?? null;
+  if (views === null || !views.outOfReach(next)) return null;
+  const held = views.storeOf(next).getState();
+  // The view being read stays, wherever in it the person is, and so does the
+  // one a chat opens in. `opening` is where the person was when they came.
+  const stays = onScreen === next || onScreen === null;
+  if (stays && held.snapshotLoaded) return next;
+  if (holdsFirstScreen(held, next, opening)) return next;
+  const other = next === "focused" ? "detailed" : "focused";
+  return views.storeOf(other).getState().snapshotLoaded ? other : null;
+}
+
+/**
  * What the wanted view's rows are to it. While another view is on screen, rows
  * that are behind are not timed: that view stays for {@link SWITCH_WAIT_MS}.
  * Once that is over, `late` ones still say nothing of the view's newest rows.
  */
 function standingOf(input: {
+  readonly held: boolean;
   readonly known: boolean;
   readonly behind: boolean;
   readonly replaces: boolean;
   readonly late: boolean;
 }): HeldRowsStanding {
+  if (input.held) return "held";
   if (!input.known || (input.behind && input.replaces)) return "unknown";
   return input.behind && input.late ? "behind" : "current";
 }

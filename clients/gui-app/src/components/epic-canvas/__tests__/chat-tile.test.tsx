@@ -4889,6 +4889,21 @@ describe("<ChatTile />", () => {
       mounted.rerender(tree(second.id));
       expect(body).toHaveBeenCalledWith(first.id, true);
       expect(body).toHaveBeenCalledWith(second.id, true);
+      // Window blur/focus updates attention without re-rendering the tile body.
+      body.mockClear();
+      const hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      act(() => {
+        window.dispatchEvent(new Event("blur"));
+      });
+      expect(attention).toHaveBeenLastCalledWith(second.id, false);
+      expect(body).not.toHaveBeenCalled();
+      hasFocusSpy.mockReturnValue(true);
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(attention).toHaveBeenLastCalledWith(second.id, true);
+      expect(body).not.toHaveBeenCalled();
+      hasFocusSpy.mockRestore();
       body.mockRestore();
       await settleLegendList();
       expect(reads()).toEqual({

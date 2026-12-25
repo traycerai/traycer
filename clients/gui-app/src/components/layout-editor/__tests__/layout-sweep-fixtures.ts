@@ -156,7 +156,19 @@ export const harnessMessengerFactory: MessengerFactory<HostRpcRegistry> = ({
       }),
       "host.notifications.indicatorState":
         (): HostNotificationsIndicatorStateResponse => ({
-          epics: {},
+          // One task whose only unread message is skippable, so its name
+          // changes with "Highlight unread messages".
+          epics: {
+            "sweep-alpha": {
+              unreadFailure: false,
+              pendingFork: false,
+              pendingApproval: false,
+              pendingInterview: false,
+              unreadDone: true,
+              unreadCount: 1,
+              unreadWorthReading: false,
+            },
+          },
           chats: {},
           complete: true,
         }),

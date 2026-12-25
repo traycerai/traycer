@@ -251,7 +251,10 @@ import {
   ChatAttachmentScopeContext,
   type ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
-import { ChatSurfaceAttentionContext } from "@/components/chat/chat-surface-attention-context";
+import {
+  ChatSurfaceAttentionContext,
+  createChatSurfaceAttention,
+} from "@/components/chat/chat-surface-attention-context";
 import {
   WorkingVerbContext,
   useWorkingVerb,
@@ -461,6 +464,7 @@ import {
 import { setupCardWindowsWithOwnedEvents } from "@/stores/chats/setup-card-rows";
 import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
 import { useChatOwnerCopyFacts } from "@/hooks/environment/use-team-environment-ownership";
+import { useReopenContinuedChatTab } from "@/hooks/chats/use-continued-chat";
 import { useChatOwnerAdmits } from "@/hooks/chats/use-chat-owner-admits";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
@@ -1020,6 +1024,12 @@ function copyOwnerKnown(owner: TileChatOwner): boolean {
  * Keyed by the chat and occurrence so a different tile starts its own wait.
  */
 export function ChatTile(props: ChatTileProps) {
+  useReopenContinuedChatTab({
+    chatId: props.node.id,
+    viewTabId: props.viewTabId,
+    paneId: props.tileId,
+    instanceId: props.node.instanceId,
+  });
   return (
     <ChatTileForChat
       key={JSON.stringify([props.node.id, props.node.instanceId])}
@@ -4385,11 +4395,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
       view,
     });
 
-  const surfaceAttention = useMemo(
-    () => ({ surfaceId: view.viewTabId, attending: view.attending }),
-    [view.viewTabId, view.attending],
-  );
-
   const { boxStateLine, footerLine } = useSandboxLinePlace(
     props.sandboxLine,
     view.lower.access.isViewer,
@@ -4748,7 +4753,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
   );
   return (
     <CourierReactionsContext value={view.reactions}>
-      <ChatSurfaceAttentionContext value={surfaceAttention}>
+      <ChatSurfaceAttentionContext value={view.surfaceAttention}>
         <ChatSendOffReasonContext value={view.sendOffReason}>
           <ChatHoldDetailedRowContext value={holdRowInDetailed}>
             {tile}
@@ -5628,14 +5633,18 @@ function useChatTileSessionViewModel(
   }, [handle, surfaceVisible, viewTabId]);
   // Attention for requests an agent raised: this surface shows the chat, it
   // is the focused one, and the window is visible and has focus. The agent
-  // waits briefly for a live answer only while some surface attends. The
-  // value is also held for the child agents whose cards this tile's bar draws.
-  const [attending, setAttending] = useState(false);
+  // waits briefly for a live answer only while some surface attends. Published
+  // through an external store for the child agents whose cards this tile's bar
+  // draws so visibility/focus flips never force a second tile render pass.
+  const surfaceAttention = useMemo(
+    () => createChatSurfaceAttention(viewTabId),
+    [viewTabId],
+  );
   useEffect(() => {
     if (!surfaceVisible || !surfaceFocused) return;
     const report = (): void => {
       const now = isDocumentVisible() && document.hasFocus();
-      setAttending(now);
+      surfaceAttention.setAttending(now);
       handle.setSurfaceAttending(viewTabId, now);
     };
     report();
@@ -5646,10 +5655,10 @@ function useChatTileSessionViewModel(
       unsubscribe();
       window.removeEventListener("focus", report);
       window.removeEventListener("blur", report);
-      setAttending(false);
+      surfaceAttention.setAttending(false);
       handle.setSurfaceAttending(viewTabId, false);
     };
-  }, [handle, surfaceFocused, surfaceVisible, viewTabId]);
+  }, [handle, surfaceAttention, surfaceFocused, surfaceVisible, viewTabId]);
   const [uiState, dispatchUi] = useReducer(
     chatTileUiReducer,
     undefined,
@@ -8809,7 +8818,7 @@ function useChatTileSessionViewModel(
     workerSkillChanges,
     surfaceVisible,
     surfaceFocused,
-    attending,
+    surfaceAttention,
     getMessageActions: messageActionsFor,
     nextStepActions,
     planActions,

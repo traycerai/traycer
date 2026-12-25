@@ -211,6 +211,7 @@ export type ArrangementField =
   | "taskTabLayout"
   | "readingWidth"
   | "wideReadingWidthPx"
+  | "highlightUnread"
   | "sidebarSide"
   | "sidebarStartCollapsed"
   | "taskTitleActions"
@@ -226,6 +227,7 @@ const ARRANGEMENT_FIELDS: ReadonlyArray<ArrangementField> = [
   "taskTabLayout",
   "readingWidth",
   "wideReadingWidthPx",
+  "highlightUnread",
   "sidebarSide",
   "sidebarStartCollapsed",
   "taskTitleActions",

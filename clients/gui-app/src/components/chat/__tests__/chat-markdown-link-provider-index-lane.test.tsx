@@ -27,6 +27,7 @@ import {
 } from "@/components/chat/chat-attachment-scope-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import type { EpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import {
   MarkdownLinkContext,
@@ -139,6 +140,13 @@ function LinkButton(props: { readonly link: MarkdownFileLink }) {
       Open artifact
     </button>
   );
+}
+
+/** What each link in a chat's text does: read the policy, and draw again when it changes. */
+function CountedLink(props: { readonly onDraw: () => void }): ReactNode {
+  props.onDraw();
+  use(MarkdownLinkContext);
+  return null;
 }
 
 /**
@@ -344,6 +352,44 @@ describe("a same-task artifact link in a chat whose computer is unreachable, on 
       expect(rig.questions.requests("resolvePaths")).toHaveLength(1);
     },
   );
+
+  it("draws no link again as the chat's pane is hidden and shown, and asks at the click whether the pane is shown", async () => {
+    answerWith(artifactPath("confirmed"));
+    const onDraw = vi.fn();
+    const chat = (
+      <TabHostContext.Provider value={CHAT_HOST_ID}>
+        <ChatAttachmentScopeContext.Provider value={CHAT_SCOPE}>
+          <ChatMarkdownLinkProvider tabId={TAB_ID} workspaceRoots={["/repo"]}>
+            <CountedLink onDraw={onDraw} />
+            <LinkButton link={LINK} />
+          </ChatMarkdownLinkProvider>
+        </ChatAttachmentScopeContext.Provider>
+      </TabHostContext.Provider>
+    );
+    const pane = (visible: boolean): ReactNode => (
+      <WhenSessionOpen>
+        <PaneVisibilityContext value={visible}>{chat}</PaneVisibilityContext>
+      </WhenSessionOpen>
+    );
+    const view = render(pane(true), { wrapper: rig.Wrapper });
+    await confirmedSession();
+    expect(onDraw).toHaveBeenCalled();
+    onDraw.mockClear();
+
+    view.rerender(pane(false));
+    view.rerender(pane(true));
+    view.rerender(pane(false));
+    clickLink();
+    expect(rig.questions.allRequests()).toEqual([]);
+
+    view.rerender(pane(true));
+    expect(onDraw).not.toHaveBeenCalled();
+    clickLink();
+    await waitFor(() => {
+      expect(spies.openTile).toHaveBeenCalledTimes(1);
+    });
+    expect(rig.questions.allRequests()).toHaveLength(1);
+  });
 
   it("reports the link, asks nothing and opens nothing while the serving computer has no endpoint", async () => {
     answerWith(artifactPath("confirmed"));

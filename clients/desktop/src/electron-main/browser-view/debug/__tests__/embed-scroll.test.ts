@@ -371,6 +371,199 @@ describe("EmbedScroll", () => {
 
     expect(sent).toHaveLength(4);
   });
+
+  describe("an embedded page scrolling around the gesture's own", () => {
+    const AROUND = "session-around";
+
+    function aroundScroll(platform: NodeJS.Platform): EmbedScroll {
+      const scroll = embedScroll(platform);
+      scroll.begin(PAGE, null);
+      scroll.watchAround(new Set([AROUND]));
+      scroll.tell("touchStart", [at(0, 100, 200)], 1, 16);
+      return scroll;
+    }
+
+    it.each([
+      {
+        when: "B reports stamped taken and then A reports unstamped scroll",
+        events: [
+          [PAGE, "landed 1000 500"],
+          [PAGE, "taken 1000 500"],
+          [AROUND, "scroll"],
+        ],
+        expected: true,
+      },
+      {
+        when: "A reports scroll after B landed and before B reports taken",
+        events: [
+          [PAGE, "landed 1000 500"],
+          [AROUND, "scroll"],
+          [PAGE, "taken 1000 500"],
+        ],
+        expected: true,
+      },
+      {
+        when: "A reports scroll before B has landed",
+        events: [
+          [AROUND, "scroll"],
+          [PAGE, "landed 1000 500"],
+          [PAGE, "taken 1000 500"],
+        ],
+        expected: false,
+      },
+      {
+        when: "B has not reported taken yet",
+        events: [
+          [PAGE, "landed 1000 500"],
+          [AROUND, "scroll"],
+        ],
+        expected: false,
+      },
+      {
+        when: "B's taken report carries another gesture's stamp",
+        events: [
+          [PAGE, "landed 1000 500"],
+          [PAGE, "taken 1000 999"],
+          [AROUND, "scroll"],
+        ],
+        expected: false,
+      },
+      {
+        when: "A has not reported scroll",
+        events: [
+          [PAGE, "landed 1000 500"],
+          [PAGE, "taken 1000 500"],
+        ],
+        expected: false,
+      },
+      {
+        when: "A reports taken instead of scroll",
+        events: [
+          [PAGE, "landed 1000 500"],
+          [PAGE, "taken 1000 500"],
+          [AROUND, "taken"],
+        ],
+        expected: false,
+      },
+      {
+        when: "a session that is not around reports scroll",
+        events: [
+          [PAGE, "landed 1000 500"],
+          [PAGE, "taken 1000 500"],
+          ["session-other", "scroll"],
+        ],
+        expected: false,
+      },
+      {
+        when: "B itself reports scroll afterwards",
+        events: [
+          [PAGE, "landed 1000 500"],
+          [PAGE, "taken 1000 500"],
+          [AROUND, "scroll"],
+          [PAGE, "scroll 1000 500"],
+        ],
+        expected: false,
+      },
+    ] as const)(
+      "isScrollingAround() is $expected when $when",
+      ({ events, expected }) => {
+        const scroll = aroundScroll("linux");
+
+        for (const [sessionId, payload] of events)
+          scroll.bindingCalled(sessionId, { name: BINDING, payload });
+
+        expect(scroll.isScrollingAround()).toBe(expected);
+      },
+    );
+
+    it("isScrollingAround() is true only while exactly one finger is down", () => {
+      const scroll = embedScroll("linux");
+      scroll.begin(PAGE, null);
+      scroll.watchAround(new Set([AROUND]));
+      report(scroll, ["landed 1000 500", "taken 1000 500"]);
+      scroll.bindingCalled(AROUND, { name: BINDING, payload: "scroll" });
+      expect(scroll.isScrollingAround()).toBe(false);
+
+      scroll.tell("touchStart", [at(0, 100, 200)], 1, 16);
+      expect(scroll.isScrollingAround()).toBe(true);
+
+      scroll.tell("touchStart", [at(0, 100, 200), at(1, 180, 200)], 1.01, 16);
+      expect(scroll.isScrollingAround()).toBe(false);
+
+      scroll.tell("touchEnd", [at(1, 180, 200)], 1.02, 16);
+      expect(scroll.isScrollingAround()).toBe(true);
+
+      scroll.tell("touchEnd", [at(0, 100, 200)], 1.03, 16);
+      expect(scroll.isScrollingAround()).toBe(false);
+    });
+
+    it.each([
+      {
+        what: "the next gesture",
+        forget: (scroll: EmbedScroll) => scroll.begin(PAGE, null),
+      },
+      {
+        what: "landAnew()",
+        forget: (scroll: EmbedScroll) => scroll.landAnew(),
+      },
+    ])("forgets the scroll around at $what", ({ forget }) => {
+      const scroll = aroundScroll("linux");
+      report(scroll, ["landed 1000 500", "taken 1000 500"]);
+      scroll.bindingCalled(AROUND, { name: BINDING, payload: "scroll" });
+      expect(scroll.isScrollingAround()).toBe(true);
+
+      forget(scroll);
+      scroll.tell("touchStart", [at(0, 100, 200)], 2, 16);
+      report(scroll, ["landed 1000 1500", "taken 1000 1500"]);
+
+      expect(scroll.isScrollingAround()).toBe(false);
+    });
+
+    it("gives each page around its script once and listens only to the latest set", () => {
+      const { scroll, sent } = watcher("linux", () => Promise.resolve({}));
+      scroll.begin(PAGE, null);
+      scroll.watchAround(new Set(["a", "b"]));
+      scroll.watchAround(new Set(["b", "c"]));
+      scroll.tell("touchStart", [at(0, 100, 200)], 1, 16);
+
+      expect(
+        sent
+          .filter(({ method }) => method === "Runtime.addBinding")
+          .map(({ sessionId }) => sessionId),
+      ).toEqual(["a", "b", "c"]);
+
+      report(scroll, ["landed 1000 500", "taken 1000 500"]);
+      scroll.bindingCalled("a", { name: BINDING, payload: "scroll" });
+      expect(scroll.isScrollingAround()).toBe(false);
+      scroll.bindingCalled("c", { name: BINDING, payload: "scroll" });
+      expect(scroll.isScrollingAround()).toBe(true);
+    });
+
+    it("runs the clock closer together for one finger while A scrolls, not for two, and leaves places untouched", () => {
+      const scroll = aroundScroll("linux");
+      report(scroll, ["landed 1000 500", "taken 1000 500"]);
+      scroll.bindingCalled(AROUND, { name: BINDING, payload: "scroll" });
+
+      expect(
+        scroll.tell("touchMove", [at(0, 120, 240)], 1.08, 16),
+      ).toStrictEqual({ points: [at(0, 120, 240)], seconds: 1.08 });
+      const loneStep = scroll.tell("touchMove", [at(0, 152, 304)], 1.09, 16);
+      expect(loneStep.points).toEqual([at(0, 152, 304)]);
+      expect(loneStep.seconds).toBeCloseTo(1.0825, 9);
+
+      scroll.tell("touchStart", [at(0, 152, 304), at(1, 200, 304)], 1.1, 16);
+      const pairStep = scroll.tell(
+        "touchMove",
+        [at(0, 172, 324), at(1, 220, 324)],
+        1.11,
+        16,
+      );
+      expect(pairStep).toStrictEqual({
+        points: [at(0, 172, 324), at(1, 220, 324)],
+        seconds: 1.11,
+      });
+    });
+  });
 });
 
 /** The script an embedded page is given. */
@@ -587,6 +780,14 @@ const UP = { x: 0, y: -50 };
 const ON = { x: 0, y: 20 };
 
 describe("the script of an embedded page", () => {
+  it("reports scroll without a stamp from a page around the finger's own", () => {
+    const aroundPage = embeddedPage(1, 1);
+
+    aroundPage.scroll(aroundPage.document, ON);
+
+    expect(aroundPage.reports).toEqual(["scroll"]);
+  });
+
   // A finger going up mostly moves along y, one going left along x.
   it.each([
     {

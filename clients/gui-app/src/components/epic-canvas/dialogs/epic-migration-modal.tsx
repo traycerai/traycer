@@ -36,11 +36,11 @@ const BODY_RUNNING_LONG =
   "This is taking longer than usual. You can work in other tasks meanwhile.";
 const RUNNING_LONG_MS = 60_000;
 const FAILURE_MESSAGES = {
-  SOURCE: "This task couldn't be read. Try again.",
-  BINDING: "This task changed while it was being updated. Try again.",
-  OBJECT: "One of this task's files couldn't be loaded. Try again.",
-  CHAT: "One of this task's conversations couldn't be moved. Try again.",
-  PUBLISH: "The updated task couldn't be saved. Try again.",
+  SOURCE: "This task couldn't be read.",
+  BINDING: "This task changed while it was being updated.",
+  OBJECT: "One of this task's files couldn't be loaded.",
+  CHAT: "One of this task's conversations couldn't be moved.",
+  PUBLISH: "The updated task couldn't be saved.",
 };
 // Trying again can't open these tasks, so no Retry is offered.
 const FINAL_FAILURE_MESSAGES = {
@@ -48,9 +48,10 @@ const FINAL_FAILURE_MESSAGES = {
     "This task can't be opened. Its content is in a new task with the same name.",
   CONTENT_ON_OTHER_COMPUTER:
     "This task can't be opened here. Open it on the computer where it was created.",
+  TOO_LARGE:
+    "This task is too large to update right now. Nothing is lost, and it still opens in older versions.",
 };
-const BODY_ERROR =
-  "Something interrupted the migration. Your data is safe - you can retry now.";
+const BODY_ERROR = "Something interrupted the migration. Your data is safe.";
 const BODY_NOT_ALLOWED =
   "This task must be upgraded before it can open, and only an owner or editor can perform the upgrade. Ask an owner or editor to open it once, then try again.";
 
@@ -79,7 +80,7 @@ const STEP_ORDER: ReadonlyArray<StepDefinition> = [
  *   - `migration.status === "running"`   → in-pane blocking modal, step
  *     indicator + determinate bar on the active Upload step.
  *   - `migration.status === "error"`     → same in-pane shell, error copy +
- *     Retry / Close buttons.
+ *     Retry / Close buttons. No Retry for a task that is too large.
  *   - `migration.status === "not-allowed"` → same shell, viewer copy + a single
  *     Close-tab button (no Retry: this caller can never perform the migration).
  */
@@ -257,6 +258,7 @@ function RunningBody(props: RunningBodyProps): ReactNode {
 
 interface ErrorBodyProps {
   readonly message: string;
+  /** Null when trying again can't help. */
   readonly onRetry: (() => void) | null;
   readonly onClose: () => void;
 }

@@ -350,6 +350,7 @@ export function detailedBeside(): DetailedBeside {
       openAgain: () => undefined,
       resting: () => false,
       behind: (index) => index === "detailed" && behind,
+      outOfReach: () => false,
       ready: () => handle.store.getState().snapshotLoaded,
       subscribe: (listener) => {
         listeners.add(listener);

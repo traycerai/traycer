@@ -141,6 +141,7 @@ function detailedViews(serving: () => ViewportHarness) {
     openAgain: () => undefined,
     resting: () => false,
     behind: () => behind,
+    outOfReach: () => false,
     ready: () => true,
     subscribe: (listener) => {
       listeners.add(listener);

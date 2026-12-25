@@ -22,9 +22,10 @@ const FIRST_SCREEN_WAIT_MS = 2_000;
 /**
  * What a store holds of the view that is to be drawn from it: the rows it opens
  * on, or some of them (`current`), its rows from before its stream ended
- * (`behind`), or none it can be told by yet (`unknown`).
+ * (`behind`), or none it can be told by yet (`unknown`). `held` rows are drawn
+ * as they are, because no stream can bring others.
  */
-export type HeldRowsStanding = "current" | "behind" | "unknown";
+export type HeldRowsStanding = "current" | "behind" | "unknown" | "held";
 
 /** The view to be drawn from a store. */
 export interface FirstScreenView {
@@ -61,6 +62,24 @@ interface OldestHeld {
 }
 
 /**
+ * Whether `state` holds the first screen of a view as it is, with nothing left
+ * to load.
+ */
+export function holdsFirstScreen(
+  state: ChatSessionState,
+  index: TranscriptIndex,
+  opening: ViewOpening,
+): boolean {
+  const view: FirstScreenView = {
+    index,
+    opening,
+    replaces: true,
+    standing: "current",
+  };
+  return firstScreenOf(state, view, null).loaded;
+}
+
+/**
  * Whether the first screen of a view has its rows, so that the view can be
  * drawn without a grey one. Until then it loads them, as the list would once it
  * is drawn. The answer holds for the store: a row that arrives later without
@@ -88,7 +107,8 @@ export function useFirstScreenLoaded(
     oldestHeld?.store === store && oldestHeld.opening === opening
       ? oldestHeld
       : null;
-  const waits = standing === "unknown" || settled?.store !== store;
+  const waits =
+    standing !== "held" && (standing === "unknown" || settled?.store !== store);
   const screen = useStoreWithEqualityFn(
     store,
     (state) => {

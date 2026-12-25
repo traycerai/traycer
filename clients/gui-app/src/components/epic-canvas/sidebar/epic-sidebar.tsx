@@ -142,6 +142,8 @@ import {
   type RootCreatePanelId,
 } from "@/stores/epics/left-panel-store";
 import { type LeftPanelId, type RailPanelId } from "@/lib/left-panel-ids";
+import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
+import { useOpenPanelSearch } from "@/components/epic-canvas/sidebar/use-open-panel-search";
 import {
   useLayoutRail,
   usePanelVisibilityOverrides,
@@ -223,7 +225,6 @@ import {
   type EpicNodeKind,
 } from "@/lib/artifacts/node-display";
 import { useArtifactSearchAvailable } from "@/components/epic-canvas/sidebar/artifact-search-availability";
-import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
 import {
   usePanelHeaderMenuOpen,
   usePanelHeaderMenuStore,
@@ -945,7 +946,8 @@ export function EpicLeftPanelLoadingHost(props: EpicLeftPanelHostProps) {
 /**
  * One rail panel on its own, its header over its body, exactly as the desktop
  * column draws a panel the rail does not stack. The phone's task drawer shows
- * Agents and Artifacts through it, so they read as they do on desktop.
+ * Artifacts through it, so it reads as it does on desktop, without the
+ * collapse: the drawer's tabs already show one panel at a time.
  */
 export function EpicLeftPanelLoneSection(props: {
   readonly epicId: string;
@@ -1001,8 +1003,7 @@ export function LeftPanelBody(props: {
   const { epicId, tabId, panels } = props;
   const top = panels[0].id;
   const topCollapsed = useEpicLeftPanelStore(
-    (s) =>
-      collapsesAlone(top) && s.panelSectionCollapsedByPanelId[top] === true,
+    (s) => s.panelSectionCollapsedByPanelId[top] === true,
   );
   const bodyDropData = useMemo<EpicCanvasDropTargetData>(
     () => ({
@@ -1036,11 +1037,7 @@ export function LeftPanelBody(props: {
           epicId={epicId}
           tabId={tabId}
           panel={panels[0]}
-          // A lone panel IS the sidebar body, so only Bots is collapsible in
-          // it, and a flag left in a record by a pair the user has since
-          // taken apart is inert on any other panel rather than obeyed
-          // (L-157).
-          collapsible={collapsesAlone(top)}
+          collapsible
           collapsed={topCollapsed}
         />
       )}
@@ -1053,14 +1050,6 @@ export function LeftPanelBody(props: {
       )}
     </div>
   );
-}
-
-/**
- * Whether a panel's section collapses with no other section open: Bots does,
- * and its own chevron opens it again.
- */
-function collapsesAlone(panelId: RailPanelId): boolean {
-  return panelId === "bots";
 }
 
 /**
@@ -1102,8 +1091,9 @@ function useLeftPanelBodyDropCue(
  *
  * A COLLAPSED section hands its space to the open members rather than leaving
  * a gap: it goes `flex-none` at its header height, and the handles and
- * weights are the open members' alone. A lone panel has no other member to hand
- * its space to, so of those only Bots collapses (`collapsesAlone`).
+ * weights are the open members' alone. Every member can collapse, the last
+ * open one too: the column is then its headers over empty space, and each
+ * header's chevron opens its section again.
  */
 const SECTION_SPLIT_GROUP_ID = "epic-left-panel-sections";
 /** Old `minSize="2rem"` floor, now enforced by the custom handle. */
@@ -1124,23 +1114,8 @@ function StackedPanelSections(props: {
   const collapsedById = useEpicLeftPanelStore(
     (s) => s.panelSectionCollapsedByPanelId,
   );
-  // At least one member of a stack without Bots is open, whatever the flags
-  // say (L-170, L-181). The flags are per panel and outlive the stack:
-  // unstacking or hiding the one member that was open leaves a stack of
-  // members that were all collapsed, and drawing that as title rows over an
-  // empty column is the state the last-open rule exists to rule out. The top
-  // member opens in that case; its flag is left alone, so the rule costs
-  // nothing once another member opens. A stack with Bots needs no opening:
-  // Bots collapses last too.
-  const { collapsedFlags, expanded, fractions, referenceSum } = useMemo(() => {
-    const opensTop = panels.every(
-      (panel) => collapsedById[panel.id] === true && !collapsesAlone(panel.id),
-    );
-    const flags = panels.map(
-      (panel, index) =>
-        collapsedById[panel.id] === true && !(opensTop && index === 0),
-    );
-    const open = panels.filter((_panel, index) => !flags[index]);
+  const { expanded, fractions, referenceSum } = useMemo(() => {
+    const open = panels.filter((panel) => collapsedById[panel.id] !== true);
     const fallback = 100 / open.length;
     const weights = open.map((panel) => {
       const stored = weightsByPanelId[panel.id];
@@ -1149,7 +1124,6 @@ function StackedPanelSections(props: {
     });
     const sum = weights.reduce((acc, weight) => acc + weight, 0);
     return {
-      collapsedFlags: flags,
       expanded: open,
       fractions: weights.map((weight) => weight / sum),
       referenceSum: sum,
@@ -1166,11 +1140,6 @@ function StackedPanelSections(props: {
     },
     [expanded, referenceSum, setPanelSectionWeights],
   );
-  // Whether this member may be collapsed: never the last expanded one of the
-  // stack, unless it is Bots (L-170, L-181). A member that is collapsed keeps
-  // its control, because that control is its Expand.
-  const collapsibleFor = (panelId: RailPanelId, collapsed: boolean): boolean =>
-    collapsed || expanded.length > 1 || collapsesAlone(panelId);
   // The open members split the column on their stored weights with a handle
   // between each two; a collapsed member is its header alone, drawn inside
   // the split child of the open member above it (or ahead of the split when
@@ -1178,15 +1147,15 @@ function StackedPanelSections(props: {
   // and resizes only open members.
   const leading: ReactNode[] = [];
   const groups: { panel: LeftPanelDefinition; trailing: ReactNode[] }[] = [];
-  panels.forEach((panel, index) => {
-    const collapsed = collapsedFlags[index];
+  panels.forEach((panel) => {
+    const collapsed = collapsedById[panel.id] === true;
     const section = (
       <LeftPanelSection
         key={panel.id}
         epicId={epicId}
         tabId={tabId}
         panel={panel}
-        collapsible={collapsibleFor(panel.id, collapsed)}
+        collapsible
         collapsed={collapsed}
       />
     );
@@ -1231,7 +1200,7 @@ function LeftPanelSection(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly panel: LeftPanelDefinition;
-  /** Whether this section offers a collapse control at all (L-157, L-170). */
+  /** False only in the phone's drawer, where a section is a tab of its own. */
   readonly collapsible: boolean;
   readonly collapsed: boolean;
 }) {
@@ -1298,10 +1267,6 @@ function LeftPanelSectionContent(props: {
   readonly collapsed: boolean;
 }) {
   const Body = props.panel.Body;
-  // Both facts are decided by the BODY, which is the only thing that can see
-  // the stack: whether this section may be collapsed at all, and whether it
-  // is. Only Bots collapses alone (L-157) or as the last expanded member of a
-  // stack (L-170).
   const collapsed = props.collapsed;
   return (
     <section
@@ -2450,7 +2415,7 @@ function PanelHeaderMoreMenuTrigger(props: {
 
 function useHeaderMenu(
   tabId: string,
-  panelId: LeftPanelId,
+  panelId: RailPanelId,
 ): {
   readonly open: boolean;
   readonly handleOpenChange: (open: boolean) => void;
@@ -2458,7 +2423,7 @@ function useHeaderMenu(
 } {
   const open = usePanelHeaderMenuOpen(tabId, panelId, "more");
   const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
-  const openSearch = usePanelHeaderSearchStore((state) => state.openSearch);
+  const openSearch = useOpenPanelSearch(tabId, panelId);
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
       setMenuOpen(tabId, panelId, "more", nextOpen);
@@ -2471,7 +2436,7 @@ function useHeaderMenu(
   // its trigger, taking the caret out of the search input.
   const openPanelSearch = useCallback(() => {
     setMenuOpen(tabId, panelId, "more", false);
-    openSearch(tabId, panelId, "");
+    openSearch();
   }, [openSearch, panelId, setMenuOpen, tabId]);
   return { open, handleOpenChange, openPanelSearch };
 }
@@ -2488,6 +2453,9 @@ function ArtifactHeaderMoreMenu(props: {
   const filtered = useArtifactTypeFilter(props.epicId).length > 0;
   const menu = useHeaderMenu(props.tabId, "artifacts");
   const placement = useHeaderMenuPlacement();
+  // Collapse all and Select act on the tree's rows, which a folded section
+  // does not draw.
+  const folded = use(PanelSectionFoldedContext);
 
   return (
     <DropdownMenu open={menu.open} onOpenChange={menu.handleOpenChange}>
@@ -2515,12 +2483,15 @@ function ArtifactHeaderMoreMenu(props: {
           </DropdownMenuItem>
         ) : null}
         <DeletedArtifactsOpenMenuItem epicId={props.epicId} />
-        <DropdownMenuItem disabled={filtered} onSelect={props.onCollapseAll}>
+        <DropdownMenuItem
+          disabled={filtered || folded}
+          onSelect={props.onCollapseAll}
+        >
           <CopyMinus className="size-4" />
           Collapse all
         </DropdownMenuItem>
         <DropdownMenuItem
-          disabled={filtered || !props.canSelect}
+          disabled={filtered || folded || !props.canSelect}
           onSelect={props.enterSelection}
         >
           <ListChecks className="size-4" />

@@ -45,6 +45,7 @@ function handedOver(
     },
     ROWS,
     ROWS,
+    { index: DETAILED.skeleton, held: ROWS },
   );
   if (place === null) throw new Error("expected a place");
   return place;
@@ -143,6 +144,7 @@ describe("openingScreenOrdinals for a place the other view handed over", () => {
       },
       [],
       [],
+      { index: [], held: [] },
     );
     if (place === null) throw new Error("expected a place");
 
@@ -218,4 +220,133 @@ describe("openingScreenOrdinals for a reader who left off at an agent's message"
   it("does not wait for a message Focused leaves out", () => {
     expect(opensOn(fromAgent("none"), "focused", place)).not.toContain(120);
   });
+});
+
+/** The answer at row `at` of `DETAILED`, loaded. */
+const answerAt = (at: number) => ({
+  ...makeMessageAt(at, "assistant", at),
+  id: `row-${String(at)}`,
+});
+
+/** The Focused index that lists those of `DETAILED`'s rows. */
+function focusedListing(rows: readonly number[]): TranscriptWindow {
+  return {
+    ...focused(DETAILED),
+    rowCount: rows.length,
+    skeleton: rows.map((at) => DETAILED.skeleton[at]),
+  };
+}
+
+/**
+ * The first rows Focused opens on for a reader at row 120 of a Detailed view
+ * that holds `held`, of which Focused draws `drawn`.
+ */
+function focusedOpensOn(input: {
+  readonly held: readonly number[];
+  readonly drawn: readonly number[];
+  readonly listed: readonly number[];
+}): readonly (string | undefined)[] {
+  const held = input.held.map(answerAt);
+  const place = placeInOtherView(
+    {
+      mode: "free-scrolling",
+      anchorMessageId: "row-120",
+      anchorRowKey: "row-120",
+      anchorIndex: 120,
+      offset: 0,
+    },
+    held,
+    input.drawn.map(answerAt),
+    { index: DETAILED.skeleton, held },
+  );
+  if (place === null) throw new Error("expected a place");
+  const window = focusedListing(input.listed);
+  return (opensOn(window, "focused", place) ?? [])
+    .slice(0, 3)
+    .map((ordinal) => window.skeleton[ordinal]?.rowId);
+}
+
+describe("a place handed over by a view that holds few of its rows", () => {
+  const around = rowsFrom(113, 131);
+  const tail = rowsFrom(180, 199);
+
+  it("opens at the row drawn above the reader, not at the newest rows it holds", () => {
+    expect(
+      focusedOpensOn({
+        held: [...around, ...tail],
+        drawn: tail,
+        listed: [50, 99, ...tail],
+      }),
+    ).toEqual(["row-50", "row-99", "row-180"]);
+  });
+
+  it("does not pass over a row it has not loaded for one it holds further up", () => {
+    const head = rowsFrom(0, 5);
+
+    expect(
+      focusedOpensOn({
+        held: [...head, ...around],
+        drawn: head,
+        listed: [...head, 99, ...tail],
+      }),
+    ).toEqual(["row-5", "row-99", "row-180"]);
+  });
+
+  it("opens at the next row below where Focused draws none above", () => {
+    expect(
+      focusedOpensOn({
+        held: [...around, ...tail],
+        drawn: tail,
+        listed: [150, 151, ...tail],
+      }),
+    ).toEqual(["row-150", "row-151", "row-180"]);
+  });
+});
+
+describe("a place handed over from far inside a run Focused leaves out", () => {
+  it.each([501, 5_000])(
+    "opens at the row drawn above the reader with %d rows between them",
+    (between) => {
+      // A person's message, the report Focused draws, then the run.
+      const reader = 21 + between;
+      const detailed = withRows(
+        windowFrom({
+          rowCount: reader + 40,
+          heldFrom: reader + 40,
+          byteLength: 0,
+        }),
+        (entry, ordinal) =>
+          ordinal === 10 ? { ...entry, role: "user" } : entry,
+      );
+      const tail = rowsFrom(reader + 20, reader + 39);
+      const held = [...rowsFrom(reader - 7, reader + 11), ...tail].map(
+        answerAt,
+      );
+      const place = placeInOtherView(
+        {
+          mode: "free-scrolling",
+          anchorMessageId: `row-${String(reader)}`,
+          anchorRowKey: `row-${String(reader)}`,
+          anchorIndex: reader,
+          offset: 0,
+        },
+        held,
+        tail.map(answerAt),
+        { index: detailed.skeleton, held },
+      );
+      if (place === null) throw new Error("expected a place");
+      const listed = [10, 20, ...tail];
+      const window: TranscriptWindow = {
+        ...focused(detailed),
+        rowCount: listed.length,
+        skeleton: listed.map((at) => detailed.skeleton[at]),
+      };
+
+      expect(
+        (opensOn(window, "focused", place) ?? [])
+          .slice(0, 3)
+          .map((ordinal) => window.skeleton[ordinal]?.rowId),
+      ).toEqual(["row-10", "row-20", `row-${String(reader + 20)}`]);
+    },
+  );
 });

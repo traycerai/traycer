@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { placeInOtherView } from "@/components/chat/chat-reader-anchor";
+import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import { skeletonEntry } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 import type {
   SavedChatReaderAnchorReading,
   SavedChatTabScrollState,
@@ -34,6 +37,9 @@ function readingOf(
   };
 }
 
+/** A transcript held whole, with no index of its rows. */
+const NO_INDEX = { index: [], held: [] };
+
 function textSegment(id: string): MessageSegment {
   return { id, kind: "text", markdown: id, isStreaming: false };
 }
@@ -53,7 +59,7 @@ function partFor(
   place: SavedChatTabScrollState,
   drawn: readonly string[],
 ): string | null | undefined {
-  return placeInOtherView(place, [LONG_TURN], [turnOf(1, drawn)])
+  return placeInOtherView(place, [LONG_TURN], [turnOf(1, drawn)], NO_INDEX)
     ?.anchorMessageId;
 }
 
@@ -73,7 +79,9 @@ describe("a reading place carried to the chat's other view", () => {
       offset: 0,
     };
 
-    expect(placeInOtherView(atEnd, [LONG_TURN], [LONG_TURN])).toBe(atEnd);
+    expect(placeInOtherView(atEnd, [LONG_TURN], [LONG_TURN], NO_INDEX)).toBe(
+      atEnd,
+    );
   });
 
   it("hands nothing over for a free scroll that names no row", () => {
@@ -84,16 +92,20 @@ describe("a reading place carried to the chat's other view", () => {
       offset: 0,
     };
 
-    expect(placeInOtherView(unnamed, [LONG_TURN], [LONG_TURN])).toBeNull();
+    expect(
+      placeInOtherView(unnamed, [LONG_TURN], [LONG_TURN], NO_INDEX),
+    ).toBeNull();
   });
 
   it("keeps the place in a message that is not loaded", () => {
     const place = placeAt("unloaded", 12);
 
-    expect(placeInOtherView(place, [LONG_TURN], [LONG_TURN])).toEqual({
-      ...place,
-      standIns: [],
-    });
+    expect(placeInOtherView(place, [LONG_TURN], [LONG_TURN], NO_INDEX)).toEqual(
+      {
+        ...place,
+        standIns: [],
+      },
+    );
   });
 
   it("names the other view's part that holds the block being read", () => {
@@ -101,6 +113,7 @@ describe("a reading place carried to the chat's other view", () => {
       readingIn("report"),
       [LONG_TURN],
       [turnOf(1, ["work", "report"])],
+      NO_INDEX,
     );
 
     expect(other?.anchorMessageId).toBe(`${LONG_TURN.id}#report`);
@@ -139,6 +152,7 @@ describe("a reading place carried to the chat's other view", () => {
       readingIn("report"),
       [above, LONG_TURN, below],
       [above, below],
+      NO_INDEX,
     );
 
     expect(other?.anchorMessageId).toBe(`${above.id}#answered`);
@@ -153,6 +167,7 @@ describe("a reading place carried to the chat's other view", () => {
       readingIn("report"),
       [above, LONG_TURN, below],
       [below],
+      NO_INDEX,
     );
 
     expect(other?.anchorMessageId).toBe(`${below.id}#asked`);
@@ -172,11 +187,39 @@ describe("a reading place carried to the chat's other view", () => {
       },
       messages,
       messages,
+      NO_INDEX,
     );
 
     expect(other?.standIns).toEqual(nearestFifty.map(({ id }) => id));
     // The rows this view shows around the message can be others in that one.
     expect(other?.readerAnchorFallbacks).toBeUndefined();
+  });
+
+  it("names the rows above an unloaded one as far as a message the person wrote", () => {
+    const answer = requestAnswerMessageId("approval");
+    const index: RowSkeletonEntry[] = [
+      skeletonEntry("older"),
+      { ...skeletonEntry("asked"), role: "user" },
+      skeletonEntry("report"),
+      { ...skeletonEntry("from-agent"), role: "user", sentByAgent: true },
+      { ...skeletonEntry("reaction"), role: "user", personReaction: true },
+      { ...skeletonEntry(answer), role: "user" },
+      skeletonEntry("read"),
+      skeletonEntry("newer"),
+    ];
+
+    const other = placeInOtherView(placeAt("read", 0), [], [], {
+      index,
+      held: [],
+    });
+
+    expect(other?.standIns).toEqual([
+      answer,
+      "reaction",
+      "from-agent",
+      "report",
+      "asked",
+    ]);
   });
 
   it("names a person's message by its row alone, with no block to look for", () => {
@@ -185,7 +228,12 @@ describe("a reading place carried to the chat's other view", () => {
       segments: [textSegment("words")],
     };
 
-    const other = placeInOtherView(placeAt(asked.id, 0), [asked], [asked]);
+    const other = placeInOtherView(
+      placeAt(asked.id, 0),
+      [asked],
+      [asked],
+      NO_INDEX,
+    );
 
     expect(other?.anchorMessageId).toBe(asked.id);
     // No message stands above it, and the place is still a handed-over one.
@@ -198,7 +246,7 @@ describe("a reading place carried to the chat's other view", () => {
       readerAnchorReading: readingOf(LONG_TURN.id, "plan", 420),
     };
 
-    const other = placeInOtherView(place, [LONG_TURN], [LONG_TURN]);
+    const other = placeInOtherView(place, [LONG_TURN], [LONG_TURN], NO_INDEX);
 
     expect(other?.offset).toBe(0);
     expect(other?.readerAnchorReading?.offsetInRow).toBe(120);

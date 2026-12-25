@@ -194,6 +194,7 @@ describe("TabItemIcon for a chat tab", () => {
       unreadFailure: false,
       unreadDone: false,
       unreadCount: 0,
+      unreadWorthReading: false,
     };
 
     __setAgentActivityStateForTests(
@@ -260,6 +261,7 @@ describe("TabItemIcon for a chat tab", () => {
         unreadFailure: false,
         unreadDone: false,
         unreadCount: 1,
+        unreadWorthReading: false,
         ...state,
       });
       expect(icon.querySelector(".lucide-message-square")).not.toBeNull();

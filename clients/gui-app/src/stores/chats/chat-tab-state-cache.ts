@@ -29,7 +29,8 @@ export interface SavedChatTabScrollState {
    * Set, empty included, where the place was not read off the view it is for:
    * handed over by the chat's other view, or made for a jump. Which rows this
    * view shows around the anchor is not known then. Holds the ids of the rows
-   * above the anchor's, nearest first, for a view that has no such row.
+   * for a view that has no such row, the best first: those above the anchor's,
+   * nearest first, and after them any below it.
    */
   readonly standIns?: readonly string[];
   /** The paragraph the reader was reading in the anchor row. Absent in saved

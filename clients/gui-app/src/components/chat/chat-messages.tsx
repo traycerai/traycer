@@ -5947,7 +5947,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const place =
         captureLiveChatTabScrollSnapshot() ?? peekSavedChatTabState(identity);
       const others = courierSkin ? messages : projectForBotView();
-      return place && placeInOtherView(place, renderedMessages, others);
+      return (
+        place &&
+        placeInOtherView(place, renderedMessages, others, {
+          index: rowSkeleton,
+          held: messages,
+        })
+      );
     },
   );
   const placeForOtherViewRef = useRef<() => SavedChatTabScrollState | null>(

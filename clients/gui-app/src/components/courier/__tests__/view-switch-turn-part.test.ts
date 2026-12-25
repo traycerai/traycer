@@ -139,6 +139,9 @@ const CASES = [...FOCUSED_FIXTURES, notesAndSends()].flatMap((fixture) =>
   })),
 );
 
+/** A transcript held whole, with no index of its rows. */
+const NO_INDEX = { index: [], held: [] };
+
 describe("a switch inside a long turn", () => {
   it.each(CASES)(
     "opens Detailed at the part that draws what is read in Focused: $title",
@@ -146,7 +149,12 @@ describe("a switch inside a long turn", () => {
       const { whole, short } = windowsOf(fixture);
       const shown = inFocused(fixture, peers, short);
       for (const { row, blockId } of readersOf(shown)) {
-        const place = placeInOtherView(readingAt(row, blockId), shown, short);
+        const place = placeInOtherView(
+          readingAt(row, blockId),
+          shown,
+          short,
+          NO_INDEX,
+        );
         const detailed = whole.find(({ id }) => id === row.id);
         if (place === null || detailed === undefined)
           throw new Error(`Detailed has no row for ${row.id}`);
@@ -170,6 +178,7 @@ describe("a switch inside a long turn", () => {
           readingAt(row, blockId),
           whole,
           wholeInFocused,
+          NO_INDEX,
         );
         if (place === null) throw new Error("expected a place");
         const openedAt = (rows: readonly ChatMessage[]) =>
@@ -191,6 +200,7 @@ describe("a switch inside a long turn", () => {
         readingAt(reader.row, blockId),
         shown,
         short,
+        NO_INDEX,
       );
       return place && placeInDrawnPart(place, whole)?.anchorMessageId;
     });

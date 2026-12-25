@@ -2027,6 +2027,7 @@ describe("createElectronTabs", () => {
         status: "ready",
         viewed: true,
         userActivated: false,
+        inUse: false,
       },
     ]);
   });
