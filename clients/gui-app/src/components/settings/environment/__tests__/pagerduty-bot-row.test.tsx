@@ -439,6 +439,32 @@ describe("what a bot received from PagerDuty", () => {
     ]);
   });
 
+  it("keeps paging when cleared incidents leave an empty page with a next cursor", async () => {
+    const clearedPages = {
+      "": { received: [], next: "cursor-cleared" },
+      "cursor-cleared": pages[""],
+      "cursor-2": pages["cursor-2"],
+    };
+    const drawn = await draw(
+      { bots: [listening({ lastEvent: LAST_EVENT })], pages: clearedPages },
+      null,
+    );
+    const bot = await openBot("PagerDuty");
+    await userEvent.click(
+      within(bot).getByRole("button", { name: `Last incident ${clock(AT)}` }),
+    );
+    const list = await screen.findByRole("dialog", {
+      name: "What Build bot received",
+    });
+
+    await within(list).findByText("Checkout is failing");
+    expect(within(list).queryByText("No incidents")).toBeNull();
+    expect(
+      within(list).getByRole("button", { name: "Show older" }),
+    ).toBeTruthy();
+    expect(drawn.server.sent("received.list")).toHaveLength(2);
+  });
+
   it("opens the chat at the event a pressed row stands for", async () => {
     opening.chat = chatProjection("thread-1", {
       chatKind: "bot",
@@ -475,6 +501,7 @@ describe("a PagerDuty bot whose computer is off", () => {
 
     const bot = await openBot("PagerDuty");
 
+    expect(standingOf(connectorNamed("PagerDuty"))).toBe("Connected · acme");
     expect(
       within(bot).getByText(`Sam's Mac is off since ${clock(AT)}`),
     ).toBeTruthy();

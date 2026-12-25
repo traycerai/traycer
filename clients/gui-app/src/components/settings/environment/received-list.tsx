@@ -95,7 +95,7 @@ function ReceivedRows(props: {
   // An answer in place stays when a later page fails.
   const older = events.length > 0;
   const showMore = (): void => {
-    void (older ? read.fetchNextPage() : read.refetch());
+    void (hasNextPage ? read.fetchNextPage() : read.refetch());
   };
   return (
     <div className="flex min-w-0 flex-col divide-y text-ui-sm">
@@ -132,8 +132,8 @@ function endOf(read: {
 }): ListEnd {
   if (read.isFetching) return "loading";
   if (read.isError) return "failed";
-  if (!read.older) return "none";
-  return read.hasNextPage ? "more" : null;
+  if (read.hasNextPage) return "more";
+  return read.older ? null : "none";
 }
 
 /** What stands under the rows, or in their place. */

@@ -24,6 +24,9 @@ export type ConnectorReceivedFrom = Pick<
   "environmentId" | "provider" | "installKey"
 >;
 
+/** Cleared deliveries leave empty pages; walk past this many in one read. */
+const EMPTY_PAGE_LIMIT = 10;
+
 /**
  * What one connection sent a bot, newest first, a page at a time. It reads
  * whenever it is mounted, so a caller mounts it only while its list is shown.
@@ -48,16 +51,26 @@ export function useConnectorReceived(
       // The next opening asks again: more may have come.
       gcTime: 0,
       initialPageParam: null,
-      queryFn: async ({ pageParam }) => {
-        const { page } = await sendBotConnectorRead(viewer, {
-          op: "received.list",
-          query: {
-            ...bot,
-            ...from,
-            ...(pageParam === null ? {} : { before: pageParam }),
-          },
-        });
-        return page;
+      queryFn: async ({ pageParam, signal }) => {
+        let before = pageParam;
+        for (let step = 0; ; step += 1) {
+          const { page } = await sendBotConnectorRead(viewer, {
+            op: "received.list",
+            query: {
+              ...bot,
+              ...from,
+              ...(before === null ? {} : { before }),
+            },
+          });
+          if (
+            page.received.length > 0 ||
+            page.next === null ||
+            step + 1 >= EMPTY_PAGE_LIMIT ||
+            signal.aborted
+          )
+            return page;
+          before = page.next;
+        }
       },
       getNextPageParam: ({ next }) => next,
       select: ({ pages }: InfiniteData<ConnectorReceivedResponse>) =>

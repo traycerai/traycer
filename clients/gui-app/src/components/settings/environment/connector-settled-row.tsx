@@ -116,11 +116,11 @@ interface ConnectorStanding {
 /** Names the account, or the computers whose bots can't answer now. */
 function connectedStanding(
   listing: ConnectorListing,
-  usedBy: ConnectorBots,
+  usedBy: ConnectorBots | null,
   address: string | null,
 ): ConnectorStanding {
   const off =
-    listing.catalogueId === "pagerduty"
+    usedBy !== null && listing.catalogueId === "pagerduty"
       ? connectorComputersOff(listedBots(usedBy)?.bots ?? [])
       : null;
   if (off !== null) return { tone: "waiting", line: COPY.connected(off) };
@@ -132,7 +132,7 @@ function connectedStanding(
 
 function standingLine(
   listing: ConnectorListing,
-  usedBy: ConnectorBots,
+  usedBy: ConnectorBots | null,
 ): ConnectorStanding | null {
   const { server, managed } = listing;
   const address =
@@ -394,6 +394,13 @@ function addedRowClass(added: unknown): string | undefined {
   return added === null ? undefined : "connector-row-connected";
 }
 
+function closedRowBots(
+  usedBy: ConnectorBots,
+  listed: unknown,
+): ConnectorBots | null {
+  return listed === null ? usedBy : null;
+}
+
 /** Someone who may only read the tools there has nothing a write could hold. */
 function menuHeld(
   page: ConnectorListPage,
@@ -438,7 +445,7 @@ function SettledRow(
           <Standing
             listing={listing}
             refusal={webhook.refusal}
-            usedBy={usedBy}
+            usedBy={closedRowBots(usedBy, listed)}
           />
         }
         actions={
@@ -547,7 +554,7 @@ function Standing(props: {
   readonly listing: ConnectorListing;
   /** What Switch on was just refused for, which says more than the standing. */
   readonly refusal: ConnectorFailureLine | null;
-  readonly usedBy: ConnectorBots;
+  readonly usedBy: ConnectorBots | null;
 }): ReactNode {
   const { listing, refusal } = props;
   const { name, catalogueId } = listing;

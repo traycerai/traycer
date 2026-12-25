@@ -152,6 +152,14 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "parse-runs-callbacks countNameSchema.safeParse (protocol/src/environment/connector-bot-settings.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.enum with no refine or transform callback; the call sits in a transform callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
     "method-on-non-schema admitted.includes (protocol/src/host/factory-dashboard/schemas.ts)",
     {
       count: 1,
@@ -1565,6 +1573,10 @@ describe("allow-list premises", () => {
       {
         file: "protocol/src/persistence/epic/outside-conversation.ts",
         name: "listeningLevelSchema",
+      },
+      {
+        file: "protocol/src/environment/connector-bot-settings.ts",
+        name: "countNameSchema",
       },
     ]) {
       const initializer = topLevelInitializer(file, name);
