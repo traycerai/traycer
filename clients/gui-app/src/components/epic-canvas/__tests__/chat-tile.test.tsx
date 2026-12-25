@@ -9333,6 +9333,7 @@ describe("<ChatTile />", () => {
           tabId={props.tabId}
           selected
           globallyActive
+          hosted
         />
         <ChatTile
           node={node}

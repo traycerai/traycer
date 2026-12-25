@@ -1,4 +1,5 @@
 import { useCallback } from "react";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { parseHttpUrl } from "@/lib/browser-view/browser-tab-display";
 import { isConfigurableLinkKind, type LinkKind } from "@/lib/links/link-kind";
 import { useLinkTarget } from "@/lib/links/link-target-context";
@@ -199,7 +200,10 @@ function useLinkOpeners(): LinkOpeners {
   // inversion both collapse to the OS browser, exactly as on a surface with
   // no canvas behind it. Read at render, like every `isMobileApp()` reader:
   // the Capacitor entry sets it before the first render.
-  const target = isMobileApp() ? null : linkTarget;
+  //
+  // The assistant's screen is one chat, with no tab to put a page in.
+  const oneChat = useIsAssistantTask(linkTarget?.epicId ?? null);
+  const target = isMobileApp() || oneChat ? null : linkTarget;
   const openBrowserUrl = useOpenBrowserUrl();
   const isRemoteLoopback = useIsRemoteLoopbackUrl();
   const { isPending, mutateAsync } = useOpenExternalLink();
@@ -239,7 +243,8 @@ function useLinkOpeners(): LinkOpeners {
       }
       const inAppTarget = onlyInApp ? linkTarget : target;
       if (inAppTarget === null) {
-        // This surface has no in-app destination, including the mobile app.
+        // This surface has no in-app destination, as in the mobile app and on
+        // the assistant's screen.
         return openInOsBrowser(webUrl);
       }
       openBrowserUrl({

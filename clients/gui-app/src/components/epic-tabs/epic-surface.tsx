@@ -4,6 +4,7 @@ import { MobileEpicHeaderActionsBinder } from "@/components/epic-canvas/mobile/e
 import { ArtifactFolderActivationBridge } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useArrangementValue } from "@/lib/layout-overrides";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
@@ -36,18 +37,21 @@ interface EpicSurfaceProps {
  */
 export function EpicSurface(props: EpicSurfaceProps) {
   const isMobile = useIsMobileViewport();
+  const assistantTask = useIsAssistantTask(props.epicId);
   const sidebarSide = useArrangementValue("sidebarSide");
   // Phones present one full-screen surface at a time: the epic sidebar
   // (artifact/chat/terminal tree + resize rail) is dropped below md so the
   // pane container spans the full width. Its navigation re-homes into the
   // mobile tile switcher. Desktop (>=768px) is unaffected.
-  const sidebarColumn = isMobile ? null : (
-    <EpicSidebarColumn
-      epicId={props.epicId}
-      tabId={props.tabId}
-      side={sidebarSide}
-    />
-  );
+  // The assistant's task has none at any width: its one chat is the screen.
+  const sidebarColumn =
+    isMobile || assistantTask ? null : (
+      <EpicSidebarColumn
+        epicId={props.epicId}
+        tabId={props.tabId}
+        side={sidebarSide}
+      />
+    );
   return (
     <>
       <EpicSessionProvider epicId={props.epicId} tabId={props.tabId}>
@@ -64,7 +68,10 @@ export function EpicSurface(props: EpicSurfaceProps) {
                   tab but the router boots at `/`, leaving the route-active
                   effects below unmounted. Self-gates on mobile, so desktop
                   registers nothing either way. */}
-              <MobileEpicHeaderActionsBinder tabId={props.tabId} />
+              <MobileEpicHeaderActionsBinder
+                epicId={props.epicId}
+                tabId={props.tabId}
+              />
               <ArtifactFolderActivationBridge tabId={props.tabId} />
               <EpicSurfaceRoute epicId={props.epicId} tabId={props.tabId}>
                 <EpicSurfaceSheets

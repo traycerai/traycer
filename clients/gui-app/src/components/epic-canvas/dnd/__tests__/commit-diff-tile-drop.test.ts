@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import {
   BROWSER_TILE_DND_TYPE,
   DIFF_TILE_DND_TYPE,
@@ -14,6 +15,7 @@ import { workspaceFileRefFromTreePath } from "@/components/epic-canvas/workspace
 import { takePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { makeSnapshotCumulativeDiffTile } from "@/lib/chat/snapshot-diff-tile";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
@@ -238,5 +240,49 @@ describe("dropping one payload on the header tab strip twice", () => {
 
     expect(instanceIds).toHaveLength(2);
     expect(instanceIds[0]).not.toBe(instanceIds[1]);
+  });
+});
+
+describe("dropping on the assistant's screen", () => {
+  beforeEach(() => {
+    useAuthStore.setState({
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+    return () => useAuthStore.setState({ contextMetadata: null });
+  });
+
+  it("adds no tile to its canvas", () => {
+    const canvasStore = useEpicCanvasStore.getState();
+    const tabId = canvasStore.openEpicTab(
+      assistantTaskIdFor("user-1"),
+      "Tracy",
+    );
+    canvasStore.openTileInTab(tabId, CHAT_TILE);
+    const before = canvasFor(tabId);
+    const paneId = collectPanes(before.root)[0].id;
+    const navigateNested = vi.fn<NavigateNestedFocus>(
+      (_epicId, _tabId, prepare) => prepare(),
+    );
+
+    const committed = commitResolvedCanvasDrop(
+      {
+        source: diffDrag(tabId, changedFileDiff()),
+        target: {
+          kind: "artifact-tab-group-body",
+          viewTabId: tabId,
+          groupId: paneId,
+          tabCount: 1,
+        },
+        preview: {
+          kind: "artifact-tab-group-body",
+          groupId: paneId,
+          position: "center",
+        },
+      },
+      navigateNested,
+    );
+
+    expect(committed).toBe(false);
+    expect(canvasFor(tabId)).toBe(before);
   });
 });
