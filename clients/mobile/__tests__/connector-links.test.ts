@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
 import { MobileConnectorLinks } from "../src/connector-links";
 
@@ -11,6 +11,10 @@ const link = (catalogueId: string): ConnectorLink => ({
 
 beforeEach(() => {
   window.localStorage.clear();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("MobileConnectorLinks", () => {
@@ -38,6 +42,23 @@ describe("MobileConnectorLinks", () => {
     links.offer(url("gitlab?press=b2"));
 
     expect(handler.mock.calls).toEqual([[link("gitlab")], [link("gitlab")]]);
+  });
+
+  it("opens nothing for a link handled more than a day ago, and opens a new press", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const earlier = new MobileConnectorLinks("traycer-staging");
+    earlier.onConnectorLink(vi.fn());
+    earlier.offer(url("gitlab?press=a1"));
+    vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
+    const links = new MobileConnectorLinks("traycer-staging");
+    const handler = vi.fn();
+    links.onConnectorLink(handler);
+
+    links.offer(url("gitlab?press=a1"));
+    expect(handler).not.toHaveBeenCalled();
+    links.offer(url("gitlab?press=b2"));
+
+    expect(handler.mock.calls).toEqual([[link("gitlab")]]);
   });
 
   it("answers only its own build's scheme", () => {
