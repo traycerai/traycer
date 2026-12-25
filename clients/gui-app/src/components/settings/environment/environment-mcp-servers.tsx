@@ -1770,6 +1770,7 @@ function EnvironmentMcpServers({
         />
         <EnvironmentConnectorList
           page={settings}
+          services={services}
           listings={listings}
           github={githubListing}
           addingKey={addingKey}

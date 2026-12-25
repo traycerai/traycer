@@ -332,6 +332,10 @@ interface ServerState extends PlacesState {
   onSlackAppDisconnect:
     | ((installKey: string) => SlackAppState | BotConnectorSettingsResult)
     | null;
+  /** Answers every `discord.*` request. Null: a server without those routes. */
+  onDiscord:
+    | ((request: DiscordRequest) => Promise<BotConnectorSettingsResult>)
+    | null;
   teamsApp: TeamsAppState;
   /** The environment the answer carries; null only for `unavailable`. */
   teamsEnvironmentId: string;
@@ -1068,6 +1072,33 @@ function isMentionSettingsRequest(
   );
 }
 
+export type DiscordRequest = Extract<
+  BotConnectorSettingsRequest,
+  {
+    op:
+      | "discord.servers"
+      | "discord.add"
+      | "discord.remove"
+      | "discord.disconnect";
+  }
+>;
+
+const NO_DISCORD: BotConnectorSettingsResult = {
+  kind: "ok",
+  answer: { op: "discord.servers", discord: null },
+};
+
+function isDiscordRequest(
+  request: BotConnectorSettingsRequest,
+): request is DiscordRequest {
+  return (
+    request.op === "discord.servers" ||
+    request.op === "discord.add" ||
+    request.op === "discord.remove" ||
+    request.op === "discord.disconnect"
+  );
+}
+
 const DEFAULT_OWN_SLACK_INSTALL_KEY = "11111111-1111-4111-8111-111111111111";
 
 function isSettingsResult(
@@ -1245,6 +1276,16 @@ function answerSettings(
   return { kind: "unavailable" };
 }
 
+async function heldPictureRead(
+  state: ServerState,
+  asked: BotConnectorSettingsResult,
+): Promise<BotConnectorSettingsResult> {
+  const gate = state.pictureGates.shift();
+  if (gate !== undefined) await gate;
+  if (state.onPictureRead !== null) state.onPictureRead();
+  return asked;
+}
+
 export function createServer(init: Partial<ServerState>): Server {
   const state: ServerState = {
     channels: [DISABLED_SLACK],
@@ -1334,6 +1375,7 @@ export function createServer(init: Partial<ServerState>): Server {
     slackAppDisconnectGate: null,
     onSlackAppConnect: null,
     onSlackAppDisconnect: null,
+    onDiscord: null,
     teamsApp: { state: "unavailable" },
     teamsEnvironmentId: "env-0",
     teamsBotAddress: null,
@@ -1360,6 +1402,9 @@ export function createServer(init: Partial<ServerState>): Server {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> => {
     requests.push(request);
+    if (isDiscordRequest(request)) {
+      return state.onDiscord === null ? NO_DISCORD : state.onDiscord(request);
+    }
     const webhook = answerWebhookRequest(state.webhooks, request);
     if (webhook !== null) return webhook;
     if (request.op === "channels.list") {
@@ -1373,14 +1418,9 @@ export function createServer(init: Partial<ServerState>): Server {
       if (state.bindingsGate !== null) await state.bindingsGate;
       return asked;
     }
-    if (request.op === "picture.get") {
-      // As asked, like the bindings: a held read answers what it was asked.
-      const asked = answer(request);
-      const gate = state.pictureGates.shift();
-      if (gate !== undefined) await gate;
-      if (state.onPictureRead !== null) state.onPictureRead();
-      return asked;
-    }
+    // As asked, like the bindings: a held read answers what it was asked.
+    if (request.op === "picture.get")
+      return heldPictureRead(state, answer(request));
     if (request.op === "picture.stage") {
       // As asked, like the reads: a held stage answers what it was asked.
       const asked = answer(request);

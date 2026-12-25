@@ -3115,6 +3115,27 @@ export const chatSyncSchemaSurfaceBaseline = {
                                         "properties": {
                                           "kind": {
                                             "type": "string",
+                                            "const": "missed"
+                                          },
+                                          "from": {
+                                            "type": "number"
+                                          },
+                                          "to": {
+                                            "type": "number"
+                                          }
+                                        },
+                                        "required": [
+                                          "kind",
+                                          "from",
+                                          "to"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
                                             "const": "told"
                                           }
                                         },
@@ -6172,6 +6193,26 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                           "type": "null"
                                                         }
                                                       ]
+                                                    },
+                                                    "server": {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "id": {
+                                                          "type": "string",
+                                                          "minLength": 1,
+                                                          "maxLength": 32
+                                                        },
+                                                        "name": {
+                                                          "type": "string",
+                                                          "minLength": 1,
+                                                          "maxLength": 100
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "id",
+                                                        "name"
+                                                      ],
+                                                      "additionalProperties": false
                                                     }
                                                   },
                                                   "required": [

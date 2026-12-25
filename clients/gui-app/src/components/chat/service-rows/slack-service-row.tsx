@@ -152,6 +152,7 @@ function SlackStanding(props: {
           look="row"
           name="Slack"
           onBack={code.close}
+          locked={props.locked}
         />
       </div>
     );
@@ -159,7 +160,13 @@ function SlackStanding(props: {
     <>
       <StandingStatus status={state.status} look={props.look} />
       <SlackRowButtons slack={slack} state={state} locked={props.locked} />
-      <SlackWaysOn slack={slack} state={state} onEnterCode={code.open} />
+      <SlackWaysOn
+        slack={slack}
+        state={state}
+        onEnterCode={code.open}
+        locked={props.locked}
+        cancelLocked={props.locked}
+      />
     </>
   );
 }

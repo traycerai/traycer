@@ -141,7 +141,9 @@ function reconnectConnectStep(
   const { catalogueId } = service;
   // PagerDuty connected for reading is connected again for notes.
   if (
-    (catalogueId === "slack" || catalogueId === "pagerduty") &&
+    (catalogueId === "slack" ||
+      catalogueId === "pagerduty" ||
+      catalogueId === "discord") &&
     hasDirectEvents(service)
   ) {
     return { kind: "start", provider: catalogueId };

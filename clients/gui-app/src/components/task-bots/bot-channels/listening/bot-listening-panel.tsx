@@ -30,14 +30,21 @@ import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
 import { cn } from "@/lib/utils";
 
-export interface BotListeningPanelProps {
+interface PlacesProps {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
+  /** One of the Discord servers the bot is in. Null: all of the service. */
+  readonly installKey: string | null;
+  /** Discord keeps messages that mention no bot from Traycer. */
+  readonly mentionsOnly: boolean;
+  readonly locked: boolean;
+}
+
+export interface BotListeningPanelProps extends PlacesProps {
   /** How many teams the bot is in. Null for a service without teams. */
   readonly teams: number | null;
   /** The row it hangs from; a phone's sheet needs none. */
   readonly anchor: HTMLElement | null;
-  readonly locked: boolean;
   readonly onClose: () => void;
 }
 
@@ -51,7 +58,8 @@ function focusOnMount(node: HTMLElement | null): void {
  * somebody set, then every place and thread behind the count under them.
  */
 export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
-  const { bot, provider, teams, anchor, locked, onClose } = props;
+  const { teams, anchor, onClose, ...places } = props;
+  const { bot, provider } = places;
   const phone = useBotEditorSheet();
   const [view, setView] = useState<"opened" | "all" | "returned">("opened");
   const name = `Listening in ${connectorProviderLabel(provider)}`;
@@ -87,15 +95,13 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
     </span>
   );
   const body = all ? (
-    <AllPlaces bot={bot} provider={provider} locked={locked} />
+    <AllPlaces {...places} />
   ) : (
     <>
       <WhoCanMessage bot={bot} provider={provider} />
       <SetPlaces
-        bot={bot}
-        provider={provider}
+        {...places}
         teams={teams}
-        locked={locked}
         returned={view === "returned"}
         onAll={() => setView("all")}
       />
@@ -142,12 +148,6 @@ function WhoCanMessage(props: {
   );
 }
 
-interface PlacesProps {
-  readonly bot: ConnectorBotKey;
-  readonly provider: PlacesProvider;
-  readonly locked: boolean;
-}
-
 function rowKey({ place, thread }: ConnectorPlaceRow): string {
   return JSON.stringify([place, thread]);
 }
@@ -174,7 +174,7 @@ function Places(
     readonly children: ReactNode;
   },
 ): ReactNode {
-  const { bot, provider, locked, levels, dense } = props;
+  const { bot, levels, dense } = props;
   return (
     <ul
       aria-label={props.label}
@@ -187,10 +187,12 @@ function Places(
         <ListeningRow key={rowKey(row)} bot={bot} row={row} dense={dense}>
           <ListeningLevelSelect
             bot={bot}
-            provider={provider}
+            provider={props.provider}
+            installKey={props.installKey}
+            mentionsOnly={props.mentionsOnly}
             row={row}
             offered={row.thread === null ? levels.place : levels.thread}
-            locked={locked}
+            locked={props.locked}
           />
         </ListeningRow>
       ))}
@@ -250,8 +252,9 @@ function SetPlaces(
     readonly onAll: () => void;
   },
 ): ReactNode {
-  const { bot, provider, teams } = props;
-  const read = useBotSetPlacesQuery(bot, provider, true);
+  const { returned, onAll, teams, ...places } = props;
+  const { bot, provider, installKey } = places;
+  const read = useBotSetPlacesQuery(bot, provider, installKey, true);
   useRefetchOnWindowFocus(read.refetch);
   const page = read.data;
   if (!page)
@@ -273,8 +276,7 @@ function SetPlaces(
   return (
     <>
       <Places
-        bot={bot}
-        provider={provider}
+        {...places}
         locked={locked}
         label="What it hears"
         rows={rows}
@@ -286,7 +288,9 @@ function SetPlaces(
             {rows.length === 0 ? "Everywhere" : "Everywhere else"}
           </div>
           <div className="mt-0.5 text-ui-xs text-muted-foreground">
-            Mentions, direct messages, threads it follows
+            {props.mentionsOnly
+              ? "Mentions, direct messages"
+              : "Mentions, direct messages, threads it follows"}
           </div>
         </li>
       </Places>
@@ -297,12 +301,12 @@ function SetPlaces(
           </p>
         ) : (
           <Button
-            ref={props.returned ? focusOnMount : undefined}
+            ref={returned ? focusOnMount : undefined}
             type="button"
             variant="muted"
             size="xs"
             className="-mx-[calc(0.5rem+1px)] justify-between pointer-coarse:min-h-11"
-            onClick={props.onAll}
+            onClick={onAll}
           >
             {everything.join(", ")}
             <ChevronRight aria-hidden />
@@ -341,9 +345,9 @@ function placeSections(
 }
 
 function AllPlaces(props: PlacesProps): ReactNode {
-  const { bot, provider } = props;
+  const { bot, provider, installKey } = props;
   const [search, setSearch] = useState("");
-  const read = useBotAllPlacesQuery(bot, provider);
+  const read = useBotAllPlacesQuery(bot, provider, installKey);
   useRefetchOnWindowFocus(read.refetch);
   if (read.data === undefined)
     return (
@@ -400,8 +404,7 @@ function AllPlaces(props: PlacesProps): ReactNode {
             {label}
           </h3>
           <Places
-            bot={bot}
-            provider={provider}
+            {...props}
             locked={locked}
             label={label}
             rows={rows}

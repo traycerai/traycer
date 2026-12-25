@@ -27,6 +27,11 @@ export const connectorPlacesQuerySchema = lazySchema(() =>
      * every place the bot is in and every thread it follows.
      */
     view: z.enum(["set", "all"]),
+    /**
+     * Discord, where a bot can be in several servers: only this one's. A server
+     * that lists no Discord servers refuses it.
+     */
+    installKey: z.string().min(1).max(255).optional(),
     cursor: cursor.optional(),
   }),
 );

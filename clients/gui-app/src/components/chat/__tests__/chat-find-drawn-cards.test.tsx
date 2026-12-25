@@ -13,6 +13,7 @@ import type {
   ChatRequestSettlement,
   ChatRequestStamp,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { ChatRequestListening } from "@traycer/protocol/persistence/epic/outside-conversation";
 import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
@@ -56,6 +57,7 @@ import {
   inputRequest,
   OWNER_ACCESS,
   openRequestSession,
+  permissionRequest,
   questionInput,
   REQUEST_IDS,
   seatRequests,
@@ -280,6 +282,16 @@ interface CardCase {
   readonly left: ReadonlyArray<string>;
 }
 
+const HEAR_ALERTS: ChatRequestListening = {
+  provider: "discord",
+  place: { id: "1", name: "#alerts", kind: "public" },
+  thread: null,
+  threadTitle: null,
+  level: "everything",
+  posts: null,
+  receiver: null,
+};
+
 const PERMISSION_CARDS: ReadonlyArray<CardCase> = [
   ...[null, ALLOWED].flatMap((settled): ReadonlyArray<CardCase> => {
     const state = settled === null ? "open" : "settled";
@@ -352,6 +364,22 @@ const PERMISSION_CARDS: ReadonlyArray<CardCase> = [
     ];
   }),
   {
+    name: "more to hear in a place",
+    segment: (stamp) =>
+      approval(
+        { ...stamp, listening: HEAR_ALERTS },
+        {
+          toolName: "mcp__traycer_a2a__traycer_watch",
+          description: "#alerts: Everything",
+          inputSummary: "discord",
+          command: null,
+        },
+      ),
+    settled: ALLOWED,
+    expected: { [asked]: "#alerts: Everything" },
+    left: ["Use traycer_watch?"],
+  },
+  {
     name: "denied with a note",
     segment: (stamp) =>
       approval(stamp, {
@@ -404,6 +432,29 @@ describe("a permission card's counted words and its drawn ones", () => {
       expectUnits(units, expected, left);
     },
   );
+
+  it("asks to hear more on its own card at the approval block", () => {
+    seatRequests(session, OWNER_ACCESS, [permissionRequest("request-1", {})]);
+    const open = {
+      ...stampOf("request-1", null, null),
+      listening: HEAR_ALERTS,
+    };
+    drawAssistant(
+      assistant([
+        approval(open, {
+          toolName: "mcp__traycer_a2a__traycer_watch",
+          description: "#alerts: Everything",
+          inputSummary: "discord",
+          command: null,
+        }),
+      ]),
+      false,
+    );
+
+    expect(screen.getByRole("button", { name: "Allow" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeDefined();
+    expect(screen.queryByText("Use traycer_watch?")).toBeNull();
+  });
 
   it("is opened by a match once settled", () => {
     seatRequests(session, OWNER_ACCESS, []);
@@ -826,7 +877,21 @@ describe("an answer bubble's counted words and its drawn ones", () => {
     secret: { name: "STRIPE_KEY", reason: "to read invoices" },
   };
 
+  const heard: ChatRequestStamp = { ...permission, listening: HEAR_ALERTS };
+
   it.each([
+    {
+      name: "a denied request to hear more",
+      stamp: heard,
+      segment: approval(heard, {
+        toolName: "mcp__traycer_a2a__traycer_watch",
+        description: "#alerts: Everything",
+        inputSummary: "discord",
+        command: null,
+      }),
+      text: "#alerts: Everything\nafter lunch",
+      left: ["Denied"],
+    },
     {
       name: "a denied permission with a note",
       stamp: permission,

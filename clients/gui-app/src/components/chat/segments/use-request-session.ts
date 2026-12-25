@@ -2,6 +2,8 @@ import { useEffect } from "react";
 import { create, useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { OpenContentBlock } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
+import type { ExternalMessagePlace } from "@traycer/protocol/persistence/epic/outside-conversation";
 import type {
   ChatRequestInput,
   ChatRequestSettlement,
@@ -55,18 +57,23 @@ export type RecordedRequest = {
   | { readonly kind: "secret"; readonly name: string }
 );
 
-/**
- * The settled request `requestId` from the block that raised it, in the
- * transcript this client holds; `null` while it is open or not loaded.
- */
-export function useRecordedRequest(requestId: string): RecordedRequest | null {
+/** The live session of the chat a card is drawn in, or one that holds nothing. */
+function useCardSession() {
   const scope = useChatAttachmentScope();
   const handle = useExistingChatSessionHandle(
     scope?.epicId ?? "",
     scope?.chatId ?? "",
     scope?.hostId ?? null,
   );
-  const store = handle === null ? noSessionSlice : handle.store;
+  return handle === null ? noSessionSlice : handle.store;
+}
+
+/**
+ * The settled request `requestId` from the block that raised it, in the
+ * transcript this client holds; `null` while it is open or not loaded.
+ */
+export function useRecordedRequest(requestId: string): RecordedRequest | null {
+  const store = useCardSession();
   return useStore(
     store,
     useShallow((state) => {
@@ -125,6 +132,114 @@ function recordedRequestOf(
           })
         : listeningAsk(stamp.listening),
   };
+}
+
+type ExternalMessage = Extract<
+  Extract<OpenMessage, { readonly role: "user" }>["message"],
+  { readonly kind: "external" }
+>;
+
+/**
+ * The message a waiting approval answers, for the card that holds the turn: it
+ * has no stamp of its own. The message the running turn started on, while the
+ * turn has been given no other, as the host marks what a turn writes.
+ *
+ * `null` unless the host recorded the approval under the running turn (a
+ * helper's goes under the turn that launched it), and while a sub-agent of an
+ * earlier turn still runs, which can ask inside this one. A judged call has no
+ * record until the judge hands it to the person.
+ */
+export function useRunningTurnMessage(approvalId: string): string | null {
+  const store = useCardSession();
+  return useStore(store, (state) => runningTurnMessageOf(state, approvalId));
+}
+
+function runningTurnMessageOf(
+  state: CardSessionSlice,
+  approvalId: string,
+): string | null {
+  const turn = state.activeTurn;
+  if (turn === null || turn.userMessageId === null) return null;
+  const askedByTurn = state.events.some(
+    (event) =>
+      event.type === "approval.requested" &&
+      event.approvalId === approvalId &&
+      event.turnId === turn.turnId,
+  );
+  if (!askedByTurn) return null;
+  const at = state.messages.findLastIndex(
+    (message) =>
+      message.role === "user" && message.messageId === turn.userMessageId,
+  );
+  if (at === -1) return null;
+  const since = state.messages.slice(at + 1);
+  if (since.some((message) => message.role === "user")) return null;
+  return earlierHelperRuns(state, at) ? null : turn.userMessageId;
+}
+
+/** Whether a sub-agent or workflow from before row `at` is still running. */
+function earlierHelperRuns(state: CardSessionSlice, at: number): boolean {
+  const cardStillOpen = state.messages
+    .slice(0, at)
+    .some(
+      (message) =>
+        message.role === "assistant" &&
+        message.blocks.some(
+          (block) => block.type === "subagent" && block.status === "streaming",
+        ),
+    );
+  if (cardStillOpen) return true;
+  const ofThisTurn = new Set(
+    [
+      ...state.messages
+        .slice(at + 1)
+        .flatMap((message) =>
+          message.role === "assistant" ? message.blocks : [],
+        ),
+      ...(state.liveAssistantMessage?.blocks ?? []),
+    ].map(({ blockId }) => blockId),
+  );
+  return (state.backgroundItems ?? []).some(
+    (item) =>
+      (item.kind === "subagent" || item.kind === "workflow") &&
+      !ofThisTurn.has(item.blockId),
+  );
+}
+
+/** What somebody wrote to the bot in a place outside. */
+export interface OutsideAsk {
+  readonly sender: ExternalMessage["sender"];
+  readonly place: ExternalMessagePlace;
+}
+
+/**
+ * The outside message `messageId` as the transcript this client holds has it.
+ * `null` for a note about the place, and for an event nobody wrote.
+ */
+export function useOutsideAsk(messageId: string | null): OutsideAsk | null {
+  const store = useCardSession();
+  return useStore(
+    store,
+    useShallow((state) =>
+      messageId === null ? null : outsideAskIn(state.messages, messageId),
+    ),
+  );
+}
+
+function outsideAskIn(
+  messages: ReadonlyArray<OpenMessage>,
+  messageId: string,
+): OutsideAsk | null {
+  const record = messages.find(
+    (message) => message.role === "user" && message.messageId === messageId,
+  );
+  if (record?.role !== "user" || record.message.kind !== "external")
+    return null;
+  const { note, place, sender } = record.message;
+  if (place === undefined || place.message === null) return null;
+  return note === undefined || note.kind === "edited"
+    ? { sender, place }
+    : null;
 }
 
 /** What the person has chosen for one field, before it is sent. */
@@ -200,6 +315,10 @@ type CardSessionSlice = Pick<
   | "refusedInterruptRequestIds"
   | "messages"
   | "worktreeBinding"
+  | "activeTurn"
+  | "liveAssistantMessage"
+  | "backgroundItems"
+  | "events"
 >;
 const noSessionSlice = create<CardSessionSlice>()(() => ({
   pendingRequests: [],
@@ -217,6 +336,10 @@ const noSessionSlice = create<CardSessionSlice>()(() => ({
   refusedInterruptRequestIds: [],
   messages: [],
   worktreeBinding: null,
+  activeTurn: null,
+  liveAssistantMessage: null,
+  backgroundItems: undefined,
+  events: [],
 }));
 
 /**

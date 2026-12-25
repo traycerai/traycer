@@ -41,6 +41,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
 
 export const host = {
   methods: new Set<string>(),
@@ -170,6 +171,46 @@ export const STORED: ConnectorBindingWrite = {
     { kind: "mention", parameters: {} },
   ]),
   ...KEY,
+};
+
+/** The server's Discord read for a bot that is live in one Discord server. */
+export const DISCORD_ONLY: BotConnectorSettingsResult = {
+  kind: "ok",
+  answer: {
+    op: "discord.servers",
+    discord: {
+      environmentId: "env-1",
+      servers: [
+        {
+          serverId: "1",
+          name: "Alpha",
+          state: "connected",
+          install: {
+            installKey: "00000000-0000-4000-8000-000000000001",
+            ownershipGeneration: "55555555-5555-4555-8555-555555555555",
+            credentialRevision: 1,
+          },
+          openUrl: "https://discord.com/channels/1",
+          reconnectingSince: null,
+          answersAsTraycer: false,
+          bots: [
+            {
+              ...KEY,
+              id: "33333333-3333-4333-8333-333333333333",
+              title: "Triage Bot",
+              canEdit: true,
+              state: "live",
+              name: "Triage Bot",
+              refusal: null,
+            },
+          ],
+          botCount: 1,
+        },
+      ],
+      waiting: [],
+      readsAllMessages: true,
+    },
+  },
 };
 
 export const PUSH_SCHEMA: ConnectorBindingSchema = {

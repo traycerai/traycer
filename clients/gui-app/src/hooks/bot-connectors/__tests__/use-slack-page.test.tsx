@@ -68,6 +68,8 @@ vi.mock(
 
 const OPEN_TRIP: ReturnView = {
   github: false,
+  discord: null,
+  discordInstall: null,
   key: "slack",
   name: "Slack",
   catalogueId: "slack",
@@ -190,5 +192,20 @@ describe("useSlackPage", () => {
     expect(onEnd).toHaveBeenCalledExactlyOnceWith("attempt_failed", false);
     expect(second.result.current.own).toBe(true);
     expect(slack.listeners.size).toBe(0);
+  });
+
+  it("says it connected when Try again goes through after a refusal", () => {
+    const page = bot("chat-1");
+    const onEnd = vi.fn();
+    const press = open(page, onEnd);
+
+    act(() => press.refused("connector_provider_refused", null, FAILED_TRIP));
+    // Try again keeps the callbacks of the press that was refused.
+    act(() => press.ended?.("connected", false));
+
+    expect(onEnd.mock.calls).toEqual([
+      ["attempt_failed", false],
+      ["connected", false],
+    ]);
   });
 });

@@ -749,7 +749,10 @@ export const connectorStandingActionSchema = lazySchema(() =>
 export type ConnectorStandingAction = z.infer<
   typeof connectorStandingActionSchema
 >;
-/** The action that lets a bot set up its own triggers in a service. */
+/**
+ * The action that lets a bot set itself up in a service: its triggers there,
+ * and in Discord the servers it joins.
+ */
 export const CONNECTOR_SET_UP_ACTION = "set_up";
 /**
  * Whether a yes to {@link CONNECTOR_SET_UP_ACTION} counts only for the account

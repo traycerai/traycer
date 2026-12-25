@@ -30,6 +30,7 @@ export {
   botConnectorQueryKeys,
   isBotConnectorRead,
   isConnectorServiceRead,
+  isDiscordServersRead,
   isGitlabProjectCount,
   isGitlabProjectRead,
   type BotConnectorReadScope,

@@ -1,4 +1,12 @@
 import {
+  DISCORD_ACCOUNT_USER_PATH,
+  DISCORD_ADMIN_LINK_USER_PATH,
+  discordAccountReaderSchema,
+  discordAdminLinkSchema,
+  type DiscordAccount,
+  type DiscordAdminLinkCreate,
+} from "@traycer/protocol/environment/connector-discord-pages";
+import {
   connectorInstallListResponseReaderSchema,
   connectorInstallProvidersResponseReaderSchema,
   connectorInstallStartBodySchema,
@@ -318,6 +326,59 @@ export async function unlinkGithubPerson(
     "unlink",
   );
   parseSettings(answer, githubPersonLinkDeleteResponseReaderSchema);
+}
+
+/**
+ * What a person sends to a Discord server's admin, for a bot that waits there.
+ * It has a link in it that works for days, so it belongs in no log.
+ */
+export async function readDiscordAdminMessage(
+  cloud: EnvironmentCloud,
+  waiting: DiscordAdminLinkCreate,
+): Promise<string> {
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    DISCORD_ADMIN_LINK_USER_PATH,
+    waiting,
+  );
+  return parseSettings(answer, discordAdminLinkSchema.strip()).message;
+}
+
+function discordAccountPath(environmentId: string): string {
+  const query = new URLSearchParams({ environmentId });
+  return `${DISCORD_ACCOUNT_USER_PATH}?${query.toString()}`;
+}
+
+/** The person's own Discord account in one environment. */
+export async function readDiscordAccount(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  signal: AbortSignal,
+): Promise<DiscordAccount> {
+  const answer = await readSettings(
+    cloud,
+    discordAccountPath(environmentId),
+    [],
+    signal,
+  );
+  // An older server links no Discord accounts.
+  if (answer.status === 404) return { linked: false, name: null };
+  return parseSettings(answer, discordAccountReaderSchema);
+}
+
+/** Unlinks the person's own Discord account. None linked is a success. */
+export async function unlinkDiscordAccount(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<DiscordAccount> {
+  const answer = await sendSettings(
+    cloud,
+    "DELETE",
+    discordAccountPath(environmentId),
+    null,
+  );
+  return parseSettings(answer, discordAccountReaderSchema);
 }
 
 /**

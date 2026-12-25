@@ -49,7 +49,7 @@ function PlacesOfBot(props: {
 }): null {
   const { bot, provider, hears } = props;
   const { taskId, botChatId } = bot;
-  const { data, refetch } = useBotSetPlacesQuery(bot, provider, hears);
+  const { data, refetch } = useBotSetPlacesQuery(bot, provider, null, hears);
   const inTurn = useEpicAgentActivity(taskId).turn.has(botChatId);
   useEffect(() => {
     // The bot gives a place away in a turn of its own, and nothing else says so.

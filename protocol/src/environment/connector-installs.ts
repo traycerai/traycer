@@ -15,7 +15,7 @@ const connectorActionToolsSchema = lazySchema(() =>
     updatedAt: z.string().datetime(),
   }),
 );
-const connectorActionInstallSchema = lazySchema(() =>
+export const connectorActionInstallSchema = lazySchema(() =>
   z.strictObject({
     installKey: z.string().uuid(),
     ownershipGeneration: z.string().uuid(),
@@ -38,10 +38,19 @@ export const connectorServiceActionSnapshotReaderSchema = lazySchema(() =>
 export type ConnectorServiceActionSnapshot = z.infer<
   typeof connectorServiceActionSnapshotSchema
 >;
+/** The bot a Discord install completes: its waiting row, and its name for the pages. */
+export const connectorInstallDiscordBotSchema = lazySchema(() =>
+  z.strictObject({
+    waitingId: z.uuid(),
+    botName: z.string().min(1).max(1_000),
+  }),
+);
 /** Starts are fenced to the records observed in the combined read. */
 export const connectorInstallStartBodySchema = lazySchema(() =>
   z.strictObject({
     actionSnapshot: connectorServiceActionSnapshotSchema,
+    /** Discord only. Any other service refuses it. */
+    discord: connectorInstallDiscordBotSchema.optional(),
   }),
 );
 export type ConnectorInstallStartBody = z.infer<
@@ -285,15 +294,26 @@ export const slackPersonLinkCallbackResponseReaderSchema = lazySchema(() =>
 export type SlackPersonLinkCallbackResponse = z.infer<
   typeof slackPersonLinkCallbackResponseSchema
 >;
+/** Which server `installKey` is, and the bot it was started for, if one was. */
+const callbackDiscordSchema = lazySchema(() =>
+  z.strictObject({
+    serverId: z.string().regex(/^[1-9]\d{0,19}$/),
+    serverName: z.string().min(1).max(100),
+    waitingId: z.uuid().nullable(),
+    botName: z.string().min(1).max(1_000).nullable(),
+  }),
+);
 export const connectorInstallCallbackResponseSchema = lazySchema(() =>
   z.strictObject({
     installKey: z.string().min(1).max(255),
     credentialRevision: z.number().int().positive(),
     target: connectorInstallCallbackTargetSchema,
+    discord: callbackDiscordSchema.optional(),
   }),
 );
 export const connectorInstallCallbackResponseReaderSchema = lazySchema(() =>
   connectorInstallCallbackResponseSchema.strip().extend({
+    discord: callbackDiscordSchema.strip().optional(),
     target: z.discriminatedUnion("kind", [
       personalTarget.strip(),
       teamTarget.strip(),

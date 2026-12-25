@@ -3,6 +3,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { connectorBotAddressSchema } from "./connector-bot-settings";
 import { CONNECTOR_CATALOGUE } from "./connector-catalogue";
 import {
+  connectorInstallDiscordBotSchema,
   connectorServiceActionSnapshotSchema,
   connectorServiceActionSnapshotReaderSchema,
   githubCommittedLinkSchema,
@@ -46,6 +47,8 @@ export const connectorReturnCapabilitiesSchema = lazySchema(() =>
     fixedMcpCatalogueIds: z.array(z.string().refine(isFixedMcpCatalogueId)),
     /** One browser trip can collect the tools and the events approval. */
     continuesToEvents: z.literal(true).optional(),
+    /** Reads `discord` in a selection, and connects one server beside another. */
+    discordBots: z.literal(true).optional(),
     /** A bot can have its own app in Teams, so a trip may name `teamsApproval`. */
     teamsOwnApps: z.literal(true).optional(),
   }),
@@ -56,6 +59,7 @@ export const connectorReturnCapabilitiesReaderSchema = lazySchema(() =>
     providers: z.array(z.string().min(1)),
     fixedMcpCatalogueIds: z.array(z.string().min(1)),
     continuesToEvents: z.literal(true).optional().catch(undefined),
+    discordBots: z.literal(true).optional().catch(undefined),
     teamsOwnApps: z.literal(true).optional().catch(undefined),
   }),
 );
@@ -134,6 +138,13 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       githubLinkId: z.uuid().optional(),
       /** Asks the server to go on to the events approval in the same browser. */
       continueTo: z.literal("events").optional(),
+      /**
+       * The bot this install completes: its waiting row, and its name for the
+       * browser's pages. `actionSnapshot.install` names the Discord server to
+       * install in again, and null lets the person pick one. Send it only to a
+       * service with the `discordBots` capability: any other refuses it.
+       */
+      discord: connectorInstallDiscordBotSchema.optional(),
       /** The trip connects bots' own apps, and answers with no install. */
       teamsApproval: teamsApprovalSchema.optional(),
       /** The bot whose row began it, which hears an administrator's answer. */
@@ -141,6 +152,11 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
     })
     .refine((selection) => {
       const { catalogueId, part, offer, actionSnapshot, serverId } = selection;
+      if (
+        selection.discord !== undefined &&
+        (catalogueId !== "discord" || part !== "events")
+      )
+        return false;
       if (
         selection.teamsApproval !== undefined &&
         (catalogueId !== "teams" || part !== "events")
@@ -567,6 +583,8 @@ function browserAnswerShapes(reader: boolean) {
     /** The workspace, account, site or organization approved. */
     workspaceLabel: shown(label),
     environmentName: shown(label),
+    /** The bot the install was started for. */
+    botName: shown(label),
     /** A custom connector's own name. */
     connectorName: shown(label),
     catalogueId: shown(label),
@@ -579,6 +597,11 @@ function browserAnswerShapes(reader: boolean) {
   const retry = shown(
     object({ scheme, attemptId: connectorReturnAttemptIdSchema }),
   );
+  /**
+   * The page can make a message for an admin of the Discord server: `for-return`
+   * of the admin's link. Only for the browser bound to the attempt.
+   */
+  const adminMessage = shown(z.literal(true));
   const refused = object({
     kind: z.literal("refused"),
     code: refusalKey,
@@ -595,9 +618,10 @@ function browserAnswerShapes(reader: boolean) {
     attemptId: connectorReturnAttemptIdSchema.optional(),
     receipt: proofBytes.optional(),
     retry,
+    adminMessage,
     ...names,
   });
-  return { object, shown, label, names, retry, refused };
+  return { object, shown, label, names, retry, adminMessage, refused };
 }
 
 const organizationState = lazySchema(() =>
@@ -683,7 +707,8 @@ export const connectorReturnOutcomeBodySchema = lazySchema(() =>
   z.strictObject({ attemptId: connectorReturnAttemptIdSchema }),
 );
 function outcomeAnswerSchema(reader: boolean) {
-  const { object, label, retry, refused } = browserAnswerShapes(reader);
+  const { object, label, names, retry, adminMessage, refused } =
+    browserAnswerShapes(reader);
   return z.discriminatedUnion("kind", [
     object({
       kind: z.enum([
@@ -697,8 +722,12 @@ function outcomeAnswerSchema(reader: boolean) {
         "unknown",
       ]),
     }),
-    object({ kind: z.literal("cancelled"), retry }),
-    object({ kind: z.literal("connected"), workspaceLabel: label }),
+    object({ kind: z.literal("cancelled"), retry, adminMessage }),
+    object({
+      kind: z.literal("connected"),
+      workspaceLabel: label,
+      botName: names.botName,
+    }),
     refused,
   ]);
 }

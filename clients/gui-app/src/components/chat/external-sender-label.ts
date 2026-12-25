@@ -240,7 +240,9 @@ export function factsLine(facts: ReadonlyArray<string>): string {
 }
 
 /** A place as a line beside its writer or a thread names it; "" where the service gave no name. */
-function outsidePlaceLabel(place: Pick<OutsidePlace, "kind" | "name">): string {
+export function outsidePlaceLabel(
+  place: Pick<OutsidePlace, "kind" | "name">,
+): string {
   return place.kind === "direct"
     ? "direct message"
     : connectorHeaderLabel(place.name);
@@ -304,6 +306,11 @@ export function externalNoteSentence(
         who: null,
         words: `${connectorProviderLabel(external.sender.provider)} paused messages from ${courierClockLabel(note.from)} to ${courierClockLabel(note.to)}. Mentions in between may be missing.`,
       };
+    case "missed":
+      return {
+        who: null,
+        words: `I lost ${connectorProviderLabel(external.sender.provider)} from ${courierClockLabel(note.from)} to ${courierClockLabel(note.to)}. I’m answering what I missed now.`,
+      };
     case "given_back":
       return {
         who: null,
@@ -320,12 +327,7 @@ export function externalNoteSentence(
     case "deleted":
       return { who, words: `deleted ${messageIn(place)}` };
     case "reaction":
-      return {
-        who,
-        words: note.removed
-          ? `removed ${note.emoji} from ${botName}’s post${inPlace(place)}`
-          : `reacted ${note.emoji} to ${botName}’s post${inPlace(place)}`,
-      };
+      return { who, words: reactionWords(note, botName, place) };
     case "press": {
       const label = connectorHeaderLabel(note.label);
       const button = label.length === 0 ? "a button" : `“${label}”`;
@@ -340,6 +342,17 @@ export function externalNoteSentence(
     case "level":
       return { who, words: levelWords(note, place) };
   }
+}
+
+function reactionWords(
+  note: Extract<ExternalMessageNote, { readonly kind: "reaction" }>,
+  botName: string,
+  place: ExternalMessage["place"],
+): string {
+  const post = `${botName}’s post${inPlace(place)}`;
+  return note.removed
+    ? `removed ${note.emoji} from ${post}`
+    : `reacted ${note.emoji} to ${post}`;
 }
 
 function eventsEndedWords(

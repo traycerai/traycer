@@ -1023,6 +1023,7 @@ describe("connector return browser answers", () => {
   const names = {
     workspaceLabel: "Acme Labs",
     environmentName: "Personal",
+    botName: "Juno",
     connectorName: "Acme tools",
     catalogueId: "slack",
   };
@@ -1034,6 +1035,7 @@ describe("connector return browser answers", () => {
     approvalUrl: "https://slack.com/admin/approve",
     accounts: { signedIn: "globex", connected: "acme" },
     retry,
+    adminMessage: true,
   };
 
   it.each([
@@ -1083,6 +1085,7 @@ describe("connector return browser answers", () => {
     ["reference", "7f3a-91c2"],
     ["approvalUrl", "http://slack.com/admin/approve"],
     ["retry", { scheme: null, attemptId: ATTEMPT_ID }],
+    ["adminMessage", false],
   ])("drops a bad %s and keeps the answer", (field, value) => {
     const answer = { kind: "refused", code: "access_denied" };
     const bad = { ...answer, [field]: value };
@@ -1096,7 +1099,11 @@ describe("connector return browser answers", () => {
   });
 
   it("reads how an attempt stands, and keeps it past a bad optional field", () => {
-    const connected = { kind: "connected", workspaceLabel: "Acme Labs" };
+    const connected = {
+      kind: "connected",
+      workspaceLabel: "Acme Labs",
+      botName: "Juno",
+    };
     expect(connectorReturnOutcomeAnswerSchema.parse(connected)).toEqual(
       connected,
     );
@@ -1105,7 +1112,7 @@ describe("connector return browser answers", () => {
     for (const written of [
       { kind: "unknown" },
       cancelled,
-      { ...cancelled, retry },
+      { ...cancelled, retry, adminMessage: true },
       refused,
       { ...refused, ...refusedExtras },
     ]) {
