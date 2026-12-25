@@ -6,6 +6,7 @@ import {
   chatFindRequestSchema,
   chatFindRequestSchemaV10,
   chatFindResponseSchema,
+  chatFindResponseSchemaV11,
 } from "@traycer/protocol/host/chat-find/schemas";
 
 /**
@@ -17,13 +18,21 @@ export const chatFindV10 = defineRpcContract({
   method: "chat.find",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: chatFindRequestSchemaV10,
-  responseSchema: chatFindResponseSchema,
+  responseSchema: chatFindResponseSchemaV11,
 });
 
 /** `1.1`: a request names the text to match. A 1.0 host matches it all. */
 export const chatFindV11 = defineRpcContract({
   method: "chat.find",
   schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: chatFindRequestSchema,
+  responseSchema: chatFindResponseSchemaV11,
+});
+
+/** `1.2`: the answer says how much of a message's text the host reads. */
+export const chatFindV12 = defineRpcContract({
+  method: "chat.find",
+  schemaVersion: { major: 1, minor: 2 } as const,
   requestSchema: chatFindRequestSchema,
   responseSchema: chatFindResponseSchema,
 });
@@ -35,5 +44,15 @@ export const chatFindUpgradeV10ToV11 = defineUpgradePath<
   from: chatFindV10.schemaVersion,
   to: chatFindV11.schemaVersion,
   upgradeRequest: (request) => ({ ...request, corpus: "transcript" }),
+  upgradeResponse: (response) => response,
+});
+
+export const chatFindUpgradeV11ToV12 = defineUpgradePath<
+  typeof chatFindV11,
+  typeof chatFindV12
+>({
+  from: chatFindV11.schemaVersion,
+  to: chatFindV12.schemaVersion,
+  upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

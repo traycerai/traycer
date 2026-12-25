@@ -1109,6 +1109,67 @@ describe("chat find adapter", () => {
     expect(adapter.getSnapshot()).toMatchObject({ activeUnitId: "unit-1" });
   });
 
+  it("keeps the reader's match when a letter is put in front of the words", () => {
+    const { adapter, setRows } = createChatFindTestAdapter({
+      tileInstanceId: "chat-tile-front-letter",
+      revealMatch: vi.fn(),
+      reconcileMatch: vi.fn(),
+      clearReveal: vi.fn(),
+      getMountedMessageRoot: () => null,
+      getMountedUnitRoot: () => null,
+    });
+    setRows([
+      testRow("row-1", "unit-1", "xneedle"),
+      testRow("row-2", "unit-2", "xneedle"),
+    ]);
+    void adapter.search({ requestId: 1, query: "needle", matchCase: false });
+
+    void adapter.search({ requestId: 2, query: "xneedle", matchCase: false });
+
+    expect(adapter.getSnapshot()).toMatchObject({ current: 1, total: 2 });
+  });
+
+  it("starts from what the reader sees once they let go of the match", () => {
+    const { adapter, setRows, setTopVisibleMessageId } =
+      createChatFindTestAdapter({
+        tileInstanceId: "chat-tile-let-go",
+        revealMatch: vi.fn(),
+        reconcileMatch: vi.fn(),
+        clearReveal: vi.fn(),
+        getMountedMessageRoot: () => null,
+        getMountedUnitRoot: () => null,
+      });
+    setRows(ROWS_AROUND_A_READER);
+    void adapter.search({ requestId: 1, query: "alph", matchCase: false });
+    adapter.dismissActiveMatch();
+    setTopVisibleMessageId("row-4");
+
+    void adapter.search({ requestId: 2, query: "alpha", matchCase: false });
+
+    expect(adapter.getSnapshot()).toMatchObject({ current: 3, total: 3 });
+  });
+
+  it("starts at the last match for a reader at a message below every row", () => {
+    const { adapter, setRows, setTopVisibleMessageId } =
+      createChatFindTestAdapter({
+        tileInstanceId: "chat-tile-below-rows",
+        revealMatch: vi.fn(),
+        reconcileMatch: vi.fn(),
+        clearReveal: vi.fn(),
+        getMountedMessageRoot: () => null,
+        getMountedUnitRoot: () => null,
+      });
+    setRows([
+      testRow("row-1", "unit-1", "alpha"),
+      testRow("row-2", "unit-2", "alpha alpha"),
+    ]);
+    setTopVisibleMessageId("row-not-loaded");
+
+    void adapter.search({ requestId: 1, query: "alpha", matchCase: false });
+
+    expect(adapter.getSnapshot()).toMatchObject({ current: 3, total: 3 });
+  });
+
   it("only counts a replayed search, until the reader's next step", () => {
     const revealMatch = vi.fn();
     const { adapter, setRows, setTopVisibleMessageId } =
@@ -1155,6 +1216,33 @@ describe("chat find adapter", () => {
       void adapter.search({ requestId: 4, query, matchCase });
       expect(adapter.getSnapshot().current).toBeGreaterThan(0);
     }
+  });
+
+  it("only counts while the chat is off screen, until the reader's next step", () => {
+    const revealMatch = vi.fn();
+    const { adapter, setRows, setTopVisibleMessageId, setOnScreen } =
+      createChatFindTestAdapter({
+        tileInstanceId: "chat-tile-off-screen",
+        revealMatch,
+        reconcileMatch: vi.fn(),
+        clearReveal: vi.fn(),
+        getMountedMessageRoot: () => null,
+        getMountedUnitRoot: () => null,
+      });
+    setRows(ROWS_AROUND_A_READER);
+    setTopVisibleMessageId("row-2");
+    setOnScreen(false);
+
+    void adapter.search({ requestId: 1, query: "alpha", matchCase: false });
+    expect(adapter.getSnapshot()).toMatchObject({ current: 0, total: 3 });
+    expect(revealMatch).not.toHaveBeenCalled();
+
+    setOnScreen(true);
+    void adapter.next();
+    expect(adapter.getSnapshot()).toMatchObject({ current: 2, total: 3 });
+    expect(revealMatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ messageId: "row-2" }),
+    );
   });
 
   it("does not rebuild the projection on message changes while the bar is closed", () => {
@@ -1265,6 +1353,7 @@ interface ChatFindTestAdapter {
   readonly setCoverageMessage: (next: string | null) => void;
   readonly getCoverageCalls: () => number;
   readonly setTopVisibleMessageId: (next: string) => void;
+  readonly setOnScreen: (next: boolean) => void;
 }
 
 function createChatFindTestAdapter(
@@ -1276,6 +1365,7 @@ function createChatFindTestAdapter(
   let coverageMessage: string | null = null;
   let getCoverageCalls = 0;
   let topVisibleMessageId: string | null = null;
+  let onScreen = true;
   const adapter = createChatFindAdapter({
     tileInstanceId: callbacks.tileInstanceId,
     getRows: () => {
@@ -1299,6 +1389,7 @@ function createChatFindTestAdapter(
     getQueuePauseReasonSupport: () => null,
     getReaderNavigationGeneration: () => 0,
     getTopVisibleMessageId: () => topVisibleMessageId,
+    isOnScreen: () => onScreen,
     indexDemand: new ChatFindIndexDemandSource(),
     jumpToIndexHit: () => undefined,
     readIndexHit: () => undefined,
@@ -1317,6 +1408,9 @@ function createChatFindTestAdapter(
     getCoverageCalls: () => getCoverageCalls,
     setTopVisibleMessageId: (next) => {
       topVisibleMessageId = next;
+    },
+    setOnScreen: (next) => {
+      onScreen = next;
     },
   };
 }

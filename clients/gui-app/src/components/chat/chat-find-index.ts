@@ -151,6 +151,8 @@ export type ChatFindIndexAnswer =
       readonly search: ChatFindSearch;
       /** Which of the chat's text was searched. */
       readonly corpus: ChatFindCorpus;
+      /** The host reads all the text find counts in a bot conversation. */
+      readonly readsWholeConversation: boolean;
       readonly hits: ReadonlyArray<ChatFindIndexHit>;
       /** Pages read so far. */
       readonly pages: number;

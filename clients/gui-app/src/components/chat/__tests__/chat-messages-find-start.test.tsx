@@ -53,7 +53,7 @@ async function search(adapter: ChatFindAdapter, query: string): Promise<void> {
 
 describe("where a find starts", () => {
   it("is the last loaded match for a reader below every loaded message", async () => {
-    const loaded = [userRow(0, "kiwi", 100), userRow(1, "kiwi", 200)];
+    const loaded = [userRow(0, "kiwi", 100), userRow(1, "kiwi kiwi", 200)];
     const rowCount = 40;
     const { adapter } = mountWithFind({
       ...scene(null, loaded),
@@ -77,7 +77,7 @@ describe("where a find starts", () => {
 
     await search(adapter(), "kiwi");
 
-    expect(adapter().getSnapshot()).toMatchObject({ current: 2, total: 2 });
+    expect(adapter().getSnapshot()).toMatchObject({ current: 3, total: 3 });
   });
 
   // A thread's opening quote is counted first, above the first message.

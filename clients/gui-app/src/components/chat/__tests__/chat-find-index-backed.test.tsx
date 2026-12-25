@@ -97,6 +97,8 @@ const TILE_INSTANCE_ID = "find-index-tile";
 const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
 const EMPTY_PROMOTED: ReadonlySet<string> = new Set<string>();
+/** The `textVersion` the fake host answers with; an older host sends none. */
+let hostTextVersion: number | undefined;
 /** What the mounted view draws. */
 let viewCorpus: ChatFindCorpus = "transcript";
 const EXCLUSION_TAIL =
@@ -340,6 +342,7 @@ function fakeFind(
         .slice(offset, end)
         .map(({ messageId, createdAt }) => ({ messageId, createdAt })),
       nextCursor: end < matching.length ? String(end) : null,
+      textVersion: hostTextVersion,
     };
   };
 }
@@ -510,6 +513,7 @@ function renderFind(input: {
       requestIndexRead: input.requestIndexRead,
       rowIndexByKeyRef,
       getTopVisibleMessageId: () => null,
+      visible: true,
       getFirstRowKey: () => null,
       revealRowInSlice: NOTHING_OUTSIDE_THE_LIST,
       openFoldOverRow: () => undefined,
@@ -695,6 +699,7 @@ describe("chat find over a windowed transcript: older rows from the index", () =
 
   beforeEach(() => {
     viewCorpus = "transcript";
+    hostTextVersion = undefined;
     scroller = document.createElement("div");
     document.body.append(scroller);
     restoreFrames = installFrameQueue();
@@ -898,44 +903,81 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     expect(adapter.getSnapshot()).toMatchObject({ total: 1 });
   });
 
-  it("keeps the caveat on a bot conversation, since an older host reads less than is drawn", async () => {
-    viewCorpus = "conversation";
-    const host = hostFixture(
-      fakeFind([{ messageId: "u-new", createdAt: 100, text: NEW_TEXT }]),
-    );
-    const adapter = renderFind({
-      initial: oldAndNew(false),
-      client: host.client,
-      queryClient: host.queryClient,
-      scroller,
-      requestIndexJump,
-      requestIndexRead,
-    }).getAdapter();
+  it.each([
+    {
+      corpus: "conversation" as const,
+      textVersion: undefined,
+      status: "partial",
+      caveat: "Partial results: 1 older message is not loaded.",
+    },
+    {
+      corpus: "conversation" as const,
+      textVersion: 1,
+      status: "ready",
+      caveat: null,
+    },
+    {
+      corpus: "transcript" as const,
+      textVersion: undefined,
+      status: "partial",
+      caveat: `Partial results: ${EXCLUSION_TAIL}`,
+    },
+    {
+      corpus: "transcript" as const,
+      textVersion: 1,
+      status: "partial",
+      caveat: `Partial results: ${EXCLUSION_TAIL}`,
+    },
+  ])(
+    "with the index read to the end of a $corpus, from a host at textVersion $textVersion, is $status",
+    async ({ corpus, textVersion, status, caveat }) => {
+      viewCorpus = corpus;
+      hostTextVersion = textVersion;
+      const host = hostFixture(
+        fakeFind([{ messageId: "u-new", createdAt: 100, text: NEW_TEXT }]),
+      );
+      const adapter = renderFind({
+        initial: oldAndNew(false),
+        client: host.client,
+        queryClient: host.queryClient,
+        scroller,
+        requestIndexJump,
+        requestIndexRead,
+      }).getAdapter();
 
-    act(() => {
-      void adapter.search({ requestId: 1, query: "needle", matchCase: false });
-    });
-
-    await waitFor(() => {
-      expect(adapter.getSnapshot()).toMatchObject({
-        status: "partial",
-        total: 1,
-        coverageMessage: "Partial results: 1 older message is not loaded.",
+      act(() => {
+        void adapter.search({
+          requestId: 1,
+          query: "needle",
+          matchCase: false,
+        });
       });
-    });
 
-    act(() => {
-      void adapter.search({ requestId: 2, query: "absent", matchCase: false });
-    });
-
-    await waitFor(() => {
-      expect(adapter.getSnapshot()).toMatchObject({
-        status: "partial",
-        total: 0,
-        coverageMessage: "Partial results: 1 older message is not loaded.",
+      await waitFor(() => {
+        expect(adapter.getSnapshot()).toMatchObject({
+          status,
+          total: 1,
+          coverageMessage: caveat,
+        });
       });
-    });
-  });
+
+      act(() => {
+        void adapter.search({
+          requestId: 2,
+          query: "absent",
+          matchCase: false,
+        });
+      });
+
+      await waitFor(() => {
+        expect(adapter.getSnapshot()).toMatchObject({
+          status,
+          total: 0,
+          coverageMessage: caveat,
+        });
+      });
+    },
+  );
 
   it("says it is searching, not that nothing matches, until the host answers", async () => {
     const answers: Array<(response: ChatFindResponse) => void> = [];
