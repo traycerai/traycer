@@ -1,21 +1,20 @@
 import { useEffect } from "react";
-import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
   changedSkills,
   skillsSentence,
   type ChangedSkill,
 } from "./changed-skills";
-import { stampedStanding } from "./skill-change-standing";
+import { stampedStanding, type AgentSkillChange } from "./skill-change-standing";
 
 /**
  * What each line drew last. A line's words follow the store, and find counts
  * lines that are not on screen.
  */
-const drawn = new WeakMap<readonly ToolCallSkillChange[], string>();
+const drawn = new WeakMap<readonly AgentSkillChange[], string>();
 
 /** Keeps what the line of `changes` draws for {@link skillsLineFindText}. */
 export function useKeepDrawnText(
-  changes: readonly ToolCallSkillChange[],
+  changes: readonly AgentSkillChange[],
   skills: readonly ChangedSkill[],
 ): void {
   const text = findText(skills);
@@ -26,7 +25,7 @@ export function useKeepDrawnText(
 
 /** What find counts on the line of `changes`: what it draws, or will draw first. */
 export function skillsLineFindText(
-  changes: readonly ToolCallSkillChange[],
+  changes: readonly AgentSkillChange[],
 ): string {
   return (
     drawn.get(changes) ?? findText(changedSkills(changes.map(stampedStanding)))

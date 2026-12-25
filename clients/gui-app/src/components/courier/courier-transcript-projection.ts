@@ -20,6 +20,7 @@ import type {
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { isRepeatWaitingOnRequest } from "@/lib/chat/denied-command-attempts";
+import { isSkillSettlingToolName } from "@/lib/chat/skill-change-tools";
 import { isBotGreetingRow } from "@/lib/bots-in-tasks/bot-greeting-row";
 import {
   courierExchangeOf,
@@ -1098,7 +1099,13 @@ function skillLine(
   change: ToolCallSkillChange,
 ): ToolSegment {
   return timed(
-    markCourierSkillChanges({ ...segment }, [change]),
+    markCourierSkillChanges({ ...segment }, [
+      {
+        ...change,
+        settles: isSkillSettlingToolName(segment.toolName),
+        blockId: segment.id,
+      },
+    ]),
     segment.startedAt,
   );
 }

@@ -1,6 +1,11 @@
-import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { AgentSkillChange } from "@/components/chat/segments/skill-change-standing";
 
-const lines = new WeakMap<object, readonly ToolCallSkillChange[]>();
+/** A change a line draws, and the block of the card the line drew it from. */
+export interface CourierSkillChange extends AgentSkillChange {
+  readonly blockId: string;
+}
+
+const lines = new WeakMap<object, readonly CourierSkillChange[]>();
 
 /**
  * The skill changes a projected segment draws as one line in place of a card
@@ -11,13 +16,13 @@ const lines = new WeakMap<object, readonly ToolCallSkillChange[]>();
  */
 export function courierSkillChangesOf(
   item: object,
-): readonly ToolCallSkillChange[] | null {
+): readonly CourierSkillChange[] | null {
   return lines.get(item) ?? null;
 }
 
 export function markCourierSkillChanges<T extends object>(
   item: T,
-  changes: readonly ToolCallSkillChange[],
+  changes: readonly CourierSkillChange[],
 ): T {
   lines.set(item, changes);
   return item;
@@ -30,9 +35,9 @@ export function markCourierSkillChanges<T extends object>(
  * exist.
  */
 export function joinedSkillChanges(
-  changes: readonly ToolCallSkillChange[],
-  more: readonly ToolCallSkillChange[],
-): readonly ToolCallSkillChange[] | null {
+  changes: readonly CourierSkillChange[],
+  more: readonly CourierSkillChange[],
+): readonly CourierSkillChange[] | null {
   if (changes[0].environmentId !== more[0].environmentId) return null;
   const joined = [...changes, ...more];
   return joined.filter(
@@ -41,7 +46,7 @@ export function joinedSkillChanges(
   );
 }
 
-function madeAndRemoved(ofSkill: readonly ToolCallSkillChange[]): boolean {
+function madeAndRemoved(ofSkill: readonly CourierSkillChange[]): boolean {
   return (
     ofSkill[0].operation === "create" &&
     ofSkill[ofSkill.length - 1].operation === "delete" &&
