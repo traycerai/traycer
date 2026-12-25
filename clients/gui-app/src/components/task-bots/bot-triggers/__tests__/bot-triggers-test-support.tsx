@@ -374,7 +374,7 @@ export interface Server {
   readonly anotherClient: () => FakeClient;
 }
 
-/** The bot's webhook routes; any other op this fake does not serve. */
+/** The bot's webhook routes; this server is older than the standing answers. */
 function webhookAnswer(
   state: ServerState,
   request: BotConnectorSettingsRequest,
@@ -397,6 +397,8 @@ function webhookAnswer(
     case "webhook.remove":
       state.webhook = null;
       return { kind: "ok", answer: { op: "webhook.remove" } };
+    case "standing.list":
+      return { kind: "not_found" };
     default:
       return { kind: "unavailable" };
   }

@@ -8,13 +8,20 @@ export interface BotConnectorOptionsScope {
   readonly scopeKind: string;
 }
 
-/** One place's numbers in a counts read. */
-export interface BotConnectorCountsScope {
-  readonly provider: string;
-  readonly installKey: string;
-  readonly want: string;
-  readonly scopeKey: string;
-}
+/** One or more places' numbers in a counts read. */
+export type BotConnectorCountsScope =
+  | {
+      readonly provider: string;
+      readonly installKey: string;
+      readonly want: string;
+      readonly scopeKey: string;
+    }
+  | {
+      readonly provider: string;
+      readonly installKey: string;
+      readonly want: string;
+      readonly scopeKeys: readonly string[];
+    };
 
 /**
  * Whose reads a key holds: the client they went through (a session's client
@@ -56,6 +63,16 @@ export const botConnectorQueryKeys = {
   usagePrefix,
   usage: (scope: BotConnectorReadScope, environmentId: string | null) =>
     [...usagePrefix, ...scopeParts(scope), environmentId] as const,
+  /** The bots of an environment this person may change. */
+  editableBots: (
+    scope: BotConnectorReadScope,
+    environmentId: string,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "editable-bots",
+    ...scopeParts(scope),
+    environmentId,
+  ],
   proposal: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -101,7 +118,7 @@ export const botConnectorQueryKeys = {
     counts.provider,
     counts.installKey,
     counts.want,
-    counts.scopeKey,
+    "scopeKey" in counts ? counts.scopeKey : counts.scopeKeys,
   ],
   mentions: (
     scope: BotConnectorReadScope,
@@ -184,6 +201,15 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
     provider,
+  ],
+  standing: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "standing",
+    ...scopeParts(scope),
+    ...botParts(bot),
   ],
   descriptors: (
     scope: BotConnectorReadScope,
@@ -271,6 +297,12 @@ export const botConnectorMutationKeys = {
       hashAppQueryKey(botConnectorQueryKeys.proposal(scope, bot, blockId)),
     ] as const,
   updateChannel: channelWrites,
+  /** Every press on the bot's triggers. One adds the ids it changes. */
+  changeTriggers: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.changeTriggers",
+      hashAppQueryKey(botConnectorQueryKeys.bindings(scope, bot)),
+    ] as const,
   editMentionName: () => ["bot-connector-settings.editMentionName"] as const,
   checkMentionName: () => ["bot-connector-settings.checkMentionName"] as const,
   claimTelegram: () => ["bot-connector-settings.claimTelegram"] as const,
@@ -298,6 +330,11 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.removePerson",
       hashAppQueryKey(botConnectorQueryKeys.people(scope, bot, provider)),
       person,
+    ] as const,
+  standingWrites: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.standing",
+      hashAppQueryKey(botConnectorQueryKeys.standing(scope, bot)),
     ] as const,
   webhookWrites,
   createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>

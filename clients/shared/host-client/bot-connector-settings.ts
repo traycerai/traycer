@@ -590,12 +590,16 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         body: null,
       };
     case "counts.list": {
-      const { scopeKeys, ...rest } = request.query;
+      const { scopeKeys, levels, ...rest } = request.query;
       return {
         root: "connector-bindings",
         method: "GET",
         path: "counts",
-        query: { ...rest, scopeKey: scopeKeys },
+        query: {
+          ...rest,
+          scopeKey: scopeKeys,
+          ...(levels === undefined ? {} : { level: levels }),
+        },
         body: null,
       };
     }

@@ -1113,7 +1113,8 @@ function answerSettings(
   ) {
     return answerSlackApp(state, request);
   }
-  if (request.op === "usage.list") return { kind: "not_found" };
+  if (request.op === "usage.list" || request.op === "standing.list")
+    return { kind: "not_found" };
   if (request.op === "descriptors.list") return answerDescriptors(state);
   if (isMentionSettingsRequest(request)) return answerMentions(state, request);
   if (isWhoCanMessageRequest(request))

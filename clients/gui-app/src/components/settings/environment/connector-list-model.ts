@@ -1,7 +1,9 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import {
   CONNECTOR_CATALOGUE,
+  connectorCatalogueProvider,
   isGithubMcpUrl,
   type ConnectorCatalogueEntry,
 } from "@traycer/protocol/environment/connector-catalogue";
@@ -651,8 +653,32 @@ export function attemptFailure(
   );
 }
 
-/** "unread" when the bots couldn't be read. Null where there are none to show. */
-export type ConnectorBots = readonly ConnectorUsageBot[] | "unread" | null;
+/** What the usage read says of a connected service. */
+export interface ConnectorUse {
+  readonly environmentId: string;
+  /** Null for several GitHub accounts, which are an install each. */
+  readonly installKey: string | null;
+  /** The account ID of who connected it, where that is known. */
+  readonly connectedBy: string | null;
+  readonly bots: readonly ConnectorUsageBot[];
+}
+
+/** "unread" when the bots couldn't be read. Null where there is none to say. */
+export type ConnectorBots = ConnectorUse | "unread" | null;
+
+/** A service's own rows in a usage answer: one, or one for a GitHub account. */
+function usageInstalls(
+  service: EnvironmentConnectorSummary,
+  usage: ConnectorUsageResponse,
+) {
+  const provider = connectorCatalogueProvider(service.catalogueId);
+  const installKey = service.events?.installs[0]?.id;
+  return usage.installs.filter(
+    (row) =>
+      row.provider === provider &&
+      (provider === "github" || row.installKey === installKey),
+  );
+}
 
 export function connectorBots(
   service: EnvironmentConnectorSummary | undefined,
@@ -661,8 +687,46 @@ export function connectorBots(
   if (service?.events?.status !== "connected" || usage === "loading")
     return null;
   const bots = connectorUsageBots(service, usage);
-  if (bots === null) return "unread";
-  return bots.length === 0 ? null : bots;
+  if (usage === undefined || bots === null) return "unread";
+  const installs = usageInstalls(service, usage);
+  // Bots this person may not see use it too, so "none" would be wrong.
+  if (bots.length === 0 && installs.some(({ moreBots }) => moreBots))
+    return null;
+  const only = installs.length === 1 ? installs[0] : undefined;
+  return {
+    environmentId: usage.environmentId,
+    installKey: only?.installKey ?? null,
+    connectedBy: only?.connectedBy ?? null,
+    bots,
+  };
+}
+
+/** The bots to list under a row. */
+export function listedBots(usedBy: ConnectorBots): ConnectorUse | null {
+  return usedBy === null || usedBy === "unread" || usedBy.bots.length === 0
+    ? null
+    : usedBy;
+}
+
+const ADD_TO_BOT_TITLES: ReadonlyMap<string | null, string> = new Map([
+  ["sentry", "Add Sentry to a bot"],
+]);
+
+/** What the picker is called for a connector that its row adds to a bot. */
+export function addToBotTitle(catalogueId: string | null): string | null {
+  return ADD_TO_BOT_TITLES.get(catalogueId) ?? null;
+}
+
+/** Every bot that stops with a service. Null where the read can't tell. */
+export function botsStopping(
+  service: EnvironmentConnectorSummary | undefined,
+  usage: ConnectorUsageRead,
+): readonly ConnectorUsageBot[] | null {
+  if (service === undefined || usage === "loading" || usage === undefined)
+    return null;
+  return usageInstalls(service, usage).some(({ moreBots }) => moreBots)
+    ? null
+    : connectorUsageBots(service, usage);
 }
 
 /** Whether a GitHub account's tools can be listed and switched. */

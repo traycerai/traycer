@@ -5,6 +5,7 @@ import {
   CONNECTOR_LIST_COPY as COPY,
   connectorAddress,
 } from "@traycer/protocol/environment/connector-list";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -14,9 +15,11 @@ import { AddToTeamButton } from "./add-to-team-button";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import {
+  botsStopping,
   canToggleConnector,
   connectorBots,
   disconnectRemovesServer,
+  listedBots,
   serverActionOffered,
   type ConnectorListing,
   type RenderedConnectorRows,
@@ -220,6 +223,7 @@ function SettledServer(
   /** The question a press opened, and the "⋯" it came from. */
   const [removal, setRemoval] = useState<{
     readonly disconnects: boolean;
+    readonly bots: readonly ConnectorUsageBot[] | null;
     readonly opener: HTMLElement;
   } | null>(null);
   const can = serverAbilities(listing, serverActionOffered(listing), page);
@@ -234,11 +238,17 @@ function SettledServer(
       edit: (menu) => page.onEdit(server, menu),
       toggle: () => setServerEnabled(!enabled),
       disconnect: (menu) => {
-        if (can.removes) setRemoval({ disconnects: true, opener: menu });
+        if (can.removes)
+          setRemoval({
+            disconnects: true,
+            bots: botsStopping(ending, page.usage),
+            opener: menu,
+          });
         else if (ending !== undefined) page.onDisconnect(ending, menu);
         else page.onPress(listing, menu);
       },
-      remove: (menu) => setRemoval({ disconnects: false, opener: menu }),
+      remove: (menu) =>
+        setRemoval({ disconnects: false, bots: null, opener: menu }),
     },
   );
   return (
@@ -268,6 +278,7 @@ function SettledServer(
           server={server}
           displayName={listing.name}
           disconnects={removal.disconnects}
+          bots={removal.bots}
           pending={removing}
           returnFocusTo={removal.opener}
           onOpenChange={() => setRemoval(null)}
@@ -316,8 +327,9 @@ function SettledRow(
 ): ReactNode {
   const { listing, page, toolsServer } = props;
   const { service, catalogueId, name } = listing;
-  const bots = connectorBots(service, page.usage);
-  const [open, setOpen] = useRowPanel(bots);
+  const usedBy = connectorBots(service, page.usage);
+  const [open, setOpen] = useRowPanel(usedBy);
+  const listed = open === "bots" ? listedBots(usedBy) : null;
   const { difference, addToTeam } = rowExtras(listing, page);
   // A connector that is off still offers Tools; its panel says none are listed.
   const hasTools = toolsServer !== null;
@@ -346,7 +358,9 @@ function SettledRow(
               />
             )}
             <ConnectorBotsButton
-              bots={bots}
+              usedBy={usedBy}
+              catalogueId={catalogueId}
+              canEdit={page.canEdit}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
@@ -390,9 +404,13 @@ function SettledRow(
           canEdit={page.canEdit}
           held={page.held}
         />
-        {open === "bots" && Array.isArray(bots) ? (
-          <ConnectorBotList bots={bots} catalogueId={catalogueId} />
-        ) : null}
+        {listed === null ? null : (
+          <ConnectorBotList
+            usedBy={listed}
+            catalogueId={catalogueId}
+            canEdit={page.canEdit}
+          />
+        )}
         {open === "tools" && hasTools ? (
           <ConnectorToolsPanel
             // Another server starts afresh; a re-read of this one keeps the draft.
