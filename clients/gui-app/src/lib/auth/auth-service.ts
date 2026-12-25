@@ -3221,6 +3221,12 @@ export class AuthService
     pending: ProvisionalValidationPending,
     logMessage: string,
   ): void {
+    // Authn refuses an expired bearer whatever the account, so that answer
+    // would be no verdict on it. Renew it: adopting the new pair checks that.
+    if (hasExpired(pending.stored.token)) {
+      void this.forceRefresh();
+      return;
+    }
     if (pending.postRotate) {
       this.startTrackedPostRotateValidation(pending, logMessage);
       return;
@@ -3464,7 +3470,9 @@ export class AuthService
       this.scheduleSessionRecovery("recovery:unrenewed-session");
       return;
     }
-    this.settleSessionRecovery("recovered");
+    // A store fault inside the renewal signs the window out and arms this
+    // same loop, which settling would cancel.
+    if (this.hasVerifiedSession()) this.settleSessionRecovery("recovered");
   }
 
   /**
@@ -6151,7 +6159,8 @@ export class AuthService
   ): Promise<ValidationOutcome | null> {
     if (
       this.provisionalStoredCredentials?.postRotate === true &&
-      this.provisionalStoredCredentials.stored.token === currentToken
+      this.provisionalStoredCredentials.stored.token === currentToken &&
+      !hasExpired(currentToken)
     ) {
       this.setLastError(AUTH_ERROR_SESSION_EXPIRED);
       this.demoteLiveSessionOnTerminalVerdict(currentToken, "session-rejected");
