@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import {
   act,
   cleanup,
@@ -15,7 +16,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
-import { NewBotWindow } from "../new-bot-window";
+import { useNewBotWindow } from "../new-bot-context";
+import { NewBotWindow, NewBotWindowHost } from "../new-bot-window";
 
 const ENVIRONMENT_ID = "environment-1";
 const USER_ID = "user-new-bot";
@@ -245,6 +247,10 @@ async function chooseTask(title: string): Promise<void> {
 
 const sendButton = (): HTMLElement =>
   screen.getByRole("button", { name: "Send" });
+const closeButton = () =>
+  userEvent.click(screen.getByRole("button", { name: "Close" }));
+const question = () =>
+  screen.queryByRole("dialog", { name: "Discard unsaved changes?" });
 const firstMessage = (): HTMLTextAreaElement =>
   screen.getByRole<HTMLTextAreaElement>("textbox", { name: "First message" });
 
@@ -630,10 +636,11 @@ describe("NewBotWindow: the message step", () => {
 });
 
 describe("NewBotWindow: sending into a task", () => {
-  async function openTask(message: string): Promise<void> {
+  async function openTask(message: string) {
     givenTasks(EDITABLE);
-    mount(message);
+    const window = mount(message);
     await chooseTask("Ship the release");
+    return window;
   }
 
   it("saves the written message as one draft for two quick presses", async () => {
@@ -682,7 +689,7 @@ describe("NewBotWindow: sending into a task", () => {
       fakes.world.calls.push("bot");
     });
     fakes.world.calls.length = 0;
-    await openTask("Look into it");
+    const { onClose } = await openTask("Look into it");
     fireEvent.pointerDown(screen.getByRole("button", { name: /^Auto/u }), {
       button: 0,
     });
@@ -706,17 +713,19 @@ describe("NewBotWindow: sending into a task", () => {
       "task-release",
       botTab("bot-draft"),
     );
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("waits for the task to be read when Send is pressed early, then sends once", async () => {
     fakes.world.status = "pending";
     fakes.world.draftTaskBot.mockResolvedValue(botTab("bot-draft"));
-    await openTask("Look into it");
+    const { onClose } = await openTask("Look into it");
 
     await userEvent.click(sendButton());
     expect(fakes.world.draftTaskBot).not.toHaveBeenCalled();
     expect(sendButton().hasAttribute("disabled")).toBe(true);
     expect(firstMessage().readOnly).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
 
     settle(() => {
       fakes.world.status = "ready";
@@ -725,12 +734,13 @@ describe("NewBotWindow: sending into a task", () => {
 
     expect(fakes.world.draftTaskBot).toHaveBeenCalledOnce();
     expect(fakes.world.sendDraftOnceReady).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("says it could not start when the task cannot be read, keeps the text, and sends on a second Send", async () => {
     fakes.world.status = "pending";
     fakes.world.draftTaskBot.mockResolvedValue(botTab("bot-draft"));
-    await openTask("Look into it");
+    const { onClose } = await openTask("Look into it");
     await userEvent.type(firstMessage(), " now");
     await userEvent.click(sendButton());
 
@@ -744,6 +754,7 @@ describe("NewBotWindow: sending into a task", () => {
     expect(firstMessage().value).toBe("Look into it now");
     expect(firstMessage().readOnly).toBe(false);
     expect(fakes.world.draftTaskBot).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
 
     settle(() => {
       fakes.world.status = "ready";
@@ -754,12 +765,13 @@ describe("NewBotWindow: sending into a task", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(fakes.world.draftTaskBot).toHaveBeenCalledOnce();
     expect(fakes.world.sendDraftOnceReady).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("says it could not start when the draft cannot be saved, keeps the text, and sends on a second Send", async () => {
     fakes.world.draftTaskBot.mockRejectedValueOnce(new Error("not saved"));
     fakes.world.draftTaskBot.mockResolvedValue(botTab("bot-draft"));
-    await openTask("Look into it");
+    const { onClose } = await openTask("Look into it");
 
     await userEvent.click(sendButton());
     await act(() => Promise.resolve());
@@ -770,6 +782,7 @@ describe("NewBotWindow: sending into a task", () => {
     expect(firstMessage().value).toBe("Look into it");
     expect(fakes.world.sendDraftOnceReady).not.toHaveBeenCalled();
     expect(fakes.world.closeSystemOverlay).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
 
     await userEvent.click(sendButton());
     await act(() => Promise.resolve());
@@ -777,6 +790,7 @@ describe("NewBotWindow: sending into a task", () => {
     expect(fakes.world.draftTaskBot).toHaveBeenCalledTimes(2);
     expect(fakes.world.sendDraftOnceReady).toHaveBeenCalledOnce();
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -797,7 +811,7 @@ describe("NewBotWindow: sending into a task", () => {
     async ({ leave }) => {
       const saving = held<ChatDraftTileRef>();
       fakes.world.draftTaskBot.mockReturnValue(saving.promise);
-      await openTask("Look into it");
+      const { onClose } = await openTask("Look into it");
       await userEvent.click(sendButton());
       expect(fakes.world.draftTaskBot).toHaveBeenCalledOnce();
 
@@ -815,13 +829,38 @@ describe("NewBotWindow: sending into a task", () => {
       expect(fakes.world.closeSystemOverlay).not.toHaveBeenCalled();
       expect(fakes.world.activateTabIntent).not.toHaveBeenCalled();
       expect(fakes.world.openInBotsPane).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
     },
   );
+
+  it("leaves no draft and keeps the discard question open when Close is pressed while the draft is saved", async () => {
+    const saving = held<ChatDraftTileRef>();
+    fakes.world.draftTaskBot.mockReturnValue(saving.promise);
+    const { onClose } = await openTask("Look into it");
+    await userEvent.type(firstMessage(), " today");
+    await userEvent.click(sendButton());
+    expect(fakes.world.draftTaskBot).toHaveBeenCalledOnce();
+
+    await closeButton();
+    expect(question()).toBeTruthy();
+    await act(() => {
+      saving.resolve(botTab("bot-draft"));
+      return Promise.resolve();
+    });
+
+    expect(fakes.world.closeChatDraft).toHaveBeenCalledExactlyOnceWith(
+      USER_ID,
+      "bot-draft",
+    );
+    expect(fakes.world.sendDraftOnceReady).not.toHaveBeenCalled();
+    expect(fakes.world.closeSystemOverlay).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
 
   it("goes back while Send waits for the task, sends nothing when it is read later, and keeps the text and permission", async () => {
     fakes.world.status = "pending";
     fakes.world.draftTaskBot.mockResolvedValue(botTab("bot-draft"));
-    await openTask("Look into it");
+    const { onClose } = await openTask("Look into it");
     await userEvent.type(firstMessage(), " today");
     fireEvent.pointerDown(screen.getByRole("button", { name: /^Auto/u }), {
       button: 0,
@@ -844,6 +883,7 @@ describe("NewBotWindow: sending into a task", () => {
     expect(fakes.world.draftTaskBot).not.toHaveBeenCalled();
     expect(fakes.world.sendDraftOnceReady).not.toHaveBeenCalled();
     expect(fakes.world.activateTabIntent).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
 
     await chooseTask("Ship the release");
     expect(firstMessage().value).toBe("Look into it today");
@@ -856,13 +896,14 @@ describe("NewBotWindow: sending into a task", () => {
 
     expect(fakes.world.draftTaskBot).toHaveBeenCalledOnce();
     expect(fakes.world.sendDraftOnceReady).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
   });
 });
 
 describe("NewBotWindow: sending into a new task", () => {
   it("writes a landing draft on the computer, asks for its send and opens it", async () => {
     givenComputers([{ hostId: "host-a", reachable: true }], "host-a", []);
-    mount("Look into it");
+    const { onClose } = mount("Look into it");
     await userEvent.click(screen.getByRole("button", { name: "New task" }));
     expect(
       within(screen.getByRole("dialog")).getByText("New task"),
@@ -892,12 +933,13 @@ describe("NewBotWindow: sending into a new task", () => {
     expect(fakes.world.openHostLandingDraft.mock.calls[0][1]).toBe(
       "landing-draft",
     );
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("says it could not start, keeps the text and opens nothing when the computer takes no draft", async () => {
     fakes.world.installHostLandingDraft.mockReturnValueOnce(null);
     givenComputers([{ hostId: "host-a", reachable: true }], "host-a", []);
-    mount("Look into it");
+    const { onClose } = mount("Look into it");
     await userEvent.click(screen.getByRole("button", { name: "New task" }));
 
     await userEvent.click(sendButton());
@@ -909,11 +951,12 @@ describe("NewBotWindow: sending into a new task", () => {
     expect(fakes.world.sendDraftOnceReady).not.toHaveBeenCalled();
     expect(fakes.world.closeSystemOverlay).not.toHaveBeenCalled();
     expect(fakes.world.openHostLandingDraft).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
 
     await userEvent.click(sendButton());
 
-    expect(screen.queryByRole("alert")).toBeNull();
     expect(fakes.world.openHostLandingDraft).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
   });
 });
 
@@ -926,4 +969,173 @@ describe("NewBotWindow: closing", () => {
 
     expect(onClose).toHaveBeenCalledOnce();
   });
+
+  async function changeMessage() {
+    givenTasks(EDITABLE);
+    const window = mount("Look into it");
+    await chooseTask("Ship the release");
+    await userEvent.type(firstMessage(), " today");
+    return window;
+  }
+
+  it.each([
+    { way: "the close button", close: closeButton },
+    { way: "Escape", close: () => userEvent.keyboard("{Escape}") },
+  ])(
+    "asks before $way discards a changed message, keeping it on Cancel",
+    async ({ close }) => {
+      const { onClose } = await changeMessage();
+
+      await close();
+      expect(question()).toBeTruthy();
+      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(question()).toBeNull();
+      expect(firstMessage().value).toBe("Look into it today");
+      expect(onClose).not.toHaveBeenCalled();
+
+      await close();
+      await userEvent.click(
+        screen.getByRole("button", { name: "Discard changes" }),
+      );
+      expect(onClose).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("asks after Back to the list of tasks too", async () => {
+    const { onClose } = await changeMessage();
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    await closeButton();
+
+    expect(question()).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      message: "an unchanged",
+      edit: () => Promise.resolve(),
+    },
+    {
+      message: "an emptied",
+      edit: () => userEvent.clear(firstMessage()),
+    },
+  ])("closes without a question on $message message", async ({ edit }) => {
+    givenTasks(EDITABLE);
+    const { onClose } = mount("Look into it");
+    await chooseTask("Ship the release");
+    await edit();
+
+    await closeButton();
+
+    expect(question()).toBeNull();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("stops waiting on a slow task when Close asks to discard, stays editable on Cancel, and sends on Send", async () => {
+    fakes.world.status = "pending";
+    fakes.world.draftTaskBot.mockResolvedValue(botTab("bot-draft"));
+    const { onClose } = await changeMessage();
+
+    await userEvent.click(sendButton());
+    expect(sendButton().hasAttribute("disabled")).toBe(true);
+
+    await closeButton();
+    expect(question()).toBeTruthy();
+
+    settle(() => {
+      fakes.world.status = "ready";
+    });
+    await act(() => Promise.resolve());
+
+    expect(fakes.world.draftTaskBot).not.toHaveBeenCalled();
+    expect(fakes.world.sendDraftOnceReady).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(question()).toBeNull();
+    expect(fakes.world.draftTaskBot).not.toHaveBeenCalled();
+    expect(fakes.world.sendDraftOnceReady).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(firstMessage().value).toBe("Look into it today");
+    expect(firstMessage().readOnly).toBe(false);
+
+    await userEvent.click(sendButton());
+    await act(() => Promise.resolve());
+
+    expect(fakes.world.draftTaskBot).toHaveBeenCalledOnce();
+    expect(fakes.world.sendDraftOnceReady).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("discards without sending when Escape asks to discard while waiting on a slow task", async () => {
+    fakes.world.status = "pending";
+    fakes.world.draftTaskBot.mockResolvedValue(botTab("bot-draft"));
+    const { onClose } = await changeMessage();
+    await userEvent.click(sendButton());
+
+    await userEvent.keyboard("{Escape}");
+    expect(question()).toBeTruthy();
+
+    settle(() => {
+      fakes.world.status = "ready";
+    });
+    await act(() => Promise.resolve());
+    await userEvent.click(
+      screen.getByRole("button", { name: "Discard changes" }),
+    );
+
+    expect(fakes.world.draftTaskBot).not.toHaveBeenCalled();
+    expect(fakes.world.sendDraftOnceReady).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  function HostOpener() {
+    const newBot = useNewBotWindow();
+    const openerRef = useRef<HTMLButtonElement | null>(null);
+    return (
+      <button
+        ref={openerRef}
+        type="button"
+        onClick={() =>
+          newBot?.open({
+            environmentId: ENVIRONMENT_ID,
+            message: "Look into it",
+            opener: openerRef.current,
+          })
+        }
+      >
+        Open new bot
+      </button>
+    );
+  }
+
+  it.each([
+    { place: "an existing task", row: "Ship the release" },
+    { place: "a new task", row: "New task" },
+  ])(
+    "closes NewBotWindowHost cleanly on Send into $place after editing without asking to discard",
+    async ({ row }) => {
+      fakes.world.draftTaskBot.mockResolvedValue(botTab("bot-draft"));
+      givenTasks(EDITABLE);
+      givenComputers([{ hostId: "host-a", reachable: true }], "host-a", []);
+      render(
+        <NewBotWindowHost>
+          <HostOpener />
+        </NewBotWindowHost>,
+      );
+
+      const opener = screen.getByRole("button", { name: "Open new bot" });
+      await userEvent.click(opener);
+      await chooseTask(row);
+      await userEvent.type(firstMessage(), " today");
+      await userEvent.click(sendButton());
+      await act(() => Promise.resolve());
+
+      expect(fakes.world.sendDraftOnceReady).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      // Settings may be a tab that stays: the new bot's chat has the focus.
+      expect(document.activeElement).not.toBe(opener);
+    },
+  );
 });

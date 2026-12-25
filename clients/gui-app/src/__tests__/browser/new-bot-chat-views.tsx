@@ -1,5 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { useParams } from "@tanstack/react-router";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { ChatDraftTile } from "@/components/epic-canvas/renderers/chat-draft-tile";
 import { TileHostBinding } from "@/components/epic-canvas/renderers/tile-host-binding";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
@@ -10,8 +13,9 @@ import {
   useOpenTaskBots,
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { useHostBinding } from "@/lib/host";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { EPIC_ID, HOST_ID, USER } from "./new-bot-chat-support";
+import { EPIC_ID, HOST_ID, OPEN_SESSION, USER } from "./new-bot-chat-support";
 
 /** Holds the page back until the computer's client knows who is asking. */
 export function RequestContext(props: {
@@ -73,5 +77,33 @@ export function BotsList(props: { readonly viewTabId: string }): ReactNode {
       bots={useOpenTaskBots(EPIC_ID)}
       frontBotId={useFrontBotChatId(props.viewTabId)}
     />
+  );
+}
+
+/** The task as its tab shows it: the Bots list beside the pane's tile. */
+export function TaskView(): ReactNode {
+  const { tabId } = useParams({ from: "/epics/$epicId/$tabId" });
+  return (
+    <EpicSessionContext value={OPEN_SESSION}>
+      <TabHostProvider hostId={HOST_ID}>
+        <SnapshotLoadingProvider
+          value={{ snapshotLoaded: true, snapshotFetchError: null }}
+        >
+          <EpicViewTabContext value={tabId}>
+            <div
+              data-task-view
+              className="task-ground-scope canvas-token-scope relative flex h-safe-dvh w-full bg-canvas text-foreground"
+            >
+              <aside className="w-1/4 overflow-y-auto px-2 max-md:hidden">
+                <BotsList viewTabId={tabId} />
+              </aside>
+              <div className="relative h-full min-w-0 flex-1">
+                <ShownTile viewTabId={tabId} />
+              </div>
+            </div>
+          </EpicViewTabContext>
+        </SnapshotLoadingProvider>
+      </TabHostProvider>
+    </EpicSessionContext>
   );
 }

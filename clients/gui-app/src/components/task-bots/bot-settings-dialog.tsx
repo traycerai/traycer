@@ -1,6 +1,7 @@
 import {
   lazy,
   Suspense,
+  use,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -23,7 +24,10 @@ import {
   useBotVisibility,
   type BotVisibility,
 } from "@/components/task-bots/use-bot-privacy-control";
-import { LeaveBotSettingsContext } from "@/components/task-bots/bot-settings-leave";
+import {
+  LeaveBotSettingsContext,
+  ShowBotTaskContext,
+} from "@/components/task-bots/bot-settings-leave";
 import { useChatSharingValue } from "@/components/epic-canvas/sidebar/chat-row-actions";
 import { isProjectOff } from "./bot-channels/mention-model";
 import {
@@ -47,10 +51,7 @@ import {
 } from "@/hooks/bot-triggers/use-bot-triggers";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
-import {
-  closeSystemOverlay,
-  connectorSettingsIntent,
-} from "@/lib/settings-navigation";
+import { connectorSettingsIntent } from "@/lib/settings-navigation";
 import type { ConnectorSettingsIntent } from "@/stores/tabs/settings-open-intent-store";
 import { useTriggersOpening } from "@/hooks/bot-triggers/use-triggers-opening";
 import { useWriteSlot } from "@/hooks/use-write-slot";
@@ -850,6 +851,7 @@ function useAskInChat(
   const canAsk =
     canWriteOwn && settled && !chat.pendingMove && handle !== null && supported;
   const mayAsk = useLiveFlag(canAsk);
+  const showTask = use(ShowBotTaskContext);
   function askInChat() {
     if (
       !mayAsk() ||
@@ -875,7 +877,7 @@ function useAskInChat(
       return;
     if (take("ask") === null) return;
     closeSettingsOf(epicId, chat.id, props.opening);
-    closeSystemOverlay();
+    showTask();
     openBotWithDraft(
       epicId,
       taskChatRowOf(current, state.chatRecordStarters),
@@ -1605,6 +1607,12 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     if (connectors?.mentions.active) connectors.mentions.leave(() => {});
     else closing.request(null);
   };
+  const showTask = use(ShowBotTaskContext);
+  const leaveForTask = (then: () => void): void =>
+    closing.request(() => {
+      showTask();
+      then();
+    });
   const saveAndClose = (): void => {
     // An unfinished trigger cannot be sent: its form says what it needs.
     if (triggers.held && !triggers.sendable) {
@@ -1708,7 +1716,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       opener={props.opener}
       anchor={props.anchor}
       form={
-        <LeaveBotSettingsContext value={closing.request}>
+        <LeaveBotSettingsContext value={leaveForTask}>
           {form}
         </LeaveBotSettingsContext>
       }

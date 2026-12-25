@@ -171,6 +171,105 @@ test("a sign-in renewed under the bot's window keeps it and its text, and closin
   await expect(page.getByRole("dialog")).toHaveCount(1);
 });
 
+const SIZES = [
+  { name: "at 1152 px", width: 1152, height: 800, hasTouch: false },
+  { name: "on a phone", width: 390, height: 844, hasTouch: true },
+] as const;
+
+/** The app as it is on Home, or on the bot's task, with Settings then opened. */
+async function openSettingsFromApp(
+  page: Page,
+  behind: "home" | "task",
+  connector: "slack" | "sentry",
+): Promise<Locator> {
+  await page.goto(`${fixture("edit-bot-over-settings")}?start=home`);
+  await page.waitForFunction("window.__editBotOverSettings !== undefined");
+  if (behind === "task") {
+    await page.evaluate("window.__editBotOverSettings.openTask()");
+    await expect(page.locator("[data-task-view]")).toBeVisible();
+  }
+  await page.evaluate("window.__editBotOverSettings.openSettings()");
+  const row = page.locator(`[data-connector="${connector}"]`);
+  await row.getByRole("button", { name: "1 bot" }).click();
+  return row;
+}
+
+/** The task's page is all there is, with `says` of the chat on screen. */
+async function expectTaskChat(page: Page, says: string): Promise<void> {
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator("[data-task-view]")).toBeVisible();
+  await expect(page.getByText(says)).toBeVisible();
+  expect(
+    await page.evaluate("window.__editBotOverSettings.pathname()"),
+  ).toMatch(/^\/epics\/epic-new-bot\//);
+}
+
+async function askInChat(page: Page, row: Locator): Promise<void> {
+  await editBot(page, row);
+  await botWindow(page).getByRole("button", { name: "Ask in chat" }).click();
+}
+
+async function expectTriggerRequest(page: Page): Promise<void> {
+  await expectTaskChat(page, "What the bot's own chat says");
+  await expect(
+    page.locator("[data-chat-composer] [contenteditable=true]"),
+  ).toContainText("Add a trigger:");
+}
+
+for (const size of SIZES) {
+  test.describe(`leaving for the task ${size.name}`, () => {
+    test.use({
+      viewport: { width: size.width, height: size.height },
+      hasTouch: size.hasTouch,
+    });
+
+    test("Ask in chat from Home ends on the bot's chat, its request written", async ({
+      page,
+    }, testInfo) => {
+      const row = await openSettingsFromApp(page, "home", "sentry");
+
+      await askInChat(page, row);
+
+      await expectTriggerRequest(page);
+      await page.screenshot({
+        path: testInfo.outputPath("ask-in-chat.png"),
+        animations: "disabled",
+      });
+    });
+
+    test("a Listening link from Home ends on that chat in the task", async ({
+      page,
+    }) => {
+      const row = await openSettingsFromApp(page, "home", "slack");
+      await editBot(page, row);
+      await botWindow(page)
+        .getByRole("button", { name: /Listening in|Slack/ })
+        .first()
+        .click();
+
+      await page.getByRole("button", { name: "A Traycer thread" }).click();
+
+      await expectTaskChat(page, "What the deploy thread says");
+    });
+  });
+}
+
+test("Ask in chat over the bot's own task ends on the bot's chat, in the same tab", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1152, height: 800 });
+  const row = await openSettingsFromApp(page, "task", "sentry");
+  const tabs = await page.evaluate("window.__editBotOverSettings.taskTabs()");
+  expect(tabs).toHaveLength(1);
+
+  await askInChat(page, row);
+
+  await expectTriggerRequest(page);
+  expect(
+    await page.evaluate("window.__editBotOverSettings.taskTabs()"),
+  ).toEqual(tabs);
+});
+
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 

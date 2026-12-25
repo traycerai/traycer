@@ -288,15 +288,11 @@ function ChangeAnswers(props: {
       .then(
         async () => {
           const outcome = await session.confirmDecision(requestId, decision);
-          if (outcome.kind === "accepted") {
+          if (outcome.kind !== "rejected") {
             onSavedAlways();
             return;
           }
-          if (
-            outcome.kind === "rejected" &&
-            !hadBefore &&
-            outcome.settled?.outcome !== "allowedAlways"
-          ) {
+          if (!hadBefore && outcome.settled?.outcome !== "allowedAlways") {
             await standing.askAgain().catch(() => undefined);
           }
         },
@@ -469,7 +465,7 @@ function OutcomeAction(props: {
   }
   return (
     <>
-      {unsaved ? <Unsaved /> : null}
+      {unsaved && always?.granted === true ? <Unsaved /> : null}
       {action}
     </>
   );

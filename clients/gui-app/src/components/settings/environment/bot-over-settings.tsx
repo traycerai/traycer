@@ -5,14 +5,18 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
 import {
   closeBotSettings,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import { ShowBotTaskContext } from "@/components/task-bots/bot-settings-leave";
 import { useUsageBotStatus } from "@/components/task-bots/use-usage-bot-status";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
+import { closeSystemOverlay } from "@/lib/settings-navigation";
+import { activateTabIntent, openEpicTabIntent } from "@/lib/tab-navigation";
 import { HeldTaskSession } from "./held-task-session";
 import { HELD_TASK_DEADLINE_MS } from "./held-task-deadline";
 
@@ -40,6 +44,16 @@ export function BotOverSettings(): ReactNode {
 
 function OpenedBot({ bot }: { readonly bot: HeldBot }): ReactNode {
   const { taskId, holderId, opening } = bot;
+  const navigate = useNavigate();
+  // The app behind Settings can be on any page, and a phone is on Settings' own.
+  const showTask = (): void => {
+    closeSystemOverlay();
+    activateTabIntent(
+      navigate,
+      openEpicTabIntent({ epicId: taskId, focus: undefined }),
+      undefined,
+    );
+  };
   const drawn = useRef(false);
   useLayoutEffect(() => {
     drawn.current = true;
@@ -53,9 +67,11 @@ function OpenedBot({ bot }: { readonly bot: HeldBot }): ReactNode {
     };
   }, [opening]);
   return (
-    <HeldTaskSession taskId={taskId} holderId={holderId}>
-      <BotOnceReady bot={bot} />
-    </HeldTaskSession>
+    <ShowBotTaskContext value={showTask}>
+      <HeldTaskSession taskId={taskId} holderId={holderId}>
+        <BotOnceReady bot={bot} />
+      </HeldTaskSession>
+    </ShowBotTaskContext>
   );
 }
 
