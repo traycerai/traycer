@@ -258,6 +258,22 @@ describe("the bot's triggers", () => {
     expect(within(panel).queryByRole("alert")).toBeNull();
   });
 
+  it.each([
+    { receiver: "agent-1", name: "Release fixer" },
+    { receiver: "thread-1", name: "Its own thread" },
+  ])("names who gets one: $name", async ({ receiver, name }) => {
+    const server = ownAppServer(EVERYWHERE);
+    server.state.bindings = [
+      jiraTrigger("own", "project:1", ["issue.created"], {
+        receiverChatId: receiver,
+      }),
+    ];
+    const panel = await openPanel(server, userEvent.setup(), EDITABLE);
+    await within(panel).findByText(SUPPORT);
+
+    expect(within(panel).getByRole("button", { name })).not.toBeNull();
+  });
+
   it("says On with nothing to press where the server can't turn one off", async () => {
     const server = triggerServer();
     server.state.supportsPause = false;
@@ -311,31 +327,31 @@ describe("the issues with somewhere of their own to go", () => {
   });
 });
 
+/** Opens the menu of "Where" once it reads `label` and no save holds it. */
+async function openWhere(
+  panel: HTMLElement,
+  user: UserEvent,
+  label: string,
+): Promise<HTMLElement> {
+  const where = await within(panel).findByRole("button", {
+    name: `Where: ${label}`,
+  });
+  await waitFor(() => expect(where.hasAttribute("disabled")).toBe(false));
+  await user.click(where);
+  return screen.findByRole("menu");
+}
+
+async function press(
+  menu: HTMLElement,
+  user: UserEvent,
+  project: string,
+): Promise<void> {
+  await user.click(
+    await within(menu).findByRole("menuitemcheckbox", { name: project }),
+  );
+}
+
 describe("where it answers", () => {
-  /** Opens the menu of "Where" once it reads `label` and no save holds it. */
-  async function openWhere(
-    panel: HTMLElement,
-    user: UserEvent,
-    label: string,
-  ): Promise<HTMLElement> {
-    const where = await within(panel).findByRole("button", {
-      name: `Where: ${label}`,
-    });
-    await waitFor(() => expect(where.hasAttribute("disabled")).toBe(false));
-    await user.click(where);
-    return screen.findByRole("menu");
-  }
-
-  async function press(
-    menu: HTMLElement,
-    user: UserEvent,
-    project: string,
-  ): Promise<void> {
-    await user.click(
-      await within(menu).findByRole("menuitemcheckbox", { name: project }),
-    );
-  }
-
   function savedScopes(server: Server) {
     return opsOf(server, "mentions.update").map(({ write }) => write);
   }
@@ -421,28 +437,138 @@ describe("where it answers", () => {
   });
 });
 
-describe("somebody who may not edit the bot", () => {
-  it("reads what it hears with nothing to press that would be refused", async () => {
+describe("what it can't read", () => {
+  const CLOSING = `Issues where it’s called${NAME}`;
+  const UNHEARD = "Couldn’t load what it hears.";
+
+  function held(): { gate: Promise<void>; release: () => void } {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { gate, release };
+  }
+
+  it("claims nothing is all while the triggers are still loading", async () => {
+    const server = ownAppServer(EVERYWHERE);
+    const bindings = held();
+    server.state.bindingsGate = bindings.gate;
+    const panel = await openPanel(server, userEvent.setup(), EDITABLE);
+
+    await waitFor(() =>
+      expect(opsOf(server, "bindings.list")).not.toHaveLength(0),
+    );
+    expect(within(panel).queryByText("Issues where it’s called")).toBeNull();
+    expect(within(panel).queryByText(UNHEARD)).toBeNull();
+
+    bindings.release();
+    await waitFor(() => expect(heard(panel)).toEqual([CLOSING]));
+  });
+
+  it.each([
+    {
+      read: "the places",
+      fail: (server: Server, failing: boolean): void => {
+        server.state.placesFailure = failing ? { kind: "unavailable" } : null;
+      },
+      hold: (server: Server, gate: Promise<void>): void => {
+        server.state.placesGate = gate;
+      },
+    },
+    {
+      read: "the triggers",
+      fail: (server: Server, failing: boolean): void => {
+        server.state.bindingsFailure = failing ? { kind: "unavailable" } : null;
+      },
+      hold: (server: Server, gate: Promise<void>): void => {
+        server.state.bindingsGate = gate;
+      },
+    },
+  ])(
+    "says so when $read fail, and reads them again on Retry",
+    async ({ fail, hold }) => {
+      const server = ownAppServer(EVERYWHERE);
+      fail(server, true);
+      const user = userEvent.setup();
+      const panel = await openPanel(server, user, EDITABLE);
+
+      await within(panel).findByText(UNHEARD);
+      expect(within(panel).queryByText("Issues where it’s called")).toBeNull();
+
+      fail(server, false);
+      const again = held();
+      hold(server, again.gate);
+      await user.click(within(panel).getByRole("button", { name: "Retry" }));
+      // A read on its way has not failed.
+      await waitFor(() =>
+        expect(within(panel).queryByText(UNHEARD)).toBeNull(),
+      );
+      again.release();
+
+      await waitFor(() => expect(heard(panel)).toEqual([CLOSING]));
+    },
+  );
+
+  it("keeps the projects it last read, with both lines, when a save and its reread fail", async () => {
     const server = ownAppServer(ONLY_SUPPORT);
-    server.state.bindings = [
-      jiraTrigger("b1", "project:1", ["issue.created"], {}),
-    ];
-    // The server answers who may message to nobody who can't edit the bot.
-    server.state.audienceFailure = { kind: "not_found" };
-    server.state.peopleFailure = { kind: "not_found" };
-    const panel = await openPanel(server, userEvent.setup(), {
-      ...EDITABLE,
-      canEdit: false,
+    const user = userEvent.setup();
+    const panel = await openPanel(server, user, EDITABLE);
+    const menu = await openWhere(panel, user, "Support");
+    await within(menu).findByRole("menuitemcheckbox", { name: "Sales" });
+    server.state.mentionsUpdateFailure = { kind: "unavailable" };
+    server.state.mentionsFailure = { kind: "unavailable" };
+
+    await press(menu, user, "Sales");
+
+    await within(panel).findByText("Couldn’t load where it answers.");
+    await within(panel).findByText("Couldn’t save. Try again.");
+    within(panel).getByRole("button", { name: "Where: Support" });
+
+    server.state.mentionsFailure = null;
+    await user.click(within(panel).getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(
+        within(panel).queryByText("Couldn’t load where it answers."),
+      ).toBeNull(),
+    );
+  });
+
+  it("says so, with Retry, when the projects were never read", async () => {
+    const server = ownAppServer(ONLY_SUPPORT);
+    server.state.mentionsFailure = { kind: "unavailable" };
+    const user = userEvent.setup();
+    const panel = await openPanel(server, user, EDITABLE);
+
+    await within(panel).findByText("Couldn’t load where it answers.");
+    expect(
+      within(panel).queryByRole("button", { name: /^Where:/u }),
+    ).toBeNull();
+
+    server.state.mentionsFailure = null;
+    await user.click(within(panel).getByRole("button", { name: "Retry" }));
+    await within(panel).findByRole("button", { name: /^Where:/u });
+  });
+});
+
+describe("somebody who may not edit the bot", () => {
+  it("has no panel to open, as the server answers none of its reads", async () => {
+    const server = ownAppServer(ONLY_SUPPORT);
+    const refused = { kind: "not_found" } as const;
+    server.state.audienceFailure = refused;
+    server.state.peopleFailure = refused;
+    server.state.placesFailure = refused;
+    server.state.bindingsFailure = refused;
+    server.state.descriptorsFailure = refused;
+    server.state.mentionsFailure = refused;
+    const view = mount(server, { ...EDITABLE, canEdit: false });
+
+    await screen.findByText(`@${NAME}`);
+    await waitFor(() => {
+      expect(opsOf(server, "places.list")).not.toHaveLength(0);
+      expect(view.queryClient.isFetching()).toBe(0);
     });
 
-    await within(panel).findByText("New issues in Support");
-    await within(panel).findByText("On");
-    await within(panel).findByText("Support");
-    expect(within(panel).queryByRole("combobox")).toBeNull();
-    expect(
-      within(panel)
-        .queryAllByRole("button")
-        .map((button) => button.getAttribute("aria-label")),
-    ).toEqual(["Close Jira"]);
+    expect(screen.queryByRole("button", { name: "Jira settings" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull();
   });
 });

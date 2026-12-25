@@ -1408,6 +1408,8 @@ function otherGate(
       return state.bindingCreateGate;
     case "chat-services.list":
       return state.chatServicesGate;
+    case "places.list":
+      return state.placesGate;
     default:
       return null;
   }

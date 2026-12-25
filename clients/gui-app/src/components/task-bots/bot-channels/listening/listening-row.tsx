@@ -11,21 +11,24 @@ import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 
 /** Who gets the messages, by the name the task's own chat list has. */
-function Receiver(props: {
+export function Receiver(props: {
   readonly bot: ConnectorBotKey;
-  readonly row: ConnectorPlaceRow;
-  readonly words: ListeningWords;
+  /** Null for the bot itself. */
+  readonly receiverChatId: string | null;
+  /** In a thread, the place beside the receiver is cut before its name. */
+  readonly thread: boolean;
+  /** What a thread of the bot's is called. */
+  readonly threadWord: string;
+  readonly beside: string | null;
 }): ReactNode {
-  const { bot, row, words } = props;
+  const { bot, thread, beside } = props;
   const leaveSettings = use(LeaveBotSettingsContext);
-  const chatId = row.receiverChatId ?? bot.botChatId;
+  const chatId = props.receiverChatId ?? bot.botChatId;
   const role = useMaybeEpicStore((state) => taskChatRole(state, chatId), null);
   const title = useMaybeEpicStore(
     (state) => chatRow(state.chats.byId, chatId)?.title ?? "",
     "",
   );
-  const beside = words.beside(row);
-  const thread = row.thread !== null;
   return (
     <div className="mt-0.5 flex min-w-0 items-center text-ui-xs text-muted-foreground">
       <TaskChatMark
@@ -50,7 +53,7 @@ function Receiver(props: {
           }
         >
           {role === "thread"
-            ? words.thread
+            ? props.threadWord
             : displayTitle(title, role === "bot" ? "bot" : "agent")}
         </button>
       )}
@@ -99,7 +102,13 @@ export function ListeningRow(props: {
           {props.words.title(row)}
         </div>
         {untouched ? null : (
-          <Receiver bot={bot} row={row} words={props.words} />
+          <Receiver
+            bot={bot}
+            receiverChatId={row.receiverChatId}
+            thread={row.thread !== null}
+            threadWord={props.words.thread}
+            beside={props.words.beside(row)}
+          />
         )}
         {row.setBy === null ? null : (
           <div className="mt-0.5 truncate text-ui-xs text-muted-foreground">

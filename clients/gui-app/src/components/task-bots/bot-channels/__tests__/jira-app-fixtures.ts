@@ -55,7 +55,11 @@ export function jiraTrigger(
   id: string,
   scopeKey: string,
   kinds: readonly string[],
-  over: Partial<{ paused: boolean; installKey: string }>,
+  over: Partial<{
+    paused: boolean;
+    installKey: string;
+    receiverChatId: string;
+  }>,
 ) {
   return {
     ...binding(

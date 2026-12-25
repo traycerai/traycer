@@ -1,9 +1,13 @@
 import type { ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorMentionChoice } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
 import { JIRA_APP_COPY } from "@traycer/protocol/environment/connector-jira-app";
-import { ListeningRow } from "@/components/task-bots/bot-channels/listening/listening-row";
+import {
+  ListeningRow,
+  Receiver,
+} from "@/components/task-bots/bot-channels/listening/listening-row";
 import {
   rowName,
   rowTitle,
@@ -35,6 +39,7 @@ import { useBotSetPlacesQuery } from "@/hooks/bot-connectors/use-bot-places";
 import {
   useJiraAppTriggerBindings,
   type JiraTriggerBinding,
+  type JiraTriggerBindings,
 } from "@/hooks/bot-connectors/use-jira-app-triggers";
 import {
   useJiraTriggerPause,
@@ -76,7 +81,31 @@ function triggerTitle({ triggers }: JiraTriggerBinding): string {
 
 const LINE = "flex min-w-0 items-center gap-2.5 px-3.5 py-3";
 
-/** The bot, as who gets what comes in. */
+/** A read that failed, in the panel's own line. */
+function Unread(props: {
+  readonly text: string;
+  readonly fetching: boolean;
+  readonly retry: () => void;
+}): ReactNode {
+  return (
+    <>
+      <span role="alert" className="text-ui-xs text-destructive">
+        {props.text}
+      </span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        disabled={props.fetching}
+        onClick={props.retry}
+      >
+        Retry
+      </Button>
+    </>
+  );
+}
+
+/** The bot, as who gets whatever has nowhere else to go. */
 function BotReceiver(props: {
   readonly bot: ConnectorBotKey;
   readonly after: string;
@@ -115,7 +144,13 @@ function TriggerLine(props: {
     <li className={cn(LINE, "flex-wrap")}>
       <div className="min-w-0 flex-1">
         <div className="truncate text-ui-sm text-foreground">{title}</div>
-        <BotReceiver bot={bot} after="" />
+        <Receiver
+          bot={bot}
+          receiverChatId={binding.receiverChatId}
+          thread={false}
+          threadWord={WORDS.thread}
+          beside={null}
+        />
       </div>
       {props.pausable && !props.locked ? (
         <Select
@@ -154,6 +189,58 @@ function issueRows(
   );
 }
 
+type HearsRead = Pick<
+  JiraTriggerBindings,
+  "answered" | "failed" | "fetching" | "retry"
+>;
+
+/**
+ * The line under what it hears. It says where everything else goes only once
+ * both reads have answered: before that nothing says the list above is all.
+ */
+function HearsEnd(props: {
+  readonly bot: ConnectorBotKey;
+  /** Whether anything is listed above it. */
+  readonly others: boolean;
+  readonly places: HearsRead;
+  readonly triggers: HearsRead;
+}): ReactNode {
+  const reads = [props.places, props.triggers];
+  const failed = reads.filter((read) => read.failed);
+  if (failed.length > 0)
+    return (
+      <li className={cn(LINE, "flex-wrap")}>
+        <Unread
+          text="Couldn’t load what it hears."
+          fetching={failed.some((read) => read.fetching)}
+          retry={() => failed.forEach((read) => read.retry())}
+        />
+      </li>
+    );
+  if (!reads.every((read) => read.answered))
+    return reads.some((read) => read.fetching) ? (
+      <li className={LINE}>
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+          tone="muted"
+        />
+      </li>
+    ) : null;
+  return (
+    <li className="px-3.5 py-3">
+      <div className="text-ui-sm text-foreground">
+        {props.others ? "Everywhere else" : "Issues where it’s called"}
+      </div>
+      <BotReceiver
+        bot={props.bot}
+        after={props.others ? " · Issues where it’s called" : ""}
+      />
+    </li>
+  );
+}
+
 function Hears(props: {
   readonly bot: ConnectorBotKey;
   readonly installKey: string | null;
@@ -162,14 +249,11 @@ function Hears(props: {
   const { bot } = props;
   const read = useBotSetPlacesQuery(bot, "jira", true);
   useRefetchOnWindowFocus(read.refetch);
-  const { bindings, supportsPause } = useJiraAppTriggerBindings(
-    bot,
-    props.installKey,
-  );
+  const triggers = useJiraAppTriggerBindings(bot, props.installKey);
+  const { bindings } = triggers;
   const issues = issueRows(
     read.data ? [...read.data.places, ...read.data.threads] : [],
   );
-  const others = bindings.length > 0 || issues.length > 0;
   return (
     <ul
       aria-label="What it hears"
@@ -180,7 +264,7 @@ function Hears(props: {
           key={binding.bindingId}
           bot={bot}
           binding={binding}
-          pausable={supportsPause}
+          pausable={triggers.supportsPause}
           locked={props.locked}
         />
       ))}
@@ -195,31 +279,20 @@ function Hears(props: {
           {null}
         </ListeningRow>
       ))}
-      {read.data === undefined && isBotConnectorOutage(read.error) ? (
-        <li className={cn(LINE, "flex-wrap")}>
-          <span role="alert" className="text-ui-xs text-destructive">
-            Couldn’t load what it hears.
-          </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={read.isFetching}
-            onClick={() => void read.refetch()}
-          >
-            Retry
-          </Button>
-        </li>
-      ) : null}
-      <li className="px-3.5 py-3">
-        <div className="text-ui-sm text-foreground">
-          {others ? "Everywhere else" : "Issues where it’s called"}
-        </div>
-        <BotReceiver
-          bot={bot}
-          after={others ? " · Issues where it’s called" : ""}
-        />
-      </li>
+      <HearsEnd
+        bot={bot}
+        others={bindings.length > 0 || issues.length > 0}
+        places={{
+          answered: read.data !== undefined,
+          failed:
+            read.data === undefined &&
+            read.isError &&
+            isBotConnectorOutage(read.error),
+          fetching: read.isFetching,
+          retry: () => void read.refetch(),
+        }}
+        triggers={triggers}
+      />
     </ul>
   );
 }
@@ -267,6 +340,33 @@ function ProjectsStatus(props: {
 
 const ALL_PROJECTS = `${JIRA_APP_COPY.allProjects.charAt(0).toUpperCase()}${JIRA_APP_COPY.allProjects.slice(1)}`;
 
+/** The line for a choice that couldn't be read; null where nothing failed. */
+function whereUnread(reads: {
+  readonly failed: boolean;
+  /** Refused as not there, which is no failure: there is nothing to choose. */
+  readonly notFound: boolean;
+  readonly pending: boolean;
+  readonly retry: () => void;
+}): ReactNode {
+  if (!reads.failed || reads.notFound) return null;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <Unread
+        text="Couldn’t load where it answers."
+        fetching={reads.pending}
+        retry={reads.retry}
+      />
+    </div>
+  );
+}
+
+/** The projects somebody ticked; none for every project. */
+function storedScopes(
+  choice: Pick<ConnectorMentionChoice, "state" | "scopes">,
+) {
+  return choice.state === "narrowed" ? choice.scopes : [];
+}
+
 /** "Where": every project, or the ticked ones. Saved as it is picked. */
 function Where(props: {
   readonly bot: ConnectorBotKey;
@@ -275,7 +375,7 @@ function Where(props: {
 }): ReactNode {
   const { bot, installKey } = props;
   const reads = useMentionReads(bot);
-  const service = reads.live.find(({ provider }) => provider === "jira");
+  const service = reads.lastKnown.find(({ provider }) => provider === "jira");
   const save = useJiraWhereSave(bot, installKey);
   const places = useBotTriggerScopeOptions({
     bot,
@@ -285,9 +385,16 @@ function Where(props: {
     enabled: service?.where !== undefined && service.where !== null,
   });
   const choice = service?.choice ?? null;
+  const failure = whereUnread(reads);
   // A server that keeps no choice for this bot's app draws no control.
-  if (choice === null) return null;
-  const stored = choice.state === "narrowed" ? choice.scopes : [];
+  if (choice === null)
+    return failure === null ? null : (
+      <div className="flex min-w-0 flex-col gap-1.5 px-3.5 py-3">
+        <span className="text-ui-sm text-foreground">Where</span>
+        {failure}
+      </div>
+    );
+  const stored = storedScopes(choice);
   const picked = save.isPending
     ? save.variables.filter((key) => key !== "all")
     : stored.map(({ scopeKey }) => scopeKey);
@@ -354,6 +461,7 @@ function Where(props: {
           Couldn’t save. Try again.
         </p>
       ) : null}
+      {failure}
     </div>
   );
 }

@@ -95,6 +95,22 @@ function withoutRetiredNames(
   }));
 }
 
+/**
+ * The services the reads name: `rows` while both stand, null where they can't
+ * be told apart, and `lastKnown` from whatever was last read.
+ */
+function readServices(
+  providers: ConnectorTriggerDescriptors["providers"] | undefined,
+  listing: MentionListing | undefined,
+  stands: boolean,
+) {
+  const stored =
+    providers === undefined || listing === undefined
+      ? []
+      : mentionServices(providers, listing);
+  return { rows: stands ? stored : [], lastKnown: stored ?? [] };
+}
+
 /** What the server says about the bot's mentions, as stored. */
 export function useMentionReads(bot: ConnectorBotKey) {
   const viewer = useBotConnectorViewer();
@@ -122,10 +138,11 @@ export function useMentionReads(bot: ConnectorBotKey) {
       },
     }),
   );
-  const rows =
-    descriptors.isSuccess && supported && mentions.isSuccess
-      ? mentionServices(descriptors.data.providers, mentions.data)
-      : [];
+  const { rows, lastKnown } = readServices(
+    supported ? descriptors.data?.providers : undefined,
+    mentions.data,
+    descriptors.isSuccess && mentions.isSuccess,
+  );
   const rename = useRecentBotRename(bot.taskId, bot.botChatId);
   const live = rows ?? [];
   const failed =
@@ -147,6 +164,13 @@ export function useMentionReads(bot: ConnectorBotKey) {
       rename === null
         ? live
         : withoutRetiredNames(live, rename, mentions.dataUpdatedAt),
+    /** What the last good read said, kept while a later one fails. */
+    lastKnown,
+    /** Reads both again. */
+    retry: () => {
+      void client.refetchQueries({ queryKey: descriptorKey });
+      void client.refetchQueries({ queryKey });
+    },
   };
 }
 

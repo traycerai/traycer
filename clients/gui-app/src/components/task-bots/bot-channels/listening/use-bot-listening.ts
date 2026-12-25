@@ -6,6 +6,7 @@ import {
   settleBotListening,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import { isBotConnectorNotFound } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useBotSetPlacesQuery,
   type PlacesProvider,
@@ -40,14 +41,18 @@ export function useBotListening(args: {
     if (requested) settleBotListening();
   }, [requested]);
   const places = useBotSetPlacesQuery(bot, provider, connected === true);
-  // Jira's panel holds who can message and where, list or no list.
-  const needsList = provider !== "jira";
-  const absent = connected === false || (needsList && places.data === null);
+  // Jira's panel holds who can message and where, list or no list. Somebody
+  // who may not edit the bot is refused all of it, so there is none to open.
+  const absent =
+    connected === false ||
+    (provider === "jira"
+      ? isBotConnectorNotFound(places.error)
+      : places.data === null);
   // A service the bot leaves and joins again does not bring the panel back.
   if (absent && open) setOpen(false);
   // Until the first answer nobody knows whether there is a list to open. A
   // read that failed has one, with its Retry.
-  if (absent || connected === null || (needsList && !places.isFetched))
+  if (absent || connected === null || !places.isFetched)
     return { menu: null, panel: null };
   return {
     menu: {

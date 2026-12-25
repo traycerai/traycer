@@ -4,6 +4,7 @@ import {
   JIRA_APP_COPY,
   type JiraAppTrigger,
 } from "@traycer/protocol/environment/connector-jira-app";
+import { isBotConnectorOutage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { ALL_SCOPE } from "@/hooks/bot-triggers/bot-trigger-model";
 import { useBotConnectorBindings } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { useBotTriggerScopeOptions } from "@/hooks/bot-triggers/use-bot-connector-options";
@@ -13,6 +14,8 @@ export interface JiraTriggerBinding {
   readonly bindingId: string;
   readonly paused: boolean;
   readonly updatedAt: string;
+  /** The thread or worker that gets what it brings; null for the bot itself. */
+  readonly receiverChatId: string | null;
   readonly triggers: readonly JiraAppTrigger[];
 }
 
@@ -20,6 +23,12 @@ export interface JiraTriggerBindings {
   readonly bindings: readonly JiraTriggerBinding[];
   /** Whether this server can turn one off without removing it. */
   readonly supportsPause: boolean;
+  /** Whether the server has said which there are. */
+  readonly answered: boolean;
+  /** It couldn't, and may on another try. */
+  readonly failed: boolean;
+  readonly fetching: boolean;
+  readonly retry: () => void;
 }
 
 /** The triggers a bot has through its own app in Jira, off ones included. */
@@ -28,7 +37,8 @@ export function useJiraAppTriggerBindings(
   /** Null until the app's installation is known. */
   installKey: string | null,
 ): JiraTriggerBindings {
-  const { data } = useBotConnectorBindings(bot);
+  const { data, error, isError, isFetching, refetch } =
+    useBotConnectorBindings(bot);
   const own = (data?.bindings ?? []).flatMap((binding) => {
     if (binding.provider !== "jira" || binding.installKey !== installKey)
       return [];
@@ -46,6 +56,10 @@ export function useJiraAppTriggerBindings(
   });
   return {
     supportsPause: data?.supportsPause === true,
+    answered: data !== undefined,
+    failed: data === undefined && isError && isBotConnectorOutage(error),
+    fetching: isFetching,
+    retry: () => void refetch(),
     bindings: own.map(({ binding, kinds }) => {
       const place =
         binding.scopeKey === ALL_SCOPE
@@ -56,6 +70,7 @@ export function useJiraAppTriggerBindings(
         bindingId: binding.id,
         paused: binding.paused,
         updatedAt: binding.updatedAt,
+        receiverChatId: binding.receiverChatId ?? null,
         triggers: kinds.map((kind) => ({ kind, place })),
       };
     }),
