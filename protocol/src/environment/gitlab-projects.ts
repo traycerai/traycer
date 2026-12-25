@@ -296,9 +296,15 @@ export type GitlabProjectsLeftResponse = z.infer<
   typeof gitlabProjectsLeftResponseSchema
 >;
 
-/** The caller's own GitLab account in this environment. Null when not linked. */
+/**
+ * The caller's own GitLab account in this environment. `username` is null
+ * where they linked none, and on a link made before links kept the name.
+ */
 export const gitlabLinkResponseSchema = lazySchema(() =>
-  z.strictObject({ username: z.string().min(1).nullable() }),
+  z.strictObject({
+    linked: z.boolean(),
+    username: z.string().min(1).nullable(),
+  }),
 );
 export const gitlabLinkResponseReaderSchema = lazySchema(() =>
   gitlabLinkResponseSchema.strip(),

@@ -7,6 +7,7 @@ import {
   gitlabProjectsResponseReaderSchema,
   gitlabProjectsSaveResponseReaderSchema,
   type GitlabFoundProject,
+  type GitlabLinkResponse,
   type GitlabProjectChoicesResponse,
   type GitlabProjectSearchBody,
   type GitlabProjectsChanged,
@@ -189,7 +190,7 @@ export async function readGitlabProjectsLeft(
 export async function readGitlabLink(
   cloud: EnvironmentCloud,
   environmentId: string,
-): Promise<string | null> {
+): Promise<GitlabLinkResponse | null> {
   const answer = await sendSettings(
     cloud,
     "GET",
@@ -197,7 +198,8 @@ export async function readGitlabLink(
     null,
   );
   if (answer.status === 404) return null;
-  return parseSettings(answer, gitlabLinkResponseReaderSchema).username;
+  const link = parseSettings(answer, gitlabLinkResponseReaderSchema);
+  return link.linked ? link : null;
 }
 
 export async function removeGitlabLink(
