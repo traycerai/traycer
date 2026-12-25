@@ -3,6 +3,7 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { hashKey, useQueryClient, type Mutation } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import {
+  use,
   useLayoutEffect,
   useEffect,
   useCallback,
@@ -27,6 +28,7 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { FileArtifactViewer } from "@/components/epic-canvas/renderers/file-artifact-viewer";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { HtmlArtifactFrame } from "@/components/html-artifact/html-artifact-frame";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { Button } from "@/components/ui/button";
@@ -57,6 +59,7 @@ import type { DeletedArtifactsTileRef } from "@/stores/epics/canvas/types";
 import type { DeletedArtifactsSlice } from "@/stores/epics/open-epic/types";
 import { useIndexDeletionsGeneration } from "@/stores/epics/artifact-index/use-index-deletions-generation";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useTileFindStore } from "@/stores/tile-find";
 
 const DELETED_AT_FORMATTER = new Intl.DateTimeFormat(undefined, {
   month: "short",
@@ -1332,6 +1335,13 @@ function DeletedObjectPreviewPane(props: {
   readonly readsContent: boolean;
 }): ReactNode {
   const title = props.entry.title ?? "Untitled artifact";
+  const tileInstanceId = use(TileFindContext)?.tileInstanceId;
+  const closeFind = useTileFindStore((state) => state.close);
+  // The item that was searched goes, and the search with it.
+  useEffect(() => {
+    if (tileInstanceId === undefined) return undefined;
+    return () => closeFind(tileInstanceId);
+  }, [closeFind, tileInstanceId]);
   return (
     <section
       aria-label="Deleted artifact preview"
