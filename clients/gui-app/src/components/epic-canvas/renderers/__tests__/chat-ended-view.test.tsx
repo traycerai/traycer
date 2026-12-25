@@ -274,7 +274,13 @@ function open(around: ReactNode) {
 }
 
 function holdPane(front: string): void {
-  useEpicCanvasStore.setState({ tabsById: {}, canvasByTabId: {} });
+  useEpicCanvasStore.setState({
+    tabsById: {},
+    canvasByTabId: {},
+    openTabOrder: [],
+    activeTabId: null,
+    mostRecentTabIdByEpicId: {},
+  });
   useEpicCanvasStore
     .getState()
     .seedEpic("epic-1", { tabId: "tab-1", name: "Sandbox task" }, []);
@@ -409,7 +415,13 @@ afterEach(() => {
   reportChatTileComposing(INSTANCE_ID, false);
   clearOpeningSends();
   useNewConversationModalOpenStore.getState().close();
-  useEpicCanvasStore.setState({ tabsById: {}, canvasByTabId: {} });
+  useEpicCanvasStore.setState({
+    tabsById: {},
+    canvasByTabId: {},
+    openTabOrder: [],
+    activeTabId: null,
+    mostRecentTabIdByEpicId: {},
+  });
 });
 
 describe("the tile once the start ended with no chat", () => {
@@ -1220,6 +1232,11 @@ describe("the computer picked for an empty ended box", () => {
     tile.unmount();
   }
 
+  function closeTaskTab(tile: RenderResult): void {
+    act(() => useEpicCanvasStore.getState().closeTab("tab-1"));
+    tile.unmount();
+  }
+
   it("keeps the picked computer across switching to another tab and back when the box is empty", async () => {
     const { client, tile } = await startEmptyBoxWithPick(null);
 
@@ -1371,5 +1388,113 @@ describe("the computer picked for an empty ended box", () => {
     expect(
       useSurfaceHostSelectionStore.getState().selections[PIN_KEY],
     ).toBeUndefined();
+  });
+
+  it("drops the picked computer when its task tab is closed, and keeps the opening record for when the tab reopens", async () => {
+    const { client, tile } = await startEmptyBoxWithPick(null);
+
+    closeTaskTab(tile);
+
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[PIN_KEY],
+    ).toBeUndefined();
+    expect(readOpeningSend(CHAT_ID)).not.toBeNull();
+    expect(useEpicCanvasStore.getState().openTabOrder).not.toContain("tab-1");
+
+    let reopenedTabId = "";
+    act(() => {
+      reopenedTabId = useEpicCanvasStore
+        .getState()
+        .resolveTargetTabForEpic("epic-1", undefined);
+    });
+    expect(reopenedTabId).toBe("tab-1");
+    expect(useEpicCanvasStore.getState().openTabOrder).toContain("tab-1");
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[reopenedTabId];
+    const reopenedNode = canvas?.tilesByInstanceId[INSTANCE_ID];
+    if (reopenedNode?.type !== "chat-opening")
+      throw new Error("expected the opening tile in the reopened tab");
+
+    render(tileTree(client, reopenedNode, true));
+    await endedEditor();
+  });
+
+  it("drops a computer picked in the task's empty New bot dialog when the ended tile sits in a closed task tab", async () => {
+    noPick();
+    addTab();
+    const { tile } = open(
+      <EpicSurfaceActiveContext value>
+        <NewConversationModalHost epicId="epic-1" tabId="tab-2" />
+      </EpicSurfaceActiveContext>,
+    );
+    await cancelMessage();
+    await endedEditor();
+    act(() =>
+      useNewConversationModalStore.getState().clearDraft("epic-1", null),
+    );
+
+    closeTaskTab(tile);
+
+    act(() =>
+      useNewConversationModalOpenStore.getState().open({
+        epicId: "epic-1",
+        tabId: "tab-2",
+        placement: null,
+        parentId: null,
+        hostId: null,
+      }),
+    );
+    const dialog = await screen.findByTestId(
+      "epic-sidebar-new-conversation-modal",
+    );
+    fireEvent.click(
+      await within(dialog).findByTestId("settings-host-switcher"),
+    );
+    fireEvent.click(
+      await screen.findByTestId(
+        `settings-host-switcher-option-${TASK_PIN_HOST}`,
+      ),
+    );
+    expect(useSurfaceHostSelectionStore.getState().selections[PIN_KEY]).toBe(
+      TASK_PIN_HOST,
+    );
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("epic-sidebar-new-conversation-modal"),
+      ).toBeNull(),
+    );
+
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[PIN_KEY],
+    ).toBeUndefined();
+  });
+
+  it("keeps the draft's picked computer and text when its task tab closes with text in the box", async () => {
+    noPick();
+    const { tile } = open(null);
+    await cancelMessage();
+    await endedEditor();
+    const textBefore = draftText();
+    expect(textBefore).toContain("fix the login bug");
+
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    fireEvent.click(
+      await screen.findByTestId(
+        `settings-host-switcher-option-${TASK_PIN_HOST}`,
+      ),
+    );
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.placedHost,
+    ).toEqual({ hostId: TASK_PIN_HOST, chosenBy: "person" });
+
+    closeTaskTab(tile);
+
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.placedHost,
+    ).toEqual({ hostId: TASK_PIN_HOST, chosenBy: "person" });
+    expect(draftText()).toBe(textBefore);
   });
 });
