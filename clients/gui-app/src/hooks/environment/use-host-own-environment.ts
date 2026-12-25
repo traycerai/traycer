@@ -38,14 +38,15 @@ const NONE: AddressedEnvironment = { environmentId: null, resolved: true };
 
 /**
  * authn lists a host under one environment only. `resolved` is false while that
- * is unknown; a secrets read naming no environment fails.
+ * is unknown; a secrets read naming no environment fails. `"at-once"` asks for
+ * the list again on every mount, also soon after it failed.
  */
 export function useHostOwnEnvironment(
   client: HostClient<HostRpcRegistry> | null,
   hostId: string | null,
-  enabled: boolean,
+  enabled: boolean | "at-once",
 ): HostPlacement {
-  const asking = enabled && client !== null && hostId !== null;
+  const asking = enabled !== false && client !== null && hostId !== null;
   const statusSupported = useHostMethodSupport(hostId, "environment.status");
   const status = useEnvironmentStatusQuery(hostId, {
     client,
@@ -57,7 +58,7 @@ export function useHostOwnEnvironment(
   const onTeam = asking && principal?.kind === "team";
   const listAsked = onTeam || onPersonal;
   const environments = useEnvironmentListQuery(
-    onPersonal ? "personal" : onTeam,
+    listReadOf(onPersonal, onTeam, enabled === "at-once"),
   );
   const listed = environmentReadData(environments);
   const { personalId, teamIds } = placementIds(listed?.environments);
@@ -105,6 +106,11 @@ export function useHostOwnEnvironment(
   });
   const local = knownLocal(statusSupported, status.isError, principal);
   return { ...own, failed, local, retry };
+}
+
+function listReadOf(onPersonal: boolean, onTeam: boolean, atOnce: boolean) {
+  if (onPersonal) return atOnce ? "personal-at-once" : "personal";
+  return onTeam && atOnce ? "at-once" : onTeam;
 }
 
 function knownLocal(

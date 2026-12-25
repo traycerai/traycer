@@ -298,6 +298,7 @@ export interface LiveRender {
   replacePrimaryBlock(blockId: string): void;
   unmount(): void;
   unmountPrimary(): void;
+  mountPrimary(): void;
 }
 
 export function renderLive(props: {
@@ -476,6 +477,10 @@ export function renderLive(props: {
     },
     unmountPrimary(): void {
       shown.primary = false;
+      rendered.rerender(whole());
+    },
+    mountPrimary(): void {
+      shown.primary = true;
       rendered.rerender(whole());
     },
   };
@@ -746,6 +751,13 @@ export function expectConnectWaits(): void {
     screen.getByRole<HTMLButtonElement>("button", { name: /^Connect/ })
       .disabled,
   ).toBe(true);
+}
+
+/** The card has the environment and may not read its services: no Connect. */
+export async function expectConnectGone(): Promise<void> {
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull(),
+  );
 }
 
 export function expectNoUrlOrReason(): void {
