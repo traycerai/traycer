@@ -2,94 +2,118 @@ import {
   queryOptions,
   useQuery,
   useQueryClient,
-  type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import { toast } from "sonner";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import type {
-  ConnectorInUseItem,
-  ConnectorInUseRemove,
-} from "@traycer/protocol/environment/connector-in-use";
+import type { ConnectorInUseItem } from "@traycer/protocol/environment/connector-in-use";
 import {
-  BotConnectorSettingsError,
   botConnectorReadsOf,
   refreshBotConnectorReads,
   refreshConnectorUsage,
   retryBotConnectorRead,
-  sendBotConnectorCall,
   sendBotConnectorRead,
   useBotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
-import { liveSignIn } from "@/hooks/bot-connectors/bot-connector-settings-client";
-import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { isBotKey } from "@/hooks/bot-triggers/bot-trigger-model";
+import { UNKEYED_BOT } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
 } from "@/lib/query-keys";
+import { countBotRules } from "@/lib/task-bots/bot-rules-copy";
 
 /**
  * `GET /api/connector-bindings/in-use`: what services keep in this bot, which
  * goes with it when it is archived or deleted. Asked anew each time a window
- * that lists it opens.
+ * that lists it opens: what it lists is what it removes.
  */
 export function useBotInUseQuery(
-  bot: ConnectorBotKey,
+  bot: ConnectorBotKey | null,
   enabled: boolean,
 ): UseQueryResult<ReadonlyArray<ConnectorInUseItem>> {
   const viewer = useBotConnectorViewer();
+  const asked = bot ?? UNKEYED_BOT;
   return useQuery(
     queryOptions<ReadonlyArray<ConnectorInUseItem>>({
-      queryKey: botConnectorQueryKeys.inUse(viewer, bot),
+      queryKey: botConnectorQueryKeys.inUse(viewer, asked),
       meta: signInReadMeta(viewer.userId, null),
       queryFn: async () =>
-        (await sendBotConnectorRead(viewer, { op: "in-use.list", query: bot }))
-          .items,
-      enabled: viewer.ready && enabled,
+        (
+          await sendBotConnectorRead(viewer, {
+            op: "in-use.list",
+            query: asked,
+          })
+        ).items,
+      enabled: viewer.ready && enabled && isBotKey(asked),
       retry: retryBotConnectorRead,
       staleTime: 0,
+      gcTime: 0,
     }),
   );
 }
 
 /**
- * `POST /api/connector-bindings/in-use/remove`: takes the items a window listed
- * out of the bot, once it is archived. A failed call can be sent again as is.
+ * Whether a window still waits to say what it removes. Only the first try is
+ * worth waiting for: past it the window can be confirmed without a list.
  */
-export function useRemoveBotInUseMutation(
-  bot: ConnectorBotKey,
-): UseMutationResult<void, Error, ConnectorInUseRemove["items"]> {
+export function awaitsBotRules(
+  query: Pick<UseQueryResult, "isLoading" | "failureCount">,
+): boolean {
+  return query.isLoading && query.failureCount === 0;
+}
+
+/** What a window has said it removes, and from which bot. */
+export interface BotRulesRemoval {
+  readonly bot: ConnectorBotKey;
+  readonly botName: string;
+  readonly rules: ReadonlyArray<ConnectorInUseItem>;
+}
+
+/**
+ * `POST /api/connector-bindings/in-use/remove`, prepared when a window is
+ * confirmed and sent once its bot is archived, under the sign-in that
+ * confirmed it. The archive closes the window, so a removal that fails says
+ * so in a toast, which can send it again.
+ */
+export function useBotRulesRemoval(): (removal: BotRulesRemoval) => () => void {
   const viewer = useBotConnectorViewer();
   const queryClient = useQueryClient();
-  return usePressCapturedMutation(
-    () => {
-      const drawn = viewer.signIn;
-      const origin = liveSignIn(viewer.client, drawn);
-      if (drawn === null || origin === null) {
-        throw new BotConnectorSettingsError({ kind: "unauthorized" });
-      }
-      return { client: viewer.client, drawn, origin, bot };
-    },
-    {
-      mutationKey: botConnectorMutationKeys.removeInUse(viewer, bot),
-      mutationFn: async (items: ConnectorInUseRemove["items"], pressed) => {
-        try {
-          await sendBotConnectorCall(
-            pressed.client,
-            { op: "in-use.remove", write: { ...pressed.bot, items } },
-            pressed.origin,
+  return ({ bot, botName, rules }) => {
+    const items = rules.map(({ provider, bindingId, kind }) => ({
+      provider,
+      bindingId,
+      kind,
+    }));
+    const send = (): void => {
+      const removal = queryClient.getMutationCache().build(queryClient, {
+        mutationKey: botConnectorMutationKeys.removeInUse(viewer, bot),
+        mutationFn: () =>
+          sendBotConnectorRead(viewer, {
+            op: "in-use.remove",
+            write: { ...bot, items },
+          }),
+        retry: retryBotConnectorRead,
+        onError: () => {
+          toast.error(
+            `Couldn't remove ${countBotRules(rules)} from ${botName}.`,
+            {
+              id: `bot-rules-removal:${bot.taskId}:${bot.botChatId}`,
+              action: { label: "Try again", onClick: send },
+            },
           );
-        } finally {
+        },
+        onSettled: () => {
           void refreshConnectorUsage(queryClient);
-          void refreshBotConnectorReads(
+          return refreshBotConnectorReads(
             queryClient,
-            botConnectorReadsOf(
-              { client: pressed.client, signIn: pressed.drawn },
-              pressed.bot,
-            ),
+            botConnectorReadsOf(viewer, bot),
           );
-        }
-      },
-    },
-  );
+        },
+      });
+      removal.execute(undefined).catch(() => undefined);
+    };
+    return items.length === 0 ? () => undefined : send;
+  };
 }
