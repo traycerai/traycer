@@ -2,19 +2,25 @@ import "../../../../../__tests__/test-browser-apis";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ComponentType, ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { waitedIncidents } from "@/components/chat/__tests__/incident-fixtures";
 import {
   BotHostLine,
   ChangeHostButton,
 } from "@/components/chat/segments/bot-host-line";
-import type { TriggerProposalSession } from "@/components/chat/segments/trigger-proposal-context";
+import {
+  TriggerProposalContext,
+  type TriggerProposalSession,
+} from "@/components/chat/segments/trigger-proposal-context";
+import { WaitedEventsCard } from "@/components/chat/segments/waited-events-card";
 import { DetailedBotContext } from "@/components/courier/detailed-bot-context";
 import {
   BOT,
   endTriggersTest,
   startTriggersTest,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   computer,
   offline,
@@ -30,9 +36,13 @@ import {
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
+vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
+
 const SENTENCE =
   "I only answer while Old Mac is on. Incidents wait until it’s back.";
 const OWN_BOT = { ...BOT, botOwnerKey: "user-1" };
+const READ_AT = Date.now();
+const WAITED = waitedIncidents(READ_AT);
 
 let epic: OpenedStoreForTest;
 
@@ -45,6 +55,18 @@ interface Drawing {
 
 function Line(props: { readonly session: TriggerProposalSession }): ReactNode {
   return <BotHostLine session={props.session} waiting="Incidents" />;
+}
+
+function Waited(props: {
+  readonly session: TriggerProposalSession;
+}): ReactNode {
+  return (
+    <TooltipProvider>
+      <TriggerProposalContext value={props.session}>
+        <WaitedEventsCard blockId="waited-1" waited={WAITED} readAt={READ_AT} />
+      </TriggerProposalContext>
+    </TooltipProvider>
+  );
 }
 
 function draw({ entries, role, bot, Part }: Drawing): void {
@@ -169,5 +191,33 @@ describe("the line about the bot's computer", () => {
       Part: ChangeHostButton,
     });
     expect(screen.queryByRole("button")).toBeNull();
+  });
+});
+
+describe("the button under the list of what waited", () => {
+  it("opens Change host for this bot's chat, below the list", () => {
+    draw({ ...OWN, Part: Waited });
+    const list = screen.getByRole("group", {
+      name: "PagerDuty incidents that waited",
+    });
+    const button = screen.getByRole("button", { name: "Change host" });
+
+    expect(list.compareDocumentPosition(button)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    fireEvent.click(button);
+    expect(
+      useChangeHostDialogStore.getState().byTabId["tab-1"]?.chat,
+    ).toMatchObject({
+      chatId: OWN_BOT.botChatId,
+      sourceHostId: SOURCE_HOST_ID,
+    });
+  });
+
+  it("is not there for someone who may not move the bot", () => {
+    draw({ ...OWN, bot: BOT, Part: Waited });
+
+    screen.getByRole("group", { name: "PagerDuty incidents that waited" });
+    expect(screen.queryByRole("button", { name: "Change host" })).toBeNull();
   });
 });
