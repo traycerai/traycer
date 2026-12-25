@@ -209,7 +209,7 @@ export function renderWorkDashboard(input: {
   const navigate = vi.spyOn(router, "navigate").mockResolvedValue();
   __resetTabNavigationControllerForTesting();
   const queryClient = createPageQueryClient();
-  const view = render(
+  const page = (open: boolean) => (
     <RouterContextProvider router={router}>
       <FixtureProviders
         queryClient={queryClient}
@@ -225,7 +225,7 @@ export function renderWorkDashboard(input: {
             viewTabId={viewTabId}
             hostId={DASHBOARD_HOST_ID}
             client={computer.client}
-            open
+            open={open}
             onOpenChange={onOpenChange}
             initialTabId="work"
             sandboxId={null}
@@ -233,8 +233,9 @@ export function renderWorkDashboard(input: {
           />
         </EpicSessionContext>
       </FixtureProviders>
-    </RouterContextProvider>,
+    </RouterContextProvider>
   );
+  const view = render(page(true));
   onTestFinished(() => {
     view.unmount();
     __getOpenEpicRegistryForTests().disposeAll();
@@ -263,6 +264,12 @@ export function renderWorkDashboard(input: {
   };
   return {
     lists,
+    session,
+    /** The person closes the dashboard and opens it again. */
+    reopen: () => {
+      view.rerender(page(false));
+      view.rerender(page(true));
+    },
     viewTabId,
     onOpenChange,
     navigate,

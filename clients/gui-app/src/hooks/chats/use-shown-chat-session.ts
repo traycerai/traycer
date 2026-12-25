@@ -43,8 +43,8 @@ interface ShownChatSessionInput {
   readonly composing: boolean;
   /** Whether the chat's own host is a sandbox. */
   readonly onSandbox: boolean;
-  /** Whether that sandbox still is on its way to this chat. */
-  readonly sandboxArrives: boolean;
+  /** Whether that host still is on its way to this chat. */
+  readonly hostArrives: boolean;
 }
 
 interface OpenedChatSession {
@@ -121,7 +121,7 @@ function useHoldsShown(
     shown?.servingHostId === POOL_HOST_ID &&
     next.servingHostId !== POOL_HOST_ID;
   const late = useElapsed(may && !towardsHost, NEXT_SESSION_WAIT_MS);
-  const comes = towardsHost ? input.sandboxArrives || state.autoSettles : !late;
+  const comes = towardsHost ? input.hostArrives || state.autoSettles : !late;
   return may && (input.composing || (!state.ready && comes));
 }
 
@@ -192,8 +192,11 @@ function useWritersRead(epicId: string, enabled: boolean): boolean {
   const client = useOptionalHostClient();
   const chats = useCloudChatList({ client, taskId: epicId, enabled });
   const environments = useEnvironmentListQuery(enabled);
+  // Switched off, a query still reports a fetch that another reader started.
   return (
-    chats.fetchStatus !== "fetching" && environments.fetchStatus !== "fetching"
+    !enabled ||
+    (chats.fetchStatus !== "fetching" &&
+      environments.fetchStatus !== "fetching")
   );
 }
 

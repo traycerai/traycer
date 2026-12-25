@@ -5,7 +5,6 @@ import { CourierDocumentsLine } from "@/components/courier/courier-documents-lin
 import { courierDocumentsOf } from "@/components/courier/courier-documents";
 import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
 import { courierSkillChangesOf } from "@/components/courier/courier-skills";
-import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
 import { SkillsLine } from "@/components/chat/segments/skills-line";
 
 /**
@@ -28,9 +27,6 @@ export function CourierLine(props: {
     );
   const skillChanges = courierSkillChangesOf(props.item);
   return skillChanges === null ? null : (
-    <SkillsLine
-      changes={skillChanges}
-      findUnitId={chatFindSegmentUnitId(props.item.id)}
-    />
+    <SkillsLine lineId={props.item.id} changes={skillChanges} />
   );
 }

@@ -8,7 +8,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useEffect, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import type {
   ChatRequestSettlement,
   ChatRequestStamp,
@@ -16,10 +16,7 @@ import type {
 import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
-import {
-  deriveInterviewCollapsibleKey,
-  type ChatCollapsibleKey,
-} from "@/components/chat/chat-collapsible-key";
+import { deriveInterviewCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import {
   buildChatFindRows,
   chatFindMessageContentUnitId,
@@ -42,7 +39,6 @@ import {
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { useSetChatFindForcedOpen } from "@/stores/chats/chat-find-force-store-context";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import type {
   ChatMessage as ChatMessageModel,
@@ -66,7 +62,11 @@ import { makeMessage } from "./chat-message-fixtures";
 import { sendTool } from "./chat-messages-old-history-helpers";
 import { PLAIN_FIND_RENDERING } from "./chat-find-rendering-fixture";
 import { answerRow } from "./request-answer-fixtures";
-import { expectUnits } from "./chat-find-drawn-units";
+import {
+  expectUnits,
+  ForceOpenHandle,
+  type ForceOpen,
+} from "./chat-find-drawn-units";
 
 const mockSession = vi.hoisted<{ handle: ChatSessionStoreHandle | null }>(
   () => ({ handle: null }),
@@ -108,7 +108,7 @@ const TILE_INSTANCE_ID = "drawn-cards-tile";
 const WORKSPACE = "/home/me/project";
 
 let session: RequestSession;
-let forceOpen: (key: ChatCollapsibleKey, open: boolean) => void;
+let forceOpen: ForceOpen;
 
 beforeEach(() => {
   session = openRequestSession(true);
@@ -121,12 +121,8 @@ afterEach(() => {
   mockSession.handle = null;
 });
 
-function ForceOpenHandle(): null {
-  const setForcedOpen = useSetChatFindForcedOpen();
-  useEffect(() => {
-    forceOpen = setForcedOpen;
-  }, [setForcedOpen]);
-  return null;
+function holdForceOpen(next: ForceOpen): void {
+  forceOpen = next;
 }
 
 function draw(body: ReactNode, isBotConversation: boolean): void {
@@ -147,7 +143,7 @@ function draw(body: ReactNode, isBotConversation: boolean): void {
               }}
             >
               <CourierSkinContext value={isBotConversation}>
-                <ForceOpenHandle />
+                <ForceOpenHandle onReady={holdForceOpen} />
                 {body}
               </CourierSkinContext>
             </ChatAttachmentScopeContext>
@@ -560,9 +556,7 @@ describe("a decided approval's counted words and its drawn ones", () => {
   it("agree on the call and the reason, which a match opens", () => {
     const message = assistant([decided]);
     drawAssistant(message, false);
-    // The line stands in an activity group, whose summary is a unit too.
-    const [summary, line, reason] = unitsOf([message], false);
-    expect(summary.text).toBe("Denied 1 request");
+    const [line, reason] = unitsOf([message], false);
     const isLineOpen = () =>
       queryMountedChatFindUnit(document.body, line.unitId)?.getAttribute(
         "aria-expanded",
