@@ -3,10 +3,11 @@ import { startsOutsideSandboxService } from "../sandbox-service-cgroup";
 
 const CONFIG = "/etc/traycer-sandbox-nft.conf";
 const OWN = "/proc/self/cgroup";
+const SYSTEMD = "/run/systemd/system";
 
 const machine = vi.hoisted(() => ({
   platform: "linux" as NodeJS.Platform,
-  /** What the machine has at the two paths; anything else is missing. */
+  /** What the machine has at the three paths; anything else is missing. */
   files: new Map<string, string>(),
 }));
 
@@ -17,6 +18,7 @@ vi.mock("node:os", async (importOriginal) => ({
 
 vi.mock("node:fs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs")>()),
+  existsSync: (path: string): boolean => machine.files.has(path),
   readFileSync: (path: string): string => {
     const text = machine.files.get(path);
     if (text === undefined)
@@ -35,6 +37,7 @@ describe("startsOutsideSandboxService", () => {
     machine.files.clear();
     machine.files.set(CONFIG, `# host unit\nservice_cgroup=${SERVICE}\n`);
     machine.files.set(OWN, `0::/${TERMINAL}\n`);
+    machine.files.set(SYSTEMD, "");
   });
 
   it.each([
@@ -67,6 +70,12 @@ describe("startsOutsideSandboxService", () => {
   ])("is false when $what", ({ path, text }) => {
     if (text === null) machine.files.delete(path);
     else machine.files.set(path, text);
+    expect(startsOutsideSandboxService()).toBe(false);
+  });
+
+  it("is false in a container of the sandbox image, which runs no systemd", () => {
+    machine.files.set(OWN, "0::/\n");
+    machine.files.delete(SYSTEMD);
     expect(startsOutsideSandboxService()).toBe(false);
   });
 
