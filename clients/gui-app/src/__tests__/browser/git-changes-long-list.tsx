@@ -2,15 +2,31 @@
 import { useSyncExternalStore, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  pointerWithin,
+  useDroppable,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
 import type {
   GitChangedFileV11,
   GitListChangedFilesResponseV11,
   GitStage,
   SubmoduleChangeset,
 } from "@traycer/protocol/host";
+import {
+  DIFF_TILE_DND_TYPE,
+  readEpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
+import { EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE } from "@/components/epic-canvas/dnd/epic-canvas-pointer-sensor";
 import { SelectedRepoChanges } from "@/components/epic-canvas/git-diff/selected-repo-changes";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { isGitDiffTileRef } from "@/stores/epics/canvas/types";
 import { useGitPanelStore } from "@/stores/epics/git-panel-store";
 import { DEFAULT_UI_FONT_SIZE } from "@/stores/settings/settings-store";
 import { makeGitFileDiffTileForFile } from "@/lib/git/git-diff-tile";
@@ -24,6 +40,7 @@ import "@/index.css";
  * the size of the long list. `?shape=single` is one repository of N changed
  * files. `?shape=multi` is a repository with a submodule of N files, a second
  * dirty submodule and a clean one. `?layout=tree` opens the tree view.
+ * `?dnd=1` lets a row be dragged onto a drop target beside the panel.
  */
 const params = new URLSearchParams(window.location.search);
 const FILES = Number(params.get("files") ?? "500");
@@ -150,7 +167,13 @@ useGitPanelStore
     params.get("layout") === "tree" ? "tree" : "sections",
   );
 
+let droppedPath: string | null = null;
+
 const probe = {
+  /** The file the last row dropped on the target was of. */
+  dropped(): string | null {
+    return droppedPath;
+  },
   mount(): void {
     flushSync(() => commit({ ...state, mounted: true }));
   },
@@ -266,4 +289,47 @@ function Fixture(): ReactNode {
   );
 }
 
-mountFixturePage(Fixture);
+function DropTarget(): ReactNode {
+  const { setNodeRef } = useDroppable({ id: "git-drop-target" });
+  return (
+    <div
+      ref={setNodeRef}
+      className="h-[700px] flex-1 border"
+      data-testid="drop-target"
+    />
+  );
+}
+
+function recordDrop(event: DragEndEvent): void {
+  const source = readEpicCanvasDragSourceData(event.active.data.current);
+  if (event.over === null || source?.kind !== DIFF_TILE_DND_TYPE) return;
+  const { tile } = source;
+  if (isGitDiffTileRef(tile) && tile.diff.kind === "file") {
+    droppedPath = tile.diff.filePath;
+  }
+}
+
+function DragFixture(): ReactNode {
+  const sensors = useSensors(
+    useSensor(PointerSensor, {
+      activationConstraint: { distance: EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE },
+    }),
+    useSensor(KeyboardSensor),
+  );
+  return (
+    <DndContext
+      sensors={sensors}
+      collisionDetection={pointerWithin}
+      onDragEnd={recordDrop}
+    >
+      <div className="flex">
+        <div className="w-full max-w-96">
+          <Fixture />
+        </div>
+        <DropTarget />
+      </div>
+    </DndContext>
+  );
+}
+
+mountFixturePage(params.get("dnd") === "1" ? DragFixture : Fixture);

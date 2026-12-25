@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // The git "Changed files" panel in real Chrome. A list of more than 100 files
 // draws only the rows near the screen, inside the one scroller it shares with
@@ -17,6 +17,7 @@ declare global {
       readonly addFiles: (repo: string, paths: ReadonlyArray<string>) => void;
       readonly setCount: (repo: string, count: number) => void;
       readonly openDiff: (repo: string, path: string) => void;
+      readonly dropped: () => string | null;
     };
   }
 }
@@ -572,5 +573,118 @@ test("a list crossing 100 files and back keeps the reader's place, focus and mar
     });
     await expect(drawnRows(list)).toHaveCount(100);
     await expectKept();
+  }
+});
+
+test("clearing a filter on a 5,000-file list mounts only the near rows on the way", async ({
+  page,
+}) => {
+  await open(page, "?shape=multi&files=5000");
+  // A name the fuzzy filter finds in no other file.
+  await page.evaluate(() => {
+    window.__git?.addFiles("big", ["big/zzqxkv.ts"]);
+  });
+  const filter = page.getByLabel("Filter submodules and files");
+  await filter.fill("zzqxkv");
+  await expect(drawnRows(page.getByTestId("git-module-groups"))).toHaveCount(1);
+
+  // Every row that is ever put on the page, also one taken off again at once.
+  const watch = await page.evaluateHandle(() => {
+    const rows = new Set<Element>();
+    const collect = (records: ReadonlyArray<MutationRecord>): void => {
+      for (const record of records) {
+        for (const node of [...record.addedNodes, ...record.removedNodes]) {
+          if (!(node instanceof Element)) continue;
+          const selector = '[data-testid^="file-row-"]';
+          if (node.matches(selector)) rows.add(node);
+          node.querySelectorAll(selector).forEach((found) => rows.add(found));
+        }
+      }
+    };
+    const observer = new MutationObserver(collect);
+    observer.observe(document.body, { childList: true, subtree: true });
+    return { rows, collect, observer };
+  });
+  await filter.press("Escape");
+  await expect(row(page, "second/module-00000.ts")).toBeAttached();
+  await nextFrames(page, 4);
+
+  const mounted = await watch.evaluate((seen) => {
+    seen.collect(seen.observer.takeRecords());
+    return seen.rows.size;
+  });
+  expect(mounted).toBeGreaterThan(30);
+  expect(mounted).toBeLessThan(300);
+});
+
+test("a row held and dragged stays through Tab and a far scroll, drops its file, and is then let go", async ({
+  page,
+}) => {
+  await open(page, "?files=500&dnd=1");
+  const scroller = page.getByTestId("git-single-repo-changes");
+  const list = scroller.getByTestId("git-flat-file-list");
+  const held = row(page, sourcePath(10));
+  const from = await centreOf(held);
+  const to = await centreOf(page.getByTestId("drop-target"));
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 5 });
+
+  // Focus moves on, so only the press is left to keep the row.
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect.poll(() => focusedRow(page)).toBe(`file-row-${sourcePath(12)}`);
+  await scrollFar(scroller, list, [300, 350, 400], row(page, sourcePath(30)));
+  await expect(held).toHaveCount(1);
+  await page.mouse.up();
+
+  await expect
+    .poll(() => page.evaluate(() => window.__git?.dropped()))
+    .toBe(sourcePath(10));
+  await expect(held).toHaveCount(0);
+});
+
+test("long and short lists say which file of how many each drawn row is", async ({
+  page,
+}) => {
+  await open(page, "?shape=multi&files=500");
+  const scroller = page.getByTestId("git-module-groups");
+  const big = page.getByTestId("git-module-group-submodule-big");
+  await jumpToRow(page, scroller, big.getByRole("list"), 250);
+  // The root's lists are Staged, then Changes.
+  const short = page
+    .getByTestId("git-module-group-root")
+    .getByRole("list")
+    .nth(1);
+
+  for (const [list, total] of [
+    [short, 30],
+    [big.getByRole("list"), 500],
+  ] as const) {
+    const items = await list.evaluate((node) =>
+      [...node.children]
+        .filter((child) => !child.hasAttribute("aria-hidden"))
+        .map((child) => ({
+          file: child
+            .querySelector('[data-testid^="file-row-"]')
+            ?.getAttribute("data-testid"),
+          position: child.getAttribute("aria-posinset"),
+          total: child.getAttribute("aria-setsize"),
+        })),
+    );
+    expect(items.length).toBeGreaterThanOrEqual(30);
+    expect(items.length).toBeLessThan(150);
+    for (const item of items) {
+      const number = Number(/module-(\d+)\.ts$/.exec(item.file ?? "")?.[1]);
+      expect(item).toMatchObject({
+        position: String(number + 1),
+        total: String(total),
+      });
+    }
+    // The browser reads them as items of the list, each holding its button.
+    await expect(list.getByRole("listitem")).toHaveCount(items.length);
+    await expect(list.getByRole("listitem").getByRole("button")).toHaveCount(
+      items.length,
+    );
   }
 });

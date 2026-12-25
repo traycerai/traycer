@@ -2,6 +2,7 @@ import {
   Fragment,
   useCallback,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -77,18 +78,16 @@ export function GitWindowedFileRows(props: {
   const { scroller, content } = props.listScroller;
   const [list, setList] = useState<HTMLDivElement | null>(null);
   const long = files.length >= WINDOWED_LIST_MIN_FILES;
-  // How far below the top of the scroller's content this list begins. `null`
-  // until read, for a list whose rows are all on the page.
-  const [top, setTop] = useState<number | null>(long ? 0 : null);
-  if (!long && top !== null) setTop(null);
-  // A list that has just grown long draws every row once more, until it knows
-  // which of them are near the screen.
-  const windowed = long && top !== null;
+  // How far below the top of the scroller's content this list begins.
+  const [top, setTop] = useState(0);
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
-  const focused =
-    focusedPath === null
-      ? -1
-      : files.findIndex((file) => file.path === focusedPath);
+  // Under a finger or a mouse button: a row being dragged has to stay on the
+  // page until it is dropped, wherever focus and the view go meanwhile.
+  const [pressedPath, setPressedPath] = useState<string | null>(null);
+  const indexByPath = useMemo(
+    () => new Map(files.map((file, index) => [file.path, index])),
+    [files],
+  );
   // The files that were near the screen at the last two commits.
   const nearRef = useRef<ReadonlyArray<ReadonlyArray<string>>>([[], []]);
   // The ends of the list, so Tab from a header reaches its first or last file,
@@ -99,11 +98,12 @@ export function GitWindowedFileRows(props: {
   const rangeExtractor = (range: Range): number[] => {
     const indexes = new Set(defaultRangeExtractor(range));
     const kept = [0, files.length - 1];
-    if (focused >= 0) kept.push(focused - 1, focused, focused + 1);
-    const near = new Set(nearRef.current.flat());
-    files.forEach((file, index) => {
-      if (near.has(file.path)) indexes.add(index);
-    });
+    const focused = indexByPath.get(focusedPath ?? "");
+    if (focused !== undefined) kept.push(focused - 1, focused, focused + 1);
+    for (const path of [pressedPath, ...nearRef.current.flat()]) {
+      const index = indexByPath.get(path ?? "");
+      if (index !== undefined) kept.push(index);
+    }
     for (const index of kept) {
       if (index >= 0 && index < files.length) indexes.add(index);
     }
@@ -117,11 +117,11 @@ export function GitWindowedFileRows(props: {
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
     count: files.length,
-    enabled: windowed,
+    enabled: long,
     getItemKey,
     getScrollElement: () => scroller,
     estimateSize: () => rowHeight,
-    scrollMargin: top ?? 0,
+    scrollMargin: top,
     // A list that has just grown long is already inside a measured scroller.
     initialRect: { width: 0, height: scroller?.clientHeight ?? 0 },
     // A list mounted partway down, such as a section opened again.
@@ -148,6 +148,13 @@ export function GitWindowedFileRows(props: {
   });
 
   useLayoutEffect(() => {
+    // A short list draws every row. In the commit where it grows long it draws
+    // those once more, so focus and the view hold while it finds its place.
+    if (!long) {
+      const drawn = files.map((file) => file.path);
+      nearRef.current = [drawn, drawn];
+      return;
+    }
     const { range } = virtualizer;
     if (range === null) return;
     nearRef.current = [
@@ -175,12 +182,12 @@ export function GitWindowedFileRows(props: {
     virtualizer.measure();
   }, [readRowHeight, virtualizer]);
 
-  const rows = windowed
+  const rows = long
     ? virtualizer.getVirtualItems()
     : files.map((_, index) => ({ index, start: 0, end: 0 }));
-  let drawnTo = windowed ? top : 0;
+  let drawnTo = long ? top : 0;
   return (
-    <div ref={setList} data-testid="git-flat-file-list">
+    <div ref={setList} role="list" data-testid="git-flat-file-list">
       {rows.map((row) => {
         const file = files[row.index];
         const gap = row.start - drawnTo;
@@ -189,8 +196,23 @@ export function GitWindowedFileRows(props: {
           <Fragment key={file.path}>
             {gap > 0 ? <Spacer height={gap} /> : null}
             <div
-              ref={windowed ? virtualizer.measureElement : undefined}
+              ref={long ? virtualizer.measureElement : undefined}
+              // Says which file of how many, also for the rows not drawn.
+              role="listitem"
+              aria-setsize={files.length}
+              aria-posinset={row.index + 1}
               data-index={row.index}
+              onPointerDown={() => {
+                setPressedPath(file.path);
+                const held = new AbortController();
+                const release = (): void => {
+                  held.abort();
+                  setPressedPath(null);
+                };
+                const options = { signal: held.signal };
+                window.addEventListener("pointerup", release, options);
+                window.addEventListener("pointercancel", release, options);
+              }}
               onFocus={() => setFocusedPath(file.path)}
               onBlur={(event) => {
                 // Focus on its way to another row: letting go here would take
@@ -210,7 +232,7 @@ export function GitWindowedFileRows(props: {
       })}
       {/* With no layout, as in a hidden panel, no row is drawn and this holds
           the height of the whole list. */}
-      {windowed ? (
+      {long ? (
         <Spacer height={virtualizer.getTotalSize() - (drawnTo - top)} />
       ) : null}
     </div>
