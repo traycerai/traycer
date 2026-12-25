@@ -528,6 +528,8 @@ test("a style's picture comes also when an earlier request for it fails after th
   await board(page)
     .locator("html")
     .evaluate((html) => {
+      // A board's script may have an `Image` of its own.
+      Object.assign(window, { Image: null });
       // Without the board's other sheets, the app sets every style at once.
       for (const node of html.querySelectorAll("link, style"))
         if (!node.textContent.includes(".popup")) node.remove();

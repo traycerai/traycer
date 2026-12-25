@@ -641,7 +641,8 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   const watch = (address: string, file: string): void => {
     if (watched.has(address)) return;
     watched.add(address);
-    const image = new Image();
+    // A board's script may have an `Image` of its own.
+    const image = document.createElement("img");
     image.onerror = () => {
       arrived.add(file);
       restyled = restyled.then(setStylesAgain, setStylesAgain);
