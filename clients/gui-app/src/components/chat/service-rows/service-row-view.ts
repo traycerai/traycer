@@ -11,13 +11,25 @@ export interface ServiceRowBot {
   readonly saved: SavedBotLook;
 }
 
+/** The server a bot asks to join, in a service where it can be in several. */
+export interface ServiceRowServer {
+  readonly id: string;
+  readonly name: string;
+}
+
 /** How a bot stands with a chat service, for a card or a line in its chat. */
 export interface ServiceRowView {
-  /** The bot is in the service: the name people see there, and its page. */
-  readonly added: { readonly name: string; readonly url: string } | null;
+  /**
+   * The bot is in the service: the name people see there, and its page, null
+   * where the service gave none.
+   */
+  readonly added: { readonly name: string; readonly url: string | null } | null;
   /** The row's status line and its buttons. Null while nothing waits there. */
   readonly standing: ReactNode;
-  /** Adds the bot. Null while something stands, or the service still loads. */
+  /**
+   * Adds the bot, or tells whom to ask for that. Null while something stands,
+   * while the service still loads, and where a press would lead nowhere.
+   */
   readonly add: (() => void) | null;
   /** What ✕ ends or clears there. Null where there is nothing of the kind. */
   readonly leave: {
@@ -36,7 +48,7 @@ export interface ServiceRequestReaderProps {
 
 export interface ServiceRowProps {
   readonly bot: ServiceRowBot;
-  /** False for somebody who only looks: the line, with nothing to press. */
+  /** False for somebody who only looks: the line, and nothing that writes. */
   readonly canEdit: boolean;
   /** Holds the row's actions, while a close runs or after the sandbox ended. */
   readonly locked: boolean;
@@ -45,5 +57,7 @@ export interface ServiceRowProps {
    * bot's messages, which all have the same text and outlined buttons.
    */
   readonly look: "card" | "line";
+  /** Null for a line, and for a card that names no server. */
+  readonly server: ServiceRowServer | null;
   readonly children: (row: ServiceRowView) => ReactNode;
 }

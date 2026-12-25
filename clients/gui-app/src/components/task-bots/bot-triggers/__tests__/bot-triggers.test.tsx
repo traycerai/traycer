@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
+import type { BotChannelsRead } from "@/hooks/bot-connectors/use-bot-channels-query";
 import type { BotTriggerServiceAdvertisement } from "@/hooks/bot-triggers/bot-trigger-model";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 import {
@@ -1037,7 +1038,10 @@ describe("Triggers reconnect", () => {
       readScope(server.client),
       BOT,
     );
-    queryClient.setQueryData(channelsKey, []);
+    queryClient.setQueryData<BotChannelsRead>(channelsKey, {
+      channels: [],
+      mayChange: true,
+    });
     await openEdit(user, "Repo One");
     expect(only(server, "bindings.list")).toHaveLength(1);
     fireEvent.change(branchInput(), { target: { value: "topic" } });
@@ -1148,7 +1152,10 @@ describe("Triggers reconnect", () => {
       readScope(server.client),
       BOT,
     );
-    queryClient.setQueryData(channelsKey, []);
+    queryClient.setQueryData<BotChannelsRead>(channelsKey, {
+      channels: [],
+      mayChange: true,
+    });
     await screen.findByRole("button", { name: editName("Repo One") });
     server.state.listHold = hold;
 

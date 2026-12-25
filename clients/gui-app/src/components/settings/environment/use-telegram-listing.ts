@@ -3,7 +3,7 @@ import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { TelegramBotsResponse } from "@traycer/protocol/environment/connector-telegram";
-import { isBotConnectorNotFound } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { botConnectorRefusal } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useTelegramBotsQuery } from "@/hooks/bot-connectors/use-telegram-bots-query";
 import type { PickableBot } from "./add-to-bot-picker";
 
@@ -53,7 +53,7 @@ export function useTelegramListing(
   const clearSetup = (): void =>
     setPicked((now) => (now === setup ? null : now));
   return {
-    offered: !(read.isError && isBotConnectorNotFound(read.error)),
+    offered: !(read.isError && botConnectorRefusal(read.error) === "not_found"),
     connected: read.data?.connected ?? 0,
     settled: environmentId === null || !read.isPending,
     setup,

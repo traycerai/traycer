@@ -5,7 +5,7 @@ import {
 } from "@tanstack/react-query";
 import type { TelegramBotsResponse } from "@traycer/protocol/environment/connector-telegram";
 import {
-  isBotConnectorNotFound,
+  botConnectorRefusal,
   retryBotConnectorRead,
   sendBotConnectorRead,
   useBotConnectorViewer,
@@ -48,7 +48,8 @@ export function useTelegramBotsQuery(
   );
   useReadOnReturn(
     query.refetch,
-    enabled && !(query.isError && isBotConnectorNotFound(query.error)),
+    enabled &&
+      !(query.isError && botConnectorRefusal(query.error) === "not_found"),
   );
   return query;
 }

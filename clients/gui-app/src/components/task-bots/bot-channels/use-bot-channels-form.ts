@@ -15,16 +15,18 @@ import type {
   SlackConnectedChannel,
   SlackChannelRefusal,
 } from "@traycer/protocol/environment/connector-bot-settings";
-import type { TelegramChannelResponse } from "@traycer/protocol/environment/connector-telegram";
-import { botTelegramQueryOptions } from "@/hooks/bot-connectors/use-bot-telegram";
 import {
   useBotSlackApp,
   type BotSlackApp,
 } from "@/hooks/bot-connectors/use-bot-slack-app";
 import {
+  useBotTeamsApp,
+  type BotTeamsApp,
+} from "@/hooks/bot-connectors/use-bot-teams-app";
+import {
   BotConnectorSettingsError,
   botConnectorReadsOf,
-  isBotConnectorNotFound,
+  botConnectorRefusal,
   refreshBotConnectorReads,
   sendBotConnectorCall,
   useBotConnectorViewer,
@@ -38,7 +40,6 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   sendBotPicture,
-  sendBotPictureAfter,
   type SavedBotLook,
 } from "@/hooks/bot-connectors/bot-picture-upload";
 import {
@@ -46,7 +47,11 @@ import {
   useBotChannelUpdateMutation,
   type BotChannelUpdate,
 } from "@/hooks/bot-connectors/use-bot-channel-update-mutation";
-import { useBotChannelsQuery } from "@/hooks/bot-connectors/use-bot-channels-query";
+import {
+  useBotChannelsQuery,
+  useMayChangeBotChannels,
+  type BotChannelsRead,
+} from "@/hooks/bot-connectors/use-bot-channels-query";
 import { useReadOnReturn } from "@/hooks/bot-connectors/use-read-on-return";
 import { useSlackChannelBindingsQuery } from "@/hooks/bot-connectors/use-slack-channel-bindings-query";
 import {
@@ -159,9 +164,17 @@ export interface BotChannelsForm {
   ) => void;
   readonly bot: ConnectorBotKey;
   readonly canEdit: boolean;
+  /** The bot is the person's to edit, whatever the server lets them connect. */
+  readonly editsBot: boolean;
   /** The chat apps, without Slack where the bot has a Slack app of its own. */
   readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
   readonly slackApp: BotSlackApp;
+  readonly teamsApp: BotTeamsApp;
+  /** The bot as saved, which is what it is called in Teams. */
+  readonly named: {
+    readonly name: string;
+    readonly description: string | null;
+  };
   readonly options: UseQueryResult<SlackChannelOptions>;
   /** The handle field's text: the person's edit, else Slack's, else the prefill. */
   readonly handleText: string;
@@ -191,8 +204,7 @@ export interface BotChannelsForm {
   readonly revert: () => void;
   /**
    * The picture Profile's Save sends once the host holds the look as `saved`:
-   * while the bot is live on Slack, the saved look's when the stored one does
-   * not show it.
+   * the saved look's when the stored one does not show it.
    */
   readonly sendPicture: (saved: SavedBotLook) => Promise<void>;
 }
@@ -305,6 +317,7 @@ export function useBotChannelsForm(args: {
   readonly mentionOpen: boolean;
   readonly bot: ConnectorBotKey;
   readonly botName: string;
+  readonly botDescription: string | null;
   /** The bot's look as saved, whose picture a Connect sends when needed. */
   readonly saved: SavedBotLook;
   readonly canEdit: boolean;
@@ -313,16 +326,18 @@ export function useBotChannelsForm(args: {
 }): BotChannelsForm {
   const { bot } = args;
   const viewer = useBotConnectorViewer();
+  const mayChange = useMayChangeBotChannels(bot);
+  const editsBot = mayEdit(args.canEdit, viewer);
   const queryClient = useQueryClient();
   const stamp = botDraftStamp(bot, viewer);
   const offered = useBotChannelsQuery(bot);
   // The server answers not found to someone who can't edit the bot.
   const canEdit =
-    mayEdit(args.canEdit, viewer) && !isBotConnectorNotFound(offered.error);
-  // Slack is turned on only after this, so the press alone decides that the
-  // picture is wanted.
-  const connectPicture = (): Promise<void> =>
-    sendBotPicture({ viewer, bot, saved: args.saved, wanted: () => true });
+    editsBot && mayChange && botConnectorRefusal(offered.error) !== "not_found";
+  // Nothing that turns a service off or on takes a picture's use away.
+  const sendPicture = (saved: SavedBotLook): Promise<void> =>
+    sendBotPicture({ viewer, bot, saved, wanted: () => true });
+  const connectPicture = (): Promise<void> => sendPicture(args.saved);
   const slackApp = useBotSlackApp({
     bot,
     botName: args.botName,
@@ -331,12 +346,21 @@ export function useBotChannelsForm(args: {
     channels: offered.data,
     connectPicture,
   });
+  const teamsApp = useBotTeamsApp({
+    bot,
+    botName: args.botName,
+    canEdit,
+    connectPicture,
+  });
   const channels = withoutOwnSlack(offered, slackApp);
   const slack = connectedSlack(channels.data);
   const installKey = slack?.installKey ?? null;
   const bindings = useSlackChannelBindingsQuery(bot, installKey);
   // Not found offers no Retry, so coming back is what reads them again.
-  useReadOnReturn(bindings.refetch, isBotConnectorNotFound(bindings.error));
+  useReadOnReturn(
+    bindings.refetch,
+    botConnectorRefusal(bindings.error) === "not_found",
+  );
   const options = useSlackChannelOptionsQuery(bot, installKey);
 
   const {
@@ -385,8 +409,11 @@ export function useBotChannelsForm(args: {
   return {
     bot,
     canEdit,
+    editsBot,
     channels,
     slackApp,
+    teamsApp,
+    named: { name: args.botName, description: args.botDescription },
     unavailable: draft.unavailable,
     discardUnavailable,
     panel: draft.panel?.provider ?? null,
@@ -512,29 +539,7 @@ export function useBotChannelsForm(args: {
         renameRefusal: current.renameRefusal,
       })),
     sendPicture: async (saved) => {
-      const shown = (): boolean => showsPicture(queryClient, viewer, bot);
-      if (!canEdit) return;
-      // A setup that waits shows only in the bot's Telegram read.
-      const readTelegram = async (): Promise<void> => {
-        if (shown()) return;
-        await queryClient
-          .ensureQueryData({
-            ...botTelegramQueryOptions({
-              viewer,
-              bot,
-              offered: true,
-              writing: false,
-            }),
-            retry: false,
-          })
-          .catch(() => undefined);
-      };
-      await sendBotPictureAfter(readTelegram, {
-        viewer,
-        bot,
-        saved,
-        wanted: shown,
-      });
+      if (canEdit) await sendPicture(saved);
     },
   };
 }
@@ -559,37 +564,6 @@ export function inChatService(
         service.answers &&
         (service.provider === "discord" || service.provider === "teams"),
     )
-  );
-}
-
-/**
- * Whether the bot's picture shows on Slack or Telegram as the last reads
- * answer; false if they failed. A Telegram bot that is switched off keeps its
- * picture, and one whose setup is under way is made with it.
- */
-function showsPicture(
-  queryClient: QueryClient,
-  viewer: BotConnectorViewer,
-  bot: ConnectorBotKey,
-): boolean {
-  const channels = queryClient.getQueryState<ReadonlyArray<BotChannel>>(
-    botConnectorQueryKeys.channels(viewer, bot),
-  );
-  const telegram = queryClient.getQueryData<TelegramChannelResponse>(
-    botConnectorQueryKeys.telegram(viewer, bot),
-  );
-  if (
-    telegram?.state.kind === "waiting" ||
-    telegram?.state.kind === "unfinished"
-  )
-    return true;
-  return (
-    channels?.status === "success" &&
-    (connectedSlack(channels.data)?.enabled === true ||
-      channels.data?.some(
-        ({ provider, state }) =>
-          provider === "telegram" && state === "connected",
-      ) === true)
   );
 }
 
@@ -1071,10 +1045,11 @@ function channelWrites(
       write: async () => {
         const origin = liveSignIn(viewer.client, viewer.signIn);
         if (origin === null) return false;
-        const live = context.queryClient.getQueryData<readonly BotChannel[]>(
+        const live = context.queryClient.getQueryData<BotChannelsRead>(
           channelsKey(context),
         );
-        if (connectedSlack(live)?.installKey !== draft.installKey) return false;
+        if (connectedSlack(live?.channels)?.installKey !== draft.installKey)
+          return false;
         const removed = await Promise.all(
           stored.removals.map((call) => landed(call, origin)),
         );
@@ -1116,7 +1091,7 @@ function connectedSlackRead(
     return undefined;
   }
   return connectedSlack(
-    queryClient.getQueryData<ReadonlyArray<BotChannel>>(key),
+    queryClient.getQueryData<BotChannelsRead>(key)?.channels,
   );
 }
 
@@ -1127,8 +1102,10 @@ function holdChannelsAnswer(
   const key = channelsKey(context);
   const state = context.queryClient.getQueryState(key);
   if (state?.status !== "success" || state.isInvalidated) return false;
-  context.queryClient.setQueryData<ReadonlyArray<BotChannel>>(key, (current) =>
-    current === undefined ? current : change(current),
+  context.queryClient.setQueryData<BotChannelsRead>(key, (current) =>
+    current === undefined
+      ? current
+      : { ...current, channels: change(current.channels) },
   );
   return true;
 }
@@ -1306,11 +1283,11 @@ function installWrites(
     const change = edits[index];
     const { viewer, queryClient } = context;
     if (liveSignIn(viewer.client, viewer.signIn) === null) return false;
-    const current = queryClient.getQueryData<readonly BotChannel[]>(
+    const current = queryClient.getQueryData<BotChannelsRead>(
       channelsKey(context),
     );
     if (
-      !current?.some(
+      !current?.channels.some(
         (entry) =>
           entry.provider === change.provider &&
           entry.state === "connected" &&

@@ -17,6 +17,8 @@ import {
 } from "@traycer/protocol/host/agent/gui/approval-text";
 import { bareToolName } from "@traycer/protocol/host/agent/gui/activity-step-label";
 import { ApprovalDisplayFacts } from "@/components/chat/segments/composer-slot-approval-queue";
+import { RequestAsker } from "@/components/chat/segments/request-asker";
+import { useRunningTurnMessage } from "@/components/chat/segments/use-request-session";
 import {
   approvalNeedsIndividualDecision,
   bulkApprovableFileEditApprovals,
@@ -150,6 +152,7 @@ interface FileEditApprovalRowProps {
 
 function FileEditApprovalRow(props: FileEditApprovalRowProps) {
   const rowRef = useRef<HTMLDivElement | null>(null);
+  const askedIn = useRunningTurnMessage(props.approval.approvalId);
   useRestartHighlightPulse(
     props.navigationHighlighted,
     props.highlightGeneration,
@@ -180,6 +183,7 @@ function FileEditApprovalRow(props: FileEditApprovalRowProps) {
         pathsFindUnitId={null}
         displayFacts={props.approval.displayFacts ?? []}
       />
+      <RequestAsker messageId={askedIn} />
       {props.leftOutOfApproveAll ? (
         <p
           className="m-0 text-ui-xs text-muted-foreground"

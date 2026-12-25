@@ -78,6 +78,11 @@ describe("ConnectorPlaceLine", () => {
       },
       words: "Launch team › Sentry triage",
     },
+    {
+      what: "a channel the bot reads all of itself",
+      line: { ...LINE, provider: "discord", receiver: null },
+      words: "Mentions, all of #sentry-alerts",
+    },
   ])("names $what and who hears it", ({ line, words }) => {
     renderInBotChat(<ConnectorPlaceLine line={line} />);
 
@@ -132,7 +137,19 @@ describe("a call that set a place, in the bot's conversation", () => {
     expect(drawnPlaces(LINE)).toEqual([LINE]);
   });
 
-  it("draws nothing for a place the bot hears itself", () => {
-    expect(drawnPlaces({ ...LINE, receiver: null })).toEqual([]);
+  it("draws the line for a Discord channel the bot reads all of itself", () => {
+    const line = { ...LINE, provider: "discord", receiver: null };
+
+    expect(drawnPlaces(line)).toEqual([line]);
+  });
+
+  it.each([
+    { where: "in Slack", over: {} },
+    {
+      where: "in Discord, by its mentions alone",
+      over: { provider: "discord", level: "mentions" as const },
+    },
+  ])("draws nothing for a place the bot hears itself $where", ({ over }) => {
+    expect(drawnPlaces({ ...LINE, ...over, receiver: null })).toEqual([]);
   });
 });

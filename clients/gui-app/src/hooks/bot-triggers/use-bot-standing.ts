@@ -19,7 +19,7 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   BotConnectorSettingsError,
-  isBotConnectorNotFound,
+  botConnectorRefusal,
   retryBotConnectorRead,
   sendBotConnectorCall,
   sendBotConnectorRead,
@@ -175,7 +175,7 @@ async function readStanding(
       .standing;
   } catch (error: unknown) {
     // An answer rather than a failure, so asking again never reads as loading.
-    if (isBotConnectorNotFound(error)) return null;
+    if (botConnectorRefusal(error) === "not_found") return null;
     throw error;
   }
 }

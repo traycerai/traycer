@@ -169,7 +169,11 @@ export function TelegramRow(
   const listening = useBotListening({
     bot: props.bot,
     provider: "telegram",
+    installKey: null,
+    mentionsOnly: false,
+    first: true,
     connected: telegram.canEdit && live && notice === null,
+    teams: null,
     disabled: locked,
     locked,
     leaveOthers: (then) =>

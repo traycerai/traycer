@@ -11,8 +11,7 @@ import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import {
   botConnectorReadsOf,
-  isBotConnectorNotFound,
-  isBotConnectorOutage,
+  botConnectorRefusal,
   refreshBotConnectorReads,
   retryBotConnectorRead,
   sendBotConnectorRead,
@@ -61,8 +60,8 @@ export interface BotMentionsForm {
   readonly active: MentionService | null;
   readonly names: MentionNames;
   readonly failed: boolean;
-  /** It failed without an answer, so it can be tried again. */
-  readonly unread: boolean;
+  /** How the server turned the read down. Null where it did not. */
+  readonly refusal: "forbidden" | "not_found" | null;
   readonly pending: boolean;
   readonly unavailable: boolean;
   readonly saveBlocked: boolean;
@@ -179,7 +178,10 @@ function useNotFoundOnReturn(
   { refetch, error }: Pick<UseQueryResult, "refetch" | "error">,
   readsAgain: boolean,
 ): void {
-  useReadOnReturn(refetch, readsAgain && isBotConnectorNotFound(error));
+  useReadOnReturn(
+    refetch,
+    readsAgain && botConnectorRefusal(error) === "not_found",
+  );
 }
 
 function useMentionReads(
@@ -215,7 +217,6 @@ function useMentionReads(
   const live = rows ?? [];
   const failed =
     descriptors.isError || (supported && mentions.isError) || rows === null;
-  const error = descriptors.error ?? mentions.error;
   const pending =
     descriptors.isFetching ||
     (supported && (mentions.isPending || mentions.isFetching));
@@ -228,7 +229,7 @@ function useMentionReads(
     failed,
     right: connectorRight(canEditUnread, mentions.data),
     facts: { ...factsOf(mentions.data), canEditUnread },
-    unread: failed && isBotConnectorOutage(error),
+    refusal: botConnectorRefusal(descriptors.error ?? mentions.error),
     pending,
     live:
       rename === null
@@ -305,7 +306,7 @@ export function useBotMentions(
     stamp,
     failed,
     facts,
-    unread,
+    refusal,
     pending,
     live,
   } = useMentionReads(bot, canEdit);
@@ -492,7 +493,7 @@ export function useBotMentions(
     active,
     names,
     failed,
-    unread,
+    refusal,
     pending,
     unavailable,
     writes,

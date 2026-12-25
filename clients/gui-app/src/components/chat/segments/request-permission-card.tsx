@@ -50,6 +50,7 @@ import {
   type PermissionSubject,
   type ToolPermissionText,
 } from "@/components/chat/segments/request-card-text";
+import { RequestAsker } from "@/components/chat/segments/request-asker";
 import {
   useRequestAnswerDownLink,
   useSettler,
@@ -175,6 +176,7 @@ export function RequestPermissionCard(props: {
     return (
       <OpenPermissionCard
         requestId={stamp.requestId}
+        askedIn={stamp.answersEvent?.messageId ?? null}
         subject={subject}
         session={session}
         forChild={forChild}
@@ -201,6 +203,8 @@ function forChildAside(forChild: ChildAgentLink | null): ReactNode {
 
 function OpenPermissionCard(props: {
   readonly requestId: string;
+  /** The outside message that the request answers. */
+  readonly askedIn: string | null;
   readonly subject: PermissionSubject;
   readonly session: RequestSession<"permission">;
   readonly forChild: ChildAgentLink | null;
@@ -251,6 +255,7 @@ function OpenPermissionCard(props: {
         approval={approval}
         detailed={props.detailed}
       />
+      <RequestAsker messageId={props.askedIn} />
       {live === null ? null : (
         <LinkedRequestLine
           linkedRequestId={live.payload.linkedRequestId}

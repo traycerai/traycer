@@ -39,7 +39,7 @@ export const CONNECTOR_LIST_SERVICES: readonly ConnectorListService[] = [
     entry.id === "slack"
       ? [
           entry,
-          { id: "teams", name: "Microsoft Teams", category: "Productivity" },
+          { id: "teams", name: "Teams", category: "Productivity" },
           ...serviceOnly("discord"),
           ...serviceOnly("telegram"),
         ]
@@ -47,6 +47,11 @@ export const CONNECTOR_LIST_SERVICES: readonly ConnectorListService[] = [
   ),
   ...serviceOnly("webhook"),
 ];
+
+/** A longer name that a search finds a service by. */
+export function connectorFullName(catalogueId: string | null): string | null {
+  return catalogueId === "teams" ? "Microsoft Teams" : null;
+}
 
 export const CONNECTOR_LIST_COPY = {
   title: "Connectors",
@@ -103,6 +108,7 @@ export const CONNECTOR_LIST_COPY = {
   refresh: "Refresh",
   dismiss: "Dismiss",
   copyMessage: "Copy message",
+  copyRequest: "Copy request",
   copyNewMessage: "Copy new message",
   edit: "Edit",
   tools: "Tools",
@@ -432,7 +438,11 @@ export function connectorFailureLine(
         `This ${name} account is linked to another Traycer account`,
       );
     case "connector_account_mismatch":
-      return failed(`Choose the ${noun} that is already connected`);
+      return failed(
+        catalogueId === "teams"
+          ? `Sign in with the ${noun} that's connected`
+          : `Choose the ${noun} that is already connected`,
+      );
     case "jira_no_site":
       return failed("Your Jira account has no site you can connect");
     case "jira_site_unavailable":

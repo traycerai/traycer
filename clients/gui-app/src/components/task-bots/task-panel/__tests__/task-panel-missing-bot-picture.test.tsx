@@ -110,7 +110,7 @@ function saveNewLook(): void {
   });
 }
 
-describe("the picture of a bot already on Slack that has none stored", () => {
+describe("the picture of a bot that has none stored", () => {
   it("is sent when its row first shows, drawn from its saved look, and not again when the row is drawn again", async () => {
     const server = createServer({ channels: [ENABLED_SLACK] });
     const mounted = mountPanel(server);
@@ -199,15 +199,19 @@ describe("the picture of a bot already on Slack that has none stored", () => {
     expect(server.state.picture).toEqual(stored);
   });
 
+  // A bot only on Discord has no channel, like one still to be connected.
   it.each([
-    ["is off", DISABLED_SLACK],
-    ["is not connected", NOT_CONNECTED_SLACK],
-  ])("is not sent while Slack %s", async (_name, channel) => {
-    const server = createServer({ channels: [channel] });
+    ["is in no chat service, or only on Discord", []],
+    ["has Slack off", [DISABLED_SLACK]],
+    ["has Slack not connected", [NOT_CONNECTED_SLACK]],
+  ])("is sent while the bot %s", async (_name, channels) => {
+    const server = createServer({ channels });
     mountPanel(server);
 
-    await settle();
-    expect(opsSent(server)).toEqual(["picture.get", "channels.list"]);
+    await waitFor(() => {
+      expect(server.state.picture.source).not.toBeNull();
+    });
+    expect(server.state.picture.source).toBe(await botPictureSourceOf(LOOK));
   });
 
   it.each([

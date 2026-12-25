@@ -155,18 +155,7 @@ async function showSavedLook(args: BotPictureSend): Promise<void> {
  * settings is sent once more against them. Nothing more is sent once the limit
  * has passed or another look was saved.
  */
-export function sendBotPicture(args: BotPictureSend): Promise<void> {
-  return sendBotPictureAfter(() => Promise.resolve(), args);
-}
-
-/**
- * {@link sendBotPicture} for a picture that is known to be wanted only once
- * `read` has answered, which counts against the same limit.
- */
-export async function sendBotPictureAfter(
-  read: () => Promise<unknown>,
-  args: BotPictureSend,
-): Promise<void> {
+export async function sendBotPicture(args: BotPictureSend): Promise<void> {
   const limit = Promise.withResolvers<void>();
   let inTime = true;
   const timer = setTimeout(() => {
@@ -178,8 +167,7 @@ export async function sendBotPictureAfter(
     ...args,
     wanted: () => inTime && isLatest() && args.wanted(),
   };
-  const sent = read()
-    .then(() => (timed.wanted() ? showSavedLook(timed) : undefined))
+  const sent = showSavedLook(timed)
     .catch((error: unknown) =>
       isBotConnectorStale(error) && timed.wanted()
         ? showSavedLook(timed)
@@ -214,12 +202,13 @@ export async function sendRecordedPicture(
 }
 
 /**
- * Sends the picture of the look its record shows for a bot that is on Slack
- * but not on Telegram and has none stored. A stored picture is left as it is,
- * whatever look it was drawn from. Nobody pressed for it, so a failure is not
- * reported and nothing is sent again. Answers false when the picture was no
- * longer wanted, so the bot may be asked about again. A bot on Telegram gets
- * its picture with its next Save.
+ * Sends the picture of the look its record shows for a bot that has none
+ * stored, whether or not it is in a chat service yet: it can be connected
+ * outside the app. A stored picture is left as it is, whatever look it was
+ * drawn from, and a bot in Telegram gets its picture with its next Save.
+ * Nobody pressed for it, so a failure is not reported and nothing is sent
+ * again. Answers false when the picture was no longer wanted, so the bot may
+ * be asked about again.
  */
 export async function sendMissingPicture(
   args: Omit<BotPictureSend, "saved">,
@@ -238,18 +227,11 @@ export async function sendMissingPicture(
       op: "channels.list",
       bot,
     });
-    const onSlack = channels.some(
-      (channel) =>
-        channel.provider === "slack" &&
-        channel.state === "connected" &&
-        channel.enabled,
-    );
-    // A bot in Telegram gets its picture only with a save of its own.
     const inTelegram = channels.some(
       (channel) =>
         channel.provider === "telegram" && channel.state === "connected",
     );
-    if (!onSlack || inTelegram) return true;
+    if (inTelegram) return true;
     const source = await botPictureSourceOf(appearance);
     return await nameSavedLook(
       {
@@ -261,7 +243,7 @@ export async function sendMissingPicture(
       picture,
     );
   } catch {
-    // An older server, no access or an outage: Slack keeps the app's icon.
+    // An older server, no access or an outage: the services keep their own icon.
     return true;
   }
 }

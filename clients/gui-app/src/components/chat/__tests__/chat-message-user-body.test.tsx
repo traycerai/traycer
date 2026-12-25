@@ -3300,6 +3300,11 @@ describe("<UserMessageBody /> a message from a place outside", () => {
       words: false,
     },
     {
+      note: { kind: "missed", from: FROM, to: TO },
+      line: `I lost Slack from ${courierClockLabel(FROM)} to ${courierClockLabel(TO)}. I’m answering what I missed now.`,
+      words: false,
+    },
+    {
       note: { kind: "edited" },
       line: "Priya Shah edited a message in #eng",
       words: true,

@@ -1043,8 +1043,8 @@ brought, `ended`, its `writer` (what the server and the bot's team say about
 the person who wrote it), and `before` (what was written there before it, which
 the bot reads and no row draws). A request stamp may carry `change`,
 `listening` and `answersEvent`, a settlement `byName` and `byUserId`, a
-connector proposal `channel` or `place`, and a trigger proposal `to` and
-`heldBecause`.
+connector proposal `channel` (with the Discord `server` it asks for) or
+`place`, and a trigger proposal `to` and `heldBecause`.
 
 `webhook` is an optional key in two places:
 

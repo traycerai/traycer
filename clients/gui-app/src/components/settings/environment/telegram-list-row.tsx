@@ -194,6 +194,7 @@ function ListedTelegramBots(props: {
             installKey: null,
             connectedBy: null,
             bots: bots.bots,
+            more: 0,
           }}
           catalogueId={TELEGRAM}
           canEdit={false}

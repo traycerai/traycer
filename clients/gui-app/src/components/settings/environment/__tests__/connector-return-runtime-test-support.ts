@@ -227,7 +227,7 @@ export interface WireCall {
 }
 
 type WireAnswer = EnvironmentTransportAnswer;
-type MaybeAnswer = WireAnswer | Promise<WireAnswer> | null;
+type MaybeAnswer = WireAnswer | Promise<WireAnswer | null> | null;
 
 export interface ConnectorReturnWireOptions {
   readonly providers: readonly string[];

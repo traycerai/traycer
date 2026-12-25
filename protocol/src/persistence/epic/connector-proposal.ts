@@ -23,6 +23,17 @@ export const connectorProposalStampSchema = lazySchema(() =>
         state: z.enum(["asked", "added"]),
         name: z.string().nullable(),
         url: z.string().nullable(),
+        /**
+         * The Discord server the bot asks to join. Absent: none is connected
+         * yet, and the person picks one on Discord's page.
+         */
+        server: z
+          .object({
+            id: z.string().min(1).max(32),
+            name: z.string().min(1).max(100),
+          })
+          .optional()
+          .catch(undefined),
       })
       .optional()
       .catch(undefined),

@@ -18,6 +18,7 @@ import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
+import type { DiscordServer } from "@traycer/protocol/environment/connector-discord-bots";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
 import { authnMcpServer } from "./team-environment-cloud-handlers";
@@ -72,6 +73,7 @@ const AUTHORIZE_URLS = new Map<string, string>([
     "https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=1",
   ],
   ["github", GITHUB_AUTHORIZE_URL],
+  ["discord", "https://discord.com/oauth2/authorize?client_id=1"],
   ["sentry", "https://sentry.io/oauth/authorize/?client_id=1"],
 ]);
 
@@ -802,7 +804,7 @@ afterEach(() => {
 });
 
 describe("unified connector return broker", () => {
-  it("prepares and saves the app attempt before starting, then only reads status on focus", async () => {
+  it("prepares and saves the app attempt before starting, then reads status on focus", async () => {
     const test = harness({});
     await beginConnector(test.press, test.runtime);
 
@@ -844,6 +846,40 @@ describe("unified connector return broker", () => {
     expect(
       test.requests.filter(({ path }) => path.endsWith("/start")),
     ).toHaveLength(1);
+  });
+
+  it("notices by itself that the browser ended an open attempt", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const { test, wire, view } = await startedSlack({
+      statusResult: { kind: "waiting" },
+    });
+    await advance(10_000);
+    expect(statusSeconds(test)).toEqual([5, 10]);
+    expect(view().state.kind).toBe("waiting");
+
+    wire.statusResult = DENIED;
+    await advance(5_000);
+
+    expect(view().state.kind).toBe("failed");
+    await advance(60_000);
+    expect(statusSeconds(test)).toEqual([5, 10, 15]);
+  });
+
+  it("keeps what an open attempt says over its own reads, lost ones too", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const { test, view } = await startedSlack({
+      statusResult: { kind: "waiting" },
+      statusFailures: ["lost"],
+    });
+    returnActions(view()).submit({ kind: "copy" });
+    await advance(0);
+    const said = view();
+    expect(said.state).toEqual({ kind: "waiting", copied: true });
+
+    await advance(10_000);
+
+    expect(statusSeconds(test)).toEqual([5, 10]);
+    expect(view()).toBe(said);
   });
 
   it("restores one exact sign-in scoped attempt and never starts it again", async () => {
@@ -2274,7 +2310,7 @@ describe("unified connector return broker", () => {
       await advance(60_000);
 
       // The read at 6 s finds the second approval waiting again after its claim.
-      expect(statusSeconds(test)).toEqual([0, 3, 6]);
+      expect(statusSeconds(test).slice(0, 4)).toEqual([0, 3, 6, 11]);
       expect(redemptions(test).map(({ id }) => id)).toEqual([firstId, NEXT_ID]);
       expect(redemptions(test)[1].body).toMatchObject({
         proof: { kind: "receipt", receipt: RECEIPT_PROOF },
@@ -2890,6 +2926,7 @@ describe("Sentry's second approval in the same browser trip", () => {
         title="Sentry"
         catalogueId="sentry"
         bots={null}
+        onCopyRequest={null}
       />
     );
   }
@@ -3020,20 +3057,6 @@ describe("Sentry's second approval in the same browser trip", () => {
     render(<SentryRow />);
 
     expect(line()).toBe(SECOND);
-  });
-
-  it("leaves a waiting Slack trip unread until a press or a focus", async () => {
-    vi.useFakeTimers({ now: 0 });
-    const test = harness({ statusResult: APPROVED_ONCE });
-    await beginConnector(test.press, test.runtime);
-    render(<ReturnPanel catalogueId="slack" />);
-
-    await advance(60_000);
-
-    expect(screen.getByRole("status").textContent).toContain(
-      "Waiting for Slack",
-    );
-    expect(statusSeconds(test)).toEqual([]);
   });
 });
 
@@ -4419,5 +4442,306 @@ describe("Try again after the app restarted", () => {
     expect(sentTo(test, "/prepare")).toEqual([]);
     expect(sentTo(test, "/start")).toEqual([]);
     expect(returnView(key)).toBeNull();
+  });
+});
+
+describe("adding a bot to another Discord server", () => {
+  const firstKey = "77777777-7777-4777-8777-777777777777";
+  const secondKey = "99999999-9999-4999-8999-999999999999";
+  const trip = {
+    bot: { taskId: "task-1", botOwnerKey: "owner-1", botChatId: "chat-1" },
+    waitingId: "55555555-5555-4555-8555-555555555555",
+    botName: "Triage Bot",
+    serverId: null,
+  };
+  const capabilities = {
+    version: 1,
+    providers: ["discord"],
+    fixedMcpCatalogueIds: [],
+  };
+
+  function install(installKey: string) {
+    return {
+      installKey,
+      ownershipGeneration: "88888888-8888-4888-8888-888888888888",
+      credentialRevision: 1,
+    };
+  }
+
+  /** Discord's row, which names one of the servers connected. */
+  function discordRow(installKey: string): EnvironmentConnectorSummary {
+    return {
+      catalogueId: "discord",
+      tools: null,
+      events: {
+        status: "connected",
+        installs: [
+          {
+            id: installKey,
+            environmentId: ENVIRONMENT_ID,
+            provider: "discord",
+            vendorAccountId: null,
+            vendorAccountLabel: null,
+            botAddress: null,
+            status: "connected",
+            statusReason: null,
+          },
+        ],
+      },
+      actionSnapshot: { tools: null, install: install(installKey) },
+    };
+  }
+
+  function anotherServer(
+    test: Harness,
+    server: {
+      readonly install: DiscordServer["install"];
+      readonly state: "connected" | "removed";
+    } | null,
+  ): ConnectorPress {
+    return {
+      ...test.press,
+      name: "Discord",
+      target: {
+        kind: "service",
+        row: discordRow(firstKey),
+        reconnect: true,
+        discord: { server, trip },
+      },
+    };
+  }
+
+  function preparedBody(test: Harness): unknown {
+    return test.requests.find(({ path }) => path.endsWith("/discord/prepare"))
+      ?.body;
+  }
+
+  // The row says "connected" about the first server throughout.
+  it.each([
+    { page: "a new server", server: null, events: "disconnected" },
+    {
+      page: "a removed server",
+      server: { install: install(secondKey), state: "removed" as const },
+      events: "disconnected",
+    },
+    {
+      page: "a connected server",
+      server: { install: install(secondKey), state: "connected" as const },
+      events: "connected",
+    },
+  ])(
+    "tells Discord's page the bot and how $page stands, and saves neither the bot",
+    async ({ server, events }) => {
+      const test = harness({
+        row: discordRow(firstKey),
+        capabilities: { ...capabilities, discordBots: true },
+      });
+
+      await beginConnector(anotherServer(test, server), test.runtime);
+
+      expect(preparedBody(test)).toMatchObject({
+        selection: {
+          catalogueId: "discord",
+          part: "events",
+          offer: { tools: null, events },
+          actionSnapshot: { tools: null, install: server?.install ?? null },
+          discord: { waitingId: trip.waitingId, botName: trip.botName },
+        },
+      });
+      const saved = [...test.store.records.values()].at(0);
+      expect(saved?.selection.catalogueId).toBe("discord");
+      expect(saved?.selection).not.toHaveProperty("discord");
+    },
+  );
+
+  it.each([
+    { page: "a new server", install: null, events: "disconnected" as const },
+    {
+      page: "a removed server",
+      install: install(secondKey),
+      events: "disconnected" as const,
+    },
+    {
+      page: "a connected server",
+      install: install(secondKey),
+      events: "connected" as const,
+    },
+  ])(
+    "starts the page for $page again after a restart found it failed",
+    async ({ install: saved, events }) => {
+      const test = harness({
+        row: discordRow(firstKey),
+        capabilities: { ...capabilities, discordBots: true },
+        statusResult: {
+          kind: "refused",
+          code: "connector_access_denied",
+          reason: null,
+        },
+      });
+      test.store.records.set(ATTEMPT_ID, {
+        ...slackRecord(ATTEMPT_ID, expiry()),
+        provider: "discord",
+        selection: {
+          catalogueId: "discord",
+          part: "events",
+          serverId: null,
+          offer: { tools: null, events },
+          actionSnapshot: { tools: null, install: saved },
+        },
+      });
+      const discordKey = connectorKey(ENVIRONMENT_ID, "discord", null);
+      await restoreConnectorReturns(test.runtime, test.press.cloud);
+      await vi.waitFor(() =>
+        expect(returnView(discordKey)?.state.kind).toBe("failed"),
+      );
+      const failed = returnView(discordKey);
+      if (failed === null) throw new Error("the attempt has no view");
+      // Which of the environment's servers the row to show it in is.
+      expect(failed.discordInstall).toBe(saved?.installKey ?? null);
+
+      act(() => returnActions(failed).again());
+
+      await vi.waitFor(() =>
+        expect(preparedBody(test)).toMatchObject({
+          selection: {
+            catalogueId: "discord",
+            offer: { tools: null, events },
+            actionSnapshot: { tools: null, install: saved },
+          },
+        }),
+      );
+    },
+  );
+
+  it("opens nothing on a service that would replace the first server", async () => {
+    const test = harness({ row: discordRow(firstKey), capabilities });
+    const refused = vi.fn();
+
+    await beginConnector(
+      { ...anotherServer(test, null), refused },
+      test.runtime,
+    );
+
+    // With the failed view, which the row draws.
+    expect(refused).toHaveBeenCalledWith(
+      "connector_return_unavailable",
+      null,
+      expect.objectContaining({ state: { kind: "failed" } }),
+    );
+    expect(
+      test.requests.filter(({ path }) => path.endsWith("/prepare")),
+    ).toEqual([]);
+    expect(test.writes.filter((write) => write.startsWith("open:"))).toEqual(
+      [],
+    );
+  });
+
+  it("ends the trip on a server the row does not name", async () => {
+    const test = harness({
+      row: discordRow(firstKey),
+      // The row read back names one server, which needn't be the new one.
+      readbackRow: discordRow(firstKey),
+      capabilities: { ...capabilities, discordBots: true },
+      startResult: {
+        kind: "connected",
+        actionSnapshot: { tools: null, install: install(secondKey) },
+        githubLink: null,
+      },
+    });
+    const ended = vi.fn();
+
+    await beginConnector({ ...anotherServer(test, null), ended }, test.runtime);
+
+    expect(ended).toHaveBeenCalledWith("connected", false);
+    expect(
+      returnView(connectorKey(ENVIRONMENT_ID, "discord", null)),
+    ).toBeNull();
+  });
+});
+
+describe("a trip for bots' own Teams apps", () => {
+  const TEAMS_KEY = connectorKey(ENVIRONMENT_ID, "teams", null);
+  const TEAMS_ROW: EnvironmentConnectorSummary = {
+    catalogueId: "teams",
+    tools: null,
+    events: { status: "disconnected", installs: [] },
+    actionSnapshot: { tools: null, install: null },
+  };
+  const BOT_ADDRESS = "bot-address-1";
+
+  function teamsTrip(
+    teamsOwnApps: boolean,
+    statusResult: { readonly kind: string } | undefined,
+  ) {
+    const test = harness({
+      row: TEAMS_ROW,
+      capabilities: {
+        version: 1,
+        providers: ["teams"],
+        fixedMcpCatalogueIds: [],
+        teamsOwnApps,
+      },
+      statusResult,
+    });
+    const press: ConnectorPress = {
+      ...test.press,
+      name: "Teams",
+      target: { kind: "teams", approval: "full", botAddress: BOT_ADDRESS },
+    };
+    return { test, press };
+  }
+
+  it("names the approval and the bot's address to the server, and saves neither", async () => {
+    const { test, press } = teamsTrip(true, undefined);
+
+    await beginConnector(press, test.runtime);
+
+    expect(sentTo(test, "/prepare")[0]?.body).toMatchObject({
+      selection: { teamsApproval: "full", botAddress: BOT_ADDRESS },
+    });
+    const selection = [...test.store.records.values()].at(0)?.selection;
+    expect(selection).toBeDefined();
+    expect(selection).not.toHaveProperty("teamsApproval");
+    expect(selection).not.toHaveProperty("botAddress");
+  });
+
+  it("starts nothing on a server without bots' own apps", async () => {
+    const { test, press } = teamsTrip(false, undefined);
+
+    await beginConnector(press, test.runtime);
+
+    expect(returnView(TEAMS_KEY)?.line).toBe(
+      "Connecting is temporarily unavailable. Try again in a few minutes.",
+    );
+    expect(sentTo(test, "/prepare")).toEqual([]);
+  });
+
+  it.each([
+    {
+      end: "is connected without an install",
+      result: {
+        kind: "connected",
+        actionSnapshot: { tools: null, install: null },
+        githubLink: null,
+      },
+      left: null,
+    },
+    {
+      end: "waits for an approval",
+      result: { kind: "awaiting_approval" },
+      left: null,
+    },
+    { end: "fails", result: DENIED, left: "failed" },
+    { end: "is cancelled", result: { kind: "cancelled" }, left: null },
+  ])("has the bots read again when it $end", async ({ result, left }) => {
+    const { test, press } = teamsTrip(true, result);
+    await beginConnector(press, test.runtime);
+    expect(test.writes).not.toContain("refresh:true");
+
+    refreshConnectorReturns();
+
+    await vi.waitFor(() => expect(test.writes).toContain("refresh:true"));
+    await settled(test);
+    expect(returnView(TEAMS_KEY)?.state.kind ?? null).toBe(left);
   });
 });

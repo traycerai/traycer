@@ -5,6 +5,7 @@ import {
   BOT_ID,
   KEY,
   STORED,
+  DISCORD_ONLY,
   dialogState,
   openDialog,
   openWindow,
@@ -20,22 +21,22 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
+import { TEAMS_PAGE_STATES } from "@/__tests__/browser/bot-teams-app-states";
 import {
   DISABLED_SLACK,
   ENABLED_SLACK,
   ENABLED_TELEGRAM,
   STAMP,
-  TELEGRAM_SETUP_ID,
+  statusLine,
   storedPicture,
   createServer,
   createTelegramServer,
   opsOf,
-  telegramRead,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
@@ -315,12 +316,30 @@ describe("the picture a Save of a changed look sends", () => {
     });
   });
 
-  it("writes the changed look and leaves the stored picture alone while Slack is off", async () => {
-    const stored = storedPicture("an-earlier-look");
+  it("sends the new look's picture for a bot that is on Discord only", async () => {
+    const server = newServer({
+      channels: [],
+      bindings: [],
+      picture: storedPicture("an-earlier-look"),
+      onDiscord: () => Promise.resolve(DISCORD_ONLY),
+    });
+    const user = userEvent.setup();
+    const dialog = await openReady(server, true);
+    await within(dialog).findByText("@Triage Bot · Alpha");
+
+    await pickOtherMascot(user, dialog);
+    await user.click(saveButton());
+
+    await landed();
+    expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
+    expect(opsOf(server, "picture.update")).toHaveLength(1);
+  });
+
+  it("stages and names the new look for a bot with its own Teams app while Slack is off", async () => {
     const server = newServer({
       channels: [DISABLED_SLACK],
       bindings: [],
-      picture: stored,
+      teamsApp: TEAMS_PAGE_STATES.on.app,
     });
     const user = userEvent.setup();
     const dialog = await openReady(server, true);
@@ -329,9 +348,8 @@ describe("the picture a Save of a changed look sends", () => {
     await user.click(saveButton());
 
     await landed();
-    expect(host.appearanceWrites).toBe(1);
-    expect(pictureWrites(server)).toEqual([]);
-    expect(server.state.picture).toEqual(stored);
+    expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
+    expect(server.state.picture.pictureId).toBe("picture-1");
   });
 
   it.each<[string, () => Partial<Server["state"]>]>([
@@ -390,100 +408,6 @@ describe("the picture a Save of a changed look sends", () => {
     expect(opsOf(server, "picture.update")).toHaveLength(1);
   });
 
-  /** Slack was shown on, its picture is another look's, and the Save is held. */
-  async function heldSave(
-    server: Server,
-    held: "look" | "upload",
-  ): Promise<() => void> {
-    const gate = Promise.withResolvers<void>();
-    if (held === "look") host.appearanceGate = gate.promise;
-    else server.state.pictureStageGate = gate.promise;
-    const user = userEvent.setup();
-    const dialog = await openReady(server, true);
-    await pickOtherMascot(user, dialog);
-    await user.click(saveButton());
-    await waitFor(() => {
-      if (held === "look") expect(host.appearanceWrites).toBe(1);
-      else expect(opsOf(server, "picture.stage")).toHaveLength(1);
-    });
-    return gate.resolve;
-  }
-
-  /** The channels read is asked again and settles as `status`. */
-  async function readChannelsAgain(status: string): Promise<void> {
-    await act(async () => {
-      await dialogState.queryClient.invalidateQueries({
-        queryKey: ["bot-connector-settings", "channels"],
-      });
-    });
-    await waitFor(() => {
-      expect(
-        dialogState.queryClient
-          .getQueryCache()
-          .findAll({ queryKey: ["bot-connector-settings", "channels"] })
-          .map((query) => query.state.status),
-      ).toEqual([status]);
-    });
-  }
-
-  it.each([
-    ["look", []],
-    ["upload", ["picture.stage"]],
-  ] as const)(
-    "leaves the stored picture when Slack is turned off while the %s is held",
-    async (held, writes) => {
-      const stored = storedPicture("an-earlier-look");
-      const server = newServer({ picture: stored });
-      const release = await heldSave(server, held);
-      server.state.channels = [DISABLED_SLACK];
-      await readChannelsAgain("success");
-
-      release();
-
-      await landed();
-      expect(host.appearanceWrites).toBe(1);
-      expect(pictureWrites(server)).toEqual(writes);
-      expect(server.state.picture).toEqual(stored);
-    },
-  );
-
-  /** What the server has of a bot whose code nobody has used yet. */
-  const TELEGRAM_WAITS = telegramRead({
-    kind: "waiting",
-    setupId: TELEGRAM_SETUP_ID,
-    endsAt: Date.parse("2027-01-01T00:00:00.000Z"),
-    startedByMe: true,
-    startedByName: "Sam",
-  });
-
-  it.each<[string, Partial<Server["state"]>]>([
-    ["in Telegram", { channels: [DISABLED_SLACK, ENABLED_TELEGRAM] }],
-    [
-      "in Telegram, switched off",
-      { channels: [DISABLED_SLACK, { ...ENABLED_TELEGRAM, enabled: false }] },
-    ],
-    [
-      "waiting for Telegram",
-      { channels: [DISABLED_SLACK], telegram: TELEGRAM_WAITS },
-    ],
-  ])(
-    "stages and names the new look for a bot %s while Slack is off",
-    async (_name, init) => {
-      const server = newServer({ bindings: [], ...init });
-      const user = userEvent.setup();
-      const dialog = await openReady(server, true);
-
-      await pickOtherMascot(user, dialog);
-      await user.click(saveButton());
-
-      await landed();
-      expect(opsOf(server, "picture.stage")).toEqual([
-        await pickedUpload(STAMP),
-      ]);
-      expect(server.state.picture.pictureId).toBe("picture-1");
-    },
-  );
-
   it("sends the picture a bot in Telegram never had on its next Save, with Channels never shown", async () => {
     const server = newServer({
       channels: [DISABLED_SLACK, ENABLED_TELEGRAM],
@@ -503,142 +427,6 @@ describe("the picture a Save of a changed look sends", () => {
     expect(pictureWrites(server)).toEqual(["picture.stage", "picture.update"]);
     expect(host.appearanceWrites).toBe(0);
     expect(opsOf(server, "telegram.get")).toEqual([]);
-  });
-
-  it("sends the picture of a bot that waits for Telegram on its Save, with Channels never shown", async () => {
-    const server = newServer({
-      channels: [DISABLED_SLACK],
-      slackApp: OWN_APP,
-      bindings: [],
-      telegram: TELEGRAM_WAITS,
-    });
-    const user = userEvent.setup();
-    openWindow(server, OWNER_ID);
-    const dialog = await screen.findByRole("dialog");
-    await waitFor(() => {
-      expect(dialogState.queryClient.isFetching()).toBe(0);
-    });
-
-    await renameBot(user, dialog);
-    expect(opsOf(server, "telegram.get")).toEqual([]);
-    await user.click(saveButton());
-
-    await landed();
-    expect(pictureWrites(server)).toEqual(["picture.stage", "picture.update"]);
-  });
-
-  describe("of a bot whose Telegram only the Save asks about", () => {
-    /** Lets `elapsed` milliseconds of the Save's own time pass. */
-    async function pass(elapsed: number): Promise<void> {
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(elapsed);
-      });
-    }
-
-    function pictureOps(server: Server): string[] {
-      return server.requests
-        .map((request) => request.op)
-        .filter((op) => op.startsWith("picture."));
-    }
-
-    /** The Name field is locked while the Save runs. */
-    function isSaving(): boolean {
-      return screen.getByRole<HTMLInputElement>("textbox", { name: "Name" })
-        .disabled;
-    }
-
-    /** Presses Save on a new name, with Channels never shown; the clock stands still but for `pass`. */
-    async function saveRename(init: Partial<Server["state"]>): Promise<Server> {
-      const server = newServer({
-        channels: [DISABLED_SLACK],
-        slackApp: OWN_APP,
-        bindings: [],
-        telegram: telegramRead({ kind: "none" }),
-        ...init,
-      });
-      openWindow(server, OWNER_ID);
-      const dialog = await screen.findByRole("dialog");
-      await waitFor(() => {
-        expect(dialogState.queryClient.isFetching()).toBe(0);
-      });
-      await renameBot(userEvent.setup(), dialog);
-      expect(opsOf(server, "telegram.get")).toEqual([]);
-      vi.useFakeTimers();
-      fireEvent.click(saveButton());
-      await pass(100);
-      expect(opsOf(server, "telegram.get")).toHaveLength(1);
-      return server;
-    }
-
-    function expectSaved(): void {
-      expect(isSaving()).toBe(false);
-      expect(saveButton().disabled).toBe(true);
-      expect(screen.queryByRole("alert")).toBeNull();
-    }
-
-    it("waits ten seconds for a read that hangs, and sends no picture", async () => {
-      const server = await saveRename({ telegramReadGate: NEVER });
-
-      await pass(9_800);
-      expect(isSaving()).toBe(true);
-      await pass(200);
-
-      expectSaved();
-      expect(pictureOps(server)).toEqual([]);
-    });
-
-    it.each<[string, Partial<Server["state"]>, string[]]>([
-      ["read", { pictureGates: [NEVER] }, ["picture.get"]],
-      ["upload", { pictureStageGate: NEVER }, ["picture.get", "picture.stage"]],
-    ])(
-      "waits ten seconds in all for a slow read and a picture %s that hangs",
-      async (_name, hanging, sent) => {
-        const digest = vi.spyOn(globalThis.crypto.subtle, "digest");
-        onTestFinished(() => digest.mockRestore());
-        const gate = Promise.withResolvers<void>();
-        const server = await saveRename({
-          telegram: TELEGRAM_WAITS,
-          telegramReadGate: gate.promise,
-          ...hanging,
-        });
-        await pass(8_900);
-        gate.resolve();
-        await pass(50);
-        // The look is hashed off the fake clock.
-        expect(digest).toHaveBeenCalledTimes(1);
-        await digest.mock.results[0].value;
-        await pass(50);
-        expect(pictureOps(server)).toEqual(sent);
-
-        expect(isSaving()).toBe(true);
-        await pass(1_000);
-
-        expectSaved();
-        expect(pictureOps(server)).toEqual(sent);
-      },
-    );
-
-    it("asks once, and ends at once when that read fails", async () => {
-      const server = await saveRename({
-        telegramReadFailure: { kind: "unavailable" },
-      });
-
-      expectSaved();
-      expect(pictureOps(server)).toEqual([]);
-    });
-  });
-
-  it("sends no picture while whether Slack is on is not known", async () => {
-    const server = newServer({ picture: storedPicture("an-earlier-look") });
-    const release = await heldSave(server, "look");
-    server.state.channelsFailure = { kind: "unavailable" };
-    await readChannelsAgain("error");
-
-    release();
-
-    await landed();
-    expect(host.appearanceWrites).toBe(1);
-    expect(pictureWrites(server)).toEqual([]);
   });
 
   it("saves the look, sending no picture, when the server does not serve the picture routes", async () => {
@@ -768,4 +556,107 @@ describe("the picture a bot's Telegram bot starts with", () => {
     expect(opsOf(server, "picture.stage")).toHaveLength(1);
     expect(server.state.picture.pictureId).toBeNull();
   });
+});
+
+describe("rereading a bot's own Teams app when Profile saves", () => {
+  const TEAMS_APP = TEAMS_PAGE_STATES.on.app;
+  if (TEAMS_APP.state !== "connected") throw new Error("not connected");
+
+  function setBotChat(
+    patch: Partial<{
+      readonly title: string;
+      readonly description: string | undefined;
+      readonly appearance: ChatAppearance;
+    }>,
+  ): void {
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            [BOT_ID]: { ...state.chats.byId[BOT_ID], ...patch },
+          },
+        },
+      }));
+    });
+  }
+
+  it.each([
+    ["name", "@Code reviewer · Teams can take hours to show it"],
+    ["description", "@Reviewer · Teams can take hours to show it"],
+    ["mascot", "@Reviewer · Teams can take hours to show it"],
+  ] as const)(
+    "rereads teams-app.get inside the 60 s freshness window after saving %s",
+    async (field, expectedLine) => {
+      dialogState.storedAppearance = savedChatAppearance(BOT_ID, null);
+      host.methods.add("epic.setChatAppearance");
+      host.methods.add("epic.setChatDescription");
+      const server = createServer({
+        channels: [DISABLED_SLACK],
+        bindings: [],
+        teamsApp: TEAMS_APP,
+      });
+      host.onRename = (title) => {
+        setBotChat({ title });
+        server.state.teamsApp = { ...TEAMS_APP, name: title, change: "sent" };
+      };
+      host.onDescriptionWrite = (description) => {
+        setBotChat({ description: description ?? undefined });
+        server.state.teamsApp = { ...TEAMS_APP, change: "sent" };
+      };
+      host.onAppearanceWrite = (appearance) => {
+        setBotChat({ appearance });
+        server.state.teamsApp = { ...TEAMS_APP, change: "sent" };
+      };
+
+      const user = userEvent.setup();
+      openDialog(server, OWNER_ID, true);
+      setBotChat({ title: "Reviewer" });
+      const dialog = await screen.findByRole("dialog");
+      await within(dialog).findByText("@Reviewer");
+      await waitFor(() => {
+        expect(dialogState.queryClient.isFetching()).toBe(0);
+      });
+      dialogState.queryClient.setDefaultOptions({
+        queries: {
+          ...dialogState.queryClient.getDefaultOptions().queries,
+          staleTime: 60_000,
+        },
+      });
+
+      await user.click(within(dialog).getByRole("tab", { name: "Profile" }));
+      if (field === "name") {
+        fireEvent.change(
+          within(dialog).getByRole("textbox", { name: "Name" }),
+          { target: { value: "Code reviewer" } },
+        );
+      } else if (field === "description") {
+        fireEvent.change(
+          within(dialog).getByRole("textbox", { name: "Description" }),
+          { target: { value: "Reviews pull requests" } },
+        );
+      } else {
+        const own = chatMascotColor(BOT_ID, null);
+        const other = MASCOT_DEFAULT_COLORS.find((color) => color.hex !== own);
+        if (other === undefined) throw new Error("no other swatch");
+        await user.click(
+          within(dialog).getByRole("button", {
+            name: `Mascot: ${other.name}`,
+          }),
+        );
+      }
+      await user.click(saveButton());
+      await writesSettled();
+      await waitFor(() => {
+        expect(saveButton().disabled).toBe(true);
+      });
+
+      await user.click(within(dialog).getByRole("tab", { name: "Channels" }));
+
+      await within(dialog).findByText(statusLine(expectedLine));
+    },
+  );
 });

@@ -315,6 +315,12 @@ export function usageClient(
     signIn: () => signIn,
     subscribe: () => () => undefined,
     send: (request) => {
+      // No Discord server, so that its row has nothing to say.
+      if (request.op === "discord.servers")
+        return Promise.resolve({
+          kind: "ok",
+          answer: { op: "discord.servers", discord: null },
+        });
       if (request.op !== "usage.list")
         return Promise.resolve({ kind: "not_found" });
       const usage = read();

@@ -70,11 +70,21 @@ import type { BotMentionsForm } from "./use-bot-mentions";
 import type { MentionProvider, MentionService } from "./mention-model";
 import { ChannelSubmenu } from "./channel-submenu";
 import { AddServices, type AddableService } from "./add-services";
+import { DiscordServerDialog } from "./discord/discord-choice-dialog";
+import { DiscordChannel, DiscordUnreadRow } from "./discord/discord-row";
+import type { DiscordRows } from "./discord/use-discord-rows";
 import { SlackServiceRow } from "./slack-row";
+import { TeamsAppChannel } from "./teams-app-channel";
+import { addedTeams, teamsAppInTeams } from "./teams-row";
 import { useTelegramChannel, type TelegramChannel } from "./telegram-channel";
 import { useKeyboardStays } from "./use-keyboard-stays";
 import { useAskedSlackAdd } from "./use-asked-slack-add";
 import type { SlackRow } from "./use-slack-row";
+import { teamsRowShown, useTeamsRow } from "./use-teams-row";
+import {
+  settleBotTeamsList,
+  useBotSettingsDialogStore,
+} from "../bot-settings-dialog-store";
 import { SandboxRemovedLine } from "../sandbox-removed-line";
 import { cn } from "@/lib/utils";
 
@@ -501,11 +511,15 @@ function ChannelSheet(props: {
 interface ChannelSectionProps {
   /** The bot's own app in Slack. */
   readonly slack: SlackRow;
+  /** The bot in its Discord servers. */
+  readonly discord: DiscordRows;
   readonly mentions: BotMentionsForm;
   readonly profile?: string;
   readonly sandboxRemoved?: boolean;
   readonly form: BotChannelsForm;
   readonly disabled: boolean;
+  /** Opens the bot's name, for a service that can't take the one it has. */
+  readonly onRename: () => void;
   readonly onConnect: (
     provider: BotChannelProvider | MentionProvider,
     success: () => void,
@@ -533,8 +547,24 @@ function ChannelsReadStatus(props: {
   ) : null;
 }
 
-function offersNothing({ channels, slackApp }: BotChannelsForm): boolean {
-  return !slackApp.own && channels.data?.length === 0;
+function offersNothing(form: BotChannelsForm): boolean {
+  const { channels, slackApp, teamsApp } = form;
+  return !slackApp.own && !teamsApp.own && channels.data?.length === 0;
+}
+
+/** Whether a read other than the channels one has something to draw. */
+function drawsOtherChats(
+  { discord, mentions }: ChannelSectionProps,
+  mentionsUnread: boolean,
+): boolean {
+  return (
+    discord.read.kind === "answered" ||
+    discord.read.kind === "failed" ||
+    mentions.services.length > 0 ||
+    mentions.unavailable ||
+    mentionsUnread ||
+    mentions.pending
+  );
 }
 
 export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
@@ -560,9 +590,15 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   // Slack draws from the channels read, and the rest from reads of their own:
   // none hides another by failing.
   const chats = channels.isError ? null : (channels.data ?? null);
+  const mentionsUnread =
+    mentions.failed && !mentionsRefused(form, mentions, sandboxRemoved);
+  // A bot's own Teams app keeps its row through a reload that fails: what the
+  // server said of this person still stands.
+  const keepsTeams = form.teamsApp.own && channels.data !== undefined;
   if (
-    !mentionsDraw(mentions) &&
+    !drawsOtherChats(props, mentionsUnread) &&
     !telegramDraws(telegram) &&
+    !keepsTeams &&
     (chats === null || offersNothing(form))
   )
     return (
@@ -579,6 +615,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
     <ChannelList
       {...props}
       telegram={telegram}
+      mentionsUnread={mentionsUnread}
       channels={chats ?? []}
       chatsRead={chats !== null}
     />
@@ -589,28 +626,35 @@ function telegramDraws({ row, tile, unread }: TelegramChannel): boolean {
   return row !== null || tile !== null || unread !== null;
 }
 
-function mentionsDraw(mentions: BotMentionsForm): boolean {
-  return (
-    mentions.services.length > 0 ||
-    mentions.unavailable ||
-    mentions.unread ||
-    mentions.pending
-  );
+/**
+ * Whether the mentions read is turned down because it only answers for a bot
+ * with a computer, and to somebody who may change it. The channels read says
+ * whether this person may, so not found is no failure until it has.
+ */
+function mentionsRefused(
+  form: BotChannelsForm,
+  mentions: BotMentionsForm,
+  sandboxRemoved: boolean,
+): boolean {
+  if (mentions.refusal !== "not_found") return mentions.refusal !== null;
+  return sandboxRemoved || !form.canEdit || form.channels.isPending;
 }
 
 function MentionStatus({
   mentions,
+  unread,
   locked,
   sandboxRemoved,
 }: {
   mentions: BotMentionsForm;
+  unread: boolean;
   locked: boolean;
   sandboxRemoved: boolean;
 }) {
   return (
     <>
       {sandboxRemoved ? <SandboxRemovedLine /> : null}
-      {mentions.unread ? (
+      {unread ? (
         <LoadFailed fetching={mentions.pending} onRetry={mentions.retry} />
       ) : null}
       {mentions.pending && mentions.services.length === 0 ? (
@@ -644,12 +688,14 @@ function channelLocks(props: ChannelSectionProps) {
   return {
     sandboxRemoved,
     /**
-     * Holds a service's tile. Slack's row and the Connectors page say who can
-     * connect it to somebody who can't.
+     * Holds a tile that only opens the Connectors page, which says who can
+     * connect the service to somebody who can't.
      */
-    addLocked,
+    connectLocked: !props.form.editsBot || props.disabled,
     removeLocked,
     locked: removeLocked || sandboxRemoved,
+    // The row of a bot's own app offers nobody what they may not change.
+    ownAppLocked: props.disabled || sandboxRemoved,
   };
 }
 /** After its sandbox is gone, a bot's app can only be removed. */
@@ -667,8 +713,78 @@ interface ListedService {
   readonly row: ReactNode;
 }
 
+function beforeMenuPress(
+  menu: ChannelRowMenu | null,
+  before: () => void,
+): ChannelRowMenu | null {
+  return menu === null
+    ? null
+    : {
+        ...menu,
+        onPress: () => {
+          before();
+          menu.onPress();
+        },
+      };
+}
+
+function useChatListening(args: {
+  readonly form: BotChannelsForm;
+  readonly mentions: BotMentionsForm;
+  readonly disabled: boolean;
+  readonly locked: boolean;
+}) {
+  const { form, mentions, disabled, locked } = args;
+  const slackState = form.slackApp.query.data?.state;
+  const slack = useBotListening({
+    bot: form.bot,
+    provider: "slack",
+    installKey: null,
+    mentionsOnly: false,
+    first: true,
+    connected: slackState === undefined ? null : slackState === "connected",
+    teams: null,
+    disabled,
+    locked,
+    leaveOthers: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        then();
+      }),
+  });
+  const teamsApp = form.teamsApp.query.data?.teamsApp;
+  const teams = useBotListening({
+    bot: form.bot,
+    provider: "teams",
+    installKey: null,
+    mentionsOnly: false,
+    first: true,
+    connected: teamsAppInTeams(teamsApp, form.teamsApp.pending),
+    teams: teamsApp?.state === "connected" ? addedTeams(teamsApp).length : null,
+    disabled,
+    locked,
+    leaveOthers: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        slack.close();
+        then();
+      }),
+  });
+  return {
+    slack,
+    teams,
+    close: () => {
+      slack.close();
+      teams.close();
+    },
+    panels: [slack.panel, teams.panel].filter((panel) => panel !== null),
+  };
+}
+
 type ChannelListProps = ChannelSectionProps & {
   readonly telegram: TelegramChannel;
+  /** The mentions read failed, and may answer when it is tried again. */
+  readonly mentionsUnread: boolean;
   readonly channels: readonly BotChannel[];
   /** The channels read has a usable answer; without one the rest still draws. */
   readonly chatsRead: boolean;
@@ -676,24 +792,27 @@ type ChannelListProps = ChannelSectionProps & {
 
 /** Whether the bot is in any chat service, by an account of its own or not. */
 function inAnyChat(
-  { channels, mentions, telegram }: ChannelListProps,
-  slack: ListedService | AddableService | null,
+  { channels, mentions, telegram, discord }: ChannelListProps,
+  ownApps: ReadonlyArray<ListedService | AddableService>,
 ): boolean {
   return (
     telegram.connected ||
-    (slack !== null && "row" in slack) ||
+    discord.rows.length > 0 ||
+    ownApps.some((app) => "row" in app) ||
     inChatService(channels, mentions)
   );
 }
 
 function ChannelList(props: ChannelListProps): ReactNode {
-  const { form, slack, telegram, channels, mentions, chatsRead } = props;
+  const { form, slack, discord, telegram, channels, mentions, chatsRead } =
+    props;
+  const { mentionsUnread } = props;
   const { panel } = form;
   useSlackAppArrivalRefresh(form.slackApp);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const section = useRef<HTMLElement>(null);
   const keyboard = useKeyboardStays(section);
-  const { sandboxRemoved, addLocked, removeLocked, locked } =
+  const { sandboxRemoved, connectLocked, removeLocked, locked, ownAppLocked } =
     channelLocks(props);
   // A press here waits for a running name check, or leaves it to finish.
   const mentionRowLocked = locked || mentions.pending;
@@ -703,22 +822,51 @@ function ChannelList(props: ChannelListProps): ReactNode {
     locked: mentionRowLocked || mentions.names.pending,
     form: mentions,
   };
-  function setPanel(next: BotChannelProvider | null) {
-    mentions.leave(() => form.setPanel(next));
-  }
-  const slackState = form.slackApp.query.data?.state;
-  const listening = useBotListening({
-    bot: form.bot,
-    provider: "slack",
-    connected: slackState === undefined ? null : slackState === "connected",
+  const chatListening = useChatListening({
+    form,
+    mentions,
     disabled: props.disabled,
     locked,
-    leaveOthers: (then) =>
+  });
+  const listsTeams = useBotSettingsDialogStore(
+    (state) => state.target?.pickTeams === true,
+  );
+  useEffect(() => {
+    if (listsTeams) settleBotTeamsList();
+  }, [listsTeams]);
+  const teams = useTeamsRow({
+    teamsApp: form.teamsApp,
+    bot: form.bot,
+    named: form.named,
+    // Nothing is offered or sent until the server has said this person may.
+    canEdit: form.canEdit && form.channels.data !== undefined,
+    removalsOnly: sandboxRemoved,
+    everythingIn: chatListening.teams.everythingIn,
+    openedPanel: listsTeams ? "add" : null,
+    onOpenPanel: () =>
       mentions.leave(() => {
         form.setPanel(null);
-        then();
+        chatListening.close();
       }),
+    onPick: null,
+    onRename: props.onRename,
   });
+  function setPanel(next: BotChannelProvider | null) {
+    mentions.leave(() => {
+      chatListening.close();
+      // A panel that only closes leaves the list of teams as it is.
+      if (next !== null) teams.closePanel();
+      form.setPanel(next);
+    });
+  }
+  /** What a Discord row closes before it opens its own panel. */
+  const leaveOthers = (then: () => void): void =>
+    mentions.leave(() => {
+      form.setPanel(null);
+      chatListening.close();
+      teams.closePanel();
+      then();
+    });
   function chatMenu(provider: BotChannelProvider): ChannelRowMenu {
     const expanded = panel === provider;
     return {
@@ -764,7 +912,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
       (provider !== "slack" && !mentions.answersChats)
     )
       return null;
-    return addable(provider, addLocked, () =>
+    return addable(provider, connectLocked, () =>
       props.onConnect(provider, mentions.retry),
     );
   }
@@ -772,8 +920,12 @@ function ChannelList(props: ChannelListProps): ReactNode {
     service: MentionService,
   ): ListedService | AddableService | null {
     const { provider, choice } = service;
+    // A bot that answers through the app all bots share keeps this row. The
+    // shared app isn't offered to any other bot.
+    if (provider === "teams" && form.teamsApp.own && !service.answers)
+      return null;
     if (choice === null)
-      return addable(provider, addLocked || mentions.pending, () =>
+      return addable(provider, connectLocked || mentions.pending, () =>
         props.onConnect(provider, mentions.retry),
       );
     if (sandboxRemoved && !service.answers) return null;
@@ -793,6 +945,8 @@ function ChannelList(props: ChannelListProps): ReactNode {
                   onPress: () =>
                     mentions.leave(() => {
                       form.setPanel(null);
+                      chatListening.close();
+                      teams.closePanel();
                       if (!expanded) mentions.show(service);
                     }),
                 }
@@ -819,7 +973,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
   function ownSlack(): ListedService | AddableService | null {
     if (!chatsRead || !ownSlackShown(form, sandboxRemoved)) return null;
     if (slack.state === null)
-      return addable("slack", addLocked || slack.busy, () =>
+      return addable("slack", ownAppLocked || slack.busy || !slack.canAdd, () =>
         slack.press("add"),
       );
     return {
@@ -828,24 +982,84 @@ function ChannelList(props: ChannelListProps): ReactNode {
         <SlackServiceRow
           slack={slack}
           state={slack.state}
-          locked={addLocked || sandboxRemoved}
-          removeLocked={addLocked}
-          menu={listening.menu}
+          locked={ownAppLocked}
+          removeLocked={props.disabled}
+          menu={beforeMenuPress(chatListening.slack.menu, () => {
+            chatListening.teams.close();
+            teams.closePanel();
+          })}
         />
       ),
     };
   }
   useAskedSlackAdd(slack, form, chatsRead && !locked);
-  const own = ownSlack();
-  const services = [
-    own,
+  function ownDiscord(): ListedService | AddableService | null {
+    const { read, rows, tile } = discord;
+    if (read.kind === "failed")
+      return {
+        provider: "discord",
+        row: <DiscordUnreadRow fetching={read.fetching} onRetry={read.retry} />,
+      };
+    if (read.kind !== "answered") return null;
+    if (rows.length === 0)
+      return addable("discord", locked || tile.busy, tile.onPress);
+    return {
+      provider: "discord",
+      row: rows.map((row) => (
+        <DiscordChannel
+          key={row.id}
+          bot={form.bot}
+          row={row}
+          botName={props.profile ?? ""}
+          disabled={props.disabled}
+          locked={locked}
+          removeLocked={removeLocked}
+          leaveOthers={leaveOthers}
+        />
+      )),
+    };
+  }
+  // The two older reads know only one Discord server, and none of its states.
+  const older = ({ provider }: Pick<ListedService, "provider">): boolean =>
+    provider !== "discord" || discord.read.kind === "absent";
+  function ownTeams(): ListedService | AddableService | null {
+    if (form.channels.data === undefined || !form.teamsApp.own) return null;
+    if (!teamsRowShown(teams))
+      return teams.add === null
+        ? null
+        : addable("teams", ownAppLocked || !teams.canAdd, teams.add);
+    return {
+      provider: "teams",
+      row: (
+        <TeamsAppChannel
+          teams={teams}
+          botName={form.named.name}
+          menu={beforeMenuPress(chatListening.teams.menu, teams.closePanel)}
+          canEdit={form.canEdit}
+          removalsOnly={sandboxRemoved}
+          disabled={props.disabled}
+        />
+      ),
+    };
+  }
+  const ownApps = [ownSlack(), ownTeams()].filter((app) => app !== null);
+  const others = [
     telegram.row === null
       ? telegram.tile
       : { provider: "telegram" as const, row: telegram.row },
-    ...channels.map(chatRow),
-    ...mentions.services.map(mentionRow),
+    ownDiscord(),
+    ...channels
+      .filter(older)
+      .filter(({ provider }) => provider !== "teams" || !form.teamsApp.own)
+      .map(chatRow),
+    ...mentions.services.filter(older).map(mentionRow),
   ].filter((service) => service !== null);
-  const rows = services
+  const services = [...ownApps, ...others];
+  // A bot can have its own app in a service beside the one all bots share.
+  const rows = [
+    ...ownApps.map((app) => ({ ...app, key: `${app.provider}-app` })),
+    ...others.map((service) => ({ ...service, key: service.provider })),
+  ]
     .filter((service) => "row" in service)
     .sort((left, right) => placeOf(left.provider) - placeOf(right.provider));
   const active = channels.find((entry) => entry.provider === panel);
@@ -860,11 +1074,12 @@ function ChannelList(props: ChannelListProps): ReactNode {
       {chatsRead ? null : <ChannelsReadStatus channels={form.channels} />}
       <MentionStatus
         mentions={mentions}
+        unread={mentionsUnread}
         locked={removeLocked}
         sandboxRemoved={sandboxRemoved}
       />
       {/* While the mentions failed too, their Retry reads Telegram again. */}
-      {telegram.unread === null || mentions.unread ? null : (
+      {telegram.unread === null || mentionsUnread ? null : (
         <LoadFailed
           fetching={telegram.unread.fetching}
           onRetry={telegram.unread.retry}
@@ -872,10 +1087,10 @@ function ChannelList(props: ChannelListProps): ReactNode {
       )}
       <AddServices
         services={services.filter((service) => "onPress" in service)}
-        inChatService={inAnyChat(props, own)}
+        inChatService={inAnyChat(props, ownApps)}
       >
-        {rows.map(({ provider, row }) => (
-          <Fragment key={provider}>{row}</Fragment>
+        {rows.map(({ key, row }) => (
+          <Fragment key={key}>{row}</Fragment>
         ))}
       </AddServices>
       {mentions.active ? (
@@ -890,9 +1105,10 @@ function ChannelList(props: ChannelListProps): ReactNode {
           title={<ChannelTitle provider={mentions.active.provider} />}
         />
       ) : null}
-      {listening.panel === null ? null : (
-        <BotListeningPanel {...listening.panel} />
-      )}
+      {chatListening.panels.map((listeningPanel) => (
+        <BotListeningPanel key={listeningPanel.provider} {...listeningPanel} />
+      ))}
+      <DiscordServerDialog {...discord.picker} />
       {active === undefined ? null : (
         <ChannelSheet
           key={active.provider}

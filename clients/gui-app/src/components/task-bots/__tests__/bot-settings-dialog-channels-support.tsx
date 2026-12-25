@@ -40,6 +40,7 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
 
 export const host = {
   methods: new Set<string>(),
@@ -56,10 +57,14 @@ export const host = {
   archiveGate: ((): Promise<void> | null => null)(),
   /** The name of each rename the host was asked for. */
   renames: ((): string[] => [])(),
+  /** Runs as a rename is asked for, with the name it saves. */
+  onRename: (_name: string): void => undefined,
   /** What the host answers a description write with. */
   descriptionUpdated: true,
   /** The description of each description write the host was asked for. */
   descriptions: ((): Array<string | null> => [])(),
+  /** Runs as a description write is asked for, with the description it saves. */
+  onDescriptionWrite: (_description: string | null): void => undefined,
 };
 
 // Each test opts in to host methods. Without a running host, the other
@@ -119,6 +124,7 @@ vi.mock(
 vi.mock("@/components/epic-canvas/canvas/use-rename-canvas-tab", () => ({
   useRenameCanvasTabCommit: () => (_tile: unknown, name: string) => {
     host.renames.push(name);
+    host.onRename(name);
     return Promise.resolve(true);
   },
 }));
@@ -131,6 +137,7 @@ vi.mock(
     useEpicSetChatDescription: () => ({
       mutateAsync: (input: { readonly description: string | null }) => {
         host.descriptions.push(input.description);
+        host.onDescriptionWrite(input.description);
         return Promise.resolve({ updated: host.descriptionUpdated });
       },
     }),
@@ -163,6 +170,46 @@ export const STORED: ConnectorBindingWrite = {
     { kind: "mention", parameters: {} },
   ]),
   ...KEY,
+};
+
+/** The server's Discord read for a bot that is live in one Discord server. */
+export const DISCORD_ONLY: BotConnectorSettingsResult = {
+  kind: "ok",
+  answer: {
+    op: "discord.servers",
+    discord: {
+      environmentId: "env-1",
+      servers: [
+        {
+          serverId: "1",
+          name: "Alpha",
+          state: "connected",
+          install: {
+            installKey: "00000000-0000-4000-8000-000000000001",
+            ownershipGeneration: "55555555-5555-4555-8555-555555555555",
+            credentialRevision: 1,
+          },
+          openUrl: "https://discord.com/channels/1",
+          reconnectingSince: null,
+          answersAsTraycer: false,
+          bots: [
+            {
+              ...KEY,
+              id: "33333333-3333-4333-8333-333333333333",
+              title: "Triage Bot",
+              canEdit: true,
+              state: "live",
+              name: "Triage Bot",
+              refusal: null,
+            },
+          ],
+          botCount: 1,
+        },
+      ],
+      waiting: [],
+      readsAllMessages: true,
+    },
+  },
 };
 
 export const PUSH_SCHEMA: ConnectorBindingSchema = {
@@ -362,7 +409,9 @@ export function setupDialogChannelsHooks(): void {
     dialogState.secondBot = false;
     host.archived = [];
     host.renames = [];
+    host.onRename = () => undefined;
     host.descriptions = [];
+    host.onDescriptionWrite = () => undefined;
     host.descriptionUpdated = true;
     dialogState.role = "owner";
     host.archiveGate = null;

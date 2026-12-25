@@ -25,7 +25,7 @@ import {
 } from "@/components/ui/select";
 import {
   BotConnectorSettingsError,
-  isBotConnectorNotFound,
+  botConnectorRefusal,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useTelegramAttachMutation,
@@ -50,8 +50,8 @@ export function TelegramTicketDialog(props: {
   const slot = useWriteSlot<"attach">();
   const offer = read.data;
   if (
-    isBotConnectorNotFound(attach.error) ||
-    (offer === undefined && isBotConnectorNotFound(read.error))
+    botConnectorRefusal(attach.error) === "not_found" ||
+    (offer === undefined && botConnectorRefusal(read.error) === "not_found")
   )
     return <TicketEnded onClose={onClose} />;
   return (

@@ -138,8 +138,12 @@ export function unifiedConnectStep(
 function reconnectConnectStep(
   service: EnvironmentConnectorSummary,
 ): UnifiedConnectStep {
-  if (service.catalogueId === "slack" && hasDirectEvents(service)) {
-    return { kind: "start", provider: "slack" };
+  const { catalogueId } = service;
+  if (
+    (catalogueId === "slack" || catalogueId === "discord") &&
+    hasDirectEvents(service)
+  ) {
+    return { kind: "start", provider: catalogueId };
   }
   if (connectorApprovalEnded(service)) {
     return { kind: "start", provider: "sentry" };

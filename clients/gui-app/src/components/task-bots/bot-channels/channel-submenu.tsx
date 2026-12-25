@@ -22,7 +22,7 @@ function submenuAnchor(row: HTMLElement, editor: HTMLElement) {
         const button = row.getBoundingClientRect();
         const root = row.ownerDocument.documentElement;
         const minWidth =
-          (parseFloat(getComputedStyle(root).fontSize) || 16) * 20;
+          (parseFloat(getComputedStyle(root).fontSize) || 16) * 19;
         // On a small tablet neither side fits. Let the left popover
         // overlap the editor as far as it needs to stay on screen.
         const left = Math.max(
@@ -62,6 +62,7 @@ export function ChannelSubmenu(props: {
     [anchor],
   );
   const outside = useRef(false);
+  const entered = useRef(false);
   return (
     <Popover
       open
@@ -81,7 +82,8 @@ export function ChannelSubmenu(props: {
         sticky="always"
         collisionPadding={GUTTER}
         className={cn(
-          "w-[clamp(20rem,calc(50dvw-18rem-20px),25rem)] max-w-[calc(100dvw-1.5rem)]",
+          // What is left beside the editor, which is 38.5rem wide and centred.
+          "w-[clamp(19rem,calc(50dvw-19.25rem-20px),25rem)] max-w-[calc(100dvw-1.5rem)]",
           props.tall
             ? "max-h-[min(30rem,var(--radix-popover-content-available-height))]"
             : "max-h-[min(26rem,var(--radix-popover-content-available-height))]",
@@ -89,6 +91,19 @@ export function ChannelSubmenu(props: {
         onInteractOutside={(event) => {
           // The dialog taking back a focus this menu lost: the person stayed.
           if (event.defaultPrevented) return;
+          // The dialog's first focus as it opens, and the "⋯" menu that is
+          // still closing, move the focus without the person leaving.
+          if (
+            event.detail.originalEvent.type === "focusin" &&
+            !(
+              entered.current &&
+              event.target instanceof Node &&
+              dialog?.contains(event.target)
+            )
+          ) {
+            event.preventDefault();
+            return;
+          }
           // These controls coordinate their own transition with the name
           // check. Dismissing on pointerdown could disable them before click.
           if (
@@ -115,6 +130,7 @@ export function ChannelSubmenu(props: {
         // check refocuses the name: this menu's own close returns to the row.
         onFocusCapture={() => {
           outside.current = false;
+          entered.current = true;
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();

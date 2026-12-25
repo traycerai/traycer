@@ -11,6 +11,7 @@ import type {
 } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
+  buttonNamed,
   addTile,
   binding,
   BOT,
@@ -73,15 +74,15 @@ const GITHUB_CHOICE: ConnectorMentionChoice = {
   scopes: [],
 };
 
-/** Discord connected, with a name that can be read for editing. */
-const EDITABLE_DISCORD = {
+/** Teams connected, with a name that can be read for editing. */
+const EDITABLE_TEAMS = {
   channels: [],
   descriptors: [UNCONNECTED_GITHUB],
-  chatMentions: [chatMention("discord")],
+  chatMentions: [chatMention("teams")],
   mentionName: {
     mentionName: "Triage Bot",
     version: "00000000-0000-4000-8000-000000000031",
-    workspaceKey: chatMention("discord").names.at(0)?.workspaceKey ?? "",
+    workspaceKey: chatMention("teams").names.at(0)?.workspaceKey ?? "",
     workspaceLabel: "Traycer",
     followsDisplayName: false,
   },
@@ -205,29 +206,29 @@ describe("the channel list", () => {
     }
   });
 
-  it("draws one Discord row while the channels read is behind the mentions read", async () => {
+  it("draws one Teams row while the channels read is behind the mentions read", async () => {
     const server = createServer({
       channels: [
         NOT_CONNECTED_SLACK,
-        { provider: "discord", state: "not_connected" },
+        { provider: "teams", state: "not_connected" },
       ],
       descriptors: [UNCONNECTED_GITHUB],
-      chatMentions: [chatMention("discord")],
+      chatMentions: [chatMention("teams")],
     });
     const user = userEvent.setup();
     mount(server, EDITABLE);
     const section = await sectionLoaded();
 
-    await screen.findByRole("switch", { name: "Discord" });
-    expect(within(section).getAllByText("Discord")).toHaveLength(1);
+    await screen.findByRole("switch", { name: "Teams" });
+    expect(within(section).getAllByText("Teams")).toHaveLength(1);
     await addTile(user, "Slack");
-    expect(screen.queryByRole("button", { name: "Add to Discord" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add to Teams" })).toBeNull();
   });
 
   it("takes a tile press and a switch press while a mention name is being checked", async () => {
     const gate = Promise.withResolvers<void>();
     const server = createServer({
-      ...EDITABLE_DISCORD,
+      ...EDITABLE_TEAMS,
       nameCheckGate: gate.promise,
       descriptors: [
         { ...GITLAB_DESCRIPTOR, provider: "jira", installs: [] },
@@ -237,8 +238,8 @@ describe("the channel list", () => {
     const user = userEvent.setup();
     mount(server, { ...EDITABLE, botName: "Other profile" });
     await sectionLoaded();
-    await user.click(await screen.findByRole("button", { name: "Discord" }));
-    const panel = screen.getByRole("dialog", { name: "Discord" });
+    await user.click(await screen.findByRole("button", { name: "Teams" }));
+    const panel = screen.getByRole("dialog", { name: "Teams" });
     await user.click(
       within(panel).getByRole("button", { name: "Edit mention name" }),
     );
@@ -251,79 +252,119 @@ describe("the channel list", () => {
 
     await user.click(await addTile(user, "Jira"));
     expect(connectRequests).toEqual(["jira"]);
-    await user.click(switchNamed("Discord"));
-    expect(isChecked(switchNamed("Discord"))).toBe(true);
+    await user.click(switchNamed("Teams"));
+    expect(isChecked(switchNamed("Teams"))).toBe(true);
     gate.resolve();
 
-    await waitFor(() => expect(isChecked(switchNamed("Discord"))).toBe(false));
+    await waitFor(() => expect(isChecked(switchNamed("Teams"))).toBe(false));
     expect(opsOf(server, "mention-name.check")).toHaveLength(1);
   });
 
   it("locks a switch while a mention name is read for editing", async () => {
     const gate = Promise.withResolvers<void>();
     const server = createServer({
-      ...EDITABLE_DISCORD,
+      ...EDITABLE_TEAMS,
       nameReadGate: gate.promise,
     });
     const user = userEvent.setup();
     mount(server, { ...EDITABLE, botName: "Other profile" });
     await sectionLoaded();
-    await user.click(await screen.findByRole("button", { name: "Discord" }));
+    await user.click(await screen.findByRole("button", { name: "Teams" }));
     await user.click(screen.getByRole("button", { name: "Edit mention name" }));
 
     await waitFor(() =>
-      expect(switchNamed("Discord").hasAttribute("disabled")).toBe(true),
+      expect(switchNamed("Teams").hasAttribute("disabled")).toBe(true),
     );
     gate.resolve();
 
     await screen.findByRole("textbox", { name: "Mention name" });
-    expect(switchNamed("Discord").hasAttribute("disabled")).toBe(false);
+    expect(switchNamed("Teams").hasAttribute("disabled")).toBe(false);
+  });
+
+  it("keeps Slack and Telegram when the mentions read fails", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK, ENABLED_TELEGRAM],
+      descriptors: [UNCONNECTED_GITHUB],
+      mentionsFailure: { kind: "unavailable" },
+    });
+    mount(server, EDITABLE);
+    await sectionLoaded();
+    await screen.findByText("Couldn't load Channels.");
+    expect(buttonNamed("Retry")).toBeTruthy();
+    expect(switchNamed("Slack")).toBeTruthy();
+    expect(
+      await screen.findByRole("switch", { name: "Telegram" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("GitHub")).toBeNull();
   });
 
   it.each([
-    ["with Retry when the mentions read fails", { kind: "unavailable" }, 1],
-    ["alone when the mentions are not found", { kind: "not_found" }, 0],
-  ] as const)(
-    "keeps Slack and Telegram, %s",
-    async (_name, failure, errors) => {
+    {
+      name: "says nothing to a person who may not change the bot",
+      canEdit: false,
+      mayChange: undefined,
+      failure: { kind: "not_found" as const },
+      line: false,
+    },
+    {
+      name: "says nothing to a person whose changes the server refuses",
+      canEdit: true,
+      mayChange: false,
+      failure: { kind: "not_found" as const },
+      line: false,
+    },
+    {
+      name: "says nothing to a person the server refuses the mentions",
+      canEdit: true,
+      mayChange: false,
+      failure: { kind: "forbidden" as const },
+      line: false,
+    },
+    {
+      name: "says so to a person who may change the bot",
+      canEdit: true,
+      mayChange: true,
+      failure: { kind: "not_found" as const },
+      line: true,
+    },
+    {
+      name: "says so to a person who may not when the read failed",
+      canEdit: false,
+      mayChange: undefined,
+      failure: { kind: "unavailable" as const },
+      line: true,
+    },
+  ])(
+    "$name, where the mentions can't be read",
+    async ({ canEdit, mayChange, failure, line }) => {
       const server = createServer({
-        channels: [ENABLED_SLACK, ENABLED_TELEGRAM],
-        descriptors: [UNCONNECTED_GITHUB],
-        mentionsFailure: failure,
+        channels: [ENABLED_SLACK],
+        mayChange,
+        descriptorsFailure: failure,
       });
-      const { queryClient } = mount(server, EDITABLE);
+      const { queryClient } = mount(server, { ...EDITABLE, canEdit });
       await sectionLoaded();
-      await waitFor(() =>
-        expect(opsOf(server, "mentions.list")).not.toEqual([]),
-      );
-      await idle(queryClient);
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 
       expect(screen.queryAllByText("Couldn't load Channels.")).toHaveLength(
-        errors,
+        line ? 1 : 0,
       );
       expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(
-        errors,
+        line ? 1 : 0,
       );
-      expect(switchNamed("Slack")).toBeTruthy();
-      expect(
-        await screen.findByRole("switch", { name: "Telegram" }),
-      ).toBeTruthy();
-      expect(screen.queryByText("GitHub")).toBeNull();
     },
   );
 
-  it("keeps Discord, Teams and GitHub when the channels read fails", async () => {
+  it("keeps Teams and GitHub when the channels read fails", async () => {
     const server = createServer({
       channelsFailure: { kind: "unavailable" },
       descriptors: [GITHUB_DESCRIPTOR],
       mentions: [GITHUB_CHOICE],
-      chatMentions: [chatMention("discord"), chatMention("teams")],
+      chatMentions: [chatMention("teams")],
     });
     mount(server, EDITABLE);
     await screen.findByText("channels failed");
-    await screen.findByRole("switch", { name: "Discord" });
-
-    expect(switchNamed("Teams")).toBeTruthy();
+    await screen.findByRole("switch", { name: "Teams" });
     expect(switchNamed("GitHub")).toBeTruthy();
     expect(screen.getByText("Couldn't load Channels.")).toBeTruthy();
     expect(screen.queryByText("Slack")).toBeNull();
@@ -339,7 +380,7 @@ describe("an owner who may not change the connectors", () => {
       ],
       slackApp: { state: "none", refusal: null },
       descriptors: [UNCONNECTED_GITHUB],
-      chatMentions: [chatMention("discord")],
+      chatMentions: [chatMention("teams")],
       canEditMentions: false,
       telegram: { canEdit: false, state: { kind: "none" }, notices: [] },
     });
@@ -347,9 +388,9 @@ describe("an owner who may not change the connectors", () => {
     mount(server, EDITABLE);
     await sectionLoaded();
 
-    await screen.findByRole("switch", { name: "Discord" });
-    expect(switchNamed("Discord").hasAttribute("disabled")).toBe(true);
-    expect(screen.queryByRole("button", { name: "Discord" })).toBeNull();
+    await screen.findByRole("switch", { name: "Teams" });
+    expect(switchNamed("Teams").hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("button", { name: "Teams" })).toBeNull();
     expect((await addTile(user, "Slack")).disabled).toBe(false);
     expect((await addTile(user, "GitHub")).disabled).toBe(false);
     expect(
@@ -358,66 +399,48 @@ describe("an owner who may not change the connectors", () => {
   });
 });
 
-describe("Discord and Teams rows", () => {
-  it.each([
-    {
-      provider: "discord" as const,
-      label: "Discord",
-      text: "/traycer, then pick Triage Bot",
-      copy: "/traycer",
-    },
-    {
-      provider: "teams" as const,
-      label: "Teams",
-      text: "@Traycer Triage Bot",
-      copy: "@Traycer Triage Bot",
-    },
-  ])(
-    "shows what to type on $label, copies it, and saves it off and on",
-    async ({ provider, label, text, copy }) => {
-      const server = createServer({
-        channels: [connectedChat(provider)],
-        descriptors: [UNCONNECTED_GITHUB],
-        chatMentions: [chatMention(provider)],
-      });
-      const user = userEvent.setup();
-      const { queryClient } = mount(server, EDITABLE);
-      await sectionLoaded();
-      await screen.findByText(text);
-      expect(
-        screen.queryByRole("button", { name: `Add to ${label}` }),
-      ).toBeNull();
-      await user.click(screen.getByRole("button", { name: `Copy ${copy}` }));
-      expect(await navigator.clipboard.readText()).toBe(copy);
+describe("a Teams row", () => {
+  it("shows what to type, copies it, and saves it off and on", async () => {
+    const server = createServer({
+      channels: [connectedChat("teams")],
+      descriptors: [UNCONNECTED_GITHUB],
+      chatMentions: [chatMention("teams")],
+    });
+    const user = userEvent.setup();
+    const { queryClient } = mount(server, EDITABLE);
+    await sectionLoaded();
+    const text = "@Traycer Triage Bot";
+    await screen.findByText(text);
+    expect(screen.queryByRole("button", { name: "Add to Teams" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: `Copy ${text}` }));
+    expect(await navigator.clipboard.readText()).toBe(text);
 
-      await user.click(switchNamed(label));
-      // A row that is off shows no text and opens nothing.
-      expect(screen.queryByText(text)).toBeNull();
-      expect(screen.queryByRole("button", { name: label })).toBeNull();
-      await saveAndReread(server, queryClient, user, 1);
-      expect(isChecked(switchNamed(label))).toBe(false);
+    await user.click(switchNamed("Teams"));
+    // A row that is off shows no text and opens nothing.
+    expect(screen.queryByText(text)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Teams" })).toBeNull();
+    await saveAndReread(server, queryClient, user, 1);
+    expect(isChecked(switchNamed("Teams"))).toBe(false);
 
-      await user.click(switchNamed(label));
-      await saveAndReread(server, queryClient, user, 2);
-      expect(isChecked(switchNamed(label))).toBe(true);
-      expect(screen.getByText(text)).toBeTruthy();
-      const write = { ...BOT, provider, installKey: `${provider}-install` };
-      expect(mentionWrites(server)).toEqual([
-        { ...write, scopeKeys: [] },
-        { ...write, scopeKeys: ["all"] },
-      ]);
-    },
-  );
+    await user.click(switchNamed("Teams"));
+    await saveAndReread(server, queryClient, user, 2);
+    expect(isChecked(switchNamed("Teams"))).toBe(true);
+    expect(screen.getByText(text)).toBeTruthy();
+    const write = { ...BOT, provider: "teams", installKey: "teams-install" };
+    expect(mentionWrites(server)).toEqual([
+      { ...write, scopeKeys: [] },
+      { ...write, scopeKeys: ["all"] },
+    ]);
+  });
 
-  it("renames the bot on Discord through a check, then shows the new name on the row", async () => {
-    const workspaceKey =
-      chatMention("discord").names.at(0)?.workspaceKey ?? null;
-    if (workspaceKey === null) throw new Error("no Discord workspace");
+  it("renames the bot on Teams through a check, then shows the new name on the row", async () => {
+    const workspaceKey = chatMention("teams").names.at(0)?.workspaceKey ?? null;
+    if (workspaceKey === null) throw new Error("no Teams workspace");
     const version = "00000000-0000-4000-8000-000000000031";
     const server = createServer({
       channels: [],
       descriptors: [UNCONNECTED_GITHUB],
-      chatMentions: [chatMention("discord")],
+      chatMentions: [chatMention("teams")],
       // Newer than the listing: the row follows what Edit reads.
       mentionName: {
         mentionName: "Night Triage",
@@ -433,9 +456,9 @@ describe("Discord and Teams rows", () => {
       botName: "Other profile",
     });
     await sectionLoaded();
-    await screen.findByText("/traycer, then pick Triage Bot");
-    await user.click(screen.getByRole("button", { name: "Discord" }));
-    const panel = screen.getByRole("dialog", { name: "Discord" });
+    await screen.findByText("@Traycer Triage Bot");
+    await user.click(screen.getByRole("button", { name: "Teams" }));
+    const panel = screen.getByRole("dialog", { name: "Teams" });
     expect(within(panel).queryByRole("group", { name: "Where" })).toBeNull();
 
     await user.click(
@@ -445,13 +468,13 @@ describe("Discord and Teams rows", () => {
     await waitFor(() =>
       expect(input.getAttribute("value")).toBe("Night Triage"),
     );
-    expect(screen.getByText("/traycer, then pick Night Triage")).toBeTruthy();
+    expect(screen.getByText("@Traycer Night Triage")).toBeTruthy();
     await user.clear(input);
     await user.type(input, "Helper{Enter}");
 
     // The row and its panel both name the checked text before any write.
     await waitFor(() =>
-      expect(screen.getAllByText("/traycer, then pick Helper")).toHaveLength(2),
+      expect(screen.getAllByText("@Traycer Helper")).toHaveLength(2),
     );
     expect(opsOf(server, "mention-name.update")).toHaveLength(0);
     await user.keyboard("{Escape}");
@@ -460,8 +483,8 @@ describe("Discord and Teams rows", () => {
 
     const write = {
       ...BOT,
-      provider: "discord",
-      installKey: "discord-install",
+      provider: "teams",
+      installKey: "teams-install",
       scopeKey: null,
       version,
       mentionName: "Helper",
@@ -474,7 +497,7 @@ describe("Discord and Teams rows", () => {
     ).toEqual([write]);
     await queryClient.invalidateQueries();
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(screen.getByText("/traycer, then pick Helper")).toBeTruthy();
+    expect(screen.getByText("@Traycer Helper")).toBeTruthy();
   });
 });
 
@@ -510,21 +533,20 @@ describe("an unsaved switch", () => {
   });
 
   it("stays as the person left it when the mentions are read again", async () => {
-    const discord = chatMention("discord");
     const teams = chatMention("teams");
     const server = createServer({
       channels: [],
-      descriptors: [UNCONNECTED_GITHUB],
-      chatMentions: [discord, teams],
+      descriptors: [GITHUB_DESCRIPTOR],
+      mentions: [GITHUB_CHOICE],
+      chatMentions: [teams],
     });
     const user = userEvent.setup();
     const { queryClient } = mount(server, EDITABLE);
     await sectionLoaded();
     await screen.findByText("@Traycer Triage Bot");
-    await user.click(switchNamed("Discord"));
+    await user.click(switchNamed("GitHub"));
 
     server.state.chatMentions = [
-      discord,
       {
         ...teams,
         names: teams.names.map((name) => ({
@@ -536,7 +558,7 @@ describe("an unsaved switch", () => {
     await queryClient.invalidateQueries();
     await screen.findByText("@Traycer Night Triage");
 
-    expect(isChecked(switchNamed("Discord"))).toBe(false);
+    expect(isChecked(switchNamed("GitHub"))).toBe(false);
     expect(pendingFields()).toBe("Channels");
   });
 });

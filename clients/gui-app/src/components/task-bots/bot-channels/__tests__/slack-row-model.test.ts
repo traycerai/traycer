@@ -43,6 +43,9 @@ const ATTEMPT: ReturnView = {
   workspace: null,
   approvedPlace: null,
   asksForEvents: false,
+  discordInstall: null,
+  discord: null,
+  teamsApproval: null,
 };
 
 function failedAttempt(code: string): ReturnView {
