@@ -150,6 +150,7 @@ function ProposedTrigger(props: {
       name={name}
       words={words}
       findUnitId={findUnitId}
+      paused={false}
       end={disconnected ? <NotConnected /> : null}
     />
   );

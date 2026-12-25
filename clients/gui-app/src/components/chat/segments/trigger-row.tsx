@@ -14,6 +14,8 @@ export function TriggerRow(props: {
   readonly name: string;
   readonly words: TriggerRowWords;
   readonly findUnitId: string;
+  /** The trigger is paused: the row says so under its words. */
+  readonly paused: boolean;
   /** At the row's end; under it where there is no room. */
   readonly end: ReactNode;
 }): ReactNode {
@@ -33,6 +35,11 @@ export function TriggerRow(props: {
             {words.week}
           </div>
         )}
+        {props.paused ? (
+          <div data-find-skip="" className="text-ui-xs text-warning-foreground">
+            Paused
+          </div>
+        ) : null}
       </div>
       {props.end === null ? null : (
         <div

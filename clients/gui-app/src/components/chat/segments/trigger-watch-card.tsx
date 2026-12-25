@@ -54,12 +54,13 @@ export function TriggerWatchCard(props: WatchProps): ReactNode {
 }
 
 function GoneTrigger(props: WatchProps): ReactNode {
-  return drawRow(props, { line: props.line, week: null }, null);
+  return drawRow(props, { line: props.line, week: null }, false, null);
 }
 
 function drawRow(
   { provider, findUnitId, draw }: WatchProps,
   words: TriggerRowWords,
+  paused: boolean,
   end: ReactNode,
 ): ReactNode {
   const name = connectorProviderLabel(provider);
@@ -72,6 +73,7 @@ function drawRow(
         name={name}
         words={words}
         findUnitId={findUnitId}
+        paused={paused}
         end={end}
       />
     ),
@@ -107,22 +109,20 @@ function LiveTrigger(
     named: [],
     counted: !paused,
   });
-  let end: ReactNode = null;
-  if (canEdit) end = <WatchActions session={session} binding={binding} />;
-  else if (paused) end = <PausedWord />;
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      {drawRow(props, words ?? { line: props.line, week: null }, end)}
+      {drawRow(
+        props,
+        words ?? { line: props.line, week: null },
+        paused,
+        canEdit ? <WatchActions session={session} binding={binding} /> : null,
+      )}
       {paused ? null : <BotHostLine session={session} waiting="Incidents" />}
     </div>
   );
 }
 
-function PausedWord(): ReactNode {
-  return <span className="text-ui-xs text-muted-foreground">Paused</span>;
-}
-
-/** Edit and Pause; for a paused trigger, that it is, and Resume. */
+/** Edit and Pause; for a paused trigger, Resume alone. */
 function WatchActions(props: {
   readonly session: TriggerProposalSession;
   readonly binding: Binding;
@@ -137,9 +137,7 @@ function WatchActions(props: {
       {failed.has(id) ? (
         <FailedLine text="Couldn't save" className={undefined} />
       ) : null}
-      {paused ? (
-        <PausedWord />
-      ) : (
+      {paused ? null : (
         <Button
           type="button"
           size="sm"
@@ -157,7 +155,7 @@ function WatchActions(props: {
       <Button
         type="button"
         size="sm"
-        variant="outline"
+        variant={paused ? "default" : "outline"}
         aria-busy={pending.has(id)}
         onClick={() =>
           void applyTriggerChange({
