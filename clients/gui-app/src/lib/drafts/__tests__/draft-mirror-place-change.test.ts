@@ -38,11 +38,6 @@ import {
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { signallingDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
-import {
-  recordNegotiatedHostManifest,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { draftPlaceKind } from "@/lib/drafts/draft-place-kind";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useInterviewDraftStore } from "@/stores/composer/interview-draft-store";
@@ -57,18 +52,15 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
 
 const COMPUTER = "host-changing-owner";
 const RIGS = draftKindRigs(COMPUTER);
+const [, COMPOSER, , NEW_CHAT] = RIGS;
 
 /** A person's computer, which keeps and numbers its drafts itself. */
 class FakeComputer {
   rows: DraftDocument[] = [];
   readonly upserts: DraftWrite[] = [];
-  readonly deletes: string[] = [];
   refusesUpserts = false;
   readonly client = withDraftTestRequestMethods({
-    request: (
-      method: string,
-      params: { readonly draft: DraftWrite; readonly draftId: string },
-    ) => {
+    request: (method: string, params: { readonly draft: DraftWrite }) => {
       if (method === "drafts.list")
         return Promise.resolve({
           drafts: this.rows,
@@ -87,7 +79,6 @@ class FakeComputer {
           ),
         });
       }
-      if (method === "drafts.delete") this.deletes.push(params.draftId);
       return Promise.resolve({ deleted: true });
     },
   });
@@ -103,10 +94,6 @@ async function settle(): Promise<void> {
 /** The computer is the person's own, and its session has listed it. */
 async function openOnComputer() {
   registerPersonalDraftComputers("user-1", [COMPUTER]);
-  return acquireOnComputer();
-}
-
-async function acquireOnComputer() {
   // The stream opens once the listing is applied.
   const subscribed = vi.fn();
   const session = acquireDraftMirrorSession({
@@ -209,7 +196,6 @@ afterEach(() => {
   resetLandingDraftRetirementsForTests();
   resetDraftBlobTransportForTests();
   forgetDraftComputers();
-  resetNegotiatedManifests();
   useAuthStore.getState().setSignedOut();
   binding.current = null;
   vi.useRealTimers();
@@ -352,29 +338,30 @@ describe("a change of the place a computer's drafts are kept", () => {
     ]);
   });
 
-  it("does not bring a sent message back once a team's computer turned out to keep drafts itself", async () => {
-    const [, , , newChat] = RIGS;
-    const inCloud = await openInCloud();
-    const draftId = newChat.type(COMPUTER, "a message");
-    await inCloud.flush([draftId]);
-    expect(cloud.document(draftId)).not.toBeNull();
+  it.each([COMPOSER, NEW_CHAT])(
+    "saves a draft that is not open here, and takes what other devices do to it: $name",
+    async (rig) => {
+      computer.rows = [editedAt(rig.document("draft-moved", 3, "typed"), 5)];
+      await openOnComputer();
+      const session = await openInCloud();
 
-    // It wakes, and its Traycer is an older one.
-    recordNegotiatedHostManifest(COMPUTER, {
-      "drafts.list": { major: 2, minor: 2 },
-    });
-    await acquireOnComputer();
-    useNewConversationModalStore
-      .getState()
-      .clearDraft(RIG_ADDRESS.epicId, null);
-    await settle();
-    expect(computer.deletes).toEqual([draftId]);
-    expect(cloud.document(draftId)).toBeNull();
+      expect(cloud.document("draft-moved")).toMatchObject({ revision: 1 });
+      expect(rig.held()).toMatchObject({
+        text: "typed",
+        hostRevision: 1,
+        unsaved: false,
+      });
 
-    // The next run of the app, before the computer has answered it.
-    resetNegotiatedManifests();
-    expect(draftPlaceKind(COMPUTER)).toBe("host");
-  });
+      cloud.put(editedAt(rig.document("draft-moved", 5, "newer"), 10));
+      await session.refresh();
+      expect(rig.held()).toMatchObject({ text: "newer", hostRevision: 5 });
+
+      cloud.remove("draft-moved");
+      await session.refresh();
+      expect(rig.held()).toBeNull();
+      expect(cloud.saves).toHaveLength(1);
+    },
+  );
 
   it("swaps the session in place and keeps every lease on it", async () => {
     const first = await openOnComputer();

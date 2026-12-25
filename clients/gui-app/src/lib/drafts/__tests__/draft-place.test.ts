@@ -70,7 +70,6 @@ const OTHER_COMPUTER = "host-place-other";
 class FakeComputer {
   readonly calls: string[] = [];
   listRefusal: Error | null = null;
-  checkedAnswer: "deleted" | "conflict" = "deleted";
   readonly client: HostClient<HostRpcRegistry>;
 
   constructor(userId: string) {
@@ -109,10 +108,6 @@ class FakeComputer {
             this.calls.push("drafts.delete");
             return { deleted: true };
           },
-          "drafts.deleteChecked": ({ operationId }) => {
-            this.calls.push("drafts.deleteChecked");
-            return { operationId, status: this.checkedAnswer };
-          },
           "drafts.retract": () => {
             this.calls.push("drafts.retract");
             return { retracted: true };
@@ -141,17 +136,6 @@ const OWNERS = {
 
 function ownedBy(owner: keyof typeof OWNERS): void {
   registerDraftComputers(new Map([[COMPUTER, OWNERS[owner]]]));
-}
-
-/** The computer's last handshake, with or without the method newer ones serve. */
-function handshake(traycer: "current" | "older"): void {
-  recordNegotiatedHostManifest(COMPUTER, {
-    "drafts.list": { major: 2, minor: 2 },
-    "drafts.deleteChecked": { major: 1, minor: 0 },
-    ...(traycer === "current"
-      ? { "drafts.findFiles": { major: 1, minor: 0 } }
-      : {}),
-  });
 }
 
 function place(): DraftPlace {
@@ -249,65 +233,16 @@ describe("a team's computer", () => {
     expect(computer.calls).toEqual([]);
   });
 
-  it.each(["not answered yet", "current"] as const)(
-    "keeps them in the cloud when its Traycer is %s",
-    (traycer) => {
-      if (traycer === "current") handshake("current");
-      expect(draftPlaceKind(COMPUTER)).toBe("cloud");
-    },
-  );
-
-  it("keeps them itself when its Traycer is older, whatever this device saved last", async () => {
-    rememberDraftPlace(COMPUTER, "cloud");
-    handshake("older");
+  it("keeps them there too when its Traycer still keeps drafts itself", async () => {
+    recordNegotiatedHostManifest(COMPUTER, {
+      "drafts.list": { major: 2, minor: 2 },
+      "drafts.upsert": { major: 1, minor: 0 },
+    });
 
     await sendEachCall(place());
 
-    expect(computer.calls).toEqual([
-      "drafts.list",
-      "drafts.upsert",
-      "drafts.delete",
-      "drafts.retract",
-    ]);
-    // Another device can have saved one to the cloud before it knew that.
-    expect(cloud.deletes.map(({ draftId }) => draftId)).toEqual([
-      "draft-1",
-      "draft-2",
-    ]);
-    expect([...cloud.listings, ...cloud.saves]).toEqual([]);
-  });
-
-  it("deletes a checked one in the cloud too, once the computer has", async () => {
-    handshake("older");
-    const target = place();
-    computer.checkedAnswer = "conflict";
-    await expect(
-      target.deleteChecked(checkedCommand("draft-1", 1), signal()),
-    ).resolves.toBe("conflict");
-    expect(cloud.deletes).toEqual([]);
-
-    computer.checkedAnswer = "deleted";
-    await expect(
-      target.deleteChecked(checkedCommand("draft-1", 2), signal()),
-    ).resolves.toBe("deleted");
-    expect(cloud.deletes.map(({ draftId }) => draftId)).toEqual(["draft-1"]);
-
-    cloud.handlers.delete = () => {
-      throw draftRpcError("RPC_ERROR", "drafts.deleteForHost");
-    };
-    await expect(
-      target.deleteChecked(checkedCommand("draft-1", 2), signal()),
-    ).resolves.toBe("failed");
-  });
-
-  it("is known as one that keeps them until it answers again", () => {
-    handshake("older");
-    rememberDraftPlace(COMPUTER, "host");
-    resetNegotiatedManifests();
-    expect(draftPlaceKind(COMPUTER)).toBe("host");
-
-    handshake("current");
-    expect(draftPlaceKind(COMPUTER)).toBe("cloud");
+    expect(computer.calls).toEqual([]);
+    expect(cloudCalls()).toBe(4);
   });
 
   it("sends a checked delete with the listed revision", async () => {
@@ -362,20 +297,16 @@ describe("a team's computer", () => {
 });
 
 describe("a person's computer", () => {
-  it.each(["not answered yet", "current", "older"] as const)(
-    "keeps its drafts itself when its Traycer is %s",
-    async (traycer) => {
-      ownedBy("person");
-      rememberDraftPlace(COMPUTER, "cloud");
-      if (traycer !== "not answered yet") handshake(traycer);
-      expect(draftPlaceKind(COMPUTER)).toBe("host");
+  it("keeps its drafts itself", async () => {
+    ownedBy("person");
+    rememberDraftPlace(COMPUTER, "cloud");
+    expect(draftPlaceKind(COMPUTER)).toBe("host");
 
-      await save(place(), writeOf("draft-1", 0));
+    await save(place(), writeOf("draft-1", 0));
 
-      expect(computer.calls).toEqual(["drafts.upsert"]);
-      expect(cloudCalls()).toBe(0);
-    },
-  );
+    expect(computer.calls).toEqual(["drafts.upsert"]);
+    expect(cloudCalls()).toBe(0);
+  });
 });
 
 describe("a computer whose owner is not known", () => {
@@ -431,18 +362,6 @@ describe("a computer whose owner is not known", () => {
     });
     rememberDraftPlace(COMPUTER, "host");
     expect(draftPlaceKind(COMPUTER)).toBe("unconfirmed-host");
-  });
-
-  it("lists first when its Traycer is older, although this device saved to the cloud", async () => {
-    rememberDraftPlace(COMPUTER, "cloud");
-    handshake("older");
-    const target = place();
-    expect(target.kind).toBe("unconfirmed-host");
-
-    await save(target, writeOf("draft-1", 0));
-
-    expect(computer.calls).toEqual(["drafts.list", "drafts.upsert"]);
-    expect(cloudCalls()).toBe(0);
   });
 });
 

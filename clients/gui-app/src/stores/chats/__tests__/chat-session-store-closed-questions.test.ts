@@ -23,6 +23,7 @@ import {
   CHAT_ID,
   createServedHarness,
   emitSnapshot,
+  emitWindowedSnapshot,
   EPIC_ID,
   HOST_ID,
   OWNER_ID,
@@ -38,6 +39,8 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
 const ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ID };
 let cloud: FakeDraftCloud;
 let harness: Harness;
+/** Resolves once the cloud is asked for its first delete. */
+let deleteAsked: Promise<void>;
 
 /** Half answers `blockId` and answers with the draft's id. */
 function halfAnswer(blockId: string): string {
@@ -80,6 +83,12 @@ beforeEach(() => {
     contextMetadata: { userId: OWNER_ID, username: OWNER_ID },
   });
   cloud = new FakeDraftCloud(OWNER_ID);
+  const asked = Promise.withResolvers<void>();
+  deleteAsked = asked.promise;
+  cloud.handlers.delete = (request) => {
+    asked.resolve();
+    return cloud.serve.delete(request);
+  };
   binding.current = { hostClient: cloud.hostClient };
   registerDraftComputers(
     new Map([[HOST_ID, { kind: "team", id: "team-1", name: "Team" }]]),
@@ -113,7 +122,24 @@ describe("the questions a chat's stream closes", () => {
 
     expect(draftIdOf("block-closed")).toBeNull();
     expect(draftIdOf("block-open")).toBe(stillOpen);
-    await vi.waitFor(() => expect(deletedIds()).toEqual([closed]));
+    await deleteAsked;
+    expect(deletedIds()).toEqual([closed]);
+  });
+
+  it("drops none for a late snapshot whose transcript is refused", () => {
+    open(HOST_ID, []);
+    const asked = [{ blockId: "block-1", requestedAt: 2 }];
+    emitWindowedSnapshot(harness, { pendingInterviews: asked });
+    emitWindowedSnapshot(harness, {
+      indexRevision: 2,
+      pendingInterviews: asked,
+    });
+    const held = halfAnswer("block-1");
+
+    emitWindowedSnapshot(harness, { indexRevision: 1, pendingInterviews: [] });
+
+    expect(draftIdOf("block-1")).toBe(held);
+    expect(deletedIds()).toEqual([]);
   });
 
   it.each(["interviewAnswered", "interviewErrored"] as const)(
@@ -149,7 +175,8 @@ describe("the questions a chat's stream closes", () => {
           draftAnswers: [],
         });
 
-      await vi.waitFor(() => expect(deletedIds()).toEqual([closed]));
+      await deleteAsked;
+      expect(deletedIds()).toEqual([closed]);
       expect(draftIdOf("block-2")).toBe(other);
     },
   );

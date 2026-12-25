@@ -33,11 +33,7 @@ import {
 } from "./draft-capability";
 import { draftMirrorRequestLifetime } from "./draft-mirror-write-lifetime";
 import type { DraftNumbering } from "./draft-numbering";
-import {
-  cloudCanHoldDrafts,
-  draftPlaceKind,
-  type DraftPlaceKind,
-} from "./draft-place-kind";
+import { draftPlaceKind, type DraftPlaceKind } from "./draft-place-kind";
 
 type DraftPlaceClient = VersionedHostRequester<HostRpcRegistry>;
 
@@ -97,43 +93,7 @@ export function draftPlace(
   if (kind === "cloud") return cloudDraftPlace(hostId);
   if (client === null) return null;
   const own = hostDraftPlace(hostId, client);
-  const place = kind === "host" ? own : unconfirmedDraftPlace(own);
-  return cloudCanHoldDrafts(hostId) ? deletedInCloudToo(place) : place;
-}
-
-/**
- * For a computer whose drafts the cloud can hold as well. A draft deleted on
- * the computer alone would come back with the next listing of the cloud.
- */
-function deletedInCloudToo(place: DraftPlace): DraftPlace {
-  const inBoth = async <Answer>(
-    request: Promise<Answer>,
-    draftId: string,
-    signal: AbortSignal,
-  ): Promise<Answer> => {
-    const [answer] = await Promise.all([
-      request,
-      deleteCloudDraft(draftId, signal),
-    ]);
-    return answer;
-  };
-  return {
-    ...place,
-    delete: (draftId, signal) =>
-      inBoth(place.delete(draftId, signal), draftId, signal),
-    deleteChecked: async (command, signal) => {
-      const result = await place.deleteChecked(command, signal);
-      if (result !== "deleted") return result;
-      try {
-        await deleteCloudDraft(command.draftId, signal);
-        return result;
-      } catch {
-        return "failed";
-      }
-    },
-    retract: (draftId, signal) =>
-      inBoth(place.retract(draftId, signal), draftId, signal),
-  };
+  return kind === "host" ? own : unconfirmedDraftPlace(own);
 }
 
 function hostDraftPlace(hostId: string, client: DraftPlaceClient): DraftPlace {

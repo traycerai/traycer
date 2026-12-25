@@ -1,13 +1,8 @@
-import { useSyncExternalStore } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostOwner } from "@/hooks/sandboxes/use-on-team-sandbox";
-import {
-  draftPlaceKindFor,
-  leavesTeamDraftsToCloud,
-} from "@/lib/drafts/draft-place-kind";
+import { draftPlaceKindFor } from "@/lib/drafts/draft-place-kind";
 import { usePoolDraftClient } from "./use-pool-draft-client";
 
 /**
@@ -22,13 +17,8 @@ export function useDraftPlacePeer(
   readonly client: HostClient<HostRpcRegistry> | null;
 } {
   const owner = useHostOwner(hostId);
-  const leavesToCloud = useSyncExternalStore(
-    subscribeNegotiatedManifests,
-    () => (hostId === null ? null : leavesTeamDraftsToCloud(hostId)),
-  );
   const pool = usePoolDraftClient();
-  return hostId !== null &&
-    draftPlaceKindFor(hostId, owner, leavesToCloud) === "cloud"
+  return hostId !== null && draftPlaceKindFor(hostId, owner) === "cloud"
     ? { peerHostId: POOL_HOST_ID, client: pool.client }
     : { peerHostId: hostId, client: computerClient };
 }

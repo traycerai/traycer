@@ -27,10 +27,6 @@ import {
   registerPersonalDraftComputers,
 } from "@/lib/drafts/__tests__/draft-computers";
 import { FakeDraftCloud } from "@/lib/drafts/__tests__/fake-draft-cloud";
-import {
-  recordNegotiatedHostManifest,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useInterviewDraftStore } from "@/stores/composer/interview-draft-store";
@@ -115,7 +111,6 @@ afterEach(() => {
   useInterviewDraftStore.setState({ draftsByAddress: {} });
   useNewConversationModalStore.getState().resetForTests();
   forgetDraftComputers();
-  resetNegotiatedManifests();
   useAuthStore.getState().setSignedOut();
   binding.current = null;
   vi.useRealTimers();
@@ -150,17 +145,26 @@ describe("drafts for what is gone for good", () => {
     expect(QUESTION.held()).toMatchObject({ draftId: held });
   });
 
-  it("deletes in the cloud for a team's computer that keeps drafts itself", async () => {
-    recordNegotiatedHostManifest(COMPUTER, {
-      "drafts.list": { major: 2, minor: 2 },
+  it("keeps the drafts of a task with the same id on another computer", async () => {
+    const session = await openSession();
+    const composer = await typeAndSave(session, COMPOSER, "a message");
+    cloud.put(COMPOSER.document("elsewhere", 1, "from another device"));
+    await session.refresh();
+    const deletedOn = (hostId: string) => ({
+      hostId,
+      includes: (target: DraftTarget, computer: string | null) =>
+        deletedTask(target) && computer === hostId,
     });
-    const held = QUESTION.type(COMPUTER, "answered here");
 
-    notifyDraftTargetsGone({ hostId: COMPUTER, includes: closedQuestion });
+    notifyDraftTargetsGone(deletedOn("host-other"));
     await settle();
+    expect(cloud.deletes).toEqual([]);
+    expect(COMPOSER.held()).toMatchObject({ draftId: composer });
 
-    expect(deletedIds()).toEqual([held]);
-    expect(QUESTION.held()).toBeNull();
+    notifyDraftTargetsGone(deletedOn(COMPUTER));
+    await settle();
+    expect(deletedIds()).toEqual([composer, "elsewhere"].sort());
+    expect(COMPOSER.held()).toBeNull();
   });
 
   it("deletes a deleted chat's composer and question drafts, and nothing else", async () => {

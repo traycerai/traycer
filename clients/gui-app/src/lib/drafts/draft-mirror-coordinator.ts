@@ -6,11 +6,7 @@ import {
   listCloudDrafts,
   type DraftPlace,
 } from "./draft-place";
-import {
-  cloudCanHoldDrafts,
-  draftPlaceKind,
-  rememberDraftPlace,
-} from "./draft-place-kind";
+import { draftPlaceKind, rememberDraftPlace } from "./draft-place-kind";
 import { sameDraftNumbering, type DraftNumbering } from "./draft-numbering";
 import { onCloudDraftListingMoments } from "./cloud-draft-listing-moments";
 import { forkLandingDraftInPlace } from "./landing-draft-fork";
@@ -1125,17 +1121,19 @@ function heldTaskDrafts(): readonly HeldTaskDraft[] {
 function deleteCloudDraftsFor({ hostId, includes }: DraftTargetsGone): void {
   const computers = new Map<string, string | null>();
   for (const { draft, target, computer } of heldTaskDrafts()) {
-    if (!includes(target)) continue;
+    if (!includes(target, computer)) continue;
     const keptFor = computer ?? hostId;
     const inCloud =
       keptFor === null
         ? draft.numberedBy === "cloud"
-        : cloudCanHoldDrafts(keptFor);
+        : draftPlaceKind(keptFor) === "cloud";
     if (inCloud) computers.set(draft.draftId, keptFor);
   }
   for (const [computer, { session }] of sessions) {
-    for (const draftId of session.listedDraftsFor(includes))
-      computers.set(draftId, computer);
+    const listed = session.listedDraftsFor((target) =>
+      includes(target, computer),
+    );
+    for (const draftId of listed) computers.set(draftId, computer);
   }
   for (const [draftId, computer] of computers) {
     applyComposerHostDelete(draftId);
@@ -2049,6 +2047,12 @@ function landingComposerWrite(hostId: string, draft: LandingDraftTab) {
   });
 }
 
+/**
+ * What is still to be saved for computer `hostId`. A draft of a chat or a
+ * dialog that is not open here counts for the computer it was saved for: a
+ * change of place marks it unsaved, and until it is saved no other device's
+ * text or delete is taken for it.
+ */
 function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
   const out: DraftDirtyWrite[] = [];
   for (const { draft } of collectLandingDirtyWrites(hostId)) {
@@ -2059,7 +2063,8 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
     });
   }
   for (const { address, draft } of collectComposerDirtyWrites()) {
-    if (composerHostByDraftKey.get(chatDraftKey(address)) !== hostId) continue;
+    const boundTo = composerHostByDraftKey.get(chatDraftKey(address));
+    if ((boundTo ?? draft.ownerHostId) !== hostId) continue;
     if (draft.draftId === null) continue;
     out.push({
       generation: draft.generation,
@@ -2107,7 +2112,8 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
     });
   }
   for (const { epicId, patch } of collectNewChatDirtyWrites()) {
-    if (newChatHostByEpicId.get(epicId) !== hostId) continue;
+    const boundTo = newChatHostByEpicId.get(epicId);
+    if ((boundTo ?? patch.ownerHostId) !== hostId) continue;
     if (patch.draftId === null) continue;
     // The host a write is sent to owns the row. Nothing else records it on
     // this plane - the upsert path only calls `rememberSynced`, never an

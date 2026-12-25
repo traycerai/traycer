@@ -696,7 +696,7 @@ describe("the drafts of deleted tasks", () => {
   function named(): ReadonlyArray<ReadonlyArray<boolean>> {
     return gone.map((targets) =>
       ["cloud-a", "cloud-other"].map((epicId) =>
-        targets.includes({ epicId, chatId: null, blockId: null }),
+        targets.includes({ epicId, chatId: null, blockId: null }, null),
       ),
     );
   }

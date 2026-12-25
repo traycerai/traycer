@@ -264,6 +264,34 @@ describe("a cloud session's listing", () => {
     expect(cloud.listings.length - whole).toBeLessThanOrEqual(1);
   });
 
+  it("repeats a partial listing also when that one is still sending saves by then", async () => {
+    const session = await openSession();
+    const draftId = COMPOSER.type(COMPUTER, "typed");
+    const saving = Promise.withResolvers<void>();
+    const answered = Promise.withResolvers<void>();
+    cloud.handlers.save = async (request) => {
+      saving.resolve();
+      await answered.promise;
+      return cloud.serve.save(request);
+    };
+    cloud.handlers.list = (request) => ({
+      ...cloud.serve.list(request),
+      complete: false,
+    });
+    const listed = cloud.listings.length;
+    const partial = session.refresh();
+    await saving.promise;
+    cloud.handlers.list = cloud.serve.list;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(cloud.listings).toHaveLength(listed + 1);
+
+    answered.resolve();
+    await partial;
+    await settle();
+    expect(cloud.listings).toHaveLength(listed + 2);
+    expect(cloud.document(draftId)).not.toBeNull();
+  });
+
   it("starts by itself on a person's computer whose first listing was refused", async () => {
     registerPersonalDraftComputers("user-1", [COMPUTER]);
     let listings = 0;

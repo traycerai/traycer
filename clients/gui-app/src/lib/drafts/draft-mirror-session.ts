@@ -1466,7 +1466,8 @@ export class DraftMirrorSession {
     this.listingFailures += 1;
     this.listingRetry = setTimeout(() => {
       this.listingRetry = null;
-      void this.bootstrap("normal");
+      // The listing that asked for this one can still be sending saves.
+      void this.refresh();
     }, wait);
   }
 

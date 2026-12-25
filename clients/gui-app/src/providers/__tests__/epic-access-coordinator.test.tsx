@@ -662,7 +662,10 @@ describe("EpicAccessCoordinator", () => {
     expect(
       ["epic-1", "epic-2"].map((epicId) =>
         goneDrafts.some((targets) =>
-          targets.includes({ epicId, chatId: null, blockId: null }),
+          targets.includes(
+            { epicId, chatId: null, blockId: null },
+            TEST_HOST_ID,
+          ),
         ),
       ),
     ).toEqual([true, false]);
@@ -844,6 +847,16 @@ describe("EpicAccessCoordinator", () => {
           "epic-1",
         ),
       ).toBe(expectedAccountTombstone);
+      expect(
+        ["host-local", "host-sibling"].map((computer) =>
+          goneDrafts.some((targets) =>
+            targets.includes(
+              { epicId: "epic-1", chatId: null, blockId: null },
+              computer,
+            ),
+          ),
+        ),
+      ).toEqual([expectedLocalTombstone, expectedAccountTombstone]);
 
       for (const [index, identity] of identities.entries()) {
         useCloudEpicTasksPagesStore

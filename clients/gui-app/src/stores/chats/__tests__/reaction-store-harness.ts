@@ -106,6 +106,38 @@ export function createServedHarness(servingHostId: string): Harness {
   };
 }
 
+const CHAT = {
+  id: CHAT_ID,
+  parentId: null,
+  userId: OWNER_ID,
+  hostId: HOST_ID,
+  title: "Host Chat",
+  createdAt: 1,
+  updatedAt: 1,
+  isTitleEditedByUser: false,
+  settings: SETTINGS,
+  activeSessionChain: null,
+  claudePendingWakes: [],
+  archivedAt: null,
+  pinnedUserProviderHandle: null,
+};
+
+const IDLE = {
+  access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+  queue: { status: "idle", items: [] },
+  runStatus: "idle",
+  activeTurn: null,
+  pendingApprovals: [],
+  pendingInterviews: [],
+  pendingRequests: [],
+  worktreeBinding: null,
+  missingWorktreePaths: [],
+  pendingFileEditApprovals: [],
+  managedCommands: [],
+  heldUpdates: [],
+  portForwards: [],
+} satisfies Partial<ChatSnapshot>;
+
 /** The chat's snapshot: idle, with the seeded message, over `patch`. */
 export function emitSnapshot(
   harness: Harness,
@@ -117,37 +149,46 @@ export function emitSnapshot(
     epicId: EPIC_ID,
     chatId: CHAT_ID,
     snapshot: {
-      chat: {
-        id: CHAT_ID,
-        parentId: null,
-        userId: OWNER_ID,
-        hostId: HOST_ID,
-        title: "Host Chat",
-        createdAt: 1,
-        updatedAt: 1,
-        isTitleEditedByUser: false,
-        settings: SETTINGS,
-        activeSessionChain: null,
-        claudePendingWakes: [],
-        messages: [SEEDED_MESSAGE],
-        events: [],
-        archivedAt: null,
-        pinnedUserProviderHandle: null,
-      },
-      access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-      queue: { status: "idle", items: [] },
-      runStatus: "idle",
-      activeTurn: null,
-      pendingApprovals: [],
-      pendingInterviews: [],
-      pendingRequests: [],
-      worktreeBinding: null,
-      missingWorktreePaths: [],
-      pendingFileEditApprovals: [],
+      ...IDLE,
+      chat: { ...CHAT, messages: [SEEDED_MESSAGE], events: [] },
       accumulatedFileChanges: [],
-      managedCommands: [],
-      heldUpdates: [],
-      portForwards: [],
+      ...patch,
+    },
+  });
+}
+
+type WindowedSnapshot = Parameters<
+  ChatStreamCallbacks["onWindowedSnapshot"]
+>[0]["snapshot"];
+
+/** The same chat on the windowed line: idle and with no message, over `patch`. */
+export function emitWindowedSnapshot(
+  harness: Harness,
+  patch: Partial<WindowedSnapshot>,
+): void {
+  harness.callbacks().onWindowedSnapshot({
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    snapshot: {
+      ...IDLE,
+      chat: CHAT,
+      accumulatedFileChangeCount: 0,
+      transcriptEpoch: 1,
+      rowCount: 0,
+      indexRevision: null,
+      tail: { fromOrdinal: 0, messages: [], events: [] },
+      derived: {
+        latestAssistantUsage: null,
+        pinnedTodo: null,
+        pinnedTaskTodoItems: [],
+        latestForkableAssistantMessageId: null,
+        restorableSetupInterruption: null,
+        interviewAnswerability: [],
+        latestAssistantAuthFailureTurnKey: null,
+        setupCardWindows: [],
+      },
       ...patch,
     },
   });

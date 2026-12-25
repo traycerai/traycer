@@ -4651,8 +4651,8 @@ export function createChatSessionStoreWithNotificationDependencies(
   // A snapshot is authoritative for which interviews are still pending, so any
   // stored draft whose block has left the set is an orphan (its interview
   // resolved, possibly while this window was offline). Prune those keys;
-  // currently-pending drafts survive. Runs on every snapshot, so cold start and
-  // reconnect both reap orphans. One that the pool serves lists no question,
+  // currently-pending drafts survive. Runs on every accepted snapshot, so cold
+  // start and reconnect both reap orphans. One that the pool serves lists no question,
   // whether or not one is open.
   const pruneClosedQuestionDrafts = (frame: ChatSnapshotFrame): void => {
     if (servingHostId === POOL_HOST_ID) return;
@@ -8026,7 +8026,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       // what says the session can act again, and whether the view still
       // wants one.
       flushUnacknowledgedDeliveryRestore(set, get);
-      pruneClosedQuestionDrafts(frame);
+      // One whose transcript was refused is older than what is held here.
+      if (proof !== null) pruneClosedQuestionDrafts(frame);
     };
 
     let provenOwnerUserId: string | null = null;
