@@ -244,7 +244,7 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
   const {
     data,
     isPending,
-    isFetching,
+    isSearching,
     error,
     sort,
     createdSortAvailable,
@@ -406,7 +406,7 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
           }}
           onKeyDown={ignoreKey}
           clearOnEscape={false}
-          isFetching={searching ? isFetching : false}
+          isSearching={isSearching}
           focusOnMount={false}
         />
         <EpicsSortMenu

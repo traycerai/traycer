@@ -20,7 +20,6 @@ import {
 } from "@/lib/sandbox/overlay-owner";
 import { NEEDS_NEW_PICK } from "@/components/canvas-artifact/artboard-edit-refusals";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
-import { useShortKeyboardViewport } from "@/hooks/ui/use-keyboard-focus-layout";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { appLogger } from "@/lib/logger";
 import { cn } from "@/lib/utils";
@@ -67,6 +66,7 @@ import {
   AnchoredDraftSendToChatSlot,
   type AnchoredDraftSendToChatSurface,
 } from "./anchored-draft-send-to-chat";
+import { DraftTargetLine } from "./draft-target-line";
 import { useNewCommentBoxPlace } from "./new-comment-box-place";
 
 export interface AnchoredDraftTidInsertion {
@@ -150,17 +150,6 @@ function DraftFailureLine(props: { readonly failure: DraftFailure }) {
     <div className="mb-2">
       <ComputerNeededState testId="comment-draft-computer-needed" />
     </div>
-  );
-}
-
-/** What the comment is on, which a short viewport has no line to spare for. */
-function DraftTargetLine(props: { readonly label: string }) {
-  const shortOfHeight = useShortKeyboardViewport();
-  if (shortOfHeight) return null;
-  return (
-    <p className="mb-2 truncate text-ui-xs text-muted-foreground">
-      {props.label}
-    </p>
   );
 }
 

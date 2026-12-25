@@ -1238,14 +1238,20 @@ export class BrowserDebugSession {
         await dispatchCuratedCdp(async (method, params) => {
           const isStart = await this.awaitTouchStart(command);
           try {
-            outcome = await this.dispatchAimedTouch(
-              route,
-              command,
-              method,
-              params,
-              issuedAt,
-              around,
-              refusal,
+            outcome = await this.touchFrames.inTurn(
+              command.type,
+              command.timestamp,
+              () =>
+                this.dispatchAimedTouch(
+                  route,
+                  command,
+                  method,
+                  params,
+                  issuedAt,
+                  around,
+                  refusal,
+                ),
+              {},
             );
           } catch (error) {
             this.touchGestures.touchFailed(command);

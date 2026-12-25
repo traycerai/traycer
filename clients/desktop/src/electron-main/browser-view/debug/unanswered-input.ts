@@ -43,6 +43,7 @@ export class UnansweredInput {
   dispose(): void {
     this.webContents.off("did-frame-navigate", this.onNavigated);
     this.webContents.off("did-fail-provisional-load", this.onNavigated);
+    this.stopLooking();
   }
 
   /** The commands of the attachment that ended are answered. */
@@ -61,11 +62,14 @@ export class UnansweredInput {
       return {};
     } finally {
       this.unanswered -= 1;
-      if (this.unanswered === 0 && this.nextLook !== null) {
-        clearTimeout(this.nextLook);
-        this.nextLook = null;
-      }
+      if (this.unanswered === 0) this.stopLooking();
     }
+  }
+
+  private stopLooking(): void {
+    if (this.nextLook === null) return;
+    clearTimeout(this.nextLook);
+    this.nextLook = null;
   }
 
   private readonly lookAgain = (): void => {

@@ -114,6 +114,11 @@ export class TouchFingers {
     return this.down.size > 0;
   }
 
+  /** Whether Chromium has one finger. A drag or a pinch the app makes takes it. */
+  isAlone(): boolean {
+    return this.down.size === 1;
+  }
+
   /** A scroll began. With no finger down it is a wheel's. */
   noteScroll(): void {
     if (this.down.size > 0) this.hasScrolled = true;
@@ -144,6 +149,21 @@ export class TouchFingers {
    */
   isRefused(): boolean {
     return this.page === undefined && this.hasScrolled && !this.hasStepped;
+  }
+
+  /**
+   * `points`, a little off if the lone finger was told there last: such a move
+   * Chromium leaves out. An embedded page that went with the finger has it at
+   * the same place, and yet the finger has moved.
+   */
+  nudged(points: readonly DesktopTouchPoint[]): readonly DesktopTouchPoint[] {
+    return points.map((point) => {
+      const told = this.down.get(point.id)?.told;
+      return told !== undefined &&
+        Math.hypot(told.x - point.x, told.y - point.y) < NUDGE_PX
+        ? { ...point, x: point.x + NUDGE_PX }
+        : point;
+    });
   }
 
   /**

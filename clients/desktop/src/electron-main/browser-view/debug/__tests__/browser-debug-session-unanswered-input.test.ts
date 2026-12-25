@@ -454,4 +454,19 @@ describe("BrowserDebugSession input that Chromium never answers", () => {
     expect(tab.webContents.listenerCount("did-frame-navigate")).toBe(0);
     expect(tab.webContents.listenerCount("did-fail-provisional-load")).toBe(0);
   });
+
+  it("stops looking for an answer once the session is disposed, and looks for none after that", async () => {
+    const tab = await readyTab();
+    await sendUnanswered(tab, PRESS);
+    expect(vi.getTimerCount()).toBe(1);
+
+    tab.session.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+
+    await expect(
+      tab.session.dispatch({ kind: "root" }, KEY.command),
+    ).resolves.toMatchObject({ ok: false });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

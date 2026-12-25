@@ -155,6 +155,11 @@ interface TouchFrameHop {
   /** The element that holds it, or how to ask where a `DesktopTouchEmbed` is. */
   readonly owner: number | DesktopTouchEmbed["placeNow"];
   readonly session: PointerFrameSession;
+  /**
+   * Settles once the page around it has drawn a frame begun after the call, with
+   * how long its frames take it, in ms.
+   */
+  readonly drawAround: () => Promise<number>;
 }
 
 interface ResolvedRecipient {
@@ -176,6 +181,72 @@ const TOP_RECIPIENT: ResolvedRecipient = {
 };
 
 const MAX_FRAME_DEPTH = 16;
+
+const DRAWN_WORLD = "traycerTouchDrawn";
+/** How long a finger waits for the pages around its own to draw. */
+const DRAWN_LIMIT_MS = 500;
+/** A page whose frames take longer than this falls behind the finger. */
+const BUSY_FRAME_MS = 20;
+/** So does one that takes longer than this to answer: two frames and a bit. */
+const LATE_ANSWER_MS = 40;
+/**
+ * Settles with a scroll the page heard since the last question, or once it
+ * draws a frame. One begun before the question can lack the last step's scroll.
+ * Tells the middle one of the last three frames' times, or the shorter of two,
+ * from their begin until the page is free again.
+ */
+const DRAW_FRAME = `(isFirst) => {
+  const page = (globalThis.${DRAWN_WORLD} ??= (() => {
+    const heard = { hasScrolled: false, settle: null, took: [] };
+    const scrolled = ({ target }) => {
+      if (!target.querySelector?.("iframe, frame")) return;
+      heard.hasScrolled = true;
+      if (heard.took.length > 0) heard.settle?.();
+    };
+    addEventListener("scroll", scrolled, { capture: true, passive: true });
+    return heard;
+  })());
+  if (isFirst) {
+    page.hasScrolled = false;
+    page.took = [];
+  }
+  return new Promise((drawn) => {
+    const askedAt = performance.now();
+    const settle = () => {
+      if (page.settle !== settle) return;
+      page.settle = null;
+      page.hasScrolled = false;
+      drawn(page.took.toSorted((a, b) => a - b)[(page.took.length - 1) >> 1]);
+    };
+    const look = (begunAt) => {
+      const isNew = begunAt >= askedAt;
+      setTimeout(() => {
+        page.took = [...page.took.slice(-2), performance.now() - begunAt];
+        if (isNew) settle();
+      });
+      if (!isNew) requestAnimationFrame(look);
+      else if (page.took.length > 0) settle();
+    };
+    page.settle = settle;
+    if (page.hasScrolled && page.took.length > 0) settle();
+    requestAnimationFrame(look);
+  });
+}`;
+
+/** A finger that moves on after this long has rested, to Chromium. */
+const PAUSE_SECONDS = 0.04;
+
+/** The steps that go one at a time while a busy page around the embedded one scrolls. */
+interface TouchTurns {
+  last: Promise<void> | null;
+  /** The times of the moves that wait, in seconds. */
+  waiting: number[];
+  /** The time of the last step sent. */
+  sentAt: number;
+  /** Settles once the pages around show what was sent before it was asked for. */
+  drawn: Promise<void> | null;
+  askedAt: number;
+}
 
 /**
  * What a wheel's way is multiplied by, because Chromium divides it by the size
@@ -271,6 +342,21 @@ export class DesktopTouchFrames implements WindowTouchTab {
   private readonly embedScroll: EmbedScroll;
   private readonly pairHold = new EmbedPairHold();
   private readonly touchEnabledSessions = new Set<string>();
+  private turns: TouchTurns = {
+    last: null,
+    waiting: [],
+    sentAt: 0,
+    drawn: null,
+    askedAt: 0,
+  };
+  /** Counts the steps sent, and up to which one the pages around show them. */
+  private sentSteps = 0;
+  private shownSteps = 0;
+  /** By the phone's id, where on the tab each finger was in the last step. */
+  private places: ReadonlyMap<number, TouchCoord> = new Map();
+  private haveMoved = false;
+  /** How long the pages around the finger's own take for a frame, in ms. */
+  private frameTook = 0;
   /** Raised when the contacts are dropped: a plan made before is void. */
   private contactGeneration = 0;
 
@@ -570,6 +656,13 @@ export class DesktopTouchFrames implements WindowTouchTab {
       (this.isTapping || this.fingers.areDown() || this.answers.size > 0);
     this.contactGeneration += 1;
     this.lone = null;
+    this.turns = {
+      last: null,
+      waiting: [],
+      sentAt: 0,
+      drawn: null,
+      askedAt: 0,
+    };
     this.pin(null);
     this.forgetUnanswered(() => true);
     this.pinnedHops = [];
@@ -599,6 +692,13 @@ export class DesktopTouchFrames implements WindowTouchTab {
     this.embedScroll.dropWait();
     const recipient = this.pinned;
     const hadContacts = this.active.size > 0;
+    this.turns = {
+      last: null,
+      waiting: [],
+      sentAt: 0,
+      drawn: null,
+      askedAt: 0,
+    };
     this.pin(null);
     this.forgetUnanswered(() => true);
     this.pinnedHops = [];
@@ -830,6 +930,7 @@ export class DesktopTouchFrames implements WindowTouchTab {
     // A finger the app took off the page can land there again.
     if (type === "touchStart" && !this.takeWindow())
       throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    this.sentSteps += 1;
     const numbered = points.map((point) => ({
       ...point,
       id: numbers.get(point.id) ?? point.id,
@@ -854,7 +955,8 @@ export class DesktopTouchFrames implements WindowTouchTab {
             drawnAt,
           )
         : [];
-    const held = this.pairHold.tell(type, numbered, this.pairState(tabPinch));
+    const pair = this.pairState(tabPinch);
+    const held = this.pairHold.tell(type, numbered, pair);
     const told = this.embedScroll.tell(type, held, seconds, density);
     this.fingers.drawnAt(drawnAt);
     const since = this.toldAt ?? told.seconds;
@@ -878,13 +980,21 @@ export class DesktopTouchFrames implements WindowTouchTab {
       }));
       return [...landing, ...timed];
     }
+    // One left of a pinch that the tab took is to stand.
+    const places =
+      type === "touchMove" &&
+      pair !== "taken" &&
+      this.haveMoved &&
+      this.lagsAround()
+        ? this.fingers.nudged(told.points)
+        : told.points;
     const before =
       type === "touchEnd" ? this.fingers.beforeLift(told.points) : null;
     const step = this.fingers.take(
       type,
       type === "touchStart" && isPaired && mayScroll
         ? this.fingers.joinStraight(told.points)
-        : told.points,
+        : places,
     );
     if (type === "touchStart")
       this.noteLanding(this.fingers.lastPage(), step.touchPoints);
@@ -953,6 +1063,8 @@ export class DesktopTouchFrames implements WindowTouchTab {
         for (const { id } of input.touchPoints) this.refused.delete(id);
     }
     const contactGeneration = this.contactGeneration;
+    const wasScrolling = this.scrollsAround();
+    if (input.touchPoints.length > 0) await this.whenDrawn();
     const rootMetrics = await this.readViewportMetrics(undefined);
     const previousPageScale = this.pinnedPageScale;
     let pageScale = rootMetrics?.scale ?? previousPageScale;
@@ -1040,6 +1152,8 @@ export class DesktopTouchFrames implements WindowTouchTab {
           );
           if (this.contactGeneration !== contactGeneration)
             throw new Error("Touch contacts were reset before dispatch.");
+          // It began while the place was read, which can be of before.
+          if (!wasScrolling && this.scrollsAround()) return this.plan(input);
           if (refreshed !== null) {
             localMapper = refreshed.localMapper;
             pageScale = refreshed.pageScale ?? pageScale;
@@ -1110,8 +1224,20 @@ export class DesktopTouchFrames implements WindowTouchTab {
         if (this.contactGeneration !== contactGeneration)
           throw new Error("Touch contacts were reset before dispatch.");
         this.active = next;
+        this.haveMoved = input.touchPoints.some(({ id, x, y }) => {
+          const last = this.places.get(id);
+          return last?.x !== x || last.y !== y;
+        });
+        const places = new Map(next.size === 0 ? [] : this.places);
+        for (const point of input.touchPoints) places.set(point.id, point);
+        this.places = places;
         this.pin(nextPinned);
         this.pinnedHops = nextHops;
+        if (previous.size === 0) {
+          this.frameTook = 0;
+          // Asked now, the answer is mostly there before the finger scrolls.
+          if (nextHops.length > 0) void this.askDrawn();
+        }
         this.pinnedLocalMapper = nextMapper;
         this.pinnedPageScale = next.size === 0 ? 1 : pageScale;
         this.isPlain = next.size > 0 && isPlain;
@@ -1198,6 +1324,8 @@ export class DesktopTouchFrames implements WindowTouchTab {
         frameId: embed.frameId,
         owner: embed.placeNow,
         session: embed.session,
+        // `placeNow` waits for that itself.
+        drawAround: () => Promise.resolve(0),
       });
       stepMappers.push(toLocal);
       deepest = embed.session;
@@ -1265,6 +1393,7 @@ export class DesktopTouchFrames implements WindowTouchTab {
         frameId,
         owner: ownerNodeId,
         session: childSession,
+        drawAround: this.frameDrawer(parentFrameId, sessionId),
       });
       const stepScale = vp.scale || 1;
       const unboundProject = box.transform;
@@ -1329,6 +1458,131 @@ export class DesktopTouchFrames implements WindowTouchTab {
       return hops;
     }
     return [{ ...outermost, owner: embed.placeNow }, ...inner];
+  }
+
+  /** Whether a lone finger scrolls a page around the embedded one it is on. */
+  private scrollsAround(): boolean {
+    return (
+      this.pinnedHops.length > 0 &&
+      (this.fingers.scrollsTab() ||
+        (this.fingers.isAlone() &&
+          this.embedScroll.hasTaken() &&
+          !this.embedScroll.isScrolling()))
+    );
+  }
+
+  /**
+   * As `scrollsAround`, on a page too busy to keep up with the finger. On any
+   * other a step doesn't wait: it would only make the scroll less even, and a
+   * flick glide too far.
+   */
+  private lagsAround(): boolean {
+    const { drawn, askedAt } = this.turns;
+    const isLate = drawn !== null && Date.now() - askedAt > LATE_ANSWER_MS;
+    return this.scrollsAround() && (isLate || this.frameTook > BUSY_FRAME_MS);
+  }
+
+  /**
+   * Runs `step`. Moves that scroll a busy page around their own go one at a time,
+   * and some of those that wait are left out, or a drag would fall behind. But
+   * the finger must not seem to pause, for a lift glides only from moves that
+   * follow each other closely. Where it has, or too many wait, only the newest
+   * goes: Chromium takes two close moves after a pause for a sudden speed.
+   */
+  async inTurn<T>(
+    type: DesktopTouchEventType,
+    seconds: number | null,
+    step: () => Promise<T>,
+    leftOut: T,
+  ): Promise<T> {
+    const { turns } = this;
+    const before = turns.last;
+    const at = seconds ?? Date.now() / 1000;
+    if (before === null && !this.lagsAround()) {
+      turns.sentAt = at;
+      return step();
+    }
+    const { promise, resolve } = Promise.withResolvers<void>();
+    turns.last = promise;
+    try {
+      const waiting = type === "touchMove" ? turns.waiting : null;
+      if (waiting !== null) waiting.push(at);
+      else turns.waiting = [];
+      await before;
+      if (waiting !== null) {
+        await this.whenDrawn();
+        waiting.shift();
+        const [next] = waiting;
+        const pausesAt = turns.sentAt + PAUSE_SECONDS;
+        if (
+          next !== undefined &&
+          (next <= pausesAt || at > pausesAt || waiting.length > 2)
+        )
+          return leftOut;
+      }
+      turns.sentAt = at;
+      return await step();
+    } finally {
+      resolve();
+      if (turns.last === promise) turns.last = null;
+    }
+  }
+
+  /**
+   * While a finger scrolls a busy page around its own, waits until that one shows
+   * the last step. Chromium adds the embedded page's place now to where a finger
+   * is told to be in it. Were that worked out from the place before the scroll,
+   * the scroll would count twice, and each step would add to it.
+   */
+  private async whenDrawn(): Promise<void> {
+    while (this.shownSteps !== this.sentSteps && this.scrollsAround()) {
+      const drawn = this.turns.drawn ?? this.askDrawn();
+      if (!this.lagsAround()) return;
+      await drawn;
+    }
+  }
+
+  private askDrawn(): Promise<void> {
+    const { sentSteps, turns, pinnedHops } = this;
+    const drawn = Promise.all(
+      pinnedHops.map(({ drawAround }) => withinDrawnLimit(drawAround())),
+    ).then((took) => {
+      if (turns.drawn === drawn) turns.drawn = null;
+      this.shownSteps = sentSteps;
+      if (this.pinnedHops === pinnedHops) this.frameTook = Math.max(...took);
+    });
+    turns.drawn = drawn;
+    turns.askedAt = Date.now();
+    return drawn;
+  }
+
+  private frameDrawer(
+    frameId: string,
+    sessionId: string | undefined,
+  ): TouchFrameHop["drawAround"] {
+    let world: Promise<unknown> | null = null;
+    return async () => {
+      const isFirst = world === null;
+      world ??= this.port.send(
+        "Page.createIsolatedWorld",
+        { frameId, worldName: DRAWN_WORLD },
+        sessionId,
+      );
+      const contextId = recordValue(await world)?.["executionContextId"];
+      // Without it, the script would run in the page's own world.
+      if (typeof contextId !== "number") return 0;
+      const answer = await this.port.send(
+        "Runtime.evaluate",
+        {
+          contextId,
+          expression: `(${DRAW_FRAME})(${String(isFirst)})`,
+          awaitPromise: true,
+        },
+        sessionId,
+      );
+      const took = recordValue(recordValue(answer)?.["result"])?.["value"];
+      return typeof took === "number" ? took : 0;
+    };
   }
 
   private async buildPinnedLocalMapper(
@@ -1561,6 +1815,15 @@ export function mapTouchPointsForDispatch(
     x: pt.x * k,
     y: pt.y * k,
   }));
+}
+
+/** A step goes on without a page that is gone, or that draws nothing. */
+async function withinDrawnLimit(drawn: Promise<number>): Promise<number> {
+  const late = Promise.withResolvers<number>();
+  const limit = setTimeout(() => late.resolve(Infinity), DRAWN_LIMIT_MS);
+  const took = await Promise.race([drawn, late.promise]).catch(() => 0);
+  clearTimeout(limit);
+  return took;
 }
 
 function isLift(type: DesktopTouchEventType): boolean {

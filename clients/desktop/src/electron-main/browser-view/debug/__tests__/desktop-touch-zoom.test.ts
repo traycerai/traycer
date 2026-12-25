@@ -2467,6 +2467,7 @@ describe("DesktopTouchZoom", () => {
     ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
     expect(harness.touchEventsSent().at(-1)?.params["type"]).toBe("touchStart");
     release();
+    harness.session.dispose();
   });
 });
 
@@ -2716,7 +2717,9 @@ describe("DesktopTouchZoom on an embedded page", () => {
             const answer = Promise.withResolvers<Record<string, unknown>>();
             answers.push((allowed) =>
               answer.resolve({
-                result: { value: { allowed, minScale: 1, maxScale: 5 } },
+                result: {
+                  value: { allowed, isKept: false, minScale: 1, maxScale: 5 },
+                },
               }),
             );
             return answer.promise;
