@@ -25,6 +25,8 @@ interface OpeningFrame {
   readonly tops: Readonly<Record<string, number>>;
   /** The keys of the rows in view, from the first one down. */
   readonly inView: readonly string[];
+  /** The tallest part of the view, above its last row, that no row covers. */
+  readonly uncovered: number;
   /** How far the view is from the end of the transcript. */
   readonly fromEnd: number;
 }
@@ -33,6 +35,8 @@ declare global {
   interface Window {
     __firstOpen?: {
       readonly frames: OpeningFrame[];
+      /** The keys of the rows the list built before the text was seen. */
+      readonly built: string[];
       running: boolean;
     };
   }
@@ -42,7 +46,11 @@ declare global {
 const WATCHED_FRAMES = 20;
 /** Rounding of a scaled screen; a row that is moved is moved by more. */
 const SAME_PLACE_PX = 2;
+/** The room between two rows is less than this. */
+const ROOM_BETWEEN_ROWS_PX = 48;
 
+/** The key of a row the chat doesn't have. */
+const GONE_ROW = encodeURIComponent("assistant:gone#m1:text-99");
 const TILE = '[data-testid="chat-tile"] [data-testid="chat-messages-scroll"]';
 const LONG_THREAD = '[data-thread="long"] [data-testid="chat-messages-scroll"]';
 
@@ -58,9 +66,32 @@ const DEVICES = [
 function watchOpening(selector: string): void {
   const opening = {
     frames: [] as OpeningFrame[],
+    built: [] as string[],
     running: true,
   };
   window.__firstOpen = opening;
+  const keyOf = new Map<Element, string>();
+  const building = new MutationObserver((changes) => {
+    for (const { type, target, addedNodes } of changes)
+      for (const node of type === "attributes" ? [target] : addedNodes) {
+        if (!(node instanceof HTMLElement)) continue;
+        const rows = node.matches("[data-row-key]")
+          ? [node]
+          : node.querySelectorAll<HTMLElement>("[data-row-key]");
+        for (const row of rows) {
+          const key = row.dataset.rowKey ?? "";
+          // One commit reports a row with each element around it that is new.
+          if (keyOf.get(row) === key) continue;
+          keyOf.set(row, key);
+          opening.built.push(key);
+        }
+      }
+  });
+  building.observe(document, {
+    subtree: true,
+    childList: true,
+    attributeFilter: ["data-row-key"],
+  });
   const read = (): void => {
     const scroller = document.querySelector<HTMLElement>(selector);
     if (scroller === null) return;
@@ -77,15 +108,23 @@ function watchOpening(selector: string): void {
       .filter(({ box }) => box.bottom > view.top && box.top < view.bottom)
       .sort((a, b) => a.box.top - b.box.top);
     if (rows.length === 0) return;
+    let covered = view.top;
+    let uncovered = 0;
+    for (const { box } of rows) {
+      uncovered = Math.max(uncovered, box.top - covered);
+      covered = Math.max(covered, box.bottom);
+    }
     const seen = rows.every(({ row }) =>
       row.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
     );
+    if (seen) building.disconnect();
     opening.frames.push({
       seen,
       tops: Object.fromEntries(
         built.map(({ key, box }) => [key, box.top - view.top]),
       ),
       inView: rows.map(({ key }) => key),
+      uncovered,
       fromEnd:
         scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
     });
@@ -144,6 +183,14 @@ function expectTextStays(frames: readonly OpeningFrame[]): void {
       .filter(({ top, now }) => !(Math.abs(now - top) < SAME_PLACE_PX)),
   );
   expect(moved, "rows that moved after they were first seen").toEqual([]);
+}
+
+/** The rows fill the view in the first picture. */
+function expectFillsTheView(frames: readonly OpeningFrame[]): void {
+  expect(
+    frames.find((frame) => frame.seen)?.uncovered,
+    "the tallest part of the first picture without a row",
+  ).toBeLessThan(ROOM_BETWEEN_ROWS_PX);
 }
 
 /**
@@ -246,6 +293,28 @@ for (const { device, size } of DEVICES) {
       expectShowsTheEnd(frames);
       expectTextStays(frames);
     });
+
+    test("a long chat builds each row once, and none that is gone when its text is seen", async ({
+      page,
+    }) => {
+      const frames = await openedTile(page, "");
+      const built = await page.evaluate(() => window.__firstOpen?.built ?? []);
+      const kept = frames.find((frame) => frame.seen)?.tops ?? {};
+      expect(built.toSorted()).toEqual(Object.keys(kept).toSorted());
+    });
+
+    // The chat waits at its end for the saved row, and nothing follows the end
+    // there: only the list can take the view to it when the rows above it turn
+    // out taller than guessed.
+    test("a chat left at a row it doesn't have yet opens at its end", async ({
+      page,
+    }) => {
+      const frames = await openedTile(page, `&leftAt=${GONE_ROW}`);
+      expectNoBlankFrame(frames);
+      expectShowsTheEnd(frames);
+      expectFillsTheView(frames);
+      expectTextStays(frames);
+    });
   });
 }
 
@@ -269,6 +338,64 @@ for (const height of [620, 800, 980]) {
     });
   });
 }
+
+// The list takes a chat that waits for its saved row to its end by itself. That
+// must not reach the row, nor the person's hand, once either has the view.
+test.describe("a chat that waits at its end for the row it was left at", () => {
+  test.use({ viewport: DEVICES[0].size });
+
+  test("goes to that row when it arrives", async ({ page }) => {
+    const saved = "assistant:message-uneven-assistant-3-turn";
+    await openTile(page, `&late=20&leftAt=${saved}`);
+    const frames = await framesOfOpening(page, TILE, () =>
+      page.evaluate(() => window.__eyeProbe?.answer()),
+    );
+    expectShowsTheEnd(frames);
+    await page.evaluate(() => window.__eyeProbe?.answer());
+    const row = page.locator(`${TILE} [data-row-key="${saved}"]`);
+    const view = await page.locator(TILE).boundingBox();
+    await expect
+      .poll(async () => {
+        const box = await row.boundingBox();
+        return box === null || view === null
+          ? Infinity
+          : Math.abs(box.y - view.y);
+      })
+      .toBeLessThan(SAME_PLACE_PX);
+    await nextFrames(page, WATCHED_FRAMES);
+    const box = await row.boundingBox();
+    expect(Math.abs((box?.y ?? Infinity) - (view?.y ?? 0))).toBeLessThan(
+      SAME_PLACE_PX,
+    );
+  });
+
+  test("stays where the person scrolls it under a held button", async ({
+    page,
+  }) => {
+    await openTile(page, `&leftAt=${GONE_ROW}`);
+    const { x, y } = await centreOf(page.getByTestId("chat-tile"));
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await framesOfOpening(page, TILE, () =>
+      page.evaluate(() => window.__eyeProbe?.answer()),
+    );
+    await wheelsDelivered(page, [{ deltaX: 0, deltaY: -400 }], 0);
+    const place = (): Promise<number> =>
+      page.locator(TILE).evaluate((scroller) => scroller.scrollTop);
+    await nextFrames(page, WATCHED_FRAMES);
+    const taken = await place();
+    await nextFrames(page, WATCHED_FRAMES);
+    await page.mouse.up();
+    await nextFrames(page, WATCHED_FRAMES);
+    expect(await place()).toBe(taken);
+    const fromEnd = await page
+      .locator(TILE)
+      .evaluate(
+        (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
+      );
+    expect(fromEnd).toBeGreaterThan(300);
+  });
+});
 
 for (const { device, query, size } of DEVICES) {
   test.describe(`${device}: a chat that was not kept, opened again`, () => {

@@ -161,6 +161,8 @@ const HELD = PARAMS.has("held");
 const LEFT_AT = PARAMS.get("leftAt");
 /** `?draft=<lines>`: an unsent message in the box, and messages waiting above it. */
 const DRAFT_LINES = Number(PARAMS.get("draft") ?? 0);
+/** `?late=<turns>`: the first answer lacks the first turns; the second has them. */
+const LATE_TURNS = Number(PARAMS.get("late") ?? 0);
 /** `?subagent=1`: includes a subagent card that can be opened as a chat. */
 const SUBAGENT = PARAMS.get("subagent") === "1";
 const SUBAGENT_BLOCK_ID = "subagent-block-1";
@@ -436,8 +438,13 @@ let transcript: Chat["messages"] = EMPTY
     ];
 
 let liveCallbacks: ChatStreamCallbacks | null = null;
+/** `__eyeProbe.answer()` was called. */
+let answered = false;
 
-function sendSnapshot(callbacks: ChatStreamCallbacks): void {
+function sendSnapshot(
+  callbacks: ChatStreamCallbacks,
+  messages: Chat["messages"],
+): void {
   callbacks.onConnectionStatus("open", null, null, null);
   callbacks.onSnapshot({
     kind: "snapshot",
@@ -467,7 +474,7 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
         },
         activeSessionChain: null,
         claudePendingWakes: [],
-        messages: transcript,
+        messages,
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
@@ -546,7 +553,7 @@ if (DRAFT_LINES > 0) {
 
 __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   liveCallbacks = callbacks;
-  if (!HELD) setTimeout(() => sendSnapshot(callbacks), 0);
+  if (!HELD) setTimeout(() => sendSnapshot(callbacks, transcript), 0);
   return {
     sendAction: () => undefined,
     sameTurnSteeringProtocolSupported: () => true,
@@ -862,14 +869,18 @@ window.__eyeProbe = {
   ready: true,
   answer: () => {
     if (liveCallbacks === null) throw new Error("the chat asked nothing yet");
-    sendSnapshot(liveCallbacks);
+    sendSnapshot(
+      liveCallbacks,
+      answered ? transcript : transcript.slice(LATE_TURNS * 2),
+    );
+    answered = true;
   },
   hostRecordsSend: (text) => {
     transcript = [...transcript, ...sendRows(text)];
     if (currentHistory === "unfolded") currentHistory = "folded";
     currentHistoryRevision += 1;
     listChat(currentHistory, currentHistoryRevision);
-    if (liveCallbacks !== null) sendSnapshot(liveCallbacks);
+    if (liveCallbacks !== null) sendSnapshot(liveCallbacks, transcript);
   },
   chooseView: (detailed) => {
     setCourierDetailedView(CHAT_ID, detailed);

@@ -5820,6 +5820,7 @@ recheckReaderAnchor(ctx);`,
         runInNewContext(source.slice(start, end), {
           ...scenario,
           readerPassOwner: undefined,
+          params: {},
           state: { scroll: 540 },
           nativeScrollState: 940,
           liveRangeAtStart: 940,
@@ -5900,6 +5901,7 @@ recheckReaderAnchor(ctx);`,
         runInNewContext(slice, {
           ctx: {},
           readerTookPass: scenario.readerTookPass,
+          params: {},
           didMVCPAdjustScroll: true,
           readerPassOwner: {
             committed: {},
