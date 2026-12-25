@@ -154,6 +154,7 @@ import {
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { TeamReadFailed } from "./team-read-failed";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
+import { useDropLinkOnClose, useFirstBotPicker } from "./use-first-bot-picker";
 import { DISCONNECT_FAILED } from "./use-server-writes";
 
 interface ConnectorVisit {
@@ -171,9 +172,10 @@ export function EnvironmentMcpServersPage(props: {
 }): ReactNode {
   const configurationKey = useConfigurationKey();
   const source = useConfigurationSource();
-  const services = useConnectorServices(
-    source.kind === "pool" ? source.environmentId : null,
-  );
+  const environmentId = source.kind === "pool" ? source.environmentId : null;
+  const services = useConnectorServices(environmentId);
+  // The view below is drawn anew when the sign-in moves; the page stays open.
+  useDropLinkOnClose(props.visit === undefined ? environmentId : null);
   // An owner lifts a suspension on GitHub, so the row changes behind this page.
   // A Connect view doesn't reread: its Connect is out of reach during a read.
   const suspended = services.data?.connectors
@@ -947,6 +949,12 @@ function EnvironmentMcpServers({
     environmentId,
     combinedUnavailable,
   });
+  const firstBotPicker = useFirstBotPicker({
+    environmentId: usageEnvId,
+    canEdit,
+    listings,
+    usage,
+  });
   const { disconnect, setDisconnect } = useServiceDisconnect(
     canEdit &&
       query.isSuccess &&
@@ -1482,6 +1490,7 @@ function EnvironmentMcpServers({
     environmentId,
     rows: combined,
     slack,
+    firstBotPicker,
     disconnectingKey,
     onPress: pressConnector,
     onReconnect: (service: EnvironmentConnectorSummary): void =>

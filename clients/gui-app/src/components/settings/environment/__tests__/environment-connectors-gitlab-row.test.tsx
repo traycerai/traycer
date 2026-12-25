@@ -1,32 +1,12 @@
 import { json, requestsTo } from "./environment-connectors-github-test-support";
 import { MCP_SERVERS_PATH } from "./environment-connectors-support";
-import {
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
-import {
-  BotConnectorSettingsClientContext,
-  type BotConnectorSettingsClient,
-  type BotConnectorSignIn,
-} from "@/hooks/bot-connectors/bot-connector-settings-client";
-import type {
-  BotConnectorSettingsRequest,
-  BotConnectorSettingsResult,
-} from "@traycer-clients/shared/host-client/bot-connector-settings";
-import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
-import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import {
   answerWith,
   holdNext,
   settled,
   startedOAuthAuthnServer,
-  SLACK_INSTALL_KEY,
-  SLACK_OWNERSHIP_GENERATION,
 } from "./environment-connectors-plain-row-support";
 import {
   mountConnectorReturns,
@@ -44,70 +24,15 @@ import {
   CONNECTED,
   LINK_PATH,
   gitlabDeclaration,
+  GitlabBotsClient,
   mountGitlab,
+  openPageWithBots,
   projectsAnswer,
   type GitlabShape,
 } from "./environment-connectors-gitlab-projects-support";
-import {
-  poolSource,
-  TEAM_TEST_VIEWER,
-  type TeamPageHarness,
-} from "./team-configuration-test-support";
+import type { TeamPageHarness } from "./team-configuration-test-support";
 
 const ENDED: GitlabShape = { tools: true, events: true, ended: true };
-
-/** Answers `count` bots for GitLab's install, or nothing while it is null. */
-class UsageClient implements BotConnectorSettingsClient {
-  private readonly signInValue: BotConnectorSignIn = {
-    identity: TEAM_TEST_VIEWER,
-    session: 1,
-    credential: 1,
-  };
-
-  private readonly count: number | null;
-
-  constructor(count: number | null) {
-    this.count = count;
-  }
-
-  signIn(): BotConnectorSignIn {
-    return this.signInValue;
-  }
-
-  subscribe(): () => void {
-    return () => undefined;
-  }
-
-  send(
-    request: BotConnectorSettingsRequest,
-  ): Promise<BotConnectorSettingsResult> {
-    if (request.op !== "usage.list" || this.count === null)
-      return Promise.resolve({ kind: "not_found" });
-    const bots = Array.from({ length: this.count }, (_, index) => ({
-      taskId: `task-${index}`,
-      botOwnerKey: "owner",
-      botChatId: `chat-${index}`,
-      title: `Bot ${index}`,
-    }));
-    const usage: ConnectorUsageResponse = {
-      environmentId: "env-a",
-      installs: [
-        {
-          provider: "gitlab",
-          installKey: SLACK_INSTALL_KEY,
-          ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
-          complete: true,
-          total: this.count,
-          bots,
-        },
-      ],
-    };
-    return Promise.resolve({
-      kind: "ok",
-      answer: { op: "usage.list", usage },
-    });
-  }
-}
 
 /** The person's own link as the server answers it. */
 function linkAnswers(harness: TeamPageHarness, username: string | null) {
@@ -121,14 +46,7 @@ async function renderRow(
   role: "editor" | "viewer",
   bots: number | null,
 ) {
-  render(
-    <BotConnectorSettingsClientContext value={new UsageClient(bots)}>
-      <ConfigurationSourceContext.Provider value={poolSource(role)}>
-        <EnvironmentMcpServersPage />
-      </ConfigurationSourceContext.Provider>
-    </BotConnectorSettingsClientContext>,
-    { wrapper: harness.Wrapper },
-  );
+  openPageWithBots(harness, role, new GitlabBotsClient(bots));
   await screen.findByText("Projects");
   await settled(harness);
 }
@@ -151,7 +69,9 @@ describe("GitLab's row", () => {
       );
 
       expect(standingOf(row())).toBe(line);
-      expect(within(row()).queryByRole("button", { name: /bot/u })).toBeNull();
+      expect(
+        within(row()).queryByRole("button", { name: /\d+ bots?$/u }),
+      ).toBeNull();
     },
   );
 

@@ -3,6 +3,7 @@ import {
   useQuery,
   useQueryClient,
   type QueryClient,
+  type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
@@ -28,6 +29,7 @@ import {
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { UNKEYED_BOT } from "@/hooks/bot-triggers/use-bot-connector-bindings";
+import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
@@ -48,25 +50,29 @@ export function isGitlabAdding(bot: GitlabBotResponse["bot"]): boolean {
  * `GET /api/connector-bindings/gitlab`: this bot on GitLab. An older server
  * answers `not_found`.
  */
+function botGitlabRead(viewer: BotConnectorViewer, bot: ConnectorBotKey) {
+  return queryOptions<GitlabBotResponse>({
+    queryKey: botConnectorQueryKeys.gitlab(viewer, bot),
+    meta: signInReadMeta(viewer.userId, null),
+    queryFn: async () =>
+      (await sendBotConnectorRead(viewer, { op: "gitlab.get", bot })).gitlab,
+    retry: retryBotConnectorRead,
+  });
+}
+
 export function useBotGitlabQuery(
   bot: ConnectorBotKey,
   enabled: boolean,
 ): UseQueryResult<GitlabBotResponse> {
   const viewer = useBotConnectorViewer();
-  return useQuery(
-    queryOptions<GitlabBotResponse>({
-      queryKey: botConnectorQueryKeys.gitlab(viewer, bot),
-      meta: signInReadMeta(viewer.userId, null),
-      queryFn: async () =>
-        (await sendBotConnectorRead(viewer, { op: "gitlab.get", bot })).gitlab,
-      enabled: enabled && viewer.ready,
-      retry: retryBotConnectorRead,
-      refetchInterval: (query) =>
-        isGitlabAdding(query.state.data?.bot ?? null)
-          ? GITLAB_ADDING_POLL_MS
-          : false,
-    }),
-  );
+  return useQuery({
+    ...botGitlabRead(viewer, bot),
+    enabled: enabled && viewer.ready,
+    refetchInterval: (query) =>
+      isGitlabAdding(query.state.data?.bot ?? null)
+        ? GITLAB_ADDING_POLL_MS
+        : false,
+  });
 }
 
 export type GitlabWrite =
@@ -87,6 +93,17 @@ interface PressedGitlabWrite {
   readonly client: QueryClient;
   readonly origin: BotConnectorSignIn;
   readonly bot: ConnectorBotKey;
+}
+
+function pressGitlabWrite(
+  viewer: BotConnectorViewer,
+  client: QueryClient,
+  bot: ConnectorBotKey,
+): PressedGitlabWrite {
+  const origin = liveSignIn(viewer.client, viewer.signIn);
+  if (origin === null)
+    throw new BotConnectorSettingsError({ kind: "unauthorized" });
+  return { viewer, client, origin, bot };
 }
 
 async function sendGitlabWrite(
@@ -159,13 +176,41 @@ function isNameRefusal(error: unknown): boolean {
   );
 }
 
+/** Asks GitLab's state anew, also while nothing shows it. Null: no answer. */
+async function readGitlabAnew({
+  viewer,
+  client,
+  bot,
+}: PressedGitlabWrite): Promise<GitlabBotResponse | null> {
+  const read = botGitlabRead(viewer, bot);
+  // An answer already on its way can predate the write.
+  await client.cancelQueries({ queryKey: read.queryKey, exact: true });
+  return client.fetchQuery({ ...read, staleTime: 0 }).catch(() => null);
+}
+
+/**
+ * Whether `read` shows done what a write that failed was for. An add for a bot
+ * that `wasOn` GitLab tries again the places it misses, so finding the bot
+ * there says nothing of it.
+ */
+function isDoneAnyway(
+  write: GitlabWrite,
+  wasOn: boolean,
+  read: GitlabBotResponse,
+): boolean {
+  if (write.op === "add") return !wasOn && read.bot !== null;
+  return write.op === "remove" && read.bot === null;
+}
+
 async function runGitlabWrite(
   pressed: PressedGitlabWrite,
   write: GitlabWrite,
-): Promise<void> {
+): Promise<GitlabBotResponse | null> {
   const { viewer, client, bot } = pressed;
   const queryKey = botConnectorQueryKeys.gitlab(viewer, bot);
   const bindings = { queryKey: botConnectorQueryKeys.bindings(viewer, bot) };
+  const known = client.getQueryData<GitlabBotResponse>(queryKey);
+  const wasOn = known !== undefined && known.bot !== null;
   try {
     const answer = await sendGitlabWrite(pressed, write);
     if (answer !== null) {
@@ -176,15 +221,15 @@ async function runGitlabWrite(
     if (write.op === "pause" || write.op === "remove")
       await refreshBotConnectorReads(client, bindings);
     else void refreshConnectorUsage(client);
+    return answer;
   } catch (error: unknown) {
     if (isNameRefusal(error)) throw error;
     // Any other failure can have landed all the same: the reads decide.
-    await Promise.all([
-      refreshBotConnectorReads(client, { queryKey }),
+    const [read] = await Promise.all([
+      readGitlabAnew(pressed),
       refreshBotConnectorReads(client, bindings),
     ]);
-    const read = client.getQueryData<GitlabBotResponse>(queryKey);
-    if (write.op === "remove" && read?.bot === null) return;
+    if (read !== null && isDoneAnyway(write, wasOn, read)) return read;
     throw error;
   }
 }
@@ -213,24 +258,16 @@ export function useBotGitlabWrites(
   const mayWrite = useLiveFlag(canEdit);
   const { holder, take } = useWriteSlot<GitlabWrite["op"]>();
   const { mutateAsync } = usePressCapturedMutation<
-    void,
+    GitlabBotResponse | null,
     Error,
     GitlabWrite,
     PressedGitlabWrite
-  >(
-    () => {
-      const origin = liveSignIn(viewer.client, viewer.signIn);
-      if (origin === null)
-        throw new BotConnectorSettingsError({ kind: "unauthorized" });
-      return { viewer, client, origin, bot };
-    },
-    {
-      mutationKey: botConnectorMutationKeys.writeGitlab(viewer, bot),
-      // A write from an editor opened anew waits its turn, so answers land in order.
-      scope: { id: hashAppQueryKey(botConnectorQueryKeys.gitlab(viewer, bot)) },
-      mutationFn: (write, pressed) => runGitlabWrite(pressed, write),
-    },
-  );
+  >(() => pressGitlabWrite(viewer, client, bot), {
+    mutationKey: botConnectorMutationKeys.writeGitlab(viewer, bot),
+    // A write from an editor opened anew waits its turn, so answers land in order.
+    scope: { id: hashAppQueryKey(botConnectorQueryKeys.gitlab(viewer, bot)) },
+    mutationFn: (write, pressed) => runGitlabWrite(pressed, write),
+  });
   const send = (
     write: GitlabWrite,
   ): Promise<BotConnectorSettingsFailure | null> => {
@@ -251,6 +288,31 @@ export function useBotGitlabWrites(
     write: (write) => (mayWrite() ? send(write) : Promise.resolve(null)),
     addConnected: () => send({ op: "add" }),
   };
+}
+
+/** Adds a bot picked in Connectors to the environment's GitLab. */
+export function useGitlabBotAddMutation(
+  environmentId: string,
+): UseMutationResult<void, Error, ConnectorBotKey> {
+  const viewer = useBotConnectorViewer();
+  const client = useQueryClient();
+  return usePressCapturedMutation<
+    void,
+    Error,
+    ConnectorBotKey,
+    PressedGitlabWrite
+  >((bot) => pressGitlabWrite(viewer, client, bot), {
+    mutationKey: botConnectorMutationKeys.addToGitlab(),
+    mutationFn: async (_bot, pressed) => {
+      const answer = await runGitlabWrite(pressed, { op: "add" });
+      if (answer !== null && answer.bot !== null) return;
+      // The connection ended after the row was read, so nothing was sent.
+      void client.invalidateQueries({
+        queryKey: connectorServicesEnvironmentKey(environmentId),
+      });
+      throw new BotConnectorSettingsError({ kind: "not_found" });
+    },
+  });
 }
 
 /** What a Connect from a bot's chat carries, so that this bot goes on GitLab. */

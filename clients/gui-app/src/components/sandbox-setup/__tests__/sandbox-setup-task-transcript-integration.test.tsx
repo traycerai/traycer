@@ -192,7 +192,11 @@ const state = vi.hoisted(() => ({
         value: { builds: SandboxSetupBuild[] };
       }>;
     };
-    readonly directory: { findById: (hostId: string) => object | null };
+    readonly directory: {
+      findById: (hostId: string) => object | null;
+      getLocalEntry: () => null;
+      onChange: () => { readonly dispose: () => void };
+    };
     readonly hostClient: {
       createRequesterForHostId: (hostId: string) => object;
     };
@@ -779,7 +783,11 @@ beforeEach(() => {
   state.catalogue = budgetCatalogue(480_000);
   state.hostBinding = {
     auth: makeSetupAuth(),
-    directory: { findById: () => ({ hostId: "task-host" }) },
+    directory: {
+      findById: () => ({ hostId: "task-host" }),
+      getLocalEntry: () => null,
+      onChange: () => ({ dispose: () => undefined }),
+    },
     hostClient: { createRequesterForHostId: hostRequester },
   };
   localStorage.removeItem(LANDING_DRAFT_PERSIST_KEY);
