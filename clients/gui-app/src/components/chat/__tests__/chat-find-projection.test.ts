@@ -37,6 +37,7 @@ import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-inp
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
+import { proposalFindUnitId } from "@/components/chat/segments/proposal-card-text";
 import type {
   ApprovalSegment,
   ChatMessage as ChatMessageModel,
@@ -2818,5 +2819,55 @@ describe("chat find projection: a person's reaction row", () => {
     expect(withReaction[0]).toEqual(without[0]);
     expect(withReaction[2]).toEqual(without[1]);
     expect(withReaction[0]?.units.length).toBeGreaterThan(0);
+  });
+});
+
+describe("chat find projection: repository connector proposal", () => {
+  const BOT_RENDERING = {
+    ...PLAIN_FIND_RENDERING,
+    isBotConversationRow: () => true,
+  };
+
+  function proposalRow(
+    state: "asked" | "added",
+    dismissed: boolean,
+    botConversation: boolean,
+  ): ChatFindRow | undefined {
+    const segment: ToolSegment = {
+      ...sendTool("repo-proposal", ""),
+      agentMessageSend: null,
+      connectorProposal: {
+        catalogueId: "github",
+        reason: "private agent reason",
+        dismissed,
+        repository: { state, owner: "acme", name: "billing" },
+      },
+    };
+    const message: ChatMessageModel = {
+      ...makeMessage(1, "assistant"),
+      segments: [segment],
+    };
+    return buildChatFindRows(
+      [message],
+      TILE_INSTANCE_ID,
+      new Set(),
+      botConversation ? BOT_RENDERING : PLAIN_FIND_RENDERING,
+    )[0];
+  }
+
+  it("indexes the repository card title, hides a dismissed card in plain chat, and keeps it in a bot conversation", () => {
+    const expectedUnit = {
+      unitId: proposalFindUnitId("repo-proposal"),
+      text: "Add billing to acme",
+      owningChain: [
+        deriveInterviewCollapsibleKey(TILE_INSTANCE_ID, "repo-proposal"),
+      ],
+    };
+
+    expect(proposalRow("asked", false, false)?.units).toEqual([expectedUnit]);
+    expect(proposalRow("added", false, false)?.units).toEqual([expectedUnit]);
+    expect(proposalRow("asked", true, false)?.units).toEqual([]);
+    expect(proposalRow("asked", true, true)?.units).toEqual([expectedUnit]);
+    expect(proposalRow("added", false, true)?.units).toEqual([expectedUnit]);
   });
 });

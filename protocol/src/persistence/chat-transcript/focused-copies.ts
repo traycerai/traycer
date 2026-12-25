@@ -617,6 +617,10 @@ function connectorProposalCopy(
     channel:
       stamp.channel === undefined ? undefined : channelCopy(stamp.channel),
     place: stamp.place === undefined ? undefined : placeCopy(stamp.place),
+    repository:
+      stamp.repository === undefined
+        ? undefined
+        : repositoryCopy(stamp.repository),
   };
 }
 
@@ -624,6 +628,18 @@ type ProposedChannel = NonNullable<ConnectorProposalStamp["channel"]>;
 
 function channelCopy(channel: ProposedChannel): Every<ProposedChannel> {
   return { state: channel.state, name: channel.name, url: channel.url };
+}
+
+type ProposedRepository = NonNullable<ConnectorProposalStamp["repository"]>;
+
+function repositoryCopy(
+  repository: ProposedRepository,
+): Every<ProposedRepository> {
+  return {
+    state: repository.state,
+    owner: repository.owner,
+    name: repository.name,
+  };
 }
 
 type ProposedPlace = NonNullable<ConnectorProposalStamp["place"]>;

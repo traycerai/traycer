@@ -13,22 +13,19 @@ export interface GithubPageAccount {
 
 export type OpenGithubPage = (account: GithubPageAccount, url: string) => void;
 
-/**
- * Opens an account's page on GitHub, and rereads what is shown here each time
- * the person returns to the app from then on.
- */
-export function useGithubAccountPage(
-  { row, scope, waiting }: Pick<GithubConnection, "row" | "scope" | "waiting">,
-  reread: () => Promise<void>,
-): OpenGithubPage {
+type PageConnection = Pick<GithubConnection, "row" | "scope" | "waiting">;
+
+/** Opens an account's page on GitHub. */
+export function useOpenGithubPage({
+  row,
+  scope,
+  waiting,
+}: PageConnection): OpenGithubPage {
   const openLink = useOpenLink();
   const { openLaunch } = useConnectorLauncher();
-  const [opened, setOpened] = useState(false);
   const opening = useRef(false);
-  useRereadOnReturn(opened, reread);
   return (account, url) => {
     if (opening.current) return;
-    setOpened(true);
     const open = () => void openLink(url, "account", null);
     // GitHub shows the page to one of the person's users and hides it from the
     // others, so the browser asks which one first. One trip at a time does.
@@ -50,5 +47,22 @@ export function useGithubAccountPage(
       .finally(() => {
         opening.current = false;
       });
+  };
+}
+
+/**
+ * Opens an account's page on GitHub, and rereads what is shown here each time
+ * the person returns to the app from then on.
+ */
+export function useGithubAccountPage(
+  connection: PageConnection,
+  reread: () => Promise<void>,
+): OpenGithubPage {
+  const openPage = useOpenGithubPage(connection);
+  const [opened, setOpened] = useState(false);
+  useRereadOnReturn(opened, reread);
+  return (account, url) => {
+    setOpened(true);
+    openPage(account, url);
   };
 }

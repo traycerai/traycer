@@ -95,6 +95,18 @@ export const githubRepositoryNamesReaderSchema = lazySchema(() =>
 );
 export type GithubRepositoryNames = z.infer<typeof githubRepositoryNamesSchema>;
 
+/**
+ * `GET /reach/:owner/:name`. Whether the repository is one of those an account
+ * connected here gives the environment's bots.
+ */
+export const githubRepositoryReachSchema = lazySchema(() =>
+  z.strictObject({ reached: z.boolean() }),
+);
+export const githubRepositoryReachReaderSchema = lazySchema(() =>
+  githubRepositoryReachSchema.strip(),
+);
+export type GithubRepositoryReach = z.infer<typeof githubRepositoryReachSchema>;
+
 const partialLossSchema = lazySchema(() =>
   z.strictObject({
     accountLogin: z.string().min(1),

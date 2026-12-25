@@ -941,6 +941,20 @@ describe("focused-copies tool calls", () => {
     }
   });
 
+  it("keeps the repository a connector proposal asks for", () => {
+    const repository = { state: "added", owner: "acme", name: "billing" };
+
+    const copy = toolCallCopy(
+      parseTool({
+        blockId: "t-repository-proposal",
+        toolName: "traycer_propose_connector",
+        connectorProposal: { ...CONNECTOR_PROPOSAL_STAMP, repository },
+      }),
+    );
+
+    expect(copy.connectorProposal?.repository).toEqual(repository);
+  });
+
   it("uses renderer precedence for competing proposal, send, artifact, and skill stamps", () => {
     const triggerWins = toolCallCopy(
       parseTool({

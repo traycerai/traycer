@@ -20,6 +20,17 @@ export const environmentQueryKeys = {
       ...environmentQueryKeys.githubAccounts(environmentId, viewerId),
       "list",
     ] as const,
+  githubRepositoryReach: (
+    environmentId: string,
+    viewerId: string,
+    repository: { readonly owner: string; readonly name: string },
+  ) =>
+    [
+      ...environmentQueryKeys.githubAccounts(environmentId, viewerId),
+      "reach",
+      repository.owner,
+      repository.name,
+    ] as const,
   githubRepositoryNames: (
     environmentId: string,
     viewerId: string,
