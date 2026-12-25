@@ -1,4 +1,5 @@
 import {
+  drawsRequestCard,
   sliceBlockIndicesHomedToCards,
   type FocusedRowClass,
 } from "@traycer/protocol/persistence/chat-transcript/bots-view";
@@ -663,10 +664,7 @@ function turnDetails(
  */
 export function isPersonBubble(block: OpenContentBlock): boolean {
   if (block.type !== "tool_call") return false;
-  const request = block.request ?? null;
-  if (request !== null && (request.input !== null || request.secret !== null)) {
-    return false;
-  }
+  if (drawsRequestCard(block)) return false;
   return personMessageOf(block) !== null;
 }
 
