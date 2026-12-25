@@ -1,13 +1,19 @@
+// The support file registers the mocks the other imports must load behind.
+import {
+  BOT,
+  closeSettings,
+  readList,
+  dropTaskHandle,
+  setupHeldTask,
+  taskHandle,
+} from "./bot-over-settings-test-support";
 import {
   deferred,
   triggerInput,
   dialogState,
   setupDialogChannelsHooks,
-  BOT_ID,
   EPIC_ID,
   HOST_ID,
-  KEY,
-  OWNER_ID,
 } from "@/components/task-bots/__tests__/bot-settings-dialog-channels-support";
 import {
   G1_ROW,
@@ -19,14 +25,10 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Toaster } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
-import {
-  recordNegotiatedStreamMethodVersions,
-  resetNegotiatedStreamVersions,
-} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import { recordNegotiatedStreamMethodVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
-import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   createServer,
   DISABLED_SLACK,
@@ -41,132 +43,20 @@ import {
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
-import {
-  getEpicSessionController,
-  installEpicSessionControllerEnvironment,
-} from "@/lib/registries/epic-session-controller";
-import {
-  __getOpenEpicRegistryForTests,
-  EpicSessionContext,
-  handleHostIds,
-} from "@/lib/registries/epic-session-registry";
-import { defaultTestEpicSessionEnvironment } from "@/lib/registries/test-support/epic-session-controller-test-support";
-import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
-import {
-  openStoreForTest,
-  type OpenedStoreForTest,
-} from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { BotOverSettings } from "../bot-over-settings";
 import { ConnectorBotList } from "../connector-bots";
 import { ConnectorRow } from "../connector-list-row";
 
-/** The session a held task is given; null: it can't be built. */
-const built = vi.hoisted((): { handle: OpenedStoreForTest | null } => ({
-  handle: null,
-}));
-
-vi.mock(
-  "@/lib/registries/epic-session-handle-factory",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/lib/registries/epic-session-handle-factory")
-    >()),
-    createEpicSessionHandle: () => {
-      if (built.handle === null) throw new Error("the worker did not start");
-      return built.handle;
-    },
-  }),
-);
-vi.mock("@tanstack/react-router", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
-  useNavigate: () => () => Promise.resolve(),
-}));
-
 setupDialogChannelsHooks();
-
-const BOT = { ...KEY, title: "Triage Bot" };
-const closeSettings = vi.fn();
-
-function taskHandle(): OpenedStoreForTest {
-  if (built.handle === null) throw new Error("no session for the task");
-  return built.handle;
-}
-
-/** The task's chat list arrives, with the bot in it or without. */
-function readList(withBot: boolean): void {
-  const chats = withBot
-    ? [
-        chatProjection(BOT_ID, {
-          title: BOT.title,
-          userId: OWNER_ID,
-          hostId: HOST_ID,
-          chatKind: "bot",
-        }),
-      ]
-    : [];
-  act(() => {
-    taskHandle().store.setState({
-      chats: {
-        allIds: chats.map((chat) => chat.id),
-        byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
-      },
-      snapshotLoaded: true,
-      chatRecordListAuthoritative: true,
-      permissionRole: "owner",
-    });
-  });
-}
-
-beforeEach(() => {
-  mountTestSelectionAuthority({
-    hosts: [
-      { hostId: HOST_ID, kind: "local", teamOwned: false, route: "direct" },
-    ],
-    localHostId: HOST_ID,
-    readyComputers: [HOST_ID],
-  });
-  installEpicSessionControllerEnvironment({
-    ...defaultTestEpicSessionEnvironment(),
-    artifactIndexLane: null,
-  });
-  built.handle = openStoreForTest({
-    epicId: EPIC_ID,
-    userId: "user-1",
-    factories: silentLaneFactories(),
-    writeCommand: null,
-  });
-  handleHostIds.set(built.handle, HOST_ID);
-  closeSettings.mockClear();
-  setSystemTabModalApi({
-    active: {
-      kind: "settings",
-      section: "mcp-servers",
-    },
-    openSettings: () => undefined,
-    openHistory: () => undefined,
-    close: closeSettings,
-    setSection: () => undefined,
-    isOverlayActive: (kind) => kind === "settings",
-  });
-});
-
-afterEach(() => {
-  setSystemTabModalApi(null);
-  resetNegotiatedStreamVersions();
-  __getOpenEpicRegistryForTests().disposeAll();
-  built.handle?.dispose();
-  built.handle = null;
-});
+setupHeldTask();
 
 interface Page {
   /** The Settings page with the connector's row is on screen. */
   readonly shown: boolean;
   /** The bots the connector's row lists. */
   readonly bots: ReadonlyArray<typeof BOT>;
-  /** A second Settings page is drawn, as one the bot's window opened. */
-  readonly stacked: boolean;
   /** The bot's task also has a tab in this window. */
   readonly taskTab: boolean;
 }
@@ -174,7 +64,6 @@ interface Page {
 const PAGE: Page = {
   shown: true,
   bots: [BOT],
-  stacked: false,
   taskTab: false,
 };
 
@@ -191,7 +80,6 @@ function SettingsPage(props: Page): ReactNode {
           <BotOverSettings />
         </>
       ) : null}
-      {props.stacked ? <BotOverSettings /> : null}
       {props.taskTab ? (
         <EpicSessionContext.Provider value={taskHandle()}>
           <EpicViewTabContext.Provider value="task-tab">
@@ -237,6 +125,7 @@ function openOnForm(on: TriggersOpening): void {
       initialTab: "triggers",
       triggersOn: on,
       opener: editBot(),
+      releaseAnchor: null,
     });
   });
   readList(true);
@@ -286,8 +175,7 @@ describe("a bot opened over Settings", () => {
       const user = userEvent.setup();
       const loadable = failure !== "a task that can't be loaded";
       if (!loadable) {
-        built.handle?.dispose();
-        built.handle = null;
+        dropTaskHandle();
       }
       renderPage(sentryServer(), false);
       await user.click(editBot());
@@ -350,24 +238,6 @@ describe("a bot opened over Settings", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     },
   );
-
-  it("is drawn once, and stays, under a Settings page its window opens", async () => {
-    const user = userEvent.setup();
-    const page = renderPage(sentryServer(), false);
-    await user.click(editBot());
-    readList(true);
-    await screen.findByRole("dialog");
-
-    page.change({ stacked: true });
-    expect(screen.getAllByRole("dialog", { hidden: true })).toHaveLength(1);
-    await act(async () => {
-      page.change({ stacked: false });
-      await Promise.resolve();
-    });
-
-    expect(targetOpen()).toBe(true);
-    expect(screen.getByRole("dialog")).toBeDefined();
-  });
 
   it.each(["Cancel", "Save"])(
     "opens on a new trigger's form, and %s closes the window",

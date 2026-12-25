@@ -99,6 +99,7 @@ import {
   useConfigurationIsPersonal,
   useConfigurationSource,
 } from "./configuration-source";
+import { BotOverSettings } from "./bot-over-settings";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { ConnectorList, ConnectorListControls } from "./connector-list";
@@ -194,11 +195,17 @@ export function EnvironmentMcpServersPage(props: {
     );
   }
   return (
-    <EnvironmentMcpServers
-      key={`${configurationKey}:${services.viewKey}`}
-      services={services}
-      visit={props.visit}
-    />
+    <>
+      <EnvironmentMcpServers
+        key={`${configurationKey}:${services.viewKey}`}
+        services={services}
+        visit={props.visit}
+      />
+      {/* Beside the list, which is drawn anew when the sign-in is renewed: what
+          the person has typed in a bot's window must outlive that. A page the
+          window opens itself is a visit. */}
+      {props.visit === undefined ? <BotOverSettings /> : null}
+    </>
   );
 }
 

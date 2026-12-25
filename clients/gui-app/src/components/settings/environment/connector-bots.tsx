@@ -15,6 +15,7 @@ import {
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import type { ConnectorBots } from "./connector-list-model";
+import { returnToConnector } from "./use-connector-focus";
 
 /** Opens the list of the bots that use a connector. */
 export function ConnectorBotsButton(props: {
@@ -101,6 +102,7 @@ export function ConnectorBotList(props: {
                 initialTab: channels ? "channels" : "triggers",
                 triggersOn: null,
                 opener: event.currentTarget,
+                releaseAnchor: returnToConnector(event.currentTarget),
               })
             }
           >

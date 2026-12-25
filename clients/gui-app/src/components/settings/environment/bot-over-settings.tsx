@@ -27,17 +27,8 @@ interface HeldBot {
 
 /** Draws the bot that was opened over this Settings page. */
 export function BotOverSettings(): ReactNode {
-  // A bot's window can open a Settings page over itself. That page leaves the
-  // window to the one below.
-  const [aboveBot] = useState(
-    () => useBotSettingsDialogStore.getState().target !== null,
-  );
   const target = useBotSettingsDialogStore((state) => state.target);
-  if (
-    aboveBot ||
-    target?.holderId === undefined ||
-    target.botOwnerKey === undefined
-  )
+  if (target?.holderId === undefined || target.botOwnerKey === undefined)
     return null;
   const { taskId, holderId, botChatId, botOwnerKey, opening } = target;
   return (

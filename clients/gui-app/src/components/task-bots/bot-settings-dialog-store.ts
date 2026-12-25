@@ -201,9 +201,11 @@ export function openBotOverSettings(request: {
   readonly initialTab: "channels" | "triggers";
   readonly triggersOn: TriggersOpening | null;
   readonly opener: HTMLElement;
+  /** Called once the bot has closed and given focus back. */
+  readonly releaseAnchor: (() => void) | null;
 }): void {
   if (useBotSettingsDialogStore.getState().target !== null) return;
-  const { bot, initialTab, triggersOn, opener } = request;
+  const { bot, initialTab, triggersOn, opener, releaseAnchor } = request;
   openBotView({
     taskId: bot.taskId,
     botChatId: bot.botChatId,
@@ -213,7 +215,7 @@ export function openBotOverSettings(request: {
     initialTab,
     triggersOn,
     opener,
-    releaseAnchor: null,
+    releaseAnchor,
   });
 }
 

@@ -1042,7 +1042,11 @@ function useFocusKept(writing: boolean): void {
   const dropped = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const focused = document.activeElement;
-    if (focused instanceof HTMLElement && focused.matches(":disabled")) {
+    if (
+      writing &&
+      focused instanceof HTMLElement &&
+      focused.matches(":disabled")
+    ) {
       dropped.current = focused;
     }
     if (writing || dropped.current === null) return;
