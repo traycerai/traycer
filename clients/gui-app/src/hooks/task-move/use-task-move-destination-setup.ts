@@ -13,6 +13,7 @@ import {
   environmentCloudQuery,
   useEnvironmentCloudOwnRead,
 } from "@/hooks/environment/use-environment-cloud";
+import { useEnvironmentSecretsReachComputers } from "@/hooks/environment/team/use-environment-secret-access";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useSecretsRead } from "@/hooks/environment/use-environment-secrets-calls";
 import { useWindowHostOwnership } from "@/hooks/environment/use-window-host-is-team-computer";
@@ -27,6 +28,8 @@ import type { MoveDestinationAccess } from "@/lib/task-move/task-move-overview";
 interface TaskMoveDestinationSetup {
   readonly access: MoveDestinationAccess;
   readonly secrets: DestinationSecretsRead;
+  /** The service gives these secrets to the destination's computers too. */
+  readonly secretsReachComputers: boolean;
   readonly connectors: DestinationConnectorsRead;
   readonly refresh: () => void;
 }
@@ -77,6 +80,10 @@ export function useTaskMoveDestinationSetup(input: {
     enabled: canRead,
     poll: false,
   });
+
+  const secretsReachComputers = useEnvironmentSecretsReachComputers(
+    canRead ? resolvedEnvironmentId : null,
+  );
 
   const connectorServices = useConnectorServices(
     canRead ? resolvedEnvironmentId : null,
@@ -193,6 +200,7 @@ export function useTaskMoveDestinationSetup(input: {
   return {
     access: { canEdit, transportReadOnly },
     secrets,
+    secretsReachComputers,
     connectors,
     refresh,
   };

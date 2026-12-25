@@ -201,6 +201,7 @@ export const INPUTS: MoveInputs = {
   runningShellChatIds: new Set(),
   destinationAccess: { canEdit: true, transportReadOnly: false },
   destinationSecrets: { status: "ok", names: new Set() },
+  secretsReachComputers: false,
   destinationConnectors: {
     services: { status: "ok", services: [] },
     servers: { status: "ok", servers: [] },

@@ -20,6 +20,7 @@ import {
 const harness = vi.hoisted(() => ({
   access: { canEdit: true, transportReadOnly: false },
   secrets: { status: "ok", names: new Set<string>() } as DestinationSecretsRead,
+  secretsReachComputers: false,
   connectors: {
     services: { status: "ok", services: [] },
     servers: { status: "ok", servers: [] },
@@ -66,6 +67,7 @@ vi.mock("@/hooks/task-move/use-task-move-destination-setup", () => ({
     return {
       access: harness.access,
       secrets: harness.secrets,
+      secretsReachComputers: harness.secretsReachComputers,
       connectors: harness.connectors,
       refresh: vi.fn(),
     };
@@ -169,6 +171,7 @@ beforeEach(() => {
   useSettingsEnvironmentPickStore.getState().setPick(null);
   harness.access = { canEdit: true, transportReadOnly: false };
   harness.secrets = { status: "ok", names: new Set() };
+  harness.secretsReachComputers = false;
   harness.connectors = {
     services: { status: "ok", services: [] },
     servers: { status: "ok", servers: [] },
@@ -304,6 +307,41 @@ describe("TaskMoveSetupStrip", () => {
     expect(screen.getAllByText("Open on a Personal computer")).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "Open Secrets ↗" })).toBeNull();
   });
+
+  it.each([
+    { target: "a computer", targetIsSandbox: false, line: "Secret" },
+    { target: "a sandbox", targetIsSandbox: true, line: "Sandbox secret" },
+  ])(
+    "sends a missing secret to Secrets for $target once secrets reach computers, and clears it when saved",
+    async ({ targetIsSandbox, line }) => {
+      const user = userEvent.setup();
+      harness.secretsReachComputers = true;
+      saveSetup("move-1");
+      const record = useTaskMoveSetupStore
+        .getState()
+        .records.get("user-me\ntask-1\nmove-1");
+      if (record === undefined) throw new Error("expected setup record");
+      useTaskMoveSetupStore.getState().saveRecord({
+        ...record,
+        targetHostLabel: "MacBook",
+        targetIsSandbox,
+        snapshot: { ...snapshot, mcpServers: [] },
+      });
+      const view = mount();
+      await user.click(
+        await screen.findByRole("button", { name: "Review setup" }),
+      );
+      expect(screen.getByText(`Release helper · ${line}`)).toBeTruthy();
+      expect(document.body.textContent).not.toContain("on MacBook");
+      expect(screen.queryByRole("button", { name: "Open bot" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Open Secrets ↗" }));
+      expect(harness.navigate).toHaveBeenCalledWith("secrets");
+      view.unmount();
+      harness.secrets = { status: "ok", names: new Set(["API_KEY"]) };
+      mount();
+      expect(screen.queryByTestId("task-move-setup-strip")).toBeNull();
+    },
+  );
 
   it("keeps destination read failures neutral and live configuration clears setup", async () => {
     const user = userEvent.setup();

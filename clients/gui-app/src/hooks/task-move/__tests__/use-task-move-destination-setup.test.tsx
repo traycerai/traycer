@@ -19,6 +19,8 @@ const harness = vi.hoisted(() => ({
     readonly state: "active" | "removed";
     readonly kind: string;
   }>,
+  /** The environment whose secrets reach its computers. */
+  reachIn: null as string | null,
   servicesState: "loading" as "loading" | "error" | "denied" | "ok",
   serverState: "loading" as "loading" | "error" | "ok",
   refetchServices: vi.fn(),
@@ -85,6 +87,10 @@ vi.mock("@/hooks/environment/use-environment-secrets-calls", () => ({
     isError: harness.secretsState === "error",
   }),
 }));
+vi.mock("@/hooks/environment/team/use-environment-secret-access", () => ({
+  useEnvironmentSecretsReachComputers: (environmentId: string | null) =>
+    environmentId !== null && environmentId === harness.reachIn,
+}));
 vi.mock("@/hooks/environment/use-connector-services", () => ({
   useConnectorServices: () => ({
     data: harness.servicesState === "ok" ? { connectors: [] } : undefined,
@@ -128,6 +134,7 @@ beforeEach(() => {
   harness.ownership = "not-team";
   harness.secretsState = "loading";
   harness.secretRows = [];
+  harness.reachIn = null;
   harness.servicesState = "loading";
   harness.serverState = "loading";
   harness.refetchServices.mockReset();
@@ -206,6 +213,21 @@ describe("useTaskMoveDestinationSetup", () => {
       status: "ok",
       names: new Set(["VISIBLE", "VARIABLE"]),
     });
+  });
+
+  it("says whether the destination's own secrets reach its computers, once it may be read", () => {
+    const reach = (enabled: boolean, kind: "team" | "personal") => {
+      const { result } = readSetup(enabled, kind);
+      cleanup();
+      return result.current.secretsReachComputers;
+    };
+    expect(reach(true, "team")).toBe(false);
+    harness.reachIn = "env-acme";
+    expect(reach(true, "team")).toBe(true);
+    expect(reach(true, "personal")).toBe(false);
+    expect(reach(false, "team")).toBe(false);
+    harness.environmentState = "missing";
+    expect(reach(true, "team")).toBe(false);
   });
 
   it("returns destination edit access and transport read-only independently", () => {

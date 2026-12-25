@@ -65,6 +65,8 @@ interface SetupDestination {
     readonly label: string;
     readonly sandbox: boolean;
   } | null;
+  /** The service gives the destination's secrets to its computers too. */
+  readonly secretsReachComputers: boolean;
 }
 
 export interface PreMoveBindingRow {
@@ -138,9 +140,10 @@ export interface CapturedMoveSetupSnapshot {
 
 export type PostMoveSetupItem =
   | {
-      readonly kind: "sandbox-secret";
+      readonly kind: "environment-secret";
       readonly id: string;
       readonly key: string;
+      readonly targetIsSandbox: boolean;
       readonly bots: ReadonlyArray<SetupBotRef>;
       readonly canEdit: boolean;
       readonly readOnlyLine: string | null;
@@ -479,11 +482,9 @@ function appendSecretSummaryParts(
   secrets: ReadonlyArray<PreMoveSecretRow>,
   targetHostLabel: string | null,
 ): void {
-  const sandboxMissing = secrets.filter((s) => s.status === "missing");
-  if (sandboxMissing.length > 0) {
-    parts.push(
-      plural(sandboxMissing.length, "secret missing", "secrets missing"),
-    );
+  const missing = secrets.filter((s) => s.status === "missing");
+  if (missing.length > 0) {
+    parts.push(plural(missing.length, "secret missing", "secrets missing"));
   }
   const physical = secrets.filter((s) => s.status === "check-on-host");
   if (physical.length === 1) {
@@ -617,6 +618,7 @@ function collectMovingDependencies(
 function classifyPreMoveSecrets(input: {
   readonly secretBotsByKey: ReadonlyMap<string, ReadonlyArray<SetupBotRef>>;
   readonly targetHost: SetupDestination["targetHost"];
+  readonly secretsReachComputers: boolean;
   readonly destinationSecrets: DestinationSecretsRead;
   readonly alreadyConfigured: AlreadyConfiguredItem[];
 }): PreMoveSecretRow[] {
@@ -625,8 +627,12 @@ function classifyPreMoveSecrets(input: {
   const targetHostLabel = targetHost?.label ?? null;
 
   for (const [key, bots] of input.secretBotsByKey) {
-    if (targetHost !== null && !targetHost.sandbox) {
-      // Physical hosts do not receive broker secrets; verify locally on the computer.
+    if (
+      targetHost !== null &&
+      !targetHost.sandbox &&
+      !input.secretsReachComputers
+    ) {
+      // The computer gets none of the destination's secrets; verify locally on it.
       rows.push({
         id: `secret:${key}`,
         key,
@@ -777,6 +783,7 @@ export function buildPreMoveSetup(input: {
   const secrets = classifyPreMoveSecrets({
     secretBotsByKey,
     targetHost: destination.targetHost,
+    secretsReachComputers: destination.secretsReachComputers,
     destinationSecrets,
     alreadyConfigured,
   });
@@ -834,6 +841,7 @@ function buildPostMoveSecretItems(input: {
     readonly canEdit: boolean;
     readonly targetHostLabel: string;
     readonly targetIsSandbox: boolean;
+    readonly secretsReachComputers: boolean;
   };
   readonly readOnlyLine: string | null;
   readonly destinationSecrets: DestinationSecretsRead;
@@ -847,7 +855,7 @@ function buildPostMoveSecretItems(input: {
 
   for (const secret of input.secrets) {
     const bots = input.resolveBots(secret.botIds);
-    if (!destination.targetIsSandbox) {
+    if (!destination.targetIsSandbox && !destination.secretsReachComputers) {
       const primaryChatId = secret.botIds[0] ?? "";
       if (primaryChatId.length === 0) continue;
       items.push({
@@ -867,9 +875,10 @@ function buildPostMoveSecretItems(input: {
     if (destinationSecrets.status !== "ok") continue;
     if (destinationSecrets.names.has(secret.key)) continue;
     items.push({
-      kind: "sandbox-secret",
-      id: `sandbox-secret:${secret.key}`,
+      kind: "environment-secret",
+      id: `environment-secret:${secret.key}`,
       key: secret.key,
+      targetIsSandbox: destination.targetIsSandbox,
       bots,
       canEdit: destination.canEdit,
       readOnlyLine: input.readOnlyLine,
@@ -956,6 +965,7 @@ export function buildPostMoveSetup(input: {
     readonly transportReadOnly: boolean;
     readonly targetHostLabel: string;
     readonly targetIsSandbox: boolean;
+    readonly secretsReachComputers: boolean;
   };
   readonly destinationSecrets: DestinationSecretsRead;
   readonly destinationConnectors: DestinationConnectorsRead;
@@ -991,6 +1001,7 @@ export function buildPostMoveSetup(input: {
             canEdit,
             targetHostLabel: destination.targetHostLabel,
             targetIsSandbox: destination.targetIsSandbox,
+            secretsReachComputers: destination.secretsReachComputers,
           },
           readOnlyLine,
           destinationSecrets,
