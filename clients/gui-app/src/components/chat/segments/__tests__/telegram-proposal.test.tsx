@@ -672,7 +672,7 @@ describe("a bot's request to be added to a Telegram group", () => {
     [
       "in a bot's conversation",
       true,
-      "Add Triage Bot to Launch teamAdded",
+      "Add Triage Bot to Launch team",
       ["AddedLaunch team"],
     ],
     ["outside one", false, "Add Triage Bot to Launch teamAdded", []],
@@ -773,7 +773,7 @@ describe("a bot's request to be added to a Telegram group", () => {
   );
 
   it.each([
-    ["in a bot's conversation", true, "Launch teamAdded", ["AddedLaunch team"]],
+    ["in a bot's conversation", true, "Launch team", ["AddedLaunch team"]],
     ["outside one", false, "Launch teamAdded", []],
   ] as const)(
     "shows Added and the group's name in a chat without a bot, %s",

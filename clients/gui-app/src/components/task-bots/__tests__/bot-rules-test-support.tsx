@@ -92,6 +92,25 @@ export function nameOnly(name: string): ConnectorInUseItem {
   };
 }
 
+/** A bot's own Telegram bot, and a group it hears everything in. */
+export const TELEGRAM_IN_USE: ConnectorInUseItem[] = [
+  {
+    botChatId: ITEM_BOT_CHAT,
+    provider: "telegram",
+    bindingId: null,
+    name: "Telegram",
+    kind: "channel",
+    stays: "release_notes_bot",
+  },
+  {
+    botChatId: ITEM_BOT_CHAT,
+    provider: "telegram",
+    bindingId: "group-1",
+    name: "Launch team · All messages",
+    kind: "trigger",
+  },
+];
+
 /** What a removal names of each item. */
 export function removedItems(
   items: ReadonlyArray<ConnectorInUseItem>,

@@ -32,6 +32,7 @@ import {
   signOut,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import {
+  TELEGRAM_IN_USE,
   BOT_OWNER,
   createRulesServer,
   createSpine,
@@ -354,6 +355,27 @@ describe("<ArchiveBotDialog /> what it removes", () => {
       expect(server.removals()).toEqual([
         botWrite(BOT_ID, [nameOnly("releasebot")]),
       ]),
+    );
+  });
+
+  it("says that a Telegram bot stays in Telegram, and takes it from the bot", async () => {
+    const { server, onArchived } = mountDialog(
+      createRulesServer(TELEGRAM_IN_USE),
+      [],
+    );
+    expect(await screen.findAllByText(/stays in your Telegram/u)).toHaveLength(
+      1,
+    );
+    expect(
+      screen.getByText(
+        "@release_notes_bot stays in your Telegram until you delete it there.",
+      ),
+    ).not.toBeNull();
+    expect(listedNames()).toEqual(["Telegram", "Launch team · All messages"]);
+    await confirm();
+    await waitFor(() => expect(onArchived).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(server.removals()).toEqual([botWrite(BOT_ID, TELEGRAM_IN_USE)]),
     );
   });
 

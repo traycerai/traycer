@@ -16,6 +16,7 @@ import {
   signOut,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import {
+  TELEGRAM_IN_USE,
   BOT_OWNER,
   createRulesServer,
   createSpine,
@@ -142,6 +143,15 @@ describe("<DeleteBotDialog /> what goes with the bot", () => {
         .getAllByRole("listitem")
         .map((item) => item.textContent),
     ).toEqual(["Alerts", "Deploys"]);
+  });
+
+  it("says that a Telegram bot stays in Telegram", async () => {
+    mountDialog([BOT], createRulesServer(TELEGRAM_IN_USE), () => undefined);
+    expect(
+      await screen.findByText(
+        "@release_notes_bot stays in your Telegram until you delete it there.",
+      ),
+    ).not.toBeNull();
   });
 
   it("lists and counts a name that has no rule", async () => {

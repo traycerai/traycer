@@ -12,7 +12,7 @@ import type { BotRulesListChoice } from "@/hooks/bot-connectors/use-bot-rules-li
 
 /**
  * What an archive or a delete removes from the services that reach the bot,
- * with "Don't ask again" under it. Nothing while there is nothing to list,
+ * and what stays there, with "Don't ask again" under it. Nothing while there is nothing to list,
  * and nothing for a person who ticked that box here before.
  */
 export function BotRulesList(props: {
@@ -40,6 +40,13 @@ export function BotRulesList(props: {
           </li>
         ))}
       </ul>
+      {rules.map(({ stays }) =>
+        stays === undefined ? null : (
+          <p key={stays} className="wrap-anywhere">
+            {`@${stays} stays in your Telegram until you delete it there.`}
+          </p>
+        ),
+      )}
       <div className="flex items-center gap-2">
         <Checkbox
           id={checkboxId}
