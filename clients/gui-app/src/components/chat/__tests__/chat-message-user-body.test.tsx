@@ -3173,6 +3173,37 @@ describe("<UserMessageBody /> a message from a place outside", () => {
     expect(headLine(outsideMessage(external))).toBe(line);
   });
 
+  it.each([
+    {
+      external: {
+        place: { ...PLACE, kind: "direct" as const, name: "Priya Shah" },
+      },
+      line: "Priya Shah · private chat",
+    },
+    {
+      external: {
+        place: { ...PLACE, kind: "group" as const, name: "Launch team" },
+        note: { kind: "level" as const, level: "everything" as const },
+      },
+      line: "Priya Shah set Launch team to All messages",
+    },
+  ])("says in Telegram's words $line", ({ external, line }) => {
+    render(
+      <UserMessageBody
+        actions={null}
+        message={outsideMessage({
+          ...external,
+          sender: { displayName: "Priya Shah", provider: "telegram" },
+        })}
+      />,
+    );
+
+    expect(
+      screen.getByRole("img", { name: "Telegram" }).nextElementSibling
+        ?.textContent,
+    ).toBe(line);
+  });
+
   const FROM = new Date(2026, 5, 10, 9, 0).getTime();
   const TO = new Date(2026, 5, 10, 9, 45).getTime();
 

@@ -54,6 +54,7 @@ import {
   NO_PLACES,
   answerPlaces,
   isPlacesRequest,
+  placesGateFor,
   type PlacesState,
 } from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import { MarkTask } from "@/components/task-bots/__tests__/mark-task";
@@ -1528,10 +1529,9 @@ export function createServer(init: Partial<ServerState>): Server {
       await state.bindingUpdateGate;
       return committed;
     }
-    const gate =
-      request.op === "places.update"
-        ? state.placeUpdateGate
-        : gateFor(state, request);
+    const gate = isPlacesRequest(request)
+      ? placesGateFor(state, request)
+      : gateFor(state, request);
     if (gate !== null) await gate;
     if (request.op === "bindings.remove") {
       state.removalAnsweredAt = requests.length;

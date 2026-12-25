@@ -88,12 +88,11 @@ function showTab(name: string): void {
 
 describe("opening a bot's listening", () => {
   it.each([
-    ["Slack", "slack"],
-    ["Telegram", "telegram"],
+    ["Slack", "slack", PANEL],
+    ["Telegram", "telegram", "Telegram"],
   ] as const)(
     "opens Channels with %s's panel, once",
-    async (name, provider) => {
-      const panel = `Listening in ${name}`;
+    async (name, provider, panel) => {
       const user = userEvent.setup();
       openWindowWith(listeningServer(), "user-1", () => {
         openBotListening(EPIC_ID, BOT_ID, provider, document.body);
@@ -116,19 +115,20 @@ describe("opening a bot's listening", () => {
 
   it("gives way to Telegram's code to scan, and that to it", async () => {
     const scan = { name: "Scan to open it on your phone" };
-    const panel = { name: "Listening in Telegram" };
+    // The code's own panel has the same name.
+    const places = { name: "What it hears" };
     const user = userEvent.setup();
     openWindowWith(listeningServer(), "user-1", () => {
       openBotListening(EPIC_ID, BOT_ID, "telegram", document.body);
     });
-    await screen.findByRole("dialog", panel);
+    await screen.findByRole("list", places);
 
     await user.click(screen.getByRole("button", { name: "Open in Telegram" }));
     await screen.findByRole("img", scan);
-    expect(screen.queryByRole("dialog", panel)).toBeNull();
+    expect(screen.queryByRole("list", places)).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "Telegram settings" }));
-    await screen.findByRole("dialog", panel);
+    await screen.findByRole("list", places);
     expect(screen.queryByRole("img", scan)).toBeNull();
   });
 

@@ -1,6 +1,7 @@
 import { use, type ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
+import type { PlacesProvider } from "@/hooks/bot-connectors/use-bot-places";
 import { postsIn24h } from "@/components/chat/external-sender-label";
 import { LeaveBotSettingsContext } from "@/components/task-bots/bot-settings-leave";
 import { chatRow, taskChatRole } from "@/components/task-bots/chat-rows";
@@ -22,12 +23,21 @@ function besideReceiver(row: ConnectorPlaceRow): string | null {
   return posts === null ? null : postsIn24h(posts);
 }
 
+/** Who set `row`'s level: "Set by Mia Chen". */
+function setterOf({ setBy }: ConnectorPlaceRow, names: boolean): string | null {
+  if (setBy === null) return null;
+  const who = names && setBy.you === true ? "you" : setBy.name;
+  return `${setBy.how === "set" ? "Set by" : "Asked by"} ${who}`;
+}
+
 /** Who gets the messages, by the name the task's own chat list has. */
 function Receiver(props: {
   readonly bot: ConnectorBotKey;
   readonly row: ConnectorPlaceRow;
+  /** Who set the level, where the service says it on this line. */
+  readonly setter: string | null;
 }): ReactNode {
-  const { bot, row } = props;
+  const { bot, row, setter } = props;
   const leaveSettings = use(LeaveBotSettingsContext);
   const chatId = row.receiverChatId ?? bot.botChatId;
   const role = useMaybeEpicStore((state) => taskChatRole(state, chatId), null);
@@ -35,7 +45,9 @@ function Receiver(props: {
     (state) => chatRow(state.chats.byId, chatId)?.title ?? "",
     "",
   );
-  const beside = besideReceiver(row);
+  const beside = [besideReceiver(row), setter]
+    .filter((part) => part !== null)
+    .join(" · ");
   const thread = row.thread !== null;
   return (
     <div className="mt-0.5 flex min-w-0 items-center text-ui-xs text-muted-foreground">
@@ -65,7 +77,7 @@ function Receiver(props: {
             : displayTitle(title, role === "bot" ? "bot" : "agent")}
         </button>
       )}
-      {beside === null ? null : (
+      {beside === "" ? null : (
         <span
           className={cn(
             "whitespace-pre",
@@ -86,12 +98,15 @@ function Receiver(props: {
  */
 export function ListeningRow(props: {
   readonly bot: ConnectorBotKey;
+  readonly provider: PlacesProvider;
   readonly row: ConnectorPlaceRow;
   /** Closer to its neighbours, in a long list. */
   readonly dense: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const { bot, row } = props;
+  const oneLine = props.provider === "telegram";
+  const setter = setterOf(row, oneLine);
   const untouched =
     row.thread === null &&
     row.receiverChatId === null &&
@@ -108,10 +123,12 @@ export function ListeningRow(props: {
         <div className="truncate text-ui-sm text-foreground">
           {rowTitle(row)}
         </div>
-        {untouched ? null : <Receiver bot={bot} row={row} />}
-        {row.setBy === null ? null : (
+        {untouched ? null : (
+          <Receiver bot={bot} row={row} setter={oneLine ? setter : null} />
+        )}
+        {setter === null || oneLine ? null : (
           <div className="mt-0.5 truncate text-ui-xs text-muted-foreground">
-            {`${row.setBy.how === "set" ? "Set by" : "Asked by"} ${row.setBy.name}`}
+            {setter}
           </div>
         )}
       </div>

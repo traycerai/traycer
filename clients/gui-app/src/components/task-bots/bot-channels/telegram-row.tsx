@@ -217,7 +217,10 @@ export function TelegramRow(
         }}
       />
       {listening.panel === null ? null : (
-        <BotListeningPanel {...listening.panel} />
+        <BotListeningPanel
+          {...listening.panel}
+          about={{ name: props.botName, handle: `@${standing.username}` }}
+        />
       )}
     </ServiceRow>
   );

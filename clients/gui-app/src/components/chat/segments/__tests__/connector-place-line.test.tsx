@@ -69,6 +69,15 @@ describe("ConnectorPlaceLine", () => {
       line: { ...LINE, receiver: { chatId: "worker-1", name: "" } },
       words: "#sentry-alerts → Untitled worker",
     },
+    {
+      what: "a Telegram group",
+      line: {
+        ...LINE,
+        provider: "telegram",
+        place: { id: "-1001", name: "Launch team", kind: "group" as const },
+      },
+      words: "Launch team › Sentry triage",
+    },
   ])("names $what and who hears it", ({ line, words }) => {
     renderInBotChat(<ConnectorPlaceLine line={line} />);
 

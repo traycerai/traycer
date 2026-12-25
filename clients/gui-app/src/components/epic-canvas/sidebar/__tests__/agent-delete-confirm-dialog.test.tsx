@@ -283,6 +283,28 @@ describe("AgentDeleteConfirmDialog", () => {
     ).not.toBeNull();
   });
 
+  it.each([
+    ["group", "Launch team", "Reviewer gets everything in Launch team."],
+    ["direct", "Priya Shah", "Reviewer gets everything in private chats."],
+  ] as const)(
+    "says what the bot takes back of a Telegram %s place",
+    (kind, name, said) => {
+      const given = givenPlace("agent-root", {
+        name,
+        level: "everything",
+        posts: null,
+      });
+      setGivenPlaces("bot-reviewer", "telegram", [
+        { ...given, provider: "telegram", place: { ...given.place, kind } },
+      ]);
+      render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+
+      expect(
+        screen.getByText(`${said} This action cannot be undone.`),
+      ).not.toBeNull();
+    },
+  );
+
   it("adds what a nested agent hears only once nested agents are deleted too", () => {
     setGivenPlaces("bot", "slack", [
       givenPlace("nested-chat", {

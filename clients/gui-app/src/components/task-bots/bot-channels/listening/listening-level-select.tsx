@@ -2,11 +2,9 @@ import { useState, type ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
 import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
-import {
-  LEVEL_LABELS,
-  levelChoices,
-} from "@/components/task-bots/bot-channels/listening/listening-levels";
+import { levelChoices } from "@/components/task-bots/bot-channels/listening/listening-levels";
 import { rowName } from "@/components/task-bots/bot-channels/listening/listening-names";
+import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
 import {
   Select,
   SelectContent,
@@ -46,6 +44,7 @@ export function ListeningLevelSelect(props: {
   const saving = slot.holder !== null;
   const level = slot.holder ?? row.level;
   const choices = levelChoices(props.offered, row.level);
+  const { levels } = listeningWords(props.provider);
   function pick(value: string): void {
     const picked = choices.find((choice) => choice === value);
     if (picked === undefined) return;
@@ -77,7 +76,7 @@ export function ListeningLevelSelect(props: {
         <SelectContent align="end">
           {choices.map((choice) => (
             <SelectItem key={choice} value={choice}>
-              {LEVEL_LABELS[choice]}
+              {levels[choice]}
             </SelectItem>
           ))}
         </SelectContent>

@@ -1,14 +1,29 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { toast } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { TelegramChannelResponse } from "@traycer/protocol/environment/connector-telegram";
 import {
+  chatProjection,
+  coolAllEpics,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
+import {
   BOT,
+  EDITABLE,
   TELEGRAM_CONNECTION_ID,
   TELEGRAM_INSTALL_KEY,
   TELEGRAM_OPEN_LINK,
   createServer,
+  mountInTask,
   opsOf,
   signIn,
   signOut,
@@ -221,7 +236,8 @@ describe("a connected bot's row", () => {
 });
 
 describe("listening in Telegram", () => {
-  const PANEL = "Listening in Telegram";
+  const PANEL = "Telegram";
+  const HEARS = "What it hears";
   const LAUNCH = placeRow({ place: "-100", name: "Launch", kind: "private" });
   const DEPLOY = placeRow({
     place: "-100",
@@ -268,12 +284,163 @@ describe("listening in Telegram", () => {
       .getAllByRole("combobox")
       .map((level) => [level.getAttribute("aria-label"), level.textContent]);
     expect(levels).toEqual([
-      ["What it hears in Launch", "Mentions"],
-      ["What it hears in Deploys", "People’s replies"],
+      ["What it hears in Launch", "Mentions only"],
+      ["What it hears in Deploys", "Every reply"],
     ]);
-    expect(within(panel).getByText("Everywhere else")).not.toBeNull();
-    expect(within(panel).getByText("Who can message")).not.toBeNull();
+    const places = within(panel).getByRole("list", { name: HEARS });
+    expect(within(places).getAllByRole("listitem").at(-1)?.textContent).toBe(
+      "Everywhere elseTriage Bot · Mentions, direct messages, replies",
+    );
+    expect(
+      places.compareDocumentPosition(
+        within(panel).getByText("Who can message"),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
     expect(within(panel).getByText("Dana Reyes")).not.toBeNull();
+  });
+
+  it("says what it hears, and that the bot gets it, where nobody set anything", async () => {
+    const view = mountConnected(CONNECTED, {});
+
+    const panel = await openListening(view);
+
+    expect(
+      within(within(panel).getByRole("list", { name: HEARS }))
+        .getAllByRole("listitem")
+        .map((row) => row.textContent),
+    ).toEqual(["Mentions, direct messages, repliesTriage Bot"]);
+    expect(within(panel).queryByText("In no channels yet")).toBeNull();
+  });
+
+  /** Groups the bot is in, whose names come with the full list. */
+  function inGroups(
+    view: Connected,
+    names: readonly string[],
+    count: number,
+  ): void {
+    view.server.state.places = placesPage({
+      counts: { places: count, threads: 0 },
+    });
+    view.server.state.allPlaces = {
+      root: placesPage({
+        places: names.map((name) =>
+          placeRow({ place: name, name, kind: "group" }),
+        ),
+      }),
+    };
+  }
+
+  it.each([
+    [["Launch team"], 1, "In Launch team"],
+    [["Launch team", "Support"], 2, "In Launch team and Support"],
+    [
+      ["Launch team", "Support", "Ops"],
+      3,
+      "In Launch team, Support and 1 more",
+    ],
+    [
+      ["Launch team", "Support", "Ops"],
+      60,
+      "In Launch team, Support and 58 more",
+    ],
+  ])("names the groups %j of the %i it is in", async (names, count, words) => {
+    const view = mountConnected(CONNECTED, {});
+    inGroups(view, names, count);
+
+    const panel = await openListening(view);
+
+    expect(within(panel).getByRole("button", { name: words })).not.toBeNull();
+  });
+
+  it("counts the groups until their names are read, and lists them all on a press", async () => {
+    const gate = Promise.withResolvers<void>();
+    const view = mountConnected(CONNECTED, {});
+    inGroups(view, ["Launch team", "Support", "Ops"], 3);
+    view.server.state.allPlacesGate = gate.promise;
+    await drawn(view);
+    await view.user.click(
+      screen.getByRole("button", { name: "Telegram settings" }),
+    );
+    const panel = await screen.findByRole("dialog", { name: PANEL });
+    await within(panel).findByRole("button", { name: "3 groups" });
+
+    await release(gate);
+    await view.user.click(
+      await within(panel).findByRole("button", {
+        name: "In Launch team, Support and 1 more",
+      }),
+    );
+
+    const list = within(panel).getByRole("list", { name: "Groups" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(3);
+    expect(within(panel).getAllByRole("heading").at(-1)?.textContent).toBe(
+      "Groups",
+    );
+    expect(
+      within(panel)
+        .getByRole("textbox", { name: "Search groups" })
+        .getAttribute("placeholder"),
+    ).toBe("Search groups");
+  });
+
+  it.each([
+    ["by the reader", { name: "Mia Chen", you: true }, "Set by you"],
+    ["by somebody else", { name: "Mia Chen" }, "Set by Mia Chen"],
+  ])("says beside who gets it that it was set %s", async (_name, by, words) => {
+    onTestFinished(coolAllEpics);
+    const task = warmTask(BOT.taskId, [
+      chatProjection(BOT.botChatId, { title: "Triage Bot", chatKind: "bot" }),
+      chatProjection("agent-1", {
+        title: "Release fixer",
+        chatKind: "agent",
+        parentId: BOT.botChatId,
+      }),
+    ]);
+    const server = createServer({
+      telegram: CONNECTED,
+      places: placesPage({
+        places: [
+          {
+            ...LAUNCH,
+            receiverChatId: "agent-1",
+            setBy: { how: "set", ...by },
+          },
+        ],
+      }),
+    });
+    const user = userEvent.setup();
+    mountInTask(server, EDITABLE, task);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Telegram settings" }),
+    );
+    const panel = await screen.findByRole("dialog", { name: PANEL });
+
+    expect(
+      (await within(panel).findByRole("button", { name: "Release fixer" }))
+        .parentElement?.textContent,
+    ).toBe(`Release fixer · ${words}`);
+  });
+
+  it("puts the bot's handle under the title on a phone alone", async () => {
+    const desktop = mountConnected(CONNECTED, {});
+    expect(
+      within(await openListening(desktop)).queryByText("@triage_bot"),
+    ).toBeNull();
+    cleanup();
+    setWidth(390);
+
+    const phone = mountConnected(CONNECTED, {});
+    await drawn(phone);
+    await phone.user.click(
+      screen.getByRole("button", { name: "Telegram settings" }),
+    );
+    const panel = await screen.findByRole("dialog");
+
+    expect(
+      within(panel).getByText("@triage_bot").previousElementSibling
+        ?.textContent,
+    ).toBe("Telegram");
   });
 
   it("saves a level as Telegram's", async () => {
@@ -282,7 +449,12 @@ describe("listening in Telegram", () => {
     await openListening(view);
 
     openCombobox("What it hears in Launch");
-    chooseOption("Everything");
+    expect(named(screen.getAllByRole("option"))).toEqual([
+      "All messages",
+      "Every reply",
+      "Mentions only",
+    ]);
+    chooseOption("All messages");
 
     await waitFor(() =>
       expect(opsOf(view.server, "places.update").map((r) => r.write)).toEqual([

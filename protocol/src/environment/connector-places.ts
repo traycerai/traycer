@@ -58,6 +58,8 @@ export const connectorPlaceRowSchema = lazySchema(() =>
       .strictObject({
         how: z.enum(["set", "asked"]),
         name: label,
+        /** The reader is who set it. */
+        you: z.boolean().optional(),
       })
       .nullable(),
     /** The version a write names. Null while nothing is stored for it. */
@@ -91,7 +93,11 @@ export const connectorPlacesResponseSchema = lazySchema(() =>
 const rowReaderSchema = lazySchema(() =>
   connectorPlaceRowSchema.strip().extend({
     setBy: z
-      .object({ how: z.enum(["set", "asked"]), name: label })
+      .object({
+        how: z.enum(["set", "asked"]),
+        name: label,
+        you: z.boolean().optional(),
+      })
       .nullable()
       .catch(null),
   }),
