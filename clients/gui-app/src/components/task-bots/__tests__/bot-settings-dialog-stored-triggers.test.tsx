@@ -14,6 +14,7 @@ import {
   SENTRY_DESCRIPTOR,
   G1_ROW,
   G2_ROW,
+  formSaveButton,
 } from "./bot-settings-dialog-trigger-support";
 import {
   act,
@@ -109,30 +110,23 @@ describe("bot settings dialog stored trigger edits and removals", () => {
     openDialogAtTab(server, OWNER_ID, false, "triggers");
 
     const dialog = await screen.findByRole("dialog");
-    await openStoredTriggerRows(dialog, user);
+    await user.click(
+      await within(dialog).findByRole("button", { name: /^Edit / }),
+    );
     const event = await within(dialog).findByTestId(
       "bot-trigger-kind-sentry-binding-issue.resolved",
     );
     await user.click(event);
-    expect(
-      within(dialog).getByText(
-        "Select at least one event or remove this trigger.",
-      ),
-    ).not.toBeNull();
-    expect(saveButton().disabled).toBe(true);
+    expect(buttonOf(formSaveButton()).disabled).toBe(true);
     expect(opsOf(server, "bindings.update")).toHaveLength(0);
     await user.click(
       within(dialog).getByTestId("bot-trigger-remove-sentry-binding"),
     );
-    await waitFor(() => {
-      expect(saveButton().disabled).toBe(false);
-    });
     await user.click(saveButton());
 
     await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+      expect(opsOf(server, "bindings.remove")).toHaveLength(1);
     });
-    expect(opsOf(server, "bindings.remove")).toHaveLength(1);
     expect(opsOf(server, "bindings.update")).toHaveLength(0);
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
   });

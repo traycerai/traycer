@@ -27,6 +27,8 @@ import { botConnectorQueryKeys } from "@/lib/query-keys";
 export function BotTriggersSection(props: {
   readonly onAsk?: (() => void) | null;
   readonly controller: BotTriggersController;
+  /** The bot's computer. */
+  readonly hostId: string;
   readonly bot: ConnectorBotKey | null;
   readonly sandboxRemoved?: boolean;
   /** Whether a trigger's GitLab project is off the Connectors list. */
@@ -108,6 +110,7 @@ export function BotTriggersSection(props: {
                   : cardKey(service)
               }
               service={service}
+              hostId={props.hostId}
               bot={bot}
               controller={controller}
               sandboxRemoved={sandboxRemoved}
@@ -154,8 +157,9 @@ function openFormKey(form: OpenTriggerForm): string {
 
 /**
  * What was pressed to open a form is gone or hidden once it is open, and the
- * form is gone once it closes, so focus moves with them. A person who is
- * somewhere else in the window by then stays there.
+ * form is gone once it closes, so focus moves with them: into the form, then
+ * to its trigger's Edit, or to Add by hand where there is none. A person who
+ * is somewhere else in the window by then stays there.
  */
 function useFormFocus(input: {
   readonly section: RefObject<HTMLElement | null>;
@@ -164,23 +168,26 @@ function useFormFocus(input: {
   readonly formKey: string | null;
 }): void {
   const { section, formRoot, addButton, formKey } = input;
-  const opener = useRef<HTMLElement | null>(null);
   const seen = useRef(formKey);
   useLayoutEffect(() => {
-    if (seen.current === formKey) return;
+    const closed = seen.current;
+    if (closed === formKey) return;
     seen.current = formKey;
     const { activeElement } = document;
     const lost = activeElement === null || activeElement === document.body;
-    const here = section.current?.contains(activeElement) === true;
     if (formKey !== null) {
-      opener.current =
-        here && activeElement instanceof HTMLElement ? activeElement : null;
+      const here = section.current?.contains(activeElement) === true;
       if (lost || here) formRoot.current?.focus();
       return;
     }
     if (!lost) return;
-    const back = opener.current;
-    (back?.isConnected === true ? back : addButton.current)?.focus();
+    // The row is drawn anew, so its button is another one than was pressed.
+    const edit = [
+      ...(section.current?.querySelectorAll<HTMLButtonElement>(
+        "button[data-trigger-edit]",
+      ) ?? []),
+    ].find((button) => button.dataset.triggerEdit === closed);
+    (edit?.disabled === false ? edit : addButton.current)?.focus();
   }, [formKey, section, formRoot, addButton]);
 }
 

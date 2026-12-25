@@ -1,4 +1,6 @@
 import {
+  useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -35,6 +37,10 @@ export type BotTriggerScopeOption = {
   readonly label: string;
   /** Whether the service sends this choice's events to Traycer, where it says. */
   readonly sendsToTraycer?: boolean | undefined;
+  /** The projects this choice touches, where the service says. */
+  readonly projects?:
+    | readonly { readonly key: string; readonly name: string }[]
+    | undefined;
 };
 
 export type BotTriggerScopeOptions = {
@@ -413,4 +419,16 @@ export function useBotTriggerScopeOptions(input: {
     },
     refreshing: query.isFetching && !query.isPending,
   };
+}
+
+/** Reads page after page while `wanted`; one that fails waits for a retry. */
+export function useNextPages(
+  list: BotTriggerScopeOptions,
+  wanted: boolean,
+): void {
+  const next = wanted && list.hasMore && !list.loadingMore && !list.moreFailed;
+  const readNextPage = useEffectEvent(() => void list.loadMore());
+  useEffect(() => {
+    if (next) readNextPage();
+  }, [next]);
 }

@@ -638,6 +638,7 @@ function ConnectorSections(props: {
             saving: props.busy,
             canEdit: triggers.canEdit && !props.busy,
           }}
+          hostId={props.hostId}
           bot={channels.bot}
           sandboxRemoved={sandboxRemoved}
           projectOff={(binding) =>

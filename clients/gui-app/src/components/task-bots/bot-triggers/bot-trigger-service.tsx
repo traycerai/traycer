@@ -30,6 +30,7 @@ import {
   type BotTriggerScopeOption,
   type BotTriggerScopeOptions,
 } from "@/hooks/bot-triggers/use-bot-connector-options";
+import { useNamedService } from "@/hooks/bot-triggers/use-named-service";
 import {
   serviceDraftKey,
   type BotTriggersController,
@@ -108,6 +109,8 @@ function triggerServiceChrome(
 
 export function BotTriggerService(props: {
   readonly service: BotTriggerServiceAdvertisement;
+  /** The bot's computer. */
+  readonly hostId: string;
   readonly bot: ConnectorBotKey;
   readonly controller: BotTriggersController;
   /** Only removing still works once the bot's sandbox is gone. */
@@ -156,6 +159,7 @@ export function BotTriggerService(props: {
         key={form.kind === "edit" ? form.binding.id : "new"}
         form={form}
         service={service}
+        hostId={props.hostId}
         bot={props.bot}
         controller={controller}
         scope={scope}
@@ -235,6 +239,7 @@ export function BotTriggerService(props: {
 function OpenForm(props: {
   readonly form: OpenTriggerForm;
   readonly service: BotTriggerServiceAdvertisement;
+  readonly hostId: string;
   readonly bot: ConnectorBotKey;
   readonly controller: BotTriggersController;
   readonly scope: BotTriggerScopeOptions;
@@ -246,7 +251,8 @@ function OpenForm(props: {
     descriptor: ConnectorBindingSchema,
   ) => void;
 }) {
-  const { bot, controller, form, onRemove, service, ...rest } = props;
+  const { bot, controller, form, hostId, onRemove, service, ...rest } = props;
+  const named = useNamedService(hostId, service);
   const { provider, descriptor } = service;
   const { serviceName } = serviceLabels(service);
   if (form.kind === "new") {
@@ -255,7 +261,7 @@ function OpenForm(props: {
       <TriggerForm
         {...rest}
         label={`New ${serviceName} trigger`}
-        service={service}
+        service={named}
         source={{ bot, provider, installKey: draft.installKey }}
         value={draft}
         placeFixed={false}
@@ -274,7 +280,7 @@ function OpenForm(props: {
     <TriggerForm
       {...rest}
       label={`Edit ${serviceName} trigger`}
-      service={service}
+      service={named}
       source={{ bot, provider, installKey: binding.installKey }}
       value={draft}
       placeFixed={mentions !== null}
