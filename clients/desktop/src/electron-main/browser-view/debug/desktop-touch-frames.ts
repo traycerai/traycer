@@ -444,9 +444,7 @@ export class DesktopTouchFrames {
     const told = this.embedScroll.tell(type, numbered, seconds, density);
     this.fingers.drawnAt(drawnAt);
     const before =
-      type === "touchEnd"
-        ? this.fingers.beforeLift(told.points, this.embedScroll.mayScroll())
-        : null;
+      type === "touchEnd" ? this.fingers.beforeLift(told.points) : null;
     const steps = isAnew
       ? this.fingers.landAnew(told.points)
       : [this.fingers.take(type, told.points)];

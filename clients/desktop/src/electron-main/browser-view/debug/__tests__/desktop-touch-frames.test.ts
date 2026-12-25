@@ -2309,6 +2309,7 @@ describe("the finger count after the debugger puts fingers down", () => {
 
     expect(touches().slice(down)).toEqual([
       sent("touchMove", [0, 1], undefined),
+      sent("touchMove", [0, 1], undefined),
       sent("touchEnd", [0], undefined),
       sent("touchEnd", [], undefined),
     ]);
@@ -2319,8 +2320,6 @@ describe("the finger count after the debugger puts fingers down", () => {
       where: "the tab's page",
       place: (finger: typeof first) => finger,
       sessionId: undefined,
-      joined: 2,
-      nudges: [],
     },
     {
       where: "an embedded page",
@@ -2330,12 +2329,10 @@ describe("the finger count after the debugger puts fingers down", () => {
         y: 260,
       }),
       sessionId: expect.any(String),
-      joined: 2,
-      nudges: ["touchMove"],
     },
   ])(
     "takes the finger a touchEnd names for the one lifted, on $where, and lifts one unused finger for the next to join",
-    async ({ place, sessionId, joined, nudges }) => {
+    async ({ place, sessionId }) => {
       const { dispatch, touches } = await readyTouches();
 
       await dispatch(touchCommand("touchStart", [place(first), place(second)]));
@@ -2345,9 +2342,9 @@ describe("the finger count after the debugger puts fingers down", () => {
       expect(touches()).toEqual([
         sent("touchStart", [0, 1], sessionId),
         evening(sessionId),
-        ...nudges.map((type) => sent(type, [0, 1], sessionId)),
+        sent("touchMove", [0, 1], sessionId),
         sent("touchEnd", [0], sessionId),
-        sent("touchStart", [1, joined], sessionId),
+        sent("touchStart", [1, 2], sessionId),
         evening(sessionId),
       ]);
     },
@@ -2366,7 +2363,9 @@ describe("the finger count after the debugger puts fingers down", () => {
       sent("touchStart", [0, 1, 2], undefined),
       evening(undefined),
       evening(undefined),
+      sent("touchMove", [0, 1, 2], undefined),
       sent("touchEnd", [0], undefined),
+      sent("touchMove", [1, 2], undefined),
       sent("touchEnd", [1], undefined),
       sent("touchStart", [2, 3], undefined),
       evening(undefined),
@@ -2487,18 +2486,9 @@ describe("the number Chromium is told a finger by", () => {
       number: 1,
     },
     {
-      end: "the second lifts first and the first stays still",
+      end: "the second lifts first",
       steps: [
         ["touchEnd", [right]],
-        ["touchEnd", []],
-      ],
-      number: 1,
-    },
-    {
-      end: "the second lifts first and the first moves on alone",
-      steps: [
-        ["touchEnd", [right]],
-        ["touchMove", [onPage(1, 48)]],
         ["touchEnd", []],
       ],
       number: 0,
@@ -2524,7 +2514,12 @@ describe("the number Chromium is told a finger by", () => {
         sent()
           .slice(moved)
           .map(({ type }) => type),
-      ).toEqual(steps.map(([type]) => type));
+      ).toEqual(
+        // The app's own small move goes before the first of two lifts.
+        steps.length > 1
+          ? ["touchMove", ...steps.map(([type]) => type)]
+          : steps.map(([type]) => type),
+      );
       expect(await numberOf(onPage(6, 40))).toBe(number);
     },
   );
@@ -2555,7 +2550,6 @@ describe("the number Chromium is told a finger by", () => {
 
   it.each<{
     readonly when: string;
-    readonly isStepped: boolean;
     readonly end: readonly [TouchCommand["type"], readonly Finger[]];
     readonly sends: ReadonlyArray<{
       readonly type: TouchCommand["type"];
@@ -2565,7 +2559,6 @@ describe("the number Chromium is told a finger by", () => {
   }>([
     {
       when: "the second, which moved last, lifts",
-      isStepped: true,
       end: ["touchEnd", [onPage(2, 64)]],
       sends: [
         { type: "touchMove", fingers: [at(0, 44.5), at(1, 64)] },
@@ -2575,41 +2568,34 @@ describe("the number Chromium is told a finger by", () => {
     },
     {
       when: "the first lifts and the one that moved last stays",
-      isStepped: true,
       end: ["touchEnd", [onPage(1, 44)]],
-      sends: [{ type: "touchEnd", fingers: [at(0, 44)] }],
-      number: 1,
-    },
-    {
-      when: "the second lifts and the scroll made no step",
-      isStepped: false,
-      end: ["touchEnd", [onPage(2, 64)]],
-      sends: [{ type: "touchEnd", fingers: [at(1, 64)] }],
+      sends: [
+        { type: "touchMove", fingers: [at(0, 44), at(1, 64.5)] },
+        { type: "touchEnd", fingers: [at(0, 44)] },
+      ],
       number: 1,
     },
     {
       when: "both lift in one step",
-      isStepped: true,
       end: ["touchEnd", both],
       sends: [{ type: "touchEnd", fingers: [at(0, 44), at(1, 64)] }],
       number: 1,
     },
     {
       when: "both are cancelled",
-      isStepped: true,
       end: ["touchCancel", []],
       sends: [{ type: "touchCancel", fingers: [] }],
       number: 1,
     },
   ])(
     "keeps number $number for the next gesture when $when",
-    async ({ isStepped, end, sends, number }) => {
+    async ({ end, sends, number }) => {
       const { harness, step, sent, numberOf } = await readyFingers();
       await step("touchStart", [left]);
       await step("touchStart", [left, right]);
       harness.session.notifyTouchScrollStarted();
       await step("touchMove", both);
-      if (isStepped) harness.session.notifyTouchScrollStepped();
+      harness.session.notifyTouchScrollStepped();
       const moved = sent().length;
 
       await step(...end);
@@ -2670,47 +2656,18 @@ describe("the number Chromium is told a finger by", () => {
     };
 
     it.each([
-      {
-        when: "the first lifts and the page has told nothing",
-        words: [],
-        ...firstLifts,
-        isNudged: true,
-      },
-      {
-        when: "the second, which moved last, lifts and the page has told nothing",
-        words: [],
-        ...secondLifts,
-        isNudged: true,
-      },
-      {
-        when: "the page keeps the pinch",
-        words: ["landed", "joined", "kept"],
-        ...firstLifts,
-        isNudged: false,
-      },
-      {
-        when: "the page refused the pinch",
-        words: ["landed", "joined", "refused"],
-        ...firstLifts,
-        isNudged: false,
-      },
-      {
-        when: "Chromium took the fingers after the page kept the pinch",
-        words: ["landed", "joined", "kept", "taken"],
-        ...firstLifts,
-        isNudged: true,
-      },
+      { when: "the first lifts", ...firstLifts },
+      { when: "the second, which moved last, lifts", ...secondLifts },
     ])(
-      "sends a small move before a lift: $isNudged, when $when",
-      async ({ words, end, lift, nudge, isNudged }) => {
-        const { step, sent, report, twoMoved } = await embeddedFingers();
+      "sends a small move before a lift, when $when",
+      async ({ end, lift, nudge }) => {
+        const { step, sent, twoMoved } = await embeddedFingers();
         await twoMoved();
-        report(words);
         const before = sent().length;
 
         await step(...end);
 
-        expect(sent().slice(before)).toEqual(isNudged ? [nudge, lift] : [lift]);
+        expect(sent().slice(before)).toEqual([nudge, lift]);
       },
     );
 
@@ -2867,7 +2824,9 @@ describe("the number Chromium is told a finger by", () => {
     await step("touchEnd", []);
 
     expect(sent().slice(down)).toEqual([
+      { type: "touchMove", fingers: [at(0, 40), at(1, 60.5), at(2, 80)] },
       { type: "touchEnd", fingers: [at(0, 40)] },
+      { type: "touchMove", fingers: [at(1, 60.5), at(2, 80.5)] },
       { type: "touchEnd", fingers: [at(1, 60)] },
       { type: "touchMove", fingers: [at(2, 80)] },
       { type: "touchEnd", fingers: [] },
@@ -2953,26 +2912,60 @@ describe("the number Chromium is told a finger by", () => {
     expect(await numbersAfter(true)).toEqual([2, 3]);
   });
 
-  describe("on a tab the window draws smaller", () => {
-    async function drawnFingers(guestScale: number) {
-      const { harness, sent } = await readyFingers();
-      const step = async (
-        type: TouchCommand["type"],
-        points: readonly Finger[],
-      ): Promise<void> => {
-        await expect(
-          harness.session.dispatchAround(
-            ROOT_TARGET,
-            touchCommand(type, points),
-            harness.session.inputResetCount(),
-            (run) => run(guestScale),
-            () => null,
-          ),
-        ).resolves.toMatchObject({ ok: true });
-      };
-      return { harness, step, sent };
-    }
+  async function drawnFingers(guestScale: number) {
+    const { harness, sent } = await readyFingers();
+    const step = async (
+      type: TouchCommand["type"],
+      points: readonly Finger[],
+    ): Promise<void> => {
+      await expect(
+        harness.session.dispatchAround(
+          ROOT_TARGET,
+          touchCommand(type, points),
+          harness.session.inputResetCount(),
+          (run) => run(guestScale),
+          () => null,
+        ),
+      ).resolves.toMatchObject({ ok: true });
+    };
+    return { harness, step, sent };
+  }
 
+  // A page that moves its content itself glides at the speed of these moves.
+  it.each([
+    {
+      size: "full size",
+      guestScale: 1,
+      nudge: [at(0, 44), at(1, 70.5)],
+      last: [],
+    },
+    {
+      size: "half size",
+      guestScale: 0.5,
+      nudge: [at(0, 44), at(1, 70.5)],
+      last: [at(1, 70)],
+    },
+  ])(
+    "sends a small move before the first of two lifts and none before the last, with no scroll on the tab's page at $size",
+    async ({ guestScale, nudge, last }) => {
+      const { step, sent } = await drawnFingers(guestScale);
+      await step("touchStart", [left]);
+      await step("touchStart", [left, right]);
+      await step("touchMove", [onPage(1, 44), onPage(2, 70)]);
+      const moved = sent().length;
+
+      await step("touchEnd", [onPage(1, 44)]);
+      await step("touchEnd", []);
+
+      expect(sent().slice(moved)).toEqual([
+        { type: "touchMove", fingers: nudge },
+        { type: "touchEnd", fingers: [at(0, 44)] },
+        { type: "touchEnd", fingers: last },
+      ]);
+    },
+  );
+
+  describe("on a tab the window draws smaller", () => {
     const move = (first: number, second: number) => [
       onPage(1, first),
       onPage(2, second),
@@ -3012,39 +3005,6 @@ describe("the number Chromium is told a finger by", () => {
         type: "touchStart",
         fingers: [at(0, 40), at(1, 50), at(2, 60)],
       });
-    });
-
-    it("lifts each finger at its true place when the lowest lifts first", async () => {
-      const { step, sent } = await drawnFingers(0.5);
-      await step("touchStart", [left]);
-      await step("touchStart", [left, right]);
-      const down = sent().length;
-
-      await step("touchEnd", [left]);
-      await step("touchEnd", []);
-
-      expect(sent().slice(down)).toEqual([
-        { type: "touchEnd", fingers: [at(0, 40)] },
-        { type: "touchEnd", fingers: [at(1, 60)] },
-      ]);
-    });
-
-    it("gives the finger after a scroll the number of the second, the only one the last step moved", async () => {
-      const { harness, step, sent } = await drawnFingers(0.5);
-      await step("touchStart", [left]);
-      await step("touchStart", [left, right]);
-      harness.session.notifyTouchScrollStarted();
-      await step("touchMove", move(44, 70));
-      await step("touchMove", move(44, 80));
-      await step("touchEnd", [right]);
-      await step("touchEnd", []);
-      const down = sent().length;
-
-      await step("touchStart", [onPage(6, 40)]);
-
-      expect(sent().slice(down)).toEqual([
-        { type: "touchStart", fingers: [at(1, 40)] },
-      ]);
     });
 
     it("moves a staying finger from its true place and leaves the lifted one where Chromium was told", async () => {

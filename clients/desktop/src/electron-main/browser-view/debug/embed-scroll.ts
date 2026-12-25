@@ -235,14 +235,6 @@ export class EmbedScroll {
     return this.told === "taken" || this.told === "scrolling";
   }
 
-  /**
-   * Whether Chromium may scroll an embedded page with the fingers. A busy page
-   * can answer only after they have left.
-   */
-  mayScroll(): boolean {
-    return this.sessionId !== undefined && (this.hasTaken() || !this.isKept);
-  }
-
   /** Whether the finger scrolls something in the embedded page. */
   isScrolling(): boolean {
     return this.told === "scrolling";

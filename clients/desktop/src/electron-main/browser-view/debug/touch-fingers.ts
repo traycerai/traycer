@@ -117,33 +117,26 @@ export class TouchFingers {
 
   /**
    * The app's own small move of a finger that stays, to send before a lift of
-   * `points`, or null.
+   * `points`, or null when none stays.
    *
-   * On the tab's own page it is sent only when the finger that moved last lifts,
-   * another stays, and Chromium scrolls the page. The lifted finger would come
-   * back there while the other goes on.
+   * If the finger that moved last lifts, Chromium reports it as down again at
+   * the page's next scroll, while the other goes on. So one that stays moves
+   * last. In an embedded page the lift also misplaces that one, and without the
+   * move the page can fly off when it lifts too.
    *
-   * On an embedded page that Chromium may scroll it is sent before every lift
-   * that leaves a finger. The fingers are told there at their true places, so a
-   * lift misplaces the one that stays, and without the move the page can fly
-   * off when that one lifts too.
+   * A page that moves its content itself gets it as well. Its glide has the
+   * speed of the moves shortly before the lift. With a gap in the viewer's
+   * moves only one is left there, and the glide would stop dead.
    *
-   * Never send it anywhere else. A page that moves its content itself takes the
-   * fingers' speed from their last moves, and a small one just before the lift
-   * reads as a stop: its glide is gone. Before a cancel there is no other
-   * finger to go on, and an embedded page may hear it only after the tab has
-   * zoomed, as a jump.
+   * Never send it before the last lift or a cancel. There is no other finger to
+   * go on, and an embedded page may hear it only after the tab has zoomed, as a
+   * jump.
    */
-  beforeLift(
-    points: readonly DesktopTouchPoint[],
-    mayEmbedScroll: boolean,
-  ): DesktopTouchInput | null {
+  beforeLift(points: readonly DesktopTouchPoint[]): DesktopTouchInput | null {
     const lifts = new Set(points.map(({ id }) => id));
     const stays = [...this.down.keys()].find((id) => !lifts.has(id));
     // A lift that names no finger is of all of them.
     if (stays === undefined || lifts.size === 0) return null;
-    const isLast = this.moved !== null && lifts.has(this.moved.id);
-    if (!mayEmbedScroll && !(this.hasStepped && isLast)) return null;
     // The only one that changes, so Chromium places all fingers by it.
     const touchPoints = [...this.down.values()].map(({ place, told }) =>
       place.id === stays ? { ...place, x: place.x + NUDGE_PX } : told,
