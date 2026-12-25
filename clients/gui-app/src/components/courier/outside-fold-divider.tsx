@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { ChevronDown, ChevronRight, UnfoldVertical } from "lucide-react";
 import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useSetActivityGroupOpen } from "@/stores/chats/activity-group-open-store-context";
@@ -57,6 +57,14 @@ function OutsideFoldRule(): ReactNode {
 }
 
 /** The rule under the last item of an open fold. */
-export function OutsideFoldEnd(): ReactNode {
-  return <span aria-hidden className="mt-2 h-px w-full bg-border/60" />;
+export function OutsideFoldEnd({
+  ref,
+}: {
+  readonly ref: RefObject<HTMLDivElement | null>;
+}): ReactNode {
+  return (
+    <div ref={ref} aria-hidden className="w-full pt-2">
+      <div className="h-px bg-border/60" />
+    </div>
+  );
 }

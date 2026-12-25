@@ -442,7 +442,8 @@ function dividerWords(head: OutsideFoldHead): string {
 
 /**
  * One line per item: the row and part it draws, then what a fold draws around
- * it: `[label · count]` closed, `(label · count)` open, and `end`.
+ * it: `[label · count]` closed, `(label · count)` open, `end`, and
+ * `endsAtLine`.
  */
 function shape(rows: ReadonlyArray<TranscriptListRow>): ReadonlyArray<string> {
   return rows.map((row) => {
@@ -453,7 +454,10 @@ function shape(rows: ReadonlyArray<TranscriptListRow>): ReadonlyArray<string> {
         : `${row.model.id}#${String(row.part.index)}`;
     const head = row.outsideFold?.head ?? null;
     const divider = head === null ? "" : ` ${dividerWords(head)}`;
-    return `${id}${divider}${row.outsideFold?.end === true ? " end" : ""}`;
+    const end = row.outsideFold?.end === true ? " end" : "";
+    const endsAtLine =
+      row.outsideFold?.endsAtLine === true ? " endsAtLine" : "";
+    return `${id}${divider}${end}${endsAtLine}`;
   });
 }
 
@@ -1211,6 +1215,21 @@ describe("foldOutsideExchanges: a day of issues", () => {
     ]);
   });
 
+  it("ends at the line of an open divider after it", () => {
+    const drawn = draw(asked, ["issue-2", "issue-3"], asListed);
+
+    expect(shape(drawn.rows)).toEqual([
+      closedIssue(1),
+      "issue-2 (Sentry · CHECKOUT-2 · 1)",
+      "assistant:t1#1 endsAtLine",
+      "issue-3 (Sentry · CHECKOUT-3 · 1)",
+      "assistant:t1#2",
+      closedIssue(4),
+      "later",
+      "assistant:t2",
+    ]);
+  });
+
   it("draws an end under an opened one that no divider follows", () => {
     const drawn = draw(asked, ["issue-4"], asListed);
 
@@ -1645,7 +1664,7 @@ describe("foldOutsideExchanges: an issue on the screen as it would fold", () => 
           ? [`issue [${ONE_ISSUE}]`, `second [${SECOND} · 1]`, id]
           : [
               `issue (${ONE_ISSUE})`,
-              "assistant:t1",
+              "assistant:t1 endsAtLine",
               `second (${SECOND} · 1)`,
               "assistant:t2 end",
               id,
