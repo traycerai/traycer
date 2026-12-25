@@ -156,7 +156,7 @@ export function BrowserTouchLayer(props: {
   const paneFocused = usePaneFocused();
   // A task or pane behind stays mounted and keeps its selection, but Back
   // belongs to what the person is looking at, as the bar's own presentation
-  // does (`usePaneAwareContentGuard`).
+  // does (`PaneFocusedContent`).
   useSystemBackClaim(
     presented && gestures.selection !== null && paneFocused,
     props.onDismissSelection,

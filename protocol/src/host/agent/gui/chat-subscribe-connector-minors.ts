@@ -60,3 +60,19 @@ export const CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR = 69;
  * (`environmentSecretsUsable`).
  */
 export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
+
+/**
+ * A `send` may say its words were spoken on a call (`spoken`), and a queued
+ * prompt carries the mark until its turn starts.
+ */
+export const CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR = 71;
+
+/**
+ * Focused view's own index. A client may open with `focused: { ruleVersion }`;
+ * a host that holds a complete Focused index at that rule version answers with
+ * `snapshot.focusedIndex`, and then every position on that subscription is a
+ * position in the Focused index, entries carry `focusedClass`, and settled
+ * turns arrive reduced to what Focused draws. Without `focusedIndex` the
+ * stream is 1.71's. Below this minor the host strips all of it.
+ */
+export const CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR = 72;

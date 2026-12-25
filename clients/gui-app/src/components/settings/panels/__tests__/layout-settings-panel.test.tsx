@@ -150,6 +150,7 @@ const LAYOUT_SECTION_LABELS = new Set([
   "Task tabs",
   "Sidebar",
   "Conversation",
+  "Agent",
   "Composer",
   "Usage and resources",
 ]);
@@ -1233,6 +1234,7 @@ describe("Settings - Layout", () => {
         "Task tabs",
         "Sidebar",
         "Conversation",
+        "Agent",
         "Composer",
         "Usage and resources",
       ]);
@@ -1473,6 +1475,7 @@ describe("Settings - Layout", () => {
         "Task tabsWhere tabs\u00a0sit, Home tab",
         "SidebarSide, panels, their order",
         "Conversation, changedWidth, minimap, message details",
+        "AgentWhen a bot’s message stands out",
         "ComposerToolbar, chips above the box",
         "Usage and resourcesLimits and monitor readings",
       ]);

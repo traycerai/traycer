@@ -9,6 +9,7 @@ import { REVEAL_PAINT_HOLD_CAP_MS } from "@/components/epic-canvas/renderers/cha
 import { CHAT_LOAD_DEADLINE_MS } from "@/components/epic-canvas/renderers/chat-pre-content";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import * as courierChatModule from "@/components/courier/use-courier-chat";
+import * as backgroundTranscriptModule from "@/hooks/chats/use-background-transcript";
 import * as chatCloneModule from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
 import * as chatMessagesModule from "@/components/chat/chat-messages";
@@ -4888,6 +4889,21 @@ describe("<ChatTile />", () => {
       mounted.rerender(tree(second.id));
       expect(body).toHaveBeenCalledWith(first.id, true);
       expect(body).toHaveBeenCalledWith(second.id, true);
+      // Window blur/focus updates attention without re-rendering the tile body.
+      body.mockClear();
+      const hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      act(() => {
+        window.dispatchEvent(new Event("blur"));
+      });
+      expect(attention).toHaveBeenLastCalledWith(second.id, false);
+      expect(body).not.toHaveBeenCalled();
+      hasFocusSpy.mockReturnValue(true);
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(attention).toHaveBeenLastCalledWith(second.id, true);
+      expect(body).not.toHaveBeenCalled();
+      hasFocusSpy.mockRestore();
       body.mockRestore();
       await settleLegendList();
       expect(reads()).toEqual({
@@ -21853,7 +21869,11 @@ describe("<ChatTile />", () => {
       );
       if (!handle) throw new Error("missing streaming session");
       const visibility = vi.spyOn(handle, "setSurfaceVisibility");
-      const body = vi.spyOn(courierChatModule, "useDrawnOldHistory");
+      // The body asks for it once each time it is drawn, and nothing else does.
+      const body = vi.spyOn(
+        backgroundTranscriptModule,
+        "useBackgroundTranscript",
+      );
       const debug = vi.spyOn(appLogger, "debug");
       tile.setPaneVisible(false);
       expect(
@@ -22633,6 +22653,40 @@ describe("<ChatTile />", () => {
       await waitFor(() => {
         expect(recordedMode()).toBe("none");
       });
+    });
+
+    it("stays fixed while the only row so far is a settled setup card the Focused index does not list", async () => {
+      recordFixed(EPIC_ID);
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      act(() => {
+        liveHandle().store.setState((session) => ({
+          snapshotLoaded: true,
+          messages: [],
+          transcriptDerived: {
+            latestAssistantUsage: null,
+            pinnedTodo: null,
+            pinnedTaskTodoItems: [],
+            latestForkableAssistantMessageId: null,
+            restorableSetupInterruption: null,
+            interviewAnswerability: [],
+            latestAssistantAuthFailureTurnKey: null,
+            setupCardWindows: [
+              {
+                createdAt: 4,
+                windowIndex: 0,
+                isActive: false,
+                hasCreatingEvent: true,
+              },
+            ],
+          },
+          transcriptWindow: { ...session.transcriptWindow, rowCount: 0 },
+        }));
+      });
+      await settleLegendList();
+
+      expect(recordedMode()).toBe("fixed");
     });
 
     it("turns to none in the Detailed view too, where no greeting is drawn", async () => {

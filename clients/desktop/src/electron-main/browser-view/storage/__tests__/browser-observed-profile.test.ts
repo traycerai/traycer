@@ -1371,6 +1371,7 @@ describe("observed sign-in echo", () => {
     const harness = new ObservedApplyHarness();
     const deltas: BrowserPrimaryProfileDelta[] = [];
     const observer = new BrowserCookieChangeObserver({
+      isJustUsed: () => false,
       cookies: harness.jar,
       emit: (delta) => deltas.push(delta),
       now: () => Date.now(),

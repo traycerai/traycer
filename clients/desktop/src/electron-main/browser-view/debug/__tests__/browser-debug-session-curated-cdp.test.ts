@@ -1061,6 +1061,36 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     ).toEqual([{ pageScaleFactor: 1 }]);
   });
 
+  it("undoes the fit again when the debugger re-attaches during a hold", async () => {
+    const page = { contentWidth: 900, tag: PHONE_TAG, scale: 1 };
+    const tab = await tabShowing(page);
+    await tab.hold(402, 874);
+    expect(page.scale).toBeCloseTo(1);
+
+    tab.browserDebugger.emitDetach("target closed");
+    const reattached = tab.harness.session.acquire();
+    await reattached.ready();
+
+    expect(page.scale).toBeCloseTo(1);
+    reattached.release();
+  });
+
+  it("leaves the page's scale alone when initial-scale is not a finite number", async () => {
+    const page = {
+      contentWidth: 440,
+      tag: "width=device-width,initial-scale=.",
+      scale: 1,
+    };
+    const tab = await tabShowing(page);
+
+    await tab.hold(402, 874);
+
+    expect(page.scale).toBeCloseTo(402 / 440);
+    expect(
+      tab.browserDebugger.commands.map((command) => command.method),
+    ).not.toContain("Emulation.setPageScaleFactor");
+  });
+
   it("clears a phone density set over another client's attachment", async () => {
     const harness = createHarness();
     const browserDebugger = harness.webContents.debugger;

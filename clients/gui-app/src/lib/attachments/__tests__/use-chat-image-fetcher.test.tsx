@@ -32,6 +32,7 @@ import { ImageSourceNotReadyError } from "@/lib/attachments/can-image-still-come
 import {
   chatImageWaitsFor,
   LANDING_FALLBACK_TIMEOUT_MS,
+  OWN_IMAGE_HEAD_START_MS,
   READ_CHAT_ATTACHMENT_LOCAL_ONLY_MINOR,
   resetChatAttachmentHostSupport,
   useChatAttachmentByteReader,
@@ -277,6 +278,83 @@ describe("useChatImageFetcher", () => {
     expect(waited).toHaveBeenLastCalledWith(
       CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS,
     );
+  });
+
+  describe("while the computer takes its time", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("shows this window's own copy and cancels the read", async () => {
+      request.mockReturnValue(new Promise(() => undefined));
+      landingMocks.getImageBytes.mockResolvedValue(LOCAL_BYTES);
+
+      const pending = fetchOnce(scopeValue("host-1", true), false);
+      await vi.advanceTimersByTimeAsync(OWN_IMAGE_HEAD_START_MS - 1);
+      expect(landingMocks.getImageBytes).not.toHaveBeenCalled();
+      expect(request.mock.calls[0]?.[2]?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toEqual({
+        bytes: LOCAL_BYTES,
+        mediaType: null,
+      });
+      expect(request.mock.calls[0]?.[2]?.aborted).toBe(true);
+    });
+
+    it.each([
+      ["has no copy", () => Promise.resolve(undefined)],
+      ["cannot read its store", () => Promise.reject(new Error("closed"))],
+      ["gets no answer from its store", () => new Promise<undefined>(() => {})],
+    ] as const)(
+      "goes on waiting for the computer when this window %s",
+      async (_name, lookup) => {
+        const answer = Promise.withResolvers<ReadChatAttachmentResponse>();
+        request.mockReturnValue(answer.promise);
+        landingMocks.getImageBytes.mockImplementation(lookup);
+
+        const pending = fetchOnce(scopeValue("host-1", true), true);
+        await vi.advanceTimersByTimeAsync(
+          CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS - 1,
+        );
+        expect(landingMocks.getImageBytes).toHaveBeenCalledTimes(1);
+        expect(request.mock.calls[0]?.[2]?.aborted).toBe(false);
+
+        answer.resolve({
+          ok: true,
+          bytesBase64: CHAT_PLANE_BASE64,
+          mediaType: "image/png",
+        });
+        await expect(pending).resolves.toEqual({
+          bytes: CHAT_PLANE_BYTES,
+          mediaType: "image/png",
+        });
+      },
+    );
+
+    it("cancels the read when the picture is no longer wanted", async () => {
+      request.mockImplementation(
+        (_method, _params, signal) =>
+          new Promise((_resolve, reject) => {
+            signal?.addEventListener("abort", () =>
+              reject(new Error("cancelled")),
+            );
+          }),
+      );
+      const controller = new AbortController();
+      const { result } = renderHook(() => useChatImageFetcher(false), {
+        wrapper: wrapperFor(scopeValue("host-1", true)),
+      });
+      const pending = result.current.fetch(HASH, controller.signal);
+      const settled = expect(pending).rejects.toThrow("cancelled");
+      controller.abort();
+      await settled;
+      await vi.advanceTimersByTimeAsync(OWN_IMAGE_HEAD_START_MS);
+      expect(landingMocks.getImageBytes).not.toHaveBeenCalled();
+    });
   });
 
   it("falls back to this window's image store when the host answers missing", async () => {

@@ -52,6 +52,7 @@ import {
 } from "../task-sandbox";
 import {
   hostRow,
+  recordingOutput,
   SANDBOX_SELECTION,
   summary,
   TASK_CLOUD_EMAIL,
@@ -181,13 +182,7 @@ function ctx(): CommandContext {
       environment: "production",
       logger: noopLogger,
     },
-    output: {
-      progress: vi.fn(),
-      human: vi.fn(),
-      humanRequired: vi.fn(),
-      emitResult: vi.fn(),
-      emitError: vi.fn(),
-    },
+    output: recordingOutput(),
     progress: vi.fn(),
   };
 }
@@ -300,7 +295,7 @@ describe("planTaskSandbox", () => {
       undefined,
     );
 
-    await planTaskSandbox(cloud, "acme", SANDBOX_SELECTION);
+    await planTaskSandbox(cloud, "acme", SANDBOX_SELECTION, recordingOutput());
 
     expect(catalogueMock).toHaveBeenCalledWith(
       "https://server.traycer.ai",
@@ -329,7 +324,7 @@ describe("planTaskSandbox", () => {
     );
 
     const error = await rejection(() =>
-      planTaskSandbox(cloud, "acme", SANDBOX_SELECTION),
+      planTaskSandbox(cloud, "acme", SANDBOX_SELECTION, recordingOutput()),
     );
 
     expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
@@ -342,6 +337,7 @@ describe("planTaskSandbox", () => {
       taskCloud(TASK_CLOUD_EMAIL),
       null,
       SANDBOX_SELECTION,
+      recordingOutput(),
     );
     expect(plan.teamId).toBeNull();
     expect(plan.environmentId).toBeNull();
@@ -359,6 +355,7 @@ describe("planTaskSandbox", () => {
       taskCloud(TASK_CLOUD_EMAIL),
       "acme",
       SANDBOX_SELECTION,
+      recordingOutput(),
     );
     expect(plan.teamId).toBe("team-acme");
     expect(plan.environmentId).toBe("env-acme");
@@ -372,7 +369,12 @@ describe("planTaskSandbox", () => {
 
   it("refuses a team slug the person does not belong to", async () => {
     const error = await rejection(() =>
-      planTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), "other", SANDBOX_SELECTION),
+      planTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        "other",
+        SANDBOX_SELECTION,
+        recordingOutput(),
+      ),
     );
     expect(error.code).toBe(CLI_ERROR_CODES.NOT_FOUND);
     expect(error.message).toContain("--sandbox --team");
@@ -386,10 +388,15 @@ describe("planTaskSandbox", () => {
       detail: "timeout",
     });
     const error = await rejection(() =>
-      planTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), null, {
-        harnessId: "traycer",
-        model: "some-model",
-      }),
+      planTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        null,
+        {
+          harnessId: "traycer",
+          model: "some-model",
+        },
+        recordingOutput(),
+      ),
     );
     expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
     expect(error.message).toContain("couldn't check which models");

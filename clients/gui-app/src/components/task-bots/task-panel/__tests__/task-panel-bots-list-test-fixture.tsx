@@ -46,6 +46,7 @@ import {
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import { openSentDraft } from "@/stores/epics/initial-chat-handoff-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
@@ -128,6 +129,8 @@ export interface BotsListState {
   inDrawer: boolean;
   unreadFailures: ReadonlySet<string>;
   unreadReplies: ReadonlySet<string>;
+  /** Unread replies their bot marked as not worth reading. */
+  skippableReplies: ReadonlySet<string>;
   closeDrawer: () => void;
   teammates: ReadonlyArray<TeammateTaskBot>;
   /** What the task's records say about who started a chat, by chat id. */
@@ -144,6 +147,7 @@ export const botsListState: BotsListState = {
   inDrawer: false,
   unreadFailures: new Set(),
   unreadReplies: new Set(),
+  skippableReplies: new Set(),
   closeDrawer: vi.fn<() => void>(),
   teammates: [],
   starters: {},
@@ -158,6 +162,7 @@ function indicators() {
       ...new Set([
         ...botsListState.unreadFailures,
         ...botsListState.unreadReplies,
+        ...botsListState.skippableReplies,
       ]),
     ].map((id) => [
       id,
@@ -166,8 +171,11 @@ function indicators() {
         pendingInterview: false,
         pendingFork: false,
         unreadFailure: botsListState.unreadFailures.has(id),
-        unreadDone: botsListState.unreadReplies.has(id),
+        unreadDone:
+          botsListState.unreadReplies.has(id) ||
+          botsListState.skippableReplies.has(id),
         unreadCount: botsListState.unreadFailures.has(id) ? 1 : 0,
+        unreadWorthReading: botsListState.unreadReplies.has(id),
       },
     ]),
   );
@@ -405,6 +413,7 @@ export function resetBotsListBeforeEach(): void {
   botsListState.inDrawer = false;
   botsListState.unreadFailures = new Set();
   botsListState.unreadReplies = new Set();
+  botsListState.skippableReplies = new Set();
   botsListState.closeDrawer = vi.fn<() => void>();
   botsListState.teammates = [];
 }
@@ -419,6 +428,7 @@ export function cleanupBotsListAfterEach(): void {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   useLeftPanelStore.setState({ chatArchiveVisibilityByEpicId: {} });
+  useLayoutStore.setState(useLayoutStore.getInitialState(), true);
   useAgentActivityStore.getState().resetHost(HOST);
   window.localStorage.removeItem(PERSIST_KEY);
 }

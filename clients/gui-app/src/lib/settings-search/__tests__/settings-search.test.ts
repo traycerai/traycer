@@ -528,6 +528,17 @@ describe("settings search", () => {
       },
     );
 
+    it.each(["unread", "bold"])(
+      "finds Highlight unread messages by %s, in the installed app too",
+      (query) => {
+        for (const context of [DESKTOP, MOBILE]) {
+          expect(labelsFor(query, context)).toContain(
+            "Highlight unread messages",
+          );
+        }
+      },
+    );
+
     it("lands a surface's own name on that surface's card", () => {
       // The surface groups are the page's only anchors, so a word about a
       // whole surface has a card to land on rather than one of its regions.

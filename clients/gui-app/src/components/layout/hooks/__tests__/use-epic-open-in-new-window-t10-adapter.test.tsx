@@ -84,6 +84,11 @@ import {
 } from "@/lib/chats/chat-open-expectations";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import {
+  useAnchoredDraftStore,
+  type AnchoredCommentDraft,
+} from "@/stores/comments/anchored-draft-store";
+import { STILL_BEING_SENT_QUESTION } from "@/components/comments/__tests__/comment-submit-test-support";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
@@ -103,7 +108,7 @@ const PARTNER: TabRef = { kind: "epic", id: "partner-tab" };
 const MOVING_ROUTE = "/epics/epic-moving/moving-tab";
 const PARTNER_ROUTE = "/epics/epic-partner/partner-tab";
 
-function registerDirtySession(epicId: string): void {
+function registerDirtySession(epicId: string) {
   const handle = openStoreForTest({
     epicId: epicId,
     userId: null,
@@ -112,6 +117,33 @@ function registerDirtySession(epicId: string): void {
   });
   handle.store.setState({ isDirty: true });
   __getOpenEpicRegistryForTests().acquire(epicId, () => handle);
+  return handle;
+}
+
+const WORDS = { type: "doc", content: [{ type: "text", text: "half" }] };
+
+/** A comment half written in the moving task, in the artifact in `tileId`. */
+function writeComment(
+  tileId: string,
+  patch: Partial<AnchoredCommentDraft>,
+): void {
+  useAnchoredDraftStore.getState().setDraft("epic-moving", {
+    draftId: "draft-1",
+    tileId,
+    artifactId: "spec-commented",
+    artifactType: "file",
+    anchor: { kind: "artifact" },
+    quotedText: "",
+    rect: { x: 10, y: 10, width: 100, height: 20 },
+    selection: null,
+    retargeted: false,
+    content: WORDS,
+    ...patch,
+  });
+}
+
+function movingTaskDraft(): AnchoredCommentDraft | undefined {
+  return useAnchoredDraftStore.getState().byEpicId["epic-moving"];
 }
 
 function emptySnapshot(): DesktopPerWindowSnapshot {
@@ -428,7 +460,199 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     clearDesktopTabsPersistence();
     __getOpenEpicRegistryForTests().disposeAll();
     resetTabStructuralLockForTesting();
+    useAnchoredDraftStore.getState().clearDrafts();
     vi.restoreAllMocks();
+  });
+
+  it("asks before moving a half-written comment's task to a new window, and moves nothing on Cancel", async () => {
+    seedPairedSplit();
+    useEpicCanvasStore.getState().openTileInTab(MOVING.id, SPEC_A);
+    writeComment(SPEC_A.instanceId, {});
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const windows = createControllableWindowsBridge();
+    setDesktopEpicOwnershipBridge(windows.bridge);
+    renderFlow(MOVING_ROUTE);
+    await flush();
+    const request = () =>
+      act(() => {
+        flowRef?.requestOpenInNewWindow({
+          epicId: "epic-moving",
+          tabId: MOVING.id,
+          title: "Moving",
+        });
+      });
+
+    request();
+    await flush();
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(windows.openInNewWindowCalls).toEqual([]);
+
+    confirm.mockReturnValue(true);
+    request();
+    await flush();
+
+    expect(windows.openInNewWindowCalls).toHaveLength(1);
+  });
+
+  /** The moving task's tab, paired in a split, showing one artifact. */
+  async function renderMovingTask() {
+    seedPairedSplit();
+    useEpicCanvasStore.getState().openTileInTab(MOVING.id, SPEC_A);
+    const windows = createControllableWindowsBridge();
+    setDesktopEpicOwnershipBridge(windows.bridge);
+    renderFlow(MOVING_ROUTE);
+    await flush();
+    const press = (): void => {
+      act(() => {
+        flowRef?.requestOpenInNewWindow({
+          epicId: "epic-moving",
+          tabId: MOVING.id,
+          title: "Moving",
+        });
+      });
+    };
+    return { windows, press };
+  }
+
+  it.each([
+    { answer: "Cancel", discard: false, moves: 0 },
+    { answer: "OK", discard: true, moves: 1 },
+  ])(
+    "asks about words typed while the move waited for the sync, and on $answer makes $moves moves",
+    async ({ discard, moves }) => {
+      const session = registerDirtySession("epic-moving");
+      const { windows, press } = await renderMovingTask();
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(discard);
+      press();
+      act(() => flowRef?.waitForSync());
+      await flush();
+      writeComment(SPEC_A.instanceId, {});
+
+      act(() => session.store.setState({ isDirty: false }));
+      await flush();
+
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(windows.openInNewWindowCalls).toHaveLength(moves);
+      // A refused move leaves the tab in its split, with what was written.
+      expect(useTabsStore.getState().items[0].kind).toBe(
+        discard ? "tab" : "split",
+      );
+      expect(movingTaskDraft()?.content).toEqual(discard ? undefined : WORDS);
+
+      act(() => session.store.setState({ isDirty: true }));
+      act(() => session.store.setState({ isDirty: false }));
+      await flush();
+
+      expect(confirm).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("asks about words typed during the flush, and on Cancel never calls the move IPC", async () => {
+    const persistence = installControllableDesktopTabsPersistence();
+    const { windows, press } = await renderMovingTask();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    press();
+    await flush();
+    writeComment(SPEC_A.instanceId, {});
+
+    act(() => persistence.resolve({ capabilities: CAPABILITIES, revision: 1 }));
+    await flush();
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(windows.openInNewWindowCalls).toEqual([]);
+    expect(movingTaskDraft()?.content).toEqual(WORDS);
+  });
+
+  it("asks once for a move that goes ahead, and closes the box before the new window answers", async () => {
+    const persistence = installControllableDesktopTabsPersistence();
+    const { windows, press } = await renderMovingTask();
+    writeComment(SPEC_A.instanceId, {});
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    press();
+    await flush();
+    act(() => persistence.resolve({ capabilities: CAPABILITIES, revision: 1 }));
+    await flush();
+
+    expect(windows.openInNewWindowCalls).toHaveLength(1);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(movingTaskDraft()).toBeUndefined();
+  });
+
+  it("moves without asking with a box with nothing typed, and closes it", async () => {
+    const { windows, press } = await renderMovingTask();
+    writeComment(SPEC_A.instanceId, { content: undefined });
+    const confirm = vi.spyOn(window, "confirm");
+
+    press();
+    await flush();
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(windows.openInNewWindowCalls).toHaveLength(1);
+    expect(movingTaskDraft()).toBeUndefined();
+  });
+
+  it.each([
+    { answer: "Cancel", discard: false, moves: 0 },
+    { answer: "OK", discard: true, moves: 1 },
+  ])(
+    "asks once about a comment being sent, and on $answer makes $moves moves",
+    async ({ discard, moves }) => {
+      const { windows, press } = await renderMovingTask();
+      writeComment(SPEC_A.instanceId, { submitting: true });
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(discard);
+
+      press();
+      await flush();
+
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(
+        STILL_BEING_SENT_QUESTION,
+      );
+      expect(windows.openInNewWindowCalls).toHaveLength(moves);
+      expect(movingTaskDraft()?.submitting).toBe(discard ? undefined : true);
+    },
+  );
+
+  it("leaves a comment half written in another tab of the task alone", async () => {
+    const { windows, press } = await renderMovingTask();
+    useEpicCanvasStore.setState((state) => ({
+      tabsById: {
+        ...state.tabsById,
+        "other-tab": {
+          tabId: "other-tab",
+          epicId: "epic-moving",
+          name: "Moving",
+        },
+      },
+      openTabOrder: [...state.openTabOrder, "other-tab"],
+    }));
+    useEpicCanvasStore.getState().openTileInTab("other-tab", SPEC_B);
+    writeComment(SPEC_B.instanceId, {});
+    const confirm = vi.spyOn(window, "confirm");
+
+    press();
+    await flush();
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(windows.openInNewWindowCalls).toHaveLength(1);
+    expect(movingTaskDraft()?.content).toEqual(WORDS);
+  });
+
+  it("keeps the unsynced edits when the question about the words is cancelled after Discard and move", async () => {
+    const session = registerDirtySession("epic-moving");
+    const { windows, press } = await renderMovingTask();
+    writeComment(SPEC_A.instanceId, {});
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    press();
+
+    act(() => flowRef?.discardAndMove());
+    await flush();
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(session.store.getState().isDirty).toBe(true);
+    expect(windows.openInNewWindowCalls).toEqual([]);
+    expect(movingTaskDraft()?.content).toEqual(WORDS);
   });
 
   it("never separates a tab that is only pending or queued behind the unsynced-edit gate", async () => {

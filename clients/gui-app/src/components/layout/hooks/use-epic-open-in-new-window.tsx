@@ -10,6 +10,7 @@ import {
   existingEpicTabIntent,
   navigateToTabIntent,
 } from "@/lib/tab-navigation";
+import { mayCloseTaskTab } from "@/lib/canvas/may-close-tiles";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { getDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import {
@@ -18,6 +19,7 @@ import {
   getOpenEpicRegistry,
   releaseOpenEpicSession,
 } from "@/lib/registries/epic-session-registry";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   flushDesktopTabsPersistence,
@@ -74,6 +76,25 @@ export interface EpicNewWindowRequest {
   readonly title: string;
 }
 
+/**
+ * Whether the task goes on to its new window, which does not get a comment not
+ * sent yet from this one. The comment's box closes with a yes: the tab stays on
+ * screen until the new window is there, and what was written in the box
+ * meanwhile would be lost unasked.
+ */
+function mayLeaveWindow({ epicId, tabId }: EpicNewWindowRequest): boolean {
+  if (!mayCloseTaskTab(tabId)) return false;
+  const { byEpicId, clearDraft } = useAnchoredDraftStore.getState();
+  const draft = byEpicId[epicId];
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  if (
+    draft !== undefined &&
+    canvas?.tilesByInstanceId[draft.tileId] !== undefined
+  )
+    clearDraft(epicId, draft.draftId);
+  return true;
+}
+
 export interface EpicNewWindowFlow {
   readonly isAvailable: boolean;
   readonly pendingMove: EpicNewWindowRequest | null;
@@ -98,6 +119,9 @@ export function useEpicOpenInNewWindowFlow(): EpicNewWindowFlow {
     (request: EpicNewWindowRequest, discardUnsyncedEdits: boolean) => {
       const bridge = getDesktopEpicOwnershipBridge();
       if (bridge === null) return;
+      // Asked here and not at the press, as a move that waited for the sync
+      // starts long after it. Nothing of the tab has changed yet.
+      if (!mayLeaveWindow(request)) return;
       const activePathname = router.state.location.pathname;
       if (discardUnsyncedEdits) {
         const handle = getOpenEpicRegistry().get(request.epicId);
@@ -163,6 +187,9 @@ export function useEpicOpenInNewWindowFlow(): EpicNewWindowFlow {
         // if step 2's separation was refused outright (e.g. a locked split
         // partner) and the ref is still grouped.
         if (!isOrdinaryMovableEpicTab(request.tabId)) return;
+        // A comment begun during the flush. The task cannot be kept once the
+        // move is asked for.
+        if (!mayLeaveWindow(request)) return;
         // Step 5: the existing, UNCHANGED move IPC.
         const result = await bridge.requestOpenEpicInNewWindow(
           request.epicId,

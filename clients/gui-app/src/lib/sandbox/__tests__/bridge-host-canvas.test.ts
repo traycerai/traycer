@@ -431,6 +431,62 @@ describe("canvas requests", () => {
     },
   );
 
+  it("tells the page of every picture, however many arrive together", async () => {
+    const harness = createHarness({ canvas: true, ready: true });
+    const image = (index: number, isThere: boolean) => ({
+      src: `picture-${index}`,
+      words: "Image unavailable",
+      isThere,
+    });
+    const requests = () =>
+      harness.sent.filter(
+        ({ method }) => method === "traycer/canvas/show-images",
+      );
+    for (let index = 0; index < 64; index++)
+      harness.host.showImages([image(index, false)]);
+    harness.host.showImages([image(63, true)]);
+    expect(requests()).toHaveLength(1);
+    expect(requests()[0].params).toEqual({
+      images: [image(0, false)],
+      nonce: NONCE,
+    });
+
+    harness.host.receive(respond(requests()[0], { nonce: NONCE }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests()).toHaveLength(2);
+    // The latest state of each, and once.
+    expect(requests()[1].params).toEqual({
+      images: [
+        ...Array.from({ length: 62 }, (_, index) => image(index + 1, false)),
+        image(63, true),
+      ],
+      nonce: NONCE,
+    });
+
+    // One lost answer does not hold up the next message for good.
+    harness.host.receive(respond(harness.requestOf("ping"), {}));
+    harness.host.showImages([image(1, true)]);
+    await vi.advanceTimersByTimeAsync(PING_TIMEOUT_MS);
+    expect(requests()).toHaveLength(3);
+  });
+
+  it("keeps the pictures while other requests use up the limit", () => {
+    const harness = createHarness({ canvas: true, ready: true });
+    const sentFor = (method: string) =>
+      harness.sent.filter((sent) => sent.method === `traycer/canvas/${method}`);
+    for (let index = 0; index < 32; index++)
+      void harness.host.hitTest({ x: index, y: 1 });
+    const image = { src: "picture", words: "Image unavailable", isThere: true };
+    harness.host.showImages([image]);
+    expect(sentFor("hit-test")).toHaveLength(32);
+    expect(sentFor("show-images")).toHaveLength(0);
+
+    harness.host.receive(respond(sentFor("hit-test")[0], { nonce: NONCE }));
+    expect(sentFor("show-images").map(({ params }) => params)).toEqual([
+      { images: [image], nonce: NONCE },
+    ]);
+  });
+
   it("ignores an answer with the wrong or missing nonce, then times out", async () => {
     const harness = createHarness({ canvas: true, ready: true });
     const answer = harness.host.hitTest({ x: 1, y: 1 });
@@ -1016,7 +1072,7 @@ describe("canvas page errors outside a healthy ready page", () => {
     await expectOtherChannelsShut(harness);
   });
 
-  it("delivers a page error once a late valid proof follows the load watchdog", async () => {
+  it("opens a board whose valid proof follows the load watchdog", async () => {
     const harness = createHarness({ canvas: true, ready: false });
     await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS);
     expect(harness.host.status).toBe("crashed");
@@ -1026,12 +1082,42 @@ describe("canvas page errors outside a healthy ready page", () => {
     expect(harness.onPageError).not.toHaveBeenCalled();
 
     harness.host.receive(documentReady(NONCE, 120));
+    expect(harness.host.status).toBe("ready");
     harness.host.receive(pageError({ message: "late" }));
     expect(harness.onPageError).toHaveBeenCalledOnce();
     expect(harness.onPageError).toHaveBeenCalledWith({
       message: "late",
       stack: "at x",
     });
+  });
+
+  it("does not count a break against a board that follows a link with a query", async () => {
+    const harness = createHarness({ canvas: true, ready: false });
+    harness.host.receive(
+      notification("traycer/notifications/document-ready", {
+        nonce: NONCE,
+        height: 120,
+        url: "https://board.test/boards/a.html",
+      }),
+    );
+    harness.host.frameLoaded();
+    void harness.host.navigateCanvas({ search: "?tab=2", hash: "" });
+    harness.host.setConnectionAway(true);
+    harness.host.frameLoaded();
+    await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS * 2);
+    expect(harness.host.status).toBe("loading");
+
+    harness.host.setConnectionAway(false);
+    await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS);
+    expect(harness.host.status).toBe("crashed");
+  });
+
+  it("keeps a board crashed whose late proof follows an early error and draws nothing", async () => {
+    const harness = createHarness({ canvas: true, ready: false });
+    harness.host.receive(notification(EARLY_ERROR, { message: "early" }));
+    await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS);
+    harness.host.receive(documentReady(NONCE, 10));
+    expect(harness.host.status).toBe("crashed");
     await expectOtherChannelsShut(harness);
   });
 

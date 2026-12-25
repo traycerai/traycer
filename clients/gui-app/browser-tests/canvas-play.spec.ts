@@ -1,11 +1,12 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { draw, markNode } from "./support/canvas-draw.ts";
+import { drag, draw, markNode } from "./support/canvas-draw.ts";
 import { expectTypingAtCaret, typeAndStepBack } from "./support/comment-box.ts";
 import {
   centreOf,
   fixture,
   nextFrames,
+  wheelsDelivered,
   type Point,
 } from "./support/fixtures.ts";
 
@@ -21,6 +22,8 @@ test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 
 interface PlayProbe {
   readonly ready: boolean;
+  readonly splitCanvasPane: () => string | null;
+  readonly closeCanvasPane: (paneId: string) => void;
   readonly addPointThread: () => void;
   readonly addItemThread: (noteId: string, threadId: string) => void;
   readonly draftAnchor: () => unknown;
@@ -72,8 +75,8 @@ interface LaggingSchedulerWindow extends Window {
   __deferredPassiveTurns?: () => number;
 }
 
-function board(page: Page, title: string) {
-  return page.frameLocator(`iframe[title="${title}"]`);
+function board(within: Page | Locator, title: string) {
+  return within.frameLocator(`iframe[title="${title}"]`);
 }
 
 function canvasSurface(page: Page) {
@@ -115,8 +118,8 @@ async function serveBoardsFromPage(
   );
 }
 
-async function loadCanvas(page: Page): Promise<void> {
-  await page.goto(fixture("canvas-play"));
+async function loadCanvas(page: Page, query: string): Promise<void> {
+  await page.goto(`${fixture("canvas-play")}${query}`);
   await page.waitForFunction(
     () => (window as ProbeWindow).__playProbe?.ready === true,
   );
@@ -127,7 +130,7 @@ async function loadCanvas(page: Page): Promise<void> {
 
 async function open(page: Page): Promise<void> {
   await serveBoardsFromPage(page, "");
-  await loadCanvas(page);
+  await loadCanvas(page, "");
 }
 
 /** How long one click may take to focus the board before it is treated as
@@ -177,12 +180,12 @@ async function clickWhenBoardOwnsPoint(
 
 /** The centre of an element of a board's page, where the canvas draws it. */
 async function pointOnBoard(
-  page: Page,
+  within: Page | Locator,
   title: string,
   selector: string,
 ): Promise<{ readonly x: number; readonly y: number }> {
-  const frameBox = await boxOf(page.locator(`iframe[title="${title}"]`));
-  const inBoard = await board(page, title)
+  const frameBox = await boxOf(within.locator(`iframe[title="${title}"]`));
+  const inBoard = await board(within, title)
     .locator(selector)
     .evaluate((element) => {
       const rect = element.getBoundingClientRect();
@@ -198,6 +201,53 @@ async function pointOnBoard(
     y: frameBox.y + inBoard.y * scale,
   };
 }
+
+test("a canvas keeps its zoom, its place and comment mode when its pane is split and when the new pane closes", async ({
+  page,
+}) => {
+  await serveBoardsFromPage(page, "");
+  await loadCanvas(page, "?inPane");
+
+  const zoomReadout = page.getByRole("button", { name: /, zoom$/ });
+  await zoomReadout.click();
+  await page.getByRole("menuitem", { name: "50%", exact: true }).click();
+  await expect(zoomReadout).toHaveAccessibleName("50%, zoom");
+  await waitForViewportSteady(page);
+  const boardA = page.locator('iframe[title="A"]');
+  const zoomed = await boxOf(boardA);
+  // Below both boards, so the wheel reaches the canvas and moves it.
+  await page.mouse.move(700, 700);
+  await wheelsDelivered(page, [{ deltaX: -80, deltaY: -60 }], 0);
+  // Otherwise a wheel that moved nothing would leave the move itself untested.
+  await expect
+    .poll(async () => (await boxOf(boardA)).x - zoomed.x)
+    .toBeGreaterThan(40);
+  await waitForViewportSteady(page);
+  await commentsToggle(page).click();
+
+  const placed = await boxOf(boardA);
+  async function expectViewKept(): Promise<void> {
+    await expect(zoomReadout).toHaveAccessibleName("50%, zoom");
+    await expect.poll(() => boxOf(boardA)).toEqual(placed);
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
+  }
+  await expectViewKept();
+
+  const addedPaneId = await page.evaluate(
+    () => (window as ProbeWindow).__playProbe?.splitCanvasPane() ?? null,
+  );
+  if (addedPaneId === null) throw new Error("the split added no pane");
+  const resizeHandle = page.getByRole("slider", { name: "Resize pane" });
+  await expect(resizeHandle).toBeVisible();
+  await expectViewKept();
+
+  await page.evaluate(
+    (paneId) => (window as ProbeWindow).__playProbe?.closeCanvasPane(paneId),
+    addedPaneId,
+  );
+  await expect(resizeHandle).toHaveCount(0);
+  await expectViewKept();
+});
 
 test("a canvas opens with the title over its first row below the tools bar", async ({
   page,
@@ -477,7 +527,7 @@ test.describe("the old page over an edited board's new one", () => {
     await serveBoardsFromPage(page, row.repeat(2500));
     const covered: number[] = [];
     for (let canvas = 0; canvas < 3; canvas += 1) {
-      await loadCanvas(page);
+      await loadCanvas(page, "");
       covered.push(await coverTimeOfRewrite(page));
     }
 
@@ -494,7 +544,7 @@ test("a list scrolled inside a board keeps its place when the board's file is re
     page,
     `<ul style="flex:none;height:120px;margin:0;overflow:auto">${"<li>row</li>".repeat(60)}</ul>`,
   );
-  await loadCanvas(page);
+  await loadCanvas(page, "");
   const list = board(page, "A").locator("ul");
   await list.evaluate(
     (element) =>
@@ -651,10 +701,10 @@ test.describe("per-board Play vs. editing", () => {
 
 /** How far the one selection outline is centred from `point`, on the screen. */
 async function selectionDistanceFrom(
-  page: Page,
+  within: Page | Locator,
   point: { readonly x: number; readonly y: number },
 ): Promise<number> {
-  const outline = page.locator("[data-canvas-selection-outline].ring-1");
+  const outline = within.locator("[data-canvas-selection-outline].ring-1");
   if ((await outline.count()) !== 1) return Number.POSITIVE_INFINITY;
   const box = await boxOf(outline);
   return Math.hypot(
@@ -4311,6 +4361,222 @@ test("a press on a board lets go of the words selected on it before", async ({
   expect(await draftAnchor(page)).toMatchObject({
     kind: "element",
     elementId: "token",
+  });
+});
+
+test.describe("a comment with words in it, and a press outside its box", () => {
+  const WORDS = "half a thought";
+
+  function commentField(page: Page): Locator {
+    return page.locator(
+      '[data-slot="anchored-draft-popover"] [contenteditable]',
+    );
+  }
+
+  /** Every question the page asks from here on, each answered "Cancel". */
+  function cancelQuestions(page: Page): string[] {
+    const asked: string[] = [];
+    page.on("dialog", (dialog) => {
+      asked.push(dialog.message());
+      return dialog.dismiss();
+    });
+    return asked;
+  }
+
+  async function writeInBox(page: Page): Promise<void> {
+    await commentField(page).fill(WORDS);
+    await expect(commentField(page)).toHaveText(WORDS);
+  }
+
+  /** A rectangle and an oval below the boards, and a comment on the first. */
+  async function writeOnRectangle(page: Page): Promise<void> {
+    await open(page);
+    await draw(page, "rect", [
+      { x: 100, y: 450 },
+      { x: 220, y: 540 },
+    ]);
+    await draw(page, "oval", [
+      { x: 320, y: 450 },
+      { x: 440, y: 540 },
+    ]);
+    await page.keyboard.press("c");
+    await page.mouse.click(101, 495);
+    await writeInBox(page);
+  }
+
+  test("on the canvas's own controls asks nothing, and the press acts", async ({
+    page,
+  }) => {
+    await writeOnRectangle(page);
+    const questions = cancelQuestions(page);
+    const level = page.getByRole("button", { name: /%, zoom$/ });
+    const before = await level.textContent();
+
+    await level.click();
+    await page.getByRole("menuitem", { name: /^Zoom in/ }).click();
+
+    await expect(level).not.toHaveText(before ?? "");
+    await expect(commentField(page)).toHaveText(WORDS);
+    expect(questions).toEqual([]);
+  });
+
+  // In comment mode a pick asks for itself. Outside it the box asks at the
+  // press, and the canvas must still count as the page.
+  for (const outside of [
+    {
+      on: "another item",
+      press: async (page: Page) => {
+        const { x, y, height } = await boxOf(markNode(page, "rect"));
+        await page.mouse.click(x + 1, y + height / 2);
+      },
+      untouched: (page: Page) =>
+        expect(markNode(page, "rect")).not.toHaveClass(/\bselected\b/),
+    },
+    {
+      on: "blank canvas",
+      press: (page: Page) => page.mouse.click(600, 520),
+      // A click there lets go of the element, had it got through.
+      untouched: (page: Page, element: Point) =>
+        expect.poll(() => selectionDistanceFrom(page, element)).toBeLessThan(2),
+    },
+    {
+      on: "blank canvas with the rectangle tool",
+      press: async (page: Page) => {
+        await page.getByRole("button", { name: "Rectangle (R)" }).click();
+        await drag(page, [
+          { x: 600, y: 520 },
+          { x: 660, y: 580 },
+        ]);
+      },
+      untouched: (page: Page) => expect(markNode(page, "rect")).toHaveCount(1),
+    },
+  ])
+    test(`asks once for a press on ${outside.on} outside comment mode, and Cancel stops it`, async ({
+      page,
+    }) => {
+      await open(page);
+      await draw(page, "rect", [
+        { x: 100, y: 450 },
+        { x: 220, y: 540 },
+      ]);
+      // The box of a comment opened from a picked element, with the select
+      // tool still in hand.
+      const element = await pointOnBoard(page, "A", '[data-tid="name"]');
+      await page.mouse.click(element.x, element.y);
+      await page.getByRole("button", { name: "Comment", exact: true }).click();
+      await writeInBox(page);
+      const questions = cancelQuestions(page);
+
+      await outside.press(page);
+      await nextFrames(page, 3);
+
+      expect(questions).toHaveLength(1);
+      await expect(commentField(page)).toHaveText(WORDS);
+      await outside.untouched(page, element);
+    });
+
+  test("keeps no outline on a board element picked after a comment on a drawn item, once that is cancelled", async ({
+    page,
+  }) => {
+    await writeOnRectangle(page);
+    const questions = cancelQuestions(page);
+    const element = await pointOnBoard(page, "A", '[data-tid="name"]');
+
+    await page.mouse.click(element.x, element.y);
+
+    await expect.poll(() => questions.length).toBe(1);
+    // The item commented on draws its own.
+    const outlines = page.locator("[data-canvas-selection-outline].ring-1");
+    await expect(outlines).toHaveCount(1);
+    await expect(
+      markNode(page, "rect").locator("[data-canvas-selection-outline]"),
+    ).toHaveCount(1);
+  });
+
+  /** The canvas twice, side by side. */
+  async function openTwoPanes(page: Page): Promise<Locator> {
+    await serveBoardsFromPage(page, "");
+    await page.goto(`${fixture("canvas-play")}?twoPanes`);
+    await page.waitForFunction(
+      () => (window as ProbeWindow).__playProbe?.ready === true,
+    );
+    return page.locator("[data-fixture-pane]");
+  }
+
+  for (const pick of [
+    { where: "its own pane", picking: 0 },
+    { where: "the other pane", picking: 1 },
+  ])
+    test(`puts the outline back after a cancelled pick in ${pick.where}, and takes it away with the box`, async ({
+      page,
+    }) => {
+      const panes = await openTwoPanes(page);
+      const writing = panes.nth(0);
+      const picking = panes.nth(pick.picking);
+      for (const pane of pick.picking === 0 ? [writing] : [writing, picking])
+        await pane.getByRole("button", { name: "Comments" }).click();
+      const element = await pointOnBoard(writing, "A", '[data-tid="name"]');
+      await page.mouse.click(element.x, element.y);
+      await writeInBox(page);
+      const questions: string[] = [];
+      let discard = false;
+      page.on("dialog", (dialog) => {
+        questions.push(dialog.message());
+        return discard ? dialog.accept() : dialog.dismiss();
+      });
+      const commented = await pointOnBoard(picking, "A", '[data-tid="name"]');
+      const other = await pointOnBoard(picking, "A", '[data-tid="token"]');
+
+      await page.mouse.click(other.x, other.y);
+
+      await expect.poll(() => questions.length).toBe(1);
+      await expect
+        .poll(() => selectionDistanceFrom(picking, commented))
+        .toBeLessThan(2);
+
+      discard = true;
+      await page.getByRole("button", { name: "Cancel" }).click();
+
+      await expect.poll(() => questions.length).toBe(2);
+      await expect(commentField(page)).toHaveCount(0);
+      await expect(
+        page.locator("[data-canvas-selection-outline].ring-1"),
+      ).toHaveCount(0);
+    });
+
+  test("asks nothing for a press in another pane that shows the canvas, and the press acts there", async ({
+    page,
+  }) => {
+    const panes = await openTwoPanes(page);
+    // Below the boards, in both panes.
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.addNote("sticky", {
+        type: "sticky",
+        page: "page",
+        x: 100,
+        y: 620,
+        w: 400,
+        h: 300,
+        text: "Ship it",
+      }),
+    );
+    const noteIn = (pane: number) =>
+      panes.nth(pane).locator('.react-flow__node[data-id="note:sticky"]');
+    await panes.nth(0).getByRole("button", { name: "Comments" }).click();
+    await noteIn(0).click();
+    await writeInBox(page);
+    const questions = cancelQuestions(page);
+
+    // The note's lower right corner, clear of the box in the first pane.
+    const other = await boxOf(noteIn(1));
+    await page.mouse.click(
+      other.x + other.width - 5,
+      other.y + other.height - 5,
+    );
+
+    await expect(noteIn(1)).toHaveClass(/\bselected\b/);
+    await expect(commentField(page)).toHaveText(WORDS);
+    expect(questions).toEqual([]);
   });
 });
 

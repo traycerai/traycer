@@ -4,8 +4,8 @@ import type { NotificationIndicatorState } from "@/stores/notifications/notifica
 import { TabLeadingIcon } from "../tab-leading-icon";
 
 /**
- * The shared indicator glyph of a task (running, background,
- * done, terminal failure, or the spinner while its title generates), and
+ * A task's status as the dot the desktop's tabs draw (running, background,
+ * done, a failure, a request), or the spinner while its title generates, and
  * nothing at all when the task is idle: it collapses, so an idle active row
  * keeps no gap before its close.
  */
@@ -23,6 +23,7 @@ export function SideTabStatusGlyph(props: {
         activityStatus={props.activityStatus}
         indicatorState={props.indicatorState}
         tabId={props.tabId}
+        presentation="dot"
       />
     </span>
   );

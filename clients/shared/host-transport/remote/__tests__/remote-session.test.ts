@@ -66,7 +66,7 @@ import {
   type RemoteTrafficSnapshot,
 } from "@traycer/protocol/host-transport/remote/traffic-accounting";
 import {
-  FINE_INBOUND_CREDIT_GRANT_BATCH,
+  PACED_INBOUND_CREDIT_GRANT_BATCH,
   MuxFrameType,
   QosClass,
   SESSION_CONTROL_STREAM_ID,
@@ -74,6 +74,10 @@ import {
   encodeMuxFrame,
   encodedSubscribeStreamId,
   SESSION_CAPABILITY_BODY_COMPRESSION,
+  FINE_INITIAL_BULK_SEND_CREDITS,
+  SESSION_CAPABILITY_PACED_CREDITS,
+  FINE_INBOUND_CREDIT_GRANT_BATCH,
+  SESSION_CAPABILITY_FINE_CREDITS,
   SESSION_CAPABILITY_CLOUD_VERDICT_UPDATE,
   SESSION_CAPABILITY_CREDENTIAL_UPDATE,
   SESSION_CAPABILITY_TUNNEL_STREAMS,
@@ -8583,9 +8587,23 @@ describe("RemoteSession unary idempotency negotiation", () => {
 });
 
 describe("RemoteSession inbound bulk credit accounting (C1: per-FRAME, not per-message)", () => {
-  it(
-    "grants credits after FINE_INBOUND_CREDIT_GRANT_BATCH FRAMES - mid-transfer, before the logical STREAM_FRAME finishes reassembling",
-    async () => {
+  it.each([
+    {
+      host: "without the paced tag",
+      capabilities: [SESSION_CAPABILITY_FINE_CREDITS],
+      batch: FINE_INBOUND_CREDIT_GRANT_BATCH,
+    },
+    {
+      host: "with the paced tag",
+      capabilities: [
+        SESSION_CAPABILITY_FINE_CREDITS,
+        SESSION_CAPABILITY_PACED_CREDITS,
+      ],
+      batch: PACED_INBOUND_CREDIT_GRANT_BATCH,
+    },
+  ])(
+    "grants a host $host every $batch FRAMES - mid-transfer, before the logical STREAM_FRAME finishes reassembling",
+    async ({ capabilities, batch }) => {
       // The deadlock this pins: the old code counted consumed BULK frames
       // per completed logical MESSAGE, so a single message spanning more
       // than `FINE_INBOUND_CREDIT_GRANT_BATCH` chunk frames would never itself
@@ -8597,6 +8615,7 @@ describe("RemoteSession inbound bulk credit accounting (C1: per-FRAME, not per-m
         cursorStreamRegistry,
         SERVES_EVERY_INSTALLED_MAJOR,
       );
+      relay.openAckCapabilities = capabilities;
       const lease = new MutableBearerLease("valid-token", "user-1");
       const session = new RemoteSession({
         ...buildSessionOptions(relay, lease, null),
@@ -8636,15 +8655,86 @@ describe("RemoteSession inbound bulk credit accounting (C1: per-FRAME, not per-m
         );
 
         await vi.waitFor(() => expect(messageDelivered).toBe(true), WAIT);
-        // Exactly one grant, of exactly the batch size: `frameCount` crossed
-        // the batch boundary once (at frame FINE_INBOUND_CREDIT_GRANT_BATCH)
-        // and the remaining 5 frames were not enough to cross it again.
-        expect(relay.creditGrants).toEqual([FINE_INBOUND_CREDIT_GRANT_BATCH]);
+        // Counted per FRAME: `frameCount` full chunks, plus the one the
+        // envelope spills into.
+        expect(relay.creditGrants).toEqual(
+          Array.from(
+            { length: Math.floor((frameCount + 1) / batch) },
+            () => batch,
+          ),
+        );
         expect(creditSeenBeforeDelivery).toBe(true);
         expect(relay.errors).toEqual([]);
       } finally {
         stream.close();
         session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+});
+
+describe("RemoteSession send-window pacing is gated on the host's openAck advert", () => {
+  async function openAndSendBulk(capabilities: string[]) {
+    const relay = new FakeRelayHost();
+    relay.streamManifest = buildStreamManifest(
+      cursorStreamRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    relay.openAckCapabilities = capabilities;
+    const session = new RemoteSession({
+      ...buildSessionOptions(
+        relay,
+        new MutableBearerLease("valid-token", "user-1"),
+        null,
+      ),
+      streamRegistry: cursorStreamRegistry,
+    });
+    const stream = session.subscribe("cursor.subscribe", { cursor: null });
+    await vi.waitFor(
+      () => expect(relay.subscribeStreamIds).toHaveLength(1),
+      WAIT,
+    );
+    relay.clientFrames.length = 0;
+    session.sendStreamFrame(
+      relay.subscribeStreamIds[0],
+      { kind: "snapshot", hasBinaryPayload: true },
+      new Uint8Array(BULK_CHUNK_SIZE_BYTES * 100),
+    );
+    return {
+      bulkFrames: () =>
+        relay.clientFrames.filter((f) => f.qos === QosClass.BULK).length,
+      close: () => {
+        stream.close();
+        session.close();
+      },
+    };
+  }
+
+  it(
+    "sends fewer frames before the first grant to a host that advertises paced credits than to one that does not",
+    async () => {
+      const paced = await openAndSendBulk([
+        SESSION_CAPABILITY_FINE_CREDITS,
+        SESSION_CAPABILITY_PACED_CREDITS,
+      ]);
+      const unpaced = await openAndSendBulk([SESSION_CAPABILITY_FINE_CREDITS]);
+      try {
+        // Neither host ever grants. The unpaced session, started second,
+        // reaching its whole window is the signal that the paced one has had
+        // at least as long to send.
+        await vi.waitFor(
+          () =>
+            expect(unpaced.bulkFrames()).toBe(FINE_INITIAL_BULK_SEND_CREDITS),
+          WAIT,
+        );
+        expect(paced.bulkFrames()).toBeGreaterThan(0);
+        expect(paced.bulkFrames()).toBeLessThan(
+          FINE_INITIAL_BULK_SEND_CREDITS / 2,
+        );
+      } finally {
+        paced.close();
+        unpaced.close();
       }
     },
     TEST_BUDGET_MS,
@@ -15319,6 +15409,7 @@ describe("RemoteSession refused OPEN and browser jar payload", () => {
         issuedAt: 1,
         removalId: null,
         removalsOnly: false,
+        justUsed: false,
       };
 
       try {

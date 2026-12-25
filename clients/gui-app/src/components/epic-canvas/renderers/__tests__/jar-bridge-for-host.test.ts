@@ -65,8 +65,8 @@ describe("jarBridgeForHost", () => {
     },
   );
 
-  it("withholds the jar bridge from a sandbox host", () => {
-    expect(jarBridgeForHost(bridge, remoteEntry("sandbox"))).toBeNull();
+  it("hands the bridge on for a person's own sandbox", () => {
+    expect(jarBridgeForHost(bridge, remoteEntry("sandbox"))).toBe(bridge);
   });
 
   it("hands the bridge on for a personal remote host", () => {

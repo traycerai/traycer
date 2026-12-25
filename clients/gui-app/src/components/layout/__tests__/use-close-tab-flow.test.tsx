@@ -13,6 +13,7 @@ import {
   useCloseTabsAfter,
 } from "@/components/layout/dialogs/use-close-tab-flow";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import {
   applyLandingHostDocument,
   useLandingDraftStore,
@@ -105,6 +106,7 @@ function resetStores(): void {
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useTabRecoveryHistory.setState({ entries: [], ready: true });
   useTabVisualOrderStore.setState({ keys: null });
+  useAnchoredDraftStore.getState().clearDrafts();
   mockUnsynced.epicIds.clear();
 }
 
@@ -145,6 +147,29 @@ function seedThreeTabs() {
   });
   routerState.pathname = `/epics/epic-a/${a}`;
   return { a, b, c, refA, refB, refC };
+}
+
+/** A comment half written in an artifact the task's tab `tabId` shows. */
+function writeCommentIn(tabId: string, epicId: string): void {
+  useEpicCanvasStore.getState().openTileInTab(tabId, {
+    id: "spec-commented",
+    instanceId: "inst-commented",
+    type: "spec",
+    name: "Spec",
+    hostId: "host-A",
+  });
+  useAnchoredDraftStore.getState().setDraft(epicId, {
+    draftId: "draft-1",
+    tileId: "inst-commented",
+    artifactId: "spec-commented",
+    artifactType: "file",
+    anchor: { kind: "artifact" },
+    quotedText: "",
+    rect: { x: 10, y: 10, width: 100, height: 20 },
+    selection: null,
+    retargeted: false,
+    content: { type: "doc", content: [{ type: "text", text: "half" }] },
+  });
 }
 
 function CloseTabHarness(props: { readonly tab: HeaderTab }) {
@@ -760,6 +785,58 @@ describe("useCloseTabFlow", () => {
     expect(useTabsStore.getState().stripOrder).toEqual([refA, refC]);
     expect(warn).not.toHaveBeenCalled();
   });
+
+  it.each([
+    {
+      control: "closing it",
+      close: () => {
+        const { result } = renderHook(() => useCloseTabFlow());
+        return (b: string) =>
+          result.current.requestCloseTab(epicHeaderTab("epic-b", b, "Beta"));
+      },
+      left: ["a", "c"],
+    },
+    {
+      control: "closing the other tabs",
+      close: () => {
+        const { result } = renderHook(() => useCloseTabFlow());
+        return (_b: string, a: string) =>
+          result.current.closeOtherTabs(epicHeaderTab("epic-a", a, "Alpha"));
+      },
+      left: ["a"],
+    },
+    {
+      control: "closing the tabs after one",
+      close: () => {
+        const { result } = renderHook(() => useCloseTabsAfter());
+        return (_b: string, a: string) =>
+          result.current(epicHeaderTab("epic-a", a, "Alpha"));
+      },
+      left: ["a"],
+    },
+  ])(
+    "asks before $control drops a half-written comment, and closes no tab on Cancel",
+    ({ close, left }) => {
+      const tabs = seedThreeTabs();
+      writeCommentIn(tabs.b, "epic-b");
+      vi.spyOn(TabNav, "navigateToTabIntent").mockReturnValue();
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      const press = close();
+      const openTabs = () => useEpicCanvasStore.getState().openTabOrder;
+
+      act(() => press(tabs.b, tabs.a));
+
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(openTabs()).toEqual([tabs.a, tabs.b, tabs.c]);
+
+      confirm.mockReturnValue(true);
+      act(() => press(tabs.b, tabs.a));
+
+      expect(openTabs()).toEqual(
+        left.map((name) => (name === "a" ? tabs.a : tabs.c)),
+      );
+    },
+  );
 
   it("blurs a focused canvas note before closing its tab, without a dialog", () => {
     const { a, b, c } = seedThreeTabs();
