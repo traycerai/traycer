@@ -59,6 +59,7 @@ export const CONNECTOR_LIST_COPY = {
   addAsCustom: (text: string) => `Add “${text}” as custom`,
   more: (name: string) => `More for ${name}`,
   bots: (count: number) => (count === 1 ? "1 bot" : `${count} bots`),
+  newBot: "New bot",
   inTheApp: "In the Traycer app",
   getTheApp: "Get the app",
   connected: (place: string | null) => withPlace("Connected", place),

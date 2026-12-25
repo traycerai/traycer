@@ -160,7 +160,6 @@ function openOnForm(on: TriggersOpening): void {
       bot: BOT,
       initialTab: "triggers",
       triggersOn: on,
-      webhook: null,
       opener: editBot(),
       releaseAnchor: null,
     });

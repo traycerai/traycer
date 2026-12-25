@@ -1,6 +1,7 @@
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
-import type { BotWebhookOpening } from "@/components/task-bots/bot-settings-dialog-store";
+import { openUsageBotWebhook } from "@/components/task-bots/bot-settings-dialog-store";
 
 /** A connector with nothing to log in to: it's added to a bot. */
 export interface BotService {
@@ -11,8 +12,11 @@ export interface BotService {
   readonly addTo: string;
   /** What a new bot's box starts with. */
   readonly ask: string;
-  /** What a picked bot's Triggers open on. */
-  readonly opening: BotWebhookOpening;
+  /**
+   * Asks for the bot's settings with adding the service ready. False when
+   * another bot's settings are open.
+   */
+  readonly addToBot: (bot: ConnectorBotKey, opener: HTMLElement) => boolean;
 }
 
 export const WEBHOOK_SERVICE: BotService = {
@@ -20,5 +24,5 @@ export const WEBHOOK_SERVICE: BotService = {
   name: connectorProviderLabel("webhook"),
   addTo: "Add a webhook to",
   ask: "Add a webhook: ",
-  opening: { kind: "add" },
+  addToBot: (bot, opener) => openUsageBotWebhook(bot, { kind: "add" }, opener),
 };

@@ -1,16 +1,6 @@
-import {
-  useEffect,
-  useEffectEvent,
-  useImperativeHandle,
-  useRef,
-  useState,
-  type ReactElement,
-  type ReactNode,
-  type Ref,
-} from "react";
+import type { ReactNode } from "react";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
-import { useEditableBots } from "@/hooks/bot-connectors/use-editable-bots-query";
-import { AddToBotPicker } from "./add-to-bot-picker";
+import { BotServicePicker } from "./bot-service-picker";
 import type { BotService } from "./bot-service";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import type { ConnectorUse } from "./connector-list-model";
@@ -21,10 +11,7 @@ import {
   ConnectorStatus,
   ConnectorTileButton,
 } from "./connector-list-row";
-import { pickableBots } from "./pickable-bots";
-import { useNewServiceBot, type NewServiceBot } from "./use-new-service-bot";
 import { useRowPanel } from "./use-row-panel";
-import { useUsageBotLinks } from "./use-usage-bot-links";
 
 interface BotServicePicking {
   /** Whether the bots it can be added to are open. */
@@ -32,100 +19,34 @@ interface BotServicePicking {
   readonly onPicking: (picking: boolean) => void;
   /** Something else holds the list's actions for now. */
   readonly held: boolean;
-  /** Null for somebody who can't change the environment's connectors. */
-  readonly environmentId: string | null;
-}
-
-type NewServiceBotActions = Pick<NewServiceBot, "start" | "retry">;
-
-/**
- * Whether a new bot can be started for a service, told to the picker beside
- * it. Drawn only while the picker is open, so a closed one reads nothing.
- */
-function NewServiceBotReads(props: {
-  readonly ref: Ref<NewServiceBotActions>;
-  readonly service: BotService;
-  readonly onRead: (read: NewServiceBot["read"]) => void;
-}): ReactNode {
-  const { ref, service, onRead } = props;
-  const { read, start, retry } = useNewServiceBot(service);
-  useImperativeHandle(ref, () => ({ start, retry }), [start, retry]);
-  const tell = useEffectEvent(onRead);
-  useEffect(() => tell(read), [read]);
-  return null;
-}
-
-/** Picks the bot a service is added to. */
-function BotServicePicker(
-  props: BotServicePicking & {
-    readonly service: BotService;
-    readonly environmentId: string;
-    /** The one button that opens it. */
-    readonly children: ReactElement;
-  },
-): ReactNode {
-  const { service, picking, held } = props;
-  const { editing, editWebhooks } = useUsageBotLinks();
-  const newBot = useRef<NewServiceBotActions>(null);
-  const [newBotRead, setNewBotRead] =
-    useState<NewServiceBot["read"]>("loading");
-  if (!picking && newBotRead !== "loading") setNewBotRead("loading");
-  const read = pickableBots(useEditableBots(props.environmentId, picking));
-  const retryComputers = (): void => newBot.current?.retry();
-  let bots = read;
-  if (read.kind === "ready" && read.bots.length === 0) {
-    // An open picker goes straight to a new bot, so whether one can be started
-    // has to be known by then.
-    if (newBotRead === "loading") bots = { kind: "loading" };
-    if (newBotRead === "failed")
-      bots = { kind: "failed", retry: retryComputers };
-  }
-  return (
-    <>
-      <AddToBotPicker
-        title={service.addTo}
-        headed
-        open={picking}
-        onOpenChange={(open) => props.onPicking(open && !held && !editing)}
-        bots={bots}
-        onPick={(bot, button) => editWebhooks(bot, service.opening, button)}
-        onNewBot={newBotRead === "ready" ? () => newBot.current?.start() : null}
-      >
-        {props.children}
-      </AddToBotPicker>
-      {picking ? (
-        <NewServiceBotReads
-          ref={newBot}
-          service={service}
-          onRead={setNewBotRead}
-        />
-      ) : null}
-    </>
-  );
 }
 
 /** A service that no bot uses yet. Pressing it picks the bot. */
 export function BotServiceTile(
-  props: BotServicePicking & { readonly service: BotService },
+  props: BotServicePicking & {
+    readonly service: BotService;
+    readonly canEdit: boolean;
+  },
 ): ReactNode {
-  const { service, environmentId, held } = props;
-  const tile = (
-    <ConnectorTileButton
-      connector={service.id}
-      name={service.name}
-      disabled={environmentId === null}
-      aria-disabled={held || undefined}
-    />
-  );
+  const { service, canEdit, held } = props;
+  const open = props.picking && canEdit;
   return (
     <li data-connector={service.id} className="min-w-0">
-      {environmentId === null ? (
-        tile
-      ) : (
-        <BotServicePicker {...props} environmentId={environmentId}>
-          {tile}
-        </BotServicePicker>
-      )}
+      <BotServicePicker
+        service={service}
+        heading="task"
+        align="start"
+        open={open}
+        onOpenChange={props.onPicking}
+        disabled={held || !canEdit}
+      >
+        <ConnectorTileButton
+          connector={service.id}
+          name={service.name}
+          disabled={!canEdit}
+          aria-disabled={held || undefined}
+        />
+      </BotServicePicker>
     </li>
   );
 }
@@ -135,9 +56,10 @@ export function BotServiceRow(
   props: BotServicePicking & {
     readonly service: BotService;
     readonly usedBy: ConnectorUse;
+    readonly canEdit: boolean;
   },
 ): ReactNode {
-  const { service, usedBy, held, environmentId } = props;
+  const { service, usedBy, held } = props;
   const [open, setOpen] = useRowPanel(usedBy);
   return (
     <>
@@ -162,8 +84,15 @@ export function BotServiceRow(
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
-            {environmentId !== null ? (
-              <BotServicePicker {...props} environmentId={environmentId}>
+            {props.canEdit ? (
+              <BotServicePicker
+                service={service}
+                heading="service"
+                align="end"
+                open={props.picking}
+                onOpenChange={props.onPicking}
+                disabled={held}
+              >
                 <ConnectorMenuButton
                   name={service.name}
                   pending={false}

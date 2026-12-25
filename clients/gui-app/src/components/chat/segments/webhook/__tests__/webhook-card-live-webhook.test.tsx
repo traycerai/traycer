@@ -27,6 +27,7 @@ import {
   stamp,
   state,
   writes,
+  findButton,
 } from "./webhook-card-live-test-support";
 
 describe("WebhookCardLive, the webhook itself", () => {
@@ -77,7 +78,7 @@ describe("WebhookCardLive, the webhook itself", () => {
     const user = userEvent.setup();
     await mountAdded({});
 
-    await user.click(button("Test"));
+    await user.click(await findButton("Test"));
 
     expect(
       (await screen.findAllByText("Test arrived just now")).length,
@@ -93,9 +94,9 @@ describe("WebhookCardLive, the webhook itself", () => {
     server.holds["bindings.state"] = gate.held;
     await mountAdded({});
 
-    await user.click(button("More for Alerts"));
+    await user.click(await findButton("More for Alerts"));
     await user.click(screen.getByRole("menuitem", { name: "Pause" }));
-    await user.click(button("More for Alerts"));
+    await user.click(await findButton("More for Alerts"));
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
     ).toEqual(["Recent requests", "Key", "Edit", "Remove"]);
@@ -109,15 +110,15 @@ describe("WebhookCardLive, the webhook itself", () => {
     const user = userEvent.setup();
     await mountAdded({});
 
-    await user.click(button("More for Alerts"));
+    await user.click(await findButton("More for Alerts"));
     await user.click(screen.getByRole("menuitem", { name: "Pause" }));
     expect(await screen.findByText("Paused")).toBeTruthy();
 
-    await user.click(button("More for Alerts"));
+    await user.click(await findButton("More for Alerts"));
     expect(screen.queryByRole("menuitem", { name: "Pause" })).toBeNull();
     await user.keyboard("{Escape}");
 
-    await user.click(button("Resume"));
+    await user.click(await findButton("Resume"));
     expect(await screen.findByText("No requests yet")).toBeTruthy();
     expect(screen.queryByText("Paused")).toBeNull();
     expect(
@@ -134,7 +135,7 @@ describe("WebhookCardLive, the webhook itself", () => {
     const user = userEvent.setup();
     await mountAdded({});
 
-    await user.click(button("More for Alerts"));
+    await user.click(await findButton("More for Alerts"));
     await user.click(screen.getByRole("menuitem", { name: item }));
 
     expect(useBotSettingsDialogStore.getState().target).toMatchObject({
@@ -148,7 +149,7 @@ describe("WebhookCardLive, the webhook itself", () => {
     const user = userEvent.setup();
     await mountAdded({});
 
-    await user.click(button("More for Alerts"));
+    await user.click(await findButton("More for Alerts"));
     await user.click(screen.getByRole("menuitem", { name: "Key" }));
 
     expect(
@@ -160,7 +161,7 @@ describe("WebhookCardLive, the webhook itself", () => {
     const user = userEvent.setup();
     await mountAdded({});
 
-    await user.click(button("More for Alerts"));
+    await user.click(await findButton("More for Alerts"));
     await user.click(screen.getByRole("menuitem", { name: "Remove" }));
     const question = await screen.findByRole("dialog", {
       name: "Remove Alerts?",
@@ -187,9 +188,9 @@ describe("WebhookCardLive, the webhook itself", () => {
     await mountAdded({});
 
     expect(toPress()).toEqual(["address"]);
-    await user.click(button("Copy address"));
+    await user.click(await findButton("Copy address"));
     expect(toPress()).toEqual(["key"]);
-    await user.click(button("Copy key"));
+    await user.click(await findButton("Copy key"));
     await vi.waitFor(async () =>
       expect(await navigator.clipboard.readText()).toBe(WEBHOOK_KEY_VALUE),
     );
@@ -254,7 +255,7 @@ describe("WebhookCardLive, the webhook itself", () => {
       await mountAdded({ lastDelivered: hourAgo() });
       expect(toPress()).toEqual([]);
 
-      await user.click(button("More for Alerts"));
+      await user.click(await findButton("More for Alerts"));
       await user.click(screen.getByRole("menuitem", { name: "Key" }));
       for (const [role, name] of presses) {
         await user.click(await screen.findByRole(role, { name }));
@@ -360,7 +361,7 @@ describe("WebhookCardLive, the webhook itself", () => {
     user: UserEvent,
     presses: ReadonlyArray<readonly ["button" | "radio", string]>,
   ): Promise<void> {
-    await user.click(button("More for Alerts"));
+    await user.click(await findButton("More for Alerts"));
     await user.click(screen.getByRole("menuitem", { name: "Key" }));
     for (const [role, name] of presses) {
       await user.click(await screen.findByRole(role, { name }));
@@ -384,9 +385,9 @@ describe("WebhookCardLive, the webhook itself", () => {
     await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     await vi.waitFor(() => expect(toPress()).toEqual(["key"]));
-    await user.click(button("Copy key"));
+    await user.click(await findButton("Copy key"));
     await vi.waitFor(() => expect(toPress()).toEqual(["address"]));
-    await user.click(button("Copy address"));
+    await user.click(await findButton("Copy address"));
     await vi.waitFor(() => expect(toPress()).toEqual([]));
   });
 
@@ -401,7 +402,7 @@ describe("WebhookCardLive, the webhook itself", () => {
       ["button", "Replace"],
     ]);
     await screen.findByText("Couldn’t replace · no connection");
-    await user.click(button("Cancel"));
+    await user.click(await findButton("Cancel"));
     await user.click(await screen.findByRole("button", { name: "Close" }));
     // A request taken with the old key has cleared `changed`.
     await read({
@@ -566,7 +567,7 @@ describe("WebhookCardLive, without the list", () => {
     mount({ stamp: stamp({ receiverChatId: WORKER_ID }) });
 
     expect(screen.getByText("goes to")).toBeTruthy();
-    await user.click(button("Alert watcher"));
+    await user.click(await findButton("Alert watcher"));
 
     expect(state.openedChats).toEqual([WORKER_ID]);
   });

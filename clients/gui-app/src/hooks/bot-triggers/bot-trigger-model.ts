@@ -126,6 +126,23 @@ export function bindingBelongsToCard(
   return true;
 }
 
+/** The bot's triggers a service's card lists: those a post can set off without naming it. */
+export function listedBindings(
+  bindings: readonly ConnectorBindingDetails[],
+  service: BotTriggerServiceAdvertisement,
+): readonly ConnectorBindingDetails[] {
+  return bindings.filter(
+    (binding) =>
+      bindingBelongsToCard(binding, service) &&
+      binding.triggers.some(
+        (trigger) =>
+          !service.descriptor.triggers.some(
+            (def) => def.kind === trigger.kind && def.addressesBot,
+          ),
+      ),
+  );
+}
+
 export function serviceLabels(service: BotTriggerServiceAdvertisement) {
   const provider = connectorProviderLabel(service.provider);
   const account =
@@ -366,12 +383,22 @@ export function shownLabel(label: string, fallback: string): string {
   return cleaned.length > 0 ? cleaned : fallback;
 }
 
-/** What to call a place whose name can't be read. */
+const UNNAMED_PLACES: Readonly<Record<string, string>> = {
+  channel: "1 channel",
+  project: "1 project",
+  repo: "1 repository",
+  service: "1 service",
+  team: "1 team",
+};
+
+/** What to call a place whose name can't be read: never its key or id. */
 export function unnamedPlace(provider: string, scopeKey: string): string {
   const project = /^project:([0-9]+)$/u.exec(scopeKey);
-  if (project === null) return scopeKey;
-  if (provider === "gitlab") return UNNAMED_GITLAB_PROJECT;
-  return provider === "sentry" ? `Project ${project[1]}` : scopeKey;
+  if (project !== null && provider === "gitlab") return UNNAMED_GITLAB_PROJECT;
+  if (project !== null && provider === "sentry") return `Project ${project[1]}`;
+  if (scopeKey === ALL_SCOPE) return "All places";
+  const kind = scopeKey.slice(0, Math.max(scopeKey.indexOf(":"), 0));
+  return Object.hasOwn(UNNAMED_PLACES, kind) ? UNNAMED_PLACES[kind] : "1 place";
 }
 
 const TRIGGER_PARAMETER_LABELS: Readonly<Record<string, string>> = {

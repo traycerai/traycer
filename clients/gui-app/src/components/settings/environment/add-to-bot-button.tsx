@@ -1,4 +1,6 @@
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
+import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   useBotSettingsDialogStore,
   type TriggersOpening,
@@ -7,10 +9,10 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useEditableBots } from "@/hooks/bot-connectors/use-editable-bots-query";
 import { subscribeBotChoice } from "@/stores/settings/connectors-page-store";
-import { AddToBotPicker } from "./add-to-bot-picker";
+import { AddToBotPicker, type PickableBots } from "./add-to-bot-picker";
 import { newBotMessage } from "./connector-list-model";
+import { ADD_TO_A_BOT } from "./mcp-skills-copy";
 import { useNewBotWindow } from "./new-bot-context";
-import { pickableBots } from "./pickable-bots";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
 /** Picks a bot and opens its triggers. */
@@ -30,7 +32,7 @@ export function AddToBotButton(props: {
   const [open, setOpen] = useState(false);
   /** This button, once a pick from it opened a bot. */
   const [pickedFrom, setPickedFrom] = useState<HTMLElement | null>(null);
-  const bots = pickableBots(useEditableBots(environmentId, open));
+  const bots = pickable(useEditableBots(environmentId, open));
   const openChoice = useEffectEvent((): void => {
     // A pick does nothing while a bot is open, as the button is off then, and
     // the New bot window would be under the choice.
@@ -47,7 +49,6 @@ export function AddToBotButton(props: {
   return (
     <AddToBotPicker
       title={props.title}
-      headed={false}
       open={open}
       onOpenChange={(next) => setOpen(next && !editing)}
       bots={bots}
@@ -74,7 +75,7 @@ export function AddToBotButton(props: {
         aria-disabled={editing || undefined}
         className="aria-disabled:opacity-50"
       >
-        Add to a bot
+        {ADD_TO_A_BOT}
         {pickedFrom !== null && opened?.opener === pickedFrom ? (
           <AgentSpinningDots
             className={undefined}
@@ -85,4 +86,16 @@ export function AddToBotButton(props: {
       </Button>
     </AddToBotPicker>
   );
+}
+
+function pickable(
+  read: UseQueryResult<readonly ConnectorEditableBot[]>,
+): PickableBots {
+  const bots = read.data ?? [];
+  if (bots.length > 0) return { kind: "ready", bots };
+  // An open picker acts on "none", so that may not be an old answer.
+  if (read.isPending || read.isFetching) return { kind: "loading" };
+  return read.isError
+    ? { kind: "failed", retry: () => void read.refetch() }
+    : { kind: "ready", bots };
 }

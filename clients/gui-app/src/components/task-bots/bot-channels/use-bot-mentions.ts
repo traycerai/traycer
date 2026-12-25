@@ -49,6 +49,8 @@ export interface BotMentionsForm {
   readonly answersChats: boolean;
   /** False for a bot's owner who may not change what it is connected to. */
   readonly canEdit: boolean;
+  /** The answer that says `canEdit` is still on its way. */
+  readonly canEditUnread: boolean;
   readonly active: MentionService | null;
   readonly names: MentionNames;
   readonly failed: boolean;
@@ -108,6 +110,33 @@ function factsOf(
   };
 }
 
+type BotConnectorRight = "unread" | "may" | "may_not";
+
+/** A read that failed refuses nothing: the server still does, on the write. */
+function connectorRight(
+  unread: boolean,
+  listing: MentionListing | undefined,
+): BotConnectorRight {
+  if (unread) return "unread";
+  return factsOf(listing).canEdit ? "may" : "may_not";
+}
+
+/**
+ * Whether the person may change what the bot is connected to, as Edit bot
+ * reads it, for a surface that offers nothing until that has answered.
+ */
+export function useBotConnectorRight(bot: ConnectorBotKey): BotConnectorRight {
+  return useMentionReads(bot).right;
+}
+
+/** The mentions read follows the services', so both are waited for. */
+function rightUnread(
+  services: { readonly isPending: boolean; readonly isSuccess: boolean },
+  mentions: { readonly isPending: boolean },
+): boolean {
+  return services.isPending || (services.isSuccess && mentions.isPending);
+}
+
 function useMentionReads(bot: ConnectorBotKey) {
   const viewer = useBotConnectorViewer();
   const client = useQueryClient();
@@ -127,7 +156,9 @@ function useMentionReads(bot: ConnectorBotKey) {
     queryOptions({
       queryKey,
       meta: signInReadMeta(viewer.userId, null),
-      enabled: viewer.ready && supported,
+      // Read whatever the services are: `canEdit` comes with it, and a
+      // viewer's services may be ones that take no mentions.
+      enabled: viewer.ready && descriptors.isSuccess,
       retry: retryBotConnectorRead,
       queryFn: async (): Promise<MentionListing> => {
         return mentionListing(
@@ -140,6 +171,7 @@ function useMentionReads(bot: ConnectorBotKey) {
     descriptors.isSuccess && supported && mentions.isSuccess
       ? mentionServices(descriptors.data.providers, mentions.data)
       : [];
+  const unread = rightUnread(descriptors, mentions);
   const rename = useRecentBotRename(bot.taskId, bot.botChatId);
   const live = rows ?? [];
   const failed =
@@ -154,7 +186,8 @@ function useMentionReads(bot: ConnectorBotKey) {
     queryKey,
     stamp,
     failed,
-    facts: factsOf(mentions.data),
+    right: connectorRight(unread, mentions.data),
+    facts: { ...factsOf(mentions.data), canEditUnread: unread },
     notFound: isBotConnectorNotFound(descriptors.error ?? mentions.error),
     pending,
     live:

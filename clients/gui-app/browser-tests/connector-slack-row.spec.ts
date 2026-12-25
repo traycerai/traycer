@@ -12,7 +12,7 @@ const status = (page: Page): Locator =>
   slack(page).locator("[data-connector-status]").locator("..");
 const add = (page: Page): Locator =>
   slack(page).getByRole("button", {
-    name: "Add a bot to Slack",
+    name: "Add to a bot",
     exact: true,
   });
 const bots = (page: Page, connector: string): Locator =>
@@ -165,6 +165,18 @@ for (const size of SIZES) {
       await open(page, "adding");
       await expect(status(page)).toHaveText("Connected · Acme");
       await expect(add(page)).toBeVisible();
+      // On the line of the row's ⋯, at a phone's width too.
+      const middle = async (target: Locator): Promise<number> => {
+        const box = await target.boundingBox();
+        if (box === null) throw new Error("not drawn");
+        return box.y + box.height / 2;
+      };
+      expect(
+        Math.abs((await middle(add(page))) - (await middle(more(page)))),
+      ).toBeLessThan(2);
+      expect(
+        Math.abs((await middle(add(page))) - (await middle(status(page)))),
+      ).toBeLessThan(24);
       await expectFits(page);
       await picture(page, `conn-after-${size.name}`);
     });
@@ -185,14 +197,15 @@ for (const size of SIZES) {
         await expect(
           dialog.getByRole("button", { name, exact: true }),
         ).toBeVisible();
+      await expect(page.locator('[role="menu"]')).toHaveCount(0);
       await expectFits(page);
       await picture(page, `conn-disconnect-${size.name}`);
     });
 
     test("the row that waits for the workspace's admins", async ({ page }) => {
       await open(page, "waiting");
-      await expect(slack(page)).toContainText("Waiting for approval");
-      for (const name of ["Copy request", "Finish in Slack"])
+      await expect(slack(page)).toContainText("Waiting for a Slack admin");
+      for (const name of ["Copy message", "Finish in Slack", "Cancel"])
         await expect(
           slack(page).getByRole("button", { name, exact: true }),
         ).toBeVisible();
@@ -209,14 +222,11 @@ for (const size of SIZES) {
 
     test("fail-rows: the person who connected Slack left", async ({ page }) => {
       await open(page, "left");
-      await expect(status(page)).toHaveText("Acme");
-      const line = await status(page).evaluate(
-        (node) => node.getBoundingClientRect().height,
-      );
-      expect(line).toBeLessThan(24);
+      await expect(status(page)).toContainText("Connected · Acme");
+      await expect(slack(page)).toContainText("Slack approval ended");
       await expect(
         slack(page).getByRole("button", {
-          name: "Connect Slack again",
+          name: "Reconnect",
           exact: true,
         }),
       ).toBeVisible();

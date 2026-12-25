@@ -72,7 +72,7 @@ for (const form of [
           none ? "In no channels yet" : "5 channels, 12 threads",
         );
         await expect(last).toBeVisible();
-        const who = panel.getByRole("radiogroup", { name: "Who can message" });
+        const who = panel.getByRole("combobox", { name: "Who can message" });
         await expect(who).toBeVisible();
         const people = panel.getByRole("region", {
           name: "People you answered about",
@@ -87,7 +87,7 @@ for (const form of [
         if (listening !== "long")
           await expect(last).toBeInViewport({ ratio: 1 });
 
-        const levels = panel.getByRole("combobox");
+        const levels = panel.getByRole("combobox", { name: /^What it hears/ });
         await expect(levels).toHaveCount(none ? 0 : 2);
         const whole = [
           ...(await cutBy(panel)),
@@ -108,7 +108,7 @@ for (const form of [
         panel.getByRole("list", { name: "What it hears" }),
       ).toBeVisible();
       await expect(panel.getByText("Who can message")).toBeHidden();
-      const levels = panel.getByRole("combobox");
+      const levels = panel.getByRole("combobox", { name: /^What it hears/ });
       await expect(levels).toHaveText(["Everything", "People’s replies"]);
       for (const level of await levels.all())
         await expect(level).toBeDisabled();
@@ -117,6 +117,18 @@ for (const form of [
         path: testInfo.outputPath(`${form.label}-refused.png`),
       });
     });
+
+    if (form.label === "sheet")
+      test("leaves a gap above when it is taller than the phone", async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: form.width, height: 480 });
+        const panel = await openListening(page, "long");
+        await expect(
+          panel.getByRole("list", { name: "What it hears" }),
+        ).toBeVisible();
+        await expect.poll(async () => (await panel.boundingBox())?.y).toBe(28);
+      });
 
     test("answers a press anywhere across the Slack row", async ({ page }) => {
       const settings = await openChannels(page, "set");

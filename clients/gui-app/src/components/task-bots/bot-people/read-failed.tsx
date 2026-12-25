@@ -9,7 +9,7 @@ export function ReadFailed(props: {
   readonly onRetry: () => void;
 }): ReactNode {
   return (
-    <div className="flex flex-wrap items-center gap-2 px-3.5 py-2.5">
+    <div className="flex flex-wrap items-center gap-2 py-2.5">
       <span role="alert" className="text-ui-xs text-destructive">
         {props.text}
       </span>

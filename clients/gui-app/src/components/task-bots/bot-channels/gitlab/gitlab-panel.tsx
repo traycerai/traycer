@@ -12,13 +12,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
-import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
 import { BotKnownPeople } from "@/components/task-bots/bot-people/bot-known-people";
 import { BotServiceAudience } from "@/components/task-bots/bot-people/bot-service-audience";
 import { chatRow, taskChatRole } from "@/components/task-bots/chat-rows";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
-import { isBotConnectorOutage } from "@/hooks/bot-connectors/bot-connector-settings-read";
-import { useBotServiceAudienceQuery } from "@/hooks/bot-connectors/use-bot-service-audience";
 import type { GitlabWrite } from "@/hooks/bot-connectors/use-bot-gitlab";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
@@ -197,24 +194,12 @@ function Names(props: { readonly names: GitlabBot["names"] }): ReactNode {
   );
 }
 
-/** Who can message the bot on GitLab, and everyone the team answered about. */
+/** Both parts draw nothing for someone who may not read them. */
 function People(props: { readonly bot: ConnectorBotKey }): ReactNode {
-  const { bot } = props;
-  const audience = useBotServiceAudienceQuery(bot, "gitlab");
-  // Whoever may not read it sees no title over nothing either.
-  if (
-    audience.data === undefined &&
-    audience.isError &&
-    !isBotConnectorOutage(audience.error)
-  )
-    return null;
   return (
-    <div className="flex min-w-0 flex-col">
-      <h3 className="px-3.5 pt-2.5 text-ui-sm font-medium">
-        {BOT_CONNECTION_COPY.audience}
-      </h3>
-      <BotServiceAudience bot={bot} provider="gitlab" />
-      <BotKnownPeople bot={bot} provider="gitlab" />
+    <div className="flex min-w-0 flex-col px-3.5 empty:hidden">
+      <BotServiceAudience bot={props.bot} provider="gitlab" />
+      <BotKnownPeople bot={props.bot} provider="gitlab" />
     </div>
   );
 }

@@ -324,16 +324,15 @@ describe("what starts a bot on GitLab", () => {
   it("says who can message the bot", async () => {
     const { panel } = await openPanel(server({}));
 
+    const audience = await within(panel).findByRole("combobox", {
+      name: BOT_CONNECTION_COPY.audience,
+    });
+    expect(audience.textContent).toBe("Anyone, the bot decides");
     expect(
-      await within(panel).findByRole("radio", {
-        name: "Anyone, the bot decides",
-      }),
-    ).toBeTruthy();
-    expect(
-      within(panel).getByRole("heading", {
+      within(panel).getAllByRole("heading", {
         name: BOT_CONNECTION_COPY.audience,
       }),
-    ).toBeTruthy();
+    ).toHaveLength(1);
   });
 
   it("draws nothing about who can message for somebody who may not read it", async () => {
