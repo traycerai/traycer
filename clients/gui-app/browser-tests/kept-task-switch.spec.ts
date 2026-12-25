@@ -461,7 +461,10 @@ test("a task left with its suggestions or its model picker open comes back with 
     task.record.locator('[aria-haspopup="dialog"][aria-expanded="true"]');
   await page.keyboard.press(MODEL_PICKER_SHORTCUT);
   await expect(openIn(first)).toHaveCount(1);
-  await show(second);
+  // An open picker keeps Alt and a digit for its own thinking levels.
+  await page.keyboard.press("ControlOrMeta+Shift+BracketRight");
+  await expect(second.record).toHaveAttribute("aria-hidden", "false");
+  await nextFrames(page, 4);
   await expect(openIn(first)).toHaveCount(0);
   await page.keyboard.press(MODEL_PICKER_SHORTCUT);
   await expect(openIn(second)).toHaveCount(1);
