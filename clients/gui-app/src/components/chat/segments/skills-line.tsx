@@ -170,7 +170,7 @@ function SkillsLineWords(props: {
             "text-foreground/75",
             skills.length === 1
               ? // A long name gives way before the words after it do.
-                "max-w-80 min-w-16 shrink-99 truncate"
+                "max-w-80 min-w-8 shrink-99 truncate"
               : "shrink-0 underline decoration-foreground/30 underline-offset-2",
           )}
         >

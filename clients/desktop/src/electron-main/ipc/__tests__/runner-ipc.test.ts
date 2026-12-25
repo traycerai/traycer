@@ -2052,6 +2052,60 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
   });
 
+  it("forwards force on Stop from the preload to HTTP, and never on Resume", async () => {
+    const mod = await import("../register-runner-ipc");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    runSandboxVerbViaHttpMock.mockClear();
+    for (const verb of ["stop", "resume"] as const) {
+      await buildAuthBridge().runSandboxVerb(
+        "bearer-1",
+        "sbx_1",
+        verb,
+        null,
+        119_000,
+        false,
+        true,
+        true,
+      );
+    }
+    expect(runSandboxVerbViaHttpMock.mock.calls).toEqual([
+      [
+        config.serverBaseUrl,
+        "bearer-1",
+        IAP_PROXY_TOKEN,
+        "sbx_1",
+        "stop",
+        null,
+        119_000,
+        false,
+        true,
+        true,
+      ],
+      [
+        config.serverBaseUrl,
+        "bearer-1",
+        IAP_PROXY_TOKEN,
+        "sbx_1",
+        "resume",
+        null,
+        119_000,
+        false,
+        true,
+      ],
+    ]);
+    bridge.dispose();
+  });
+
   it("registers and validates cancelSandboxWake arguments before HTTP", async () => {
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({

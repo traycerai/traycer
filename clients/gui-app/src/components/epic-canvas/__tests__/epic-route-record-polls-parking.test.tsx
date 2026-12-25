@@ -125,13 +125,6 @@ const RECORD_POLL_INTERVAL_MS = 20_000;
 const BODY_PROPS: EpicRouteSessionBodyProps = {
   epicId: EPIC_ID,
   tabId: TAB_ID,
-  active: false,
-  focusedAt: 123,
-  focusArtifactId: undefined,
-  focusAgentPublicId: undefined,
-  focusThreadId: undefined,
-  focusPaneId: undefined,
-  focusTileInstanceId: undefined,
 };
 
 interface RecordChannelFixture {
