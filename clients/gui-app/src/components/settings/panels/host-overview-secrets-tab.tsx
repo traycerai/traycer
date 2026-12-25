@@ -140,7 +140,7 @@ function InventoryNames({
   const begin = useEnvironmentCloudOperation();
   const reach = useEnvironmentSecretsReachComputers(environmentId);
   // Until the server gives secrets to computers, nothing here speaks of it.
-  const report = reach ? host.computerSecrets : null;
+  const report = reach ? tellingReport(host.computerSecrets) : null;
   const method = "environment.secrets.list";
   // A shared revision change invalidates both lists before the next render.
   // Keep this gate local to Overview, including refetches and queued retries.
@@ -221,6 +221,13 @@ function InventoryNames({
       </section>
     </div>
   );
+}
+
+/** A computer that holds no secrets and names none it lacks tells nothing of them. */
+function tellingReport(
+  report: HostVariables["computerSecrets"],
+): HostVariables["computerSecrets"] {
+  return report?.set === null && report.missing.length === 0 ? null : report;
 }
 
 /** Why this computer doesn't have a secret; nothing for one it has. */

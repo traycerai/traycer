@@ -1575,10 +1575,12 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
   describe("which secrets the computer has", () => {
     const NAMES_ONLY = "Viewing these names doesn’t grant this host access.";
     const REPORT = {
+      set: "set-1",
       missing: [
         { secretId: "id-long", code: "too_large" as const },
         { secretId: "id-binary", code: "not_text" as const },
         { secretId: "id-broken", code: "unreadable" as const },
+        { secretId: "id-other", code: null },
       ],
     };
 
@@ -1597,6 +1599,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
           secret("long", "released"),
           secret("binary", "released"),
           secret("broken", "released"),
+          secret("other", "released"),
           secret("reserved", "reserved_name"),
         ],
         removed: [],
@@ -1610,6 +1613,11 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     it.each([
       { server: "gives computers none", reach: false, report: REPORT },
       { server: "gives an older host none", reach: true, report: null },
+      {
+        server: "has given this computer none yet",
+        reach: true,
+        report: { set: null, missing: [] },
+      },
     ])(
       "says what it said before while the server $server",
       async ({ reach, report }) => {
@@ -1639,6 +1647,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
         "longNot on this computer: too long.",
         "binaryNot on this computer: not plain text.",
         "brokenNot on this computer: couldn't be read.",
+        "otherNot on this computer.",
         "reservedSandboxes only: this name changes how programs run or where they send requests.",
       ]);
     });

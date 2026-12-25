@@ -143,11 +143,11 @@ it("requests summaries without application reports and scopes variable names to 
 it.each([
   {
     sent: { set: "set-1", missing: [{ secretId: "s1", code: "too_large" }] },
-    read: { missing: [{ secretId: "s1", code: "too_large" }] },
+    read: { set: "set-1", missing: [{ secretId: "s1", code: "too_large" }] },
   },
   {
     sent: { set: null, missing: [{ secretId: "s1", code: "a_later_code" }] },
-    read: { missing: [{ secretId: "s1", code: "unreadable" }] },
+    read: { set: null, missing: [{ secretId: "s1", code: null }] },
   },
   { sent: null, read: null },
   { sent: undefined, read: null },

@@ -159,9 +159,11 @@ export async function readConfigurationHostSummaries(
 }
 
 /** Why a computer lacks a secret it should have. */
-const computerSecretMissingCodeSchema = z
-  .enum(["unreadable", "too_large", "not_text"])
-  .catch("unreadable");
+const computerSecretMissingCodeSchema = z.enum([
+  "unreadable",
+  "too_large",
+  "not_text",
+]);
 export type ComputerSecretMissingCode = z.infer<
   typeof computerSecretMissingCodeSchema
 >;
@@ -177,10 +179,13 @@ const hostVariablesSchema = z.object({
    */
   computerSecrets: z
     .object({
+      /** The set of secrets it holds; null while it holds none. */
+      set: z.string().nullable(),
       missing: z.array(
         z.object({
           secretId: z.string().min(1),
-          code: computerSecretMissingCodeSchema,
+          /** Null for a reason this build doesn't know. */
+          code: computerSecretMissingCodeSchema.nullable().catch(null),
         }),
       ),
     })

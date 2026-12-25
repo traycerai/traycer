@@ -327,11 +327,16 @@ const NOT_ON_COMPUTER_REASONS: Readonly<
   unreadable: "couldn't be read",
 };
 
-/** On a computer's own list, for a secret it says it lacks. */
+/**
+ * On a computer's own list, for a secret it says it lacks; `code` is null for
+ * a reason this build doesn't know.
+ */
 export function secretNotOnComputerLine(
-  code: ComputerSecretMissingCode,
+  code: ComputerSecretMissingCode | null,
 ): string {
-  return `Not on this computer: ${NOT_ON_COMPUTER_REASONS[code]}.`;
+  return code === null
+    ? "Not on this computer."
+    : `Not on this computer: ${NOT_ON_COMPUTER_REASONS[code]}.`;
 }
 
 /**
