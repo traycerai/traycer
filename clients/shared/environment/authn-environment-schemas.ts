@@ -3,7 +3,10 @@
 import { z } from "zod";
 import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import { SANDBOX_SECRET_ACCESS_MODES } from "@traycer/protocol/host/sandbox-secrets-human-routes";
+import {
+  SANDBOX_SECRET_ACCESS_MODES,
+  sandboxSecretComputersSchema,
+} from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import {
   credentialVersionSchema,
   spendScopeKeySchema,
@@ -187,6 +190,7 @@ export const authnSecretRowSchema = lazySchema(() =>
     accessMode: z.enum(SANDBOX_SECRET_ACCESS_MODES).optional().catch(undefined),
     destinationPatterns: z.array(z.string()).optional(),
     accessRevision: z.number().int().nonnegative().optional(),
+    ...sandboxSecretComputersSchema.shape,
   }),
 );
 export type AuthnSecretRow = z.infer<typeof authnSecretRowSchema>;
@@ -220,6 +224,7 @@ export const authnSecretsListSchema = lazySchema(() =>
 export const SECRETS_LIST_INCLUDES = [
   "access",
   "cleanup_failure",
+  "computers",
   "version_dates",
 ] as const;
 export const SECRETS_LIST_OMITS = ["holders", "removal_targets"] as const;

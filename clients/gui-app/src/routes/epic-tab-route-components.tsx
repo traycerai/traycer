@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { useEpicRecordViewed } from "@/hooks/epic/use-epic-record-viewed-mutation";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import {
@@ -17,6 +23,7 @@ import {
   useRouterState,
   useSearch,
 } from "@tanstack/react-router";
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { RootLandingPage } from "@/components/layout/root-landing-page";
 import {
@@ -205,7 +212,7 @@ function EpicRouteTabSync(props: {
   // skeleton (never a blank/black frame). Once it exists the host's pane paints
   // over this and the route contributes nothing.
   if (routeTab?.epicId !== epicId || !routeTabIsOpen) {
-    return <EpicShell epicId={epicId} tabId={tabId} active />;
+    return <RouteEpicShell epicId={epicId} tabId={tabId} />;
   }
   return null;
 }
@@ -306,5 +313,17 @@ export function PhaseToEpicMigrationGate(props: {
     );
   }, [navigate, props.phaseId, props.search, routeTab]);
 
-  return <EpicShell epicId={props.phaseId} tabId={props.tabId} active />;
+  return <RouteEpicShell epicId={props.phaseId} tabId={props.tabId} />;
+}
+
+/** The shell a route draws itself: the page it names, so the active one. */
+function RouteEpicShell(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+}): ReactNode {
+  return (
+    <EpicSurfaceActiveContext value>
+      <EpicShell epicId={props.epicId} tabId={props.tabId} />
+    </EpicSurfaceActiveContext>
+  );
 }

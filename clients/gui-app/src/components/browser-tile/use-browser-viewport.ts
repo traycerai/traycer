@@ -793,6 +793,21 @@ export function useBrowserViewport(
       return;
     claim();
   };
+  const keptArea = useSizeAtAgentStart({
+    hostSizesPage,
+    target: pageInThisFit({
+      ...input,
+      canChange,
+      ownedHere,
+      takingFit,
+      keepPeerFit,
+      nativeViewport,
+      state,
+      connectionGeneration,
+    }),
+    state,
+    area,
+  });
   if (state === null)
     return {
       captureArea,
@@ -827,6 +842,7 @@ export function useBrowserViewport(
       followPeerFit: (nativeShape && !ownedHere) || keepPeerFit,
       takingFit,
       hostSizesPage,
+      keptArea,
     });
   return {
     captureArea,
@@ -1493,6 +1509,98 @@ function viewportOwnership(
   };
 }
 
+/** The page this pane's own Fit sizes, `null` for none. */
+function pageInThisFit(
+  input: Pick<BrowserViewportInput, "visible" | "registrationId"> & {
+    readonly canChange: boolean;
+    readonly ownedHere: boolean;
+    readonly takingFit: boolean;
+    readonly keepPeerFit: boolean;
+    readonly nativeViewport: BrowserGuestViewportPresentation | null;
+    readonly state: BrowserViewportState | null;
+    readonly connectionGeneration: number | undefined;
+  },
+): string | null {
+  const sizedHere =
+    input.visible &&
+    input.canChange &&
+    input.ownedHere &&
+    !input.takingFit &&
+    !input.keepPeerFit &&
+    input.nativeViewport === null &&
+    input.state?.intent.mode === "fit";
+  return sizedHere
+    ? JSON.stringify([input.registrationId, input.connectionGeneration])
+    : null;
+}
+
+interface AgentStep {
+  readonly acting: boolean;
+  readonly kept: {
+    readonly target: string;
+    readonly applied: BrowserViewportGeometry | null;
+    readonly area: { readonly width: number; readonly height: number };
+  } | null;
+}
+
+/**
+ * The size a page in this pane's Fit has when an agent starts on it. Such a
+ * page follows a resize at once, while `applied` stays the size before it
+ * until the host confirms the new one. So the page keeps what it has until the
+ * host applies another size; given up once, it is not kept again in that step.
+ */
+function useSizeAtAgentStart({
+  hostSizesPage,
+  target,
+  state,
+  area,
+}: {
+  readonly hostSizesPage: boolean;
+  readonly target: string | null;
+  readonly state: BrowserViewportState | null;
+  readonly area: { readonly width: number; readonly height: number };
+}): { readonly width: number; readonly height: number } | null {
+  const [step, setStep] = useState<AgentStep>({
+    acting: hostSizesPage,
+    kept: null,
+  });
+  const current = agentStep(
+    step,
+    hostSizesPage,
+    target === null || area.width === 0
+      ? null
+      : { target, applied: state?.applied ?? null, area },
+  );
+  if (current !== step) setStep(current);
+  return current.kept?.area ?? null;
+}
+
+function agentStep(
+  step: AgentStep,
+  acting: boolean,
+  now: AgentStep["kept"],
+): AgentStep {
+  if (step.acting !== acting) return { acting, kept: acting ? now : null };
+  const { kept } = step;
+  if (
+    kept === null ||
+    (kept.target === now?.target && sameGeometry(kept.applied, now.applied))
+  )
+    return step;
+  return { acting, kept: null };
+}
+
+function sameGeometry(
+  one: BrowserViewportGeometry | null,
+  other: BrowserViewportGeometry | null,
+): boolean {
+  return (
+    one?.width === other?.width &&
+    one?.height === other?.height &&
+    one?.dpr === other?.dpr
+  );
+}
+
 function previewLayout(
   agentHoldsSize: boolean,
   state: BrowserViewportState | null,
@@ -1644,6 +1752,7 @@ function viewportLayout(input: {
   readonly followPeerFit: boolean;
   readonly takingFit: boolean;
   readonly hostSizesPage: boolean;
+  readonly keptArea: { readonly width: number; readonly height: number } | null;
 }): {
   readonly size: BrowserViewportController["size"];
   readonly scale: number;
@@ -1662,7 +1771,10 @@ function viewportLayout(input: {
     input.native && request === null && fitsLocally(input, fitOwnedHere);
   // A local Fit normally follows its CSS anchor. While controls are visible,
   // pin the webview to the full pane and transform only its presentation.
-  const intrinsic = localFit && area.width > 0 ? area : dimensions.intrinsic;
+  const intrinsic =
+    localFit && area.width > 0
+      ? area
+      : (input.keptArea ?? dimensions.intrinsic);
   const scale =
     input.previewScaleSetting ??
     autoPreviewScale(intrinsic, area, input.chromeHeight, input.expanded);
