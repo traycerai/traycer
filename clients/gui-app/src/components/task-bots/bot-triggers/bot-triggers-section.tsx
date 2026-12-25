@@ -1,3 +1,4 @@
+import { AskAdminLine } from "@/components/task-bots/bot-triggers/ask-admin-line";
 import {
   useLayoutEffect,
   useRef,
@@ -114,10 +115,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
   const listening = useListeningTriggers(bot, "slack");
   const empty = readNothing(props) && triggers.length === 0 && listening.none;
   const offers = offersTriggers(props);
-  const readOnly = props.noRight === true || controller.refused;
-  // Place names are refused to a person without the right.
-  const readsHeld = readOnly || props.rightUnread === true;
-  const noTrigger = triggers.length === 0 && listening.none;
+  const right = triggerRight(props, listening, triggers.length);
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
@@ -175,8 +173,8 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
           controller={controller}
           triggers={triggers}
           shown={props.shown}
-          readOnly={readOnly}
-          readsHeld={readsHeld}
+          readOnly={right.readOnly}
+          readsHeld={right.readsHeld}
           sandboxRemoved={sandboxRemoved}
           projectOff={props.projectOff}
           stacked={phone}
@@ -196,20 +194,20 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
           controller={controller}
           sandboxRemoved={sandboxRemoved}
           choosing={choosing}
-          readOnly={readOnly}
-          readsHeld={readsHeld}
+          readOnly={right.readOnly}
+          readsHeld={right.readsHeld}
           listKey={listKey}
           formRef={formRoot}
           onChange={(binding, pressed) => void change(binding, pressed)}
           onConnectors={props.onConnectors}
         />
       ))}
-      {readOnly ? null : (
+      {right.readOnly ? null : (
         <div hidden={listHidden} className="contents">
           <StandingList bot={bot} disabled={!controller.canEdit} />
         </div>
       )}
-      <AskAdminLine shown={readOnly && noTrigger && nothingToAdd(props)} />
+      <AskAdminLine shown={right.asksAdmin} className={undefined} />
     </div>
   );
 }
@@ -228,17 +226,34 @@ function readNothing(props: SectionProps): boolean {
   );
 }
 
-/**
- * Whether a person who may change nothing has read to the end of an empty tab,
- * with no webhook to see or to add. A refused list is read at once.
- */
-function nothingToAdd({ controller, webhooks }: SectionProps): boolean {
-  const servicesRead =
-    controller.refused ||
-    (controller.phase !== "loading" && !controller.loadFailed);
-  if (webhooks === null) return servicesRead;
+/** How the tab stands for a person the server refuses every change. */
+function triggerRight(
+  props: SectionProps,
+  listening: ListeningTriggersRead,
+  listed: number,
+) {
+  const { controller } = props;
+  const readOnly = props.noRight === true || controller.refused;
+  // A refused list has nothing in it; otherwise it is empty once read.
+  const nothingListed =
+    controller.refused && !controller.loadFailed
+      ? listening.rows.length === 0
+      : listening.none &&
+        controller.phase !== "loading" &&
+        !controller.loadFailed &&
+        listed === 0;
+  return {
+    readOnly,
+    // Place names are refused to a person without the right.
+    readsHeld: readOnly || props.rightUnread === true,
+    asksAdmin: readOnly && nothingListed && noWebhook(props.webhooks),
+  };
+}
+
+/** No webhook to show, to wait for or to add. */
+function noWebhook(webhooks: BotWebhooksForm | null): boolean {
+  if (webhooks === null) return true;
   return (
-    servicesRead &&
     !webhooks.loading &&
     !webhooks.failed &&
     !webhooks.offered &&
@@ -439,15 +454,6 @@ function UnavailableEdits(props: {
         Discard unavailable edits
       </Button>
     </div>
-  );
-}
-
-function AskAdminLine(props: { readonly shown: boolean }) {
-  if (!props.shown) return null;
-  return (
-    <p className="text-ui-xs text-muted-foreground">
-      Ask a team admin to change the triggers.
-    </p>
   );
 }
 

@@ -7,13 +7,13 @@ import {
   ADDED,
   BOT,
   RESUME,
-  button,
   calls,
   hold,
   mount,
   server,
   stamp,
   state,
+  findButton,
 } from "./webhook-card-live-test-support";
 
 // A card is told of again once while the module lives, so each case draws a
@@ -135,7 +135,7 @@ describe("WebhookCardLive, a computer that never took the answer", () => {
       if (!takes) throw new Error("older computer");
       return { kind: "webhook", webhook: { ...card, state: "done" } };
     };
-    await user.click(button("Allow"));
+    await user.click(await findButton("Allow"));
     await liveCard();
     await gate.release();
   }

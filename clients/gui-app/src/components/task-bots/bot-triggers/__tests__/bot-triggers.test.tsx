@@ -573,7 +573,7 @@ describe("Triggers reads", () => {
 
     await openEdit(user, "1 repository");
     await waitFor(() => {
-      expect(placeControl("github").textContent).toBe("repo:1");
+      expect(placeControl("github").textContent).toBe("1 repository");
     });
     expect(
       only(server, "options.list").map((request) => request.query.cursor),
@@ -822,7 +822,7 @@ describe("Add by hand", () => {
       name: "fails to load",
       change: { optionsFailure: { kind: "unavailable" } },
       status: "Couldn't load teams",
-      control: "team:1",
+      control: "1 team",
     },
   ] as const)(
     "keeps Save off for a chosen place when the list then $name",
