@@ -5,6 +5,11 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { findTextMatches } from "@traycer/protocol/common/find-text";
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
+import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import {
+  ForceOpenHandle,
+  type ForceOpen,
+} from "@/components/chat/__tests__/chat-find-drawn-units";
 import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
@@ -771,44 +776,100 @@ describe("the menu of a skills line that counts several", () => {
 });
 
 describe("find on a skills line", () => {
-  it("counts what the line says once the store has answered, and the skills it only counts, and lands on each", async () => {
+  let forceOpen: ForceOpen;
+
+  /** The line of `changes` in a chat with find, once it says `words`. */
+  async function lineWithFind(
+    changes: readonly ToolCallSkillChange[],
+    words: string,
+  ) {
     // jsdom has no CSS Custom Highlight API, without which nothing is painted.
     vi.stubGlobal("CSS", { highlights: new Map() });
     vi.stubGlobal("Highlight", class {});
     const turn = drawnTurn(
-      [change({ skillId: "notes" }), proposal("waits")].map((made) =>
-        cardOf("traycer_save_skill", made),
-      ),
+      changes.map((made) => cardOf("traycer_save_skill", made)),
     );
-    mountInChat(storeWithProposals(true), lineOf("line", turn));
-    await waitFor(() =>
-      expect(saidBy(region("line"))).toBe(
-        "Updated 1 skill, 1 waiting for approval · Review",
-      ),
+    mountInChat(
+      storeWithProposals(true),
+      <ChatExpansionTestProviders tileInstanceId="tile">
+        <ForceOpenHandle
+          onReady={(next) => {
+            forceOpen = next;
+          }}
+        />
+        {lineOf("line", turn)}
+      </ChatExpansionTestProviders>,
     );
+    await waitFor(() => expect(saidBy(region("line"))).toBe(words));
 
     const { units } = buildChatFindRows(turn, "tile", new Set(), {
       ...PLAIN_FIND_RENDERING,
       isBotConversationRow: () => true,
     })[0];
     expect(units).toHaveLength(1);
-    const unit = region("line").querySelector<HTMLElement>(
-      `[data-chat-find-unit="${units[0].unitId}"]`,
+    return units[0];
+  }
+
+  const drawnUnits = () =>
+    region("line").querySelectorAll<HTMLElement>("[data-chat-find-unit]");
+
+  /** Whether `query` is lit in the one element find can land in. */
+  function lands(unitId: string, query: string): boolean {
+    expect(drawnUnits()).toHaveLength(1);
+    const [element] = drawnUnits();
+    expect(element.dataset.chatFindUnit).toBe(unitId);
+    return new ChatFindHighlighter().paint({
+      root: element,
+      query,
+      matchCase: false,
+      activeMatchIndex: 0,
+      scrollActiveIntoView: false,
+    });
+  }
+
+  it("shows the names a line only counts while a match is on them", async () => {
+    const unit = await lineWithFind(
+      [change({ skillId: "notes" }), proposal("waits")],
+      "Updated 1 skill, 1 waiting for approval · Review",
     );
-    if (unit === null) throw new Error("find has nowhere to land");
-    const highlighter = new ChatFindHighlighter();
-    const landsOn = (query: string, activeMatchIndex: number): boolean =>
-      highlighter.paint({
-        root: unit,
-        query,
-        matchCase: false,
-        activeMatchIndex,
-        scrollActiveIntoView: false,
+    const force = (open: boolean): void => {
+      act(() => {
+        for (const key of unit.owningChain) forceOpen(key, open);
       });
-    for (const query of ["updated", "waiting for approval", "notes", "waits"]) {
-      const counted = findTextMatches(units[0].text, query, false).length;
-      expect([query, counted]).toEqual([query, 1]);
-      expect([query, landsOn(query, 0)]).toEqual([query, true]);
+    };
+    const expectNoNames = (): void => {
+      expect(drawnUnits()).toHaveLength(0);
+      expect(region("line").textContent).not.toContain("notes");
+      expect(region("line").textContent).not.toContain("waits");
+    };
+    expectNoNames();
+
+    force(true);
+    for (const [query, matches] of [
+      ["notes", 1],
+      ["waits", 1],
+      ["updated", 0],
+      ["1 skill", 0],
+      ["waiting for approval", 0],
+    ] as const) {
+      const counted = findTextMatches(unit.text, query, false).length;
+      expect([query, counted]).toEqual([query, matches]);
+      expect([query, lands(unit.unitId, query)]).toEqual([query, matches > 0]);
     }
+
+    force(false);
+    expectNoNames();
+  });
+
+  it("lands on the one skill a line names, in the line itself", async () => {
+    const unit = await lineWithFind(
+      [change({ skillId: "notes" })],
+      "Updated notes",
+    );
+
+    expect(unit.text).toBe("notes");
+    expect(unit.owningChain).toEqual([]);
+    expect(lands(unit.unitId, "notes")).toBe(true);
+    expect(lands(unit.unitId, "updated")).toBe(false);
   });
 });
