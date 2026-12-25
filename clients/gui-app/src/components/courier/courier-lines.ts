@@ -8,8 +8,8 @@ import { courierSkillChangesOf } from "@/components/courier/courier-skills";
  * Whether a projected segment is one of the quiet lines the bot view draws in
  * place of what the bot did beside its messages: the chats it messaged, the
  * documents or the skills it changed, what it changed in a service, or a place
- * outside it gave to one of its agents. A line belongs to no bubble: it has no time, face or actions of its
- * own.
+ * outside it gave to one of its agents. A line belongs to no bubble: it has no
+ * time, face or actions of its own.
  */
 export function isCourierLine(item: object): boolean {
   return (

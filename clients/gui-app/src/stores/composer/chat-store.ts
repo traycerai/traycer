@@ -998,7 +998,8 @@ export interface ChatMessage {
   /**
    * The member who wrote this user row, in a bot conversation: what the
    * row's picture is hashed from when it has none, as everywhere else the
-   * member is drawn. Absent on every other row.
+   * member is drawn. For a message from outside, a key of its writer's own
+   * (`outside:`), never a member's id. Absent on every other row.
    */
   senderUserId?: string;
   structuredContent: JsonContent | null;
