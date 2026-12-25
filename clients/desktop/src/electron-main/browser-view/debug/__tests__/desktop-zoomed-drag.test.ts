@@ -869,29 +869,21 @@ describe("a finger that drags a zoomed page", () => {
 
   it.each([
     {
-      when: "it was held long before it moved",
-      prepare: () => {},
-      holdMs: LONG_PRESS_DELAY_MS,
-    },
-    {
       when: "the page is not zoomed",
       prepare: (page: DragPage) => {
         page.viewport = { ...ZOOMED, layoutWidth: 200, layoutHeight: 300 };
       },
-      holdMs: 0,
     },
     {
       when: "the window does not shrink the box",
       prepare: (page: DragPage) => {
         page.guestScale = 1;
       },
-      holdMs: 0,
     },
   ])("stays raw when $when", async (row) => {
     const page = new DragPage();
     row.prepare(page);
     await page.start(300);
-    await vi.advanceTimersByTimeAsync(row.holdMs);
     await page.move(280);
     await page.move(260);
 
@@ -899,6 +891,18 @@ describe("a finger that drags a zoomed page", () => {
     expect(page.asked).toEqual([]);
     expect(page.cancels).toEqual([]);
     expect(page.wheels).toEqual([]);
+  });
+
+  it("takes the drag of a finger that was held long before it moved", async () => {
+    const page = new DragPage();
+    await page.start(300);
+    await vi.advanceTimersByTimeAsync(LONG_PRESS_DELAY_MS);
+    await page.move(280);
+    await page.move(270);
+
+    expect(page.heights()).toEqual([300, 268]);
+    expect(page.cancels).toEqual([undefined]);
+    expect(page.wheels.map((wheel) => wheel.deltaY)).toEqual([3, 5]);
   });
 
   it("takes the drag when the window shrinks a denser box to the phone's own size", async () => {
@@ -1140,7 +1144,7 @@ describe("a finger that moves before its landing is answered", () => {
     await Promise.all([moved, next]);
   });
 
-  it("asks the page nothing when the long press comes during the wait", async () => {
+  it("has its drag taken when the long press comes during the wait", async () => {
     const page = new DragPage();
     const landing = await page.dispatch("touchStart", [at(300)]);
     await vi.advanceTimersByTimeAsync(LONG_PRESS_DELAY_MS - 20);
@@ -1150,9 +1154,9 @@ describe("a finger that moves before its landing is answered", () => {
     await landing.answered();
     await moved;
 
-    expect(page.asked).toEqual([]);
-    expect(page.heights()).toEqual([300, 280]);
-    expect(page.cancels).toEqual([]);
+    expect(page.heights()).toEqual([300, 268]);
+    expect(page.cancels).toEqual([undefined]);
+    expect(page.wheels.map((wheel) => wheel.deltaY)).toEqual([3]);
   });
 });
 

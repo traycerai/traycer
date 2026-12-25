@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { recordValue, stringValue } from "../guards";
-import { LONG_PRESS_DELAY_MS } from "./desktop-touch-gestures";
 import { DragLine } from "./drag-line";
 import { REST_MS } from "./embed-scroll";
 import { SCROLL_ROOM, sureWay, type SureWay } from "./page-scroll-room";
@@ -497,7 +496,7 @@ export class DesktopZoomedDrag {
     )
       return input;
     const { under } = drag;
-    if (under === null || this.isLongPress(drag)) {
+    if (under === null) {
       drag.phase = "page";
       return input;
     }
@@ -511,8 +510,7 @@ export class DesktopZoomedDrag {
     if (
       drag.aim === null ||
       !(drag.shownScale > 0) ||
-      drag.aim.wheelScale >= FULL_SIZE ||
-      this.isLongPress(drag)
+      drag.aim.wheelScale >= FULL_SIZE
     ) {
       this.leaveWithPage(drag);
       return input;
@@ -587,11 +585,6 @@ export class DesktopZoomedDrag {
       : this.port.cancelTouch(sessionId);
     // An embedded page whose process is busy answers only when it yields.
     if (sessionId === undefined) await ended;
-  }
-
-  /** Held this long, Chromium selects or drags with it. */
-  private isLongPress(drag: ZoomedDrag): boolean {
-    return this.port.now() - drag.startMs >= LONG_PRESS_DELAY_MS;
   }
 
   private isJudging(drag: ZoomedDrag): boolean {
