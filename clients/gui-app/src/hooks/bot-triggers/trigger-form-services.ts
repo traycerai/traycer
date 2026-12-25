@@ -72,6 +72,24 @@ const PLAIN_FORM: TriggerServiceForm = {
 
 const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
   {
+    linear: {
+      start: [],
+      choices: {
+        statusNames: {
+          source: "listed",
+          scopeKind: "status",
+          any: "Any status",
+          plural: "statuses",
+          gone: "Status no longer in Linear",
+          unsent: null,
+          store: ({ label }) => label,
+          // The server lists a status under its name in lower case.
+          read: (entry) => ({ key: entry.trim().toLowerCase(), label: entry }),
+          unnamed: (key) => key,
+        },
+      },
+      counted: null,
+    },
     sentry: {
       start: [{ kind: "issue.created", parameters: {} }],
       choices: {
