@@ -149,6 +149,8 @@ const ASKS_NOTHING: ReadonlySet<ExternalMessageNote["kind"]> = new Set([
   "reaction",
   "level",
   "paused",
+  "events_ended",
+  "account_changed",
 ]);
 
 /** Not a person's reaction, nor a note that only tells of something. */

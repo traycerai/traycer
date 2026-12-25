@@ -8,6 +8,7 @@ import {
   chatApprovalStateSchema,
   chatFileEditApprovalStateSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ExternalMessageNote } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { ComposerSlotApprovalQueue } from "@/components/chat/segments/composer-slot-approval-queue";
 import { ComposerSlotFileEditApprovalQueue } from "@/components/chat/segments/composer-slot-file-edit-approval-queue";
@@ -117,13 +118,18 @@ function fromDiscord(
 
 /** The line that says somebody there deleted a message. */
 function deletion(messageId: string): Message {
+  return noteLine(messageId, { kind: "deleted" });
+}
+
+/** A line that tells the bot of something, and that nobody wrote. */
+function noteLine(messageId: string, note: ExternalMessageNote): Message {
   const message = fromDiscord(messageId, "Event", 1);
   if (message.role !== "user" || message.message.kind !== "external") {
     throw new Error("an outside message is a user row");
   }
   return {
     ...message,
-    message: { ...message.message, note: { kind: "deleted" } },
+    message: { ...message.message, note },
   };
 }
 
@@ -321,6 +327,20 @@ describe("the asker on a card that holds the turn", () => {
     runTurn(
       [deletion("m-0"), fromDiscord("m-1", "Priya K", 1)],
       "m-0",
+      "turn-1",
+    );
+    showCommandCard();
+
+    expect(asker()).toBe("Priya K asked for it in #web");
+  });
+
+  it.each<ExternalMessageNote>([
+    { kind: "events_ended", reason: "access_ended", at: 1 },
+    { kind: "account_changed", from: "Acme", to: "Globex" },
+  ])("still names who asked when an $kind note joined the turn", (note) => {
+    runTurn(
+      [fromDiscord("m-1", "Priya K", 1), noteLine("m-2", note)],
+      "m-1",
       "turn-1",
     );
     showCommandCard();
