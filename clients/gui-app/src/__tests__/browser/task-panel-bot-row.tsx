@@ -1297,6 +1297,7 @@ const PAGERDUTY_ANSWER =
         scene: SETTINGS_TRIGGERS,
         botKey: TRIGGER_BOT,
         viewerId: VIEWER_ID,
+        workerId: SETTINGS_WORKER_ID,
       })
     : null;
 /** The Slack rules as the server holds them: the dialog sends each change. */

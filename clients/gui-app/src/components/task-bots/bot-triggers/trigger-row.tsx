@@ -6,7 +6,10 @@ import {
   type RefObject,
 } from "react";
 import { Bot, Pencil, Trash2 } from "lucide-react";
-import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  ConnectorBindingDetails,
+  ConnectorBotKey,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import { PROJECT_OFF_NOTE } from "@/components/task-bots/bot-channels/mention-model";
 import { PagerDutyTriggerLines } from "@/components/task-bots/bot-triggers/pagerduty-trigger-lines";
 import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
@@ -87,14 +90,7 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
               {account}
             </span>
           )}
-          <Receiver
-            taskId={binding.taskId}
-            chatId={
-              binding.receiverChatId === bot.botChatId
-                ? null
-                : (binding.receiverChatId ?? null)
-            }
-          />
+          <Receiver taskId={binding.taskId} chatId={headingReceiver(binding)} />
         </span>
         {webhook
           ? null
@@ -262,6 +258,14 @@ function standingOf(
   if (binding.provider === "pagerduty") return "";
   const origin = binding.origin === "chat" ? "From chat" : "By hand";
   return author === null ? origin : `${origin} · ${author}`;
+}
+
+/** The chat a row's heading names. PagerDuty's lines link to theirs instead. */
+function headingReceiver(binding: ConnectorBindingDetails): string | null {
+  const { provider, receiverChatId, botChatId } = binding;
+  return provider === "pagerduty" || receiverChatId === botChatId
+    ? null
+    : (receiverChatId ?? null);
 }
 
 /** The agent of the bot that gets the events, where that isn't the bot. */
