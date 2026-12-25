@@ -45,6 +45,9 @@ import {
 import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
 import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import type { HeldLandingSendClient } from "@/lib/epics/held-landing-sends";
+// The first load of this module's graph can outlast a case's time limit on a
+// busy machine. Loaded here, it counts against no case.
+import "@/lib/epics/held-landing-sends";
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {

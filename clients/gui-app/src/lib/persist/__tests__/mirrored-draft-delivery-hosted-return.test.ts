@@ -24,6 +24,9 @@ import {
   target,
 } from "./mirrored-draft-delivery-test-support";
 import { savedLandingSends } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/saved-landing-sends";
+// The first load of this module's graph can outlast a case's time limit on a
+// busy machine. Loaded here, it counts against no case.
+import "@/lib/epics/held-landing-sends";
 
 it.each(["refusal", "reconnect", "accepted then reconnect"] as const)(
   "publishes a hosted draft returned after %s before deleting the old row",
