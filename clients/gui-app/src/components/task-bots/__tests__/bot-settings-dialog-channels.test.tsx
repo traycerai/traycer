@@ -21,7 +21,8 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { toast } from "sonner";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   DISABLED_SLACK,
@@ -48,6 +49,21 @@ import {
 import { connectorVisit } from "./connector-settings-visit-mock";
 
 setupDialogChannelsHooks();
+
+vi.mock("sonner", () => ({
+  toast: {
+    error: vi.fn(),
+    success: vi.fn(),
+    message: vi.fn(),
+    warning: vi.fn(),
+    dismiss: vi.fn(),
+    getToasts: vi.fn(() => []),
+  },
+}));
+
+beforeEach(() => {
+  vi.mocked(toast.error).mockClear();
+});
 
 const TELEGRAM = {
   provider: "telegram",
@@ -115,6 +131,26 @@ async function openSlackSheet(
   if (open !== null) return open;
   await user.click(within(dialog).getByRole("button", { name: "Slack" }));
   return screen.findByRole("dialog", { name: "Slack" });
+}
+
+/** Slack's handle field, holding `text` that has not been sent. */
+async function typeHandle(
+  user: UserEvent,
+  dialog: HTMLElement,
+  text: string,
+): Promise<HTMLElement> {
+  const sheet = await openSlackSheet(user, dialog);
+  await user.click(within(sheet).getByRole("button", { name: "Edit handle" }));
+  const handle = within(sheet).getByRole("textbox", { name: "Handle" });
+  await user.clear(handle);
+  await user.type(handle, text);
+  return handle;
+}
+
+/** A mouse button goes down on `element`, and no release follows. */
+function pressDown(element: HTMLElement, button: number): void {
+  fireEvent.pointerDown(element, { button });
+  fireEvent.mouseDown(element, { button });
 }
 
 async function openGeneralRule(
@@ -507,6 +543,104 @@ describe("the bot settings dialog's Channels section", () => {
   );
 
   it.each([
+    {
+      name: "a right-click",
+      press: (element: HTMLElement) => {
+        pressDown(element, 2);
+        fireEvent.contextMenu(element);
+      },
+    },
+    {
+      name: "a Ctrl+click on a Mac",
+      press: (element: HTMLElement) => {
+        pressDown(element, 0);
+        fireEvent.contextMenu(element);
+      },
+    },
+    {
+      name: "a middle-button press",
+      press: (element: HTMLElement) => pressDown(element, 1),
+    },
+    {
+      name: "a press that ends in another window",
+      press: (element: HTMLElement) => {
+        pressDown(element, 0);
+        fireEvent.blur(window);
+      },
+    },
+  ])(
+    "sends a change made after $name whose release never comes",
+    async ({ press }) => {
+      const server = createServer({ channels: [ENABLED_SLACK] });
+      const user = userEvent.setup();
+      openDialogAtTab(server, OWNER_ID, false, "channels");
+      const dialog = await screen.findByRole("dialog");
+      const handle = await typeHandle(user, dialog, "night-watch");
+
+      press(handle);
+      await user.keyboard("{Enter}");
+
+      await waitFor(() =>
+        expect(opsOf(server, "channels.update")).toMatchObject([
+          { write: { handle: "night-watch" } },
+        ]),
+      );
+    },
+  );
+
+  it("holds a change back while the main button is down, until its release", async () => {
+    const server = createServer({ channels: [ENABLED_SLACK] });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const dialog = await screen.findByRole("dialog");
+    const handle = await typeHandle(user, dialog, "night-watch");
+
+    pressDown(handle, 0);
+    await user.keyboard("{Enter}");
+    // A write counts as soon as it is made, so none has been.
+    expect(dialogState.queryClient.isMutating()).toBe(0);
+    expect(opsOf(server, "channels.update")).toEqual([]);
+
+    fireEvent.pointerUp(handle, { button: 0 });
+
+    await waitFor(() =>
+      expect(opsOf(server, "channels.update")).toMatchObject([
+        { write: { handle: "night-watch" } },
+      ]),
+    );
+  });
+
+  it("says in a toast that a change was refused after the window closed", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      channelUpdateGate: gate.promise,
+      channelUpdateFailure: { kind: "channel_refused", code: "handle_taken" },
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const dialog = await screen.findByRole("dialog");
+    await typeHandle(user, dialog, "night-watch{Enter}");
+    await user.click(screen.getByRole("button", { name: "Close Slack" }));
+    await waitFor(() =>
+      expect(opsOf(server, "channels.update")).toHaveLength(1),
+    );
+
+    // The first Escape waits for the write; the second closes at once.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(toast.error).not.toHaveBeenCalled();
+
+    act(() => gate.resolve());
+    await writesSettled();
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+    expect(toast.error).toHaveBeenCalledWith("Couldn't save Handle.");
+  });
+
+  it.each([
     { name: "a taken handle", stored: ENABLED_SLACK, renames: true },
     { name: "a refused switch-on", stored: DISABLED_SLACK, renames: false },
   ])(
@@ -542,6 +676,8 @@ describe("the bot settings dialog's Channels section", () => {
       expect(document.activeElement).toBe(
         within(menu).getByRole("textbox", { name: "Handle" }),
       );
+      // The open window says it itself.
+      expect(toast.error).not.toHaveBeenCalled();
       // The row shows what is stored: the old handle, or Slack still off.
       expect(within(dialog).queryByText("@triage-bot") !== null).toBe(renames);
       expect(

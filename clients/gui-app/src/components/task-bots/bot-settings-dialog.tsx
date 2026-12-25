@@ -13,6 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import { useMutation } from "@tanstack/react-query";
+import { toast } from "sonner";
 import type {
   BotChannel,
   ConnectorBotKey,
@@ -1104,7 +1105,8 @@ function useSendBetweenPresses(ready: boolean, send: () => void): void {
   }, [ready]);
   useEffect(() => {
     let timer: number | undefined;
-    const press = (): void => {
+    const press = (event: MouseEvent): void => {
+      if (event.button !== 0) return;
       window.clearTimeout(timer);
       pressed.current = true;
     };
@@ -1118,10 +1120,14 @@ function useSendBetweenPresses(ready: boolean, send: () => void): void {
     };
     const listeners = new AbortController();
     const options = { capture: true, signal: listeners.signal };
-    for (const type of ["pointerdown", "mousedown"])
+    for (const type of ["pointerdown", "mousedown"] as const)
       window.addEventListener(type, press, options);
     for (const type of ["pointerup", "pointercancel", "mouseup", "click"])
       window.addEventListener(type, release, options);
+    // A system menu or another window can take the release for itself.
+    window.addEventListener("contextmenu", release, options);
+    // Not captured: a press blurs the field it leaves, which is no release.
+    window.addEventListener("blur", release, { signal: listeners.signal });
     return () => {
       listeners.abort();
       window.clearTimeout(timer);
@@ -1514,6 +1520,10 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     busy,
     take: slot.take,
     onFailed: (failed) => {
+      if (!settingsOpen(epicId, chat.id, props.opening)) {
+        toast.error(couldNotSave(failed));
+        return;
+      }
       // These two open their menu again, which draws on Channels.
       if (failed.includes(MENTION_NAME_FIELD) || failed.includes(HANDLE_FIELD))
         setTab("channels");
@@ -1760,7 +1770,26 @@ function channelsFailure(
   const fields = failed.filter(
     (field) => field !== HANDLE_FIELD || slackRefusal === null,
   );
-  return fields.length === 0 ? null : `Couldn't save ${fields.join(", ")}.`;
+  return fields.length === 0 ? null : couldNotSave(fields);
+}
+
+function couldNotSave(fields: ReadonlyArray<string>): string {
+  return `Couldn't save ${fields.join(", ")}.`;
+}
+
+/** Whether this opening of the dialog is still the one on screen. */
+function settingsOpen(
+  taskId: string,
+  botChatId: string,
+  opening: number,
+): boolean {
+  const target = useBotSettingsDialogStore.getState().target;
+  return (
+    target !== null &&
+    target.taskId === taskId &&
+    target.botChatId === botChatId &&
+    target.opening === opening
+  );
 }
 
 /** A completed write may close only the dialog opening that sent it. */
@@ -1769,15 +1798,7 @@ function closeSettingsOf(
   botChatId: string,
   opening: number,
 ): void {
-  const target = useBotSettingsDialogStore.getState().target;
-  if (
-    target === null ||
-    target.taskId !== taskId ||
-    target.botChatId !== botChatId ||
-    target.opening !== opening
-  )
-    return;
-  closeBotSettings();
+  if (settingsOpen(taskId, botChatId, opening)) closeBotSettings();
 }
 
 /** The rename's entry among a Save's fields. */
