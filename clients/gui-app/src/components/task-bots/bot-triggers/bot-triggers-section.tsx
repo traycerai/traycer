@@ -5,18 +5,23 @@ import type {
   ConnectorBindingDetails,
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
-import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
+import {
+  BotTriggerService,
+  TriggerSaveButton,
+} from "@/components/task-bots/bot-triggers/bot-trigger-service";
 import { ListeningTriggers } from "@/components/task-bots/bot-triggers/listening-triggers";
 import { TriggerServiceList } from "@/components/task-bots/bot-triggers/trigger-service-list";
 import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { bindingDirty } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
   useListeningTriggers,
   type ListeningTriggersRead,
 } from "@/hooks/bot-triggers/use-listening-triggers";
 import {
+  hasNewDraftEdit,
   serviceDraftKey,
   type BotTriggersController,
   type PickedTriggerService,
@@ -29,7 +34,6 @@ export function BotTriggersSection(props: {
   readonly controller: BotTriggersController;
   readonly bot: ConnectorBotKey | null;
   readonly sandboxRemoved?: boolean;
-  readonly saveMode: "button" | "none";
   /** Whether a trigger's GitLab project is off the Connectors list. */
   readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
   readonly onConnectors: (provider: ConnectorProviderId) => void;
@@ -40,8 +44,14 @@ export function BotTriggersSection(props: {
   const bot = props.bot;
   const justPicked = useRef<string | null>(null);
   const viewer = useBotConnectorViewer();
-  const showSave = props.saveMode === "button" && controller.phase === "ready";
   const listening = useListeningTriggers(bot, "slack");
+  const changed = controller.bindings.some((binding) =>
+    controller.drafts.some(
+      (draft) => draft.bindingId === binding.id && bindingDirty(draft, binding),
+    ),
+  );
+  const onlyAdding =
+    !changed && Object.values(controller.newDrafts).some(hasNewDraftEdit);
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
@@ -112,31 +122,17 @@ export function BotTriggersSection(props: {
       {bot === null ? null : (
         <ListeningTriggers bot={bot} provider="slack" rows={listening.rows} />
       )}
-      {showSave && controller.saveFailed ? (
+      {controller.saveFailed ? (
         <p className="text-ui-xs text-destructive">
-          Couldn't save Triggers. Save again to retry.
+          Couldn't save Triggers. {onlyAdding ? "Add" : "Save"} again to retry.
         </p>
       ) : null}
-      {showSave ? (
-        <Button
-          type="button"
-          size="sm"
-          disabled={!controller.canSave || controller.saving}
-          data-testid="bot-triggers-save"
-          onClick={() => {
-            void controller.save();
-          }}
-        >
-          {controller.saving ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId="bot-triggers-save-spinner"
-              variant={undefined}
-              tone="inherit"
-            />
-          ) : null}
-          Save
-        </Button>
+      {changed ? (
+        <TriggerSaveButton
+          controller={controller}
+          label="Save"
+          onSaved={null}
+        />
       ) : null}
     </section>
   );

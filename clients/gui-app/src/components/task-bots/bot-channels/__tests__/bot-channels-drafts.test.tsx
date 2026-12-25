@@ -28,7 +28,7 @@ import {
 
 const FAST_WAIT = { interval: 5 };
 
-const LOCKED_BUTTON_NAME = /^(?:Connect Slack|Add channel)$/;
+const LOCKED_BUTTON_NAME = /^(?:Add to Slack|Add channel)$/;
 
 const REACTIONS = binding("b3", "channel:C1", [
   { kind: "thread_reply", parameters: {} },
@@ -63,6 +63,13 @@ function ruleTextbox(rule: HTMLElement, name: string): HTMLInputElement {
 
 function slackSwitch(): HTMLElement {
   return screen.getByRole("switch", { name: "Slack" });
+}
+
+/** Slack can be switched: the rules it would start are read. */
+async function slackSwitchReady(): Promise<void> {
+  await waitFor(() => {
+    expect(slackSwitch().hasAttribute("disabled")).toBe(false);
+  }, FAST_WAIT);
 }
 
 function handleTextbox(service: HTMLElement): HTMLInputElement {
@@ -360,7 +367,7 @@ describe("the bound-channel list's read", () => {
       expect(within(service).queryByText("Couldn't load Channels.")).toBeNull();
       const handle = await openHandleEditor(user);
       await user.clear(handle);
-      await user.type(handle, "other-name");
+      await user.type(handle, "other-name{Enter}");
       expect(pendingFields()).toBe("Handle");
     },
   );
@@ -373,7 +380,7 @@ describe("a draft belongs to its bot and viewer", () => {
     await openSlackRule(user, "general");
     const handle = await openHandleEditor(user);
     await user.clear(handle);
-    await user.type(handle, "renamed");
+    await user.type(handle, "renamed{Enter}");
     await addChannelNamed(user, /random/);
     expect(pendingFields()).toBe("Handle,Channels");
   }
@@ -534,6 +541,7 @@ describe("a taken handle", () => {
     mount(server, EDITABLE);
     await loadedSection();
 
+    await slackSwitchReady();
     await user.click(slackSwitch());
 
     expect(
@@ -555,7 +563,7 @@ describe("a taken handle", () => {
     expect(screen.getByRole("dialog", { name: "Slack" })).toBe(service);
   });
 
-  it("keeps an invalid handle draft editable when its Slack submenu is reopened", async () => {
+  it("drops a handle Slack cannot take when its menu closes", async () => {
     const server = createServer({
       channels: [{ ...DISABLED_SLACK, refusal: "handle_taken" }],
     });
@@ -585,12 +593,8 @@ describe("a taken handle", () => {
       FAST_WAIT,
     );
 
-    const reopenedHandle = handleTextbox(reopened);
-    expect(reopenedHandle.value).toBe("not valid");
-    expect(reopenedHandle.getAttribute("aria-invalid")).toBe("true");
-    await user.type(reopenedHandle, "-fixed");
-    expect(document.activeElement).toBe(reopenedHandle);
-    expect(reopenedHandle.value).toBe("not valid-fixed");
+    expect(within(reopened).queryByDisplayValue("not valid")).toBeNull();
+    expect(pendingFields()).toBe("");
   });
 });
 
@@ -611,7 +615,7 @@ describe("a channel submenu whose service disappears", () => {
     );
     const handle = await openHandleEditor(user);
     await user.clear(handle);
-    await user.type(handle, "invalid handle");
+    await user.type(handle, "night-watch{Enter}");
 
     server.state.channels = [NOT_CONNECTED_SLACK];
     await refetch(view.queryClient, "channels");
@@ -645,7 +649,7 @@ describe("a channel submenu whose service disappears", () => {
     );
     const handle = await openHandleEditor(user);
     await user.clear(handle);
-    await user.type(handle, "invalid handle");
+    await user.type(handle, "night-watch{Enter}");
 
     server.state.channelsFailure = { kind: "unavailable" };
     await refetch(view.queryClient, "channels");
@@ -665,9 +669,9 @@ describe("a channel submenu whose service disappears", () => {
       { name: "Slack" },
       FAST_WAIT,
     );
-    const reopenedHandle = handleTextbox(reopened);
-    expect(reopenedHandle.value).toBe("invalid handle");
-    expect(reopenedHandle.getAttribute("aria-invalid")).toBe("true");
+    expect(within(reopened).getByRole("button", { name: "Edit handle" }));
+    expect((await openHandleEditor(user)).value).toBe("night-watch");
+    expect(pendingFields()).toBe("Handle");
   });
 });
 
@@ -798,48 +802,23 @@ async function refetch(
 describe("an edit held while its read is down", () => {
   const enabled = { channels: [ENABLED_SLACK], bindings: [MENTION_ONLY] };
 
-  it("holds Save through a bindings outage, and sends the edit once Retry brings the rows back", async () => {
+  it("makes an edit whose rows cannot be read a write that fails, and sends nothing", async () => {
     const server = createServer(enabled);
     const user = setupUser();
     const view = mount(server, EDITABLE);
 
-    const ruleBefore = await openSlackRule(user, "general");
-    await user.click(ruleCheckbox(ruleBefore, "Every message"));
-    expect(buttonNamed("Save").disabled).toBe(false);
+    const rule = await openSlackRule(user, "general");
+    await user.click(ruleCheckbox(rule, "Every message"));
     server.state.bindingsFailure = { kind: "unavailable" };
     await refetch(view.queryClient, "bindings");
-
     await screen.findByText("list outage", {}, FAST_WAIT);
-    expect(buttonNamed("Save").disabled).toBe(true);
-    server.state.bindingsFailure = null;
-    await user.click(
-      within(await openSlackService(user)).getByRole("button", {
-        name: "Retry",
-      }),
-    );
-
-    await screen.findByText("list ready", {}, FAST_WAIT);
-    const ruleAfter = await openSlackRule(user, "general");
-    expect(isChecked(ruleCheckbox(ruleAfter, "Every message"))).toBe(true);
     expect(pendingFields()).toBe("Channels");
-    expect(buttonNamed("Save").disabled).toBe(false);
     await user.click(buttonNamed("Save"));
 
     await waitFor(() => {
-      expect(opsOf(server, "bindings.update")).toEqual([
-        {
-          op: "bindings.update",
-          binding: {
-            ...MENTION_ONLY,
-            triggers: [
-              { kind: "thread_reply", parameters: {} },
-              { kind: "mention", parameters: {} },
-              { kind: "every_message", parameters: {} },
-            ],
-          },
-        },
-      ]);
+      expect(saveResult()).toBe("Channels:false");
     }, FAST_WAIT);
+    expect(opsOf(server, "bindings.update")).toEqual([]);
   });
 
   it("holds Save while the rows are read afresh, and the edit is still there when they answer", async () => {
@@ -868,45 +847,28 @@ describe("an edit held while its read is down", () => {
     expect(buttonNamed("Save").disabled).toBe(false);
   });
 
-  it("holds Save through a channels outage, and sends the typed handle once Retry answers", async () => {
-    const server = createServer({ channels: [ENABLED_SLACK] });
-    const user = setupUser();
-    const view = mount(server, EDITABLE);
+  it.each(["unavailable", "forbidden"] as const)(
+    "makes a typed handle whose channel reads %s a write that fails, and sends nothing",
+    async (kind) => {
+      const server = createServer({ channels: [ENABLED_SLACK] });
+      const user = setupUser();
+      const view = mount(server, EDITABLE);
 
-    await loadedSection();
-    let handle = await openHandleEditor(user);
-    await user.clear(handle);
-    await user.type(handle, "night-watch");
-    expect(pendingFields()).toBe("Handle");
-    server.state.channelsFailure = { kind: "unavailable" };
-    await refetch(view.queryClient, "channels");
+      await loadedSection();
+      const handle = await openHandleEditor(user);
+      await user.clear(handle);
+      await user.type(handle, "night-watch{Enter}");
+      server.state.channelsFailure = { kind };
+      await refetch(view.queryClient, "channels");
+      await screen.findByText("channels failed", {}, FAST_WAIT);
+      await user.click(buttonNamed("Save"));
 
-    await screen.findByText("channels failed", {}, FAST_WAIT);
-    expect(buttonNamed("Save").disabled).toBe(true);
-    server.state.channelsFailure = null;
-    await user.click(buttonNamed("Retry"));
-
-    await screen.findByText("channels loaded", {}, FAST_WAIT);
-    handle = await openHandleEditor(user);
-    expect(handle.value).toBe("night-watch");
-    expect(buttonNamed("Save").disabled).toBe(false);
-    await user.click(buttonNamed("Save"));
-
-    await waitFor(() => {
-      expect(opsOf(server, "channels.update")).toEqual([
-        {
-          op: "channels.update",
-          write: {
-            ...BOT,
-            provider: "slack",
-            installKey: "T1",
-            enabled: true,
-            handle: "night-watch",
-          },
-        },
-      ]);
-    }, FAST_WAIT);
-  });
+      await waitFor(() => {
+        expect(saveResult()).toBe("Channels:false");
+      }, FAST_WAIT);
+      expect(opsOf(server, "channels.update")).toEqual([]);
+    },
+  );
 
   it("does not hold a handle edit for a bindings outage it does not rest on", async () => {
     const server = createServer({
@@ -919,38 +881,9 @@ describe("an edit held while its read is down", () => {
     await screen.findByText("list outage", {}, FAST_WAIT);
     const handle = await openHandleEditor(user);
     await user.clear(handle);
-    await user.type(handle, "night-watch");
+    await user.type(handle, "night-watch{Enter}");
 
     expect(pendingFields()).toBe("Handle");
-    expect(buttonNamed("Save").disabled).toBe(false);
-  });
-});
-
-describe("a channels read in error", () => {
-  it("holds Save while it is refused, and the edit is still pending when it answers again", async () => {
-    const server = createServer({
-      channels: [ENABLED_SLACK],
-      bindings: [MENTION_ONLY],
-    });
-    const user = setupUser();
-    const view = mount(server, EDITABLE);
-
-    const ruleBefore = await openSlackRule(user, "general");
-    await user.click(ruleCheckbox(ruleBefore, "Every message"));
-    expect(pendingFields()).toBe("Channels");
-    server.state.channelsFailure = { kind: "forbidden" };
-    await refetch(view.queryClient, "channels");
-
-    await screen.findByText("channels failed", {}, FAST_WAIT);
-    expect(buttonNamed("Save").disabled).toBe(true);
-    expect(pendingFields()).toBe("");
-    server.state.channelsFailure = null;
-    await refetch(view.queryClient, "channels");
-
-    await screen.findByText("channels loaded", {}, FAST_WAIT);
-    const ruleAfter = await openSlackRule(user, "general");
-    expect(isChecked(ruleCheckbox(ruleAfter, "Every message"))).toBe(true);
-    expect(pendingFields()).toBe("Channels");
     expect(buttonNamed("Save").disabled).toBe(false);
   });
 });
@@ -1206,6 +1139,7 @@ describe("an answer from a session that has moved on", () => {
     const view = mount(server, EDITABLE);
 
     await loadedSection();
+    await slackSwitchReady();
     await user.click(slackSwitch());
     await user.click(buttonNamed("Save"));
     await waitFor(() => {
@@ -1225,7 +1159,7 @@ describe("an answer from a session that has moved on", () => {
     expect(server.state.channels).toMatchObject([
       { state: "connected", enabled: true },
     ]);
-    expect(buttonNamed("Connect Slack")).not.toBeNull();
+    expect(buttonNamed("Add to Slack")).not.toBeNull();
     expect(screen.queryByRole("switch", { name: "Slack" })).toBeNull();
   });
 });
@@ -1275,7 +1209,7 @@ describe("a client ahead of the signed-in account", () => {
     const view = mount(server, EDITABLE);
 
     await loadedSection();
-    expect(slackSwitch().hasAttribute("disabled")).toBe(false);
+    await slackSwitchReady();
     const sentBefore = server.requests.length;
     server.moveClientIdentity("user-2");
     view.rerender(EDITABLE, server);

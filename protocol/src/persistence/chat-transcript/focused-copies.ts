@@ -615,6 +615,7 @@ function connectorProposalCopy(
     reason: NEUTRAL_ID,
     channel:
       stamp.channel === undefined ? undefined : channelCopy(stamp.channel),
+    place: stamp.place === undefined ? undefined : placeCopy(stamp.place),
   };
 }
 
@@ -622,6 +623,12 @@ type ProposedChannel = NonNullable<ConnectorProposalStamp["channel"]>;
 
 function channelCopy(channel: ProposedChannel): Every<ProposedChannel> {
   return { state: channel.state, name: channel.name, url: channel.url };
+}
+
+type ProposedPlace = NonNullable<ConnectorProposalStamp["place"]>;
+
+function placeCopy(place: ProposedPlace): Every<ProposedPlace> {
+  return { name: place.name, state: place.state };
 }
 
 type InstallSnapshot = TriggerProposalStamp["installSnapshot"];

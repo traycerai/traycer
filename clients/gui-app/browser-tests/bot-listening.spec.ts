@@ -25,7 +25,7 @@ async function openChannels(page: Page, listening: string): Promise<Locator> {
 
 async function openListening(page: Page, listening: string): Promise<Locator> {
   const settings = await openChannels(page, listening);
-  await settings.getByRole("button", { name: "Slack", exact: true }).click();
+  await settings.getByRole("button", { name: "Slack settings" }).click();
   const panel = page.getByRole("dialog", { name: "Listening in Slack" });
   await expect(panel).toBeVisible();
   return panel;
@@ -110,10 +110,10 @@ for (const form of [
 
     test("answers a press anywhere across the Slack row", async ({ page }) => {
       const settings = await openChannels(page, "set");
-      const slack = settings.getByRole("switch", { name: "Slack" });
+      const slack = settings.getByRole("button", { name: "Slack settings" });
       await expect(slack).toBeVisible();
       const unanswered = await slack.evaluate((control) => {
-        const row = control.closest(".divide-y")?.firstElementChild;
+        const row = control.parentElement;
         if (!row) return null;
         const box = row.getBoundingClientRect();
         const across = Array.from({ length: 19 }, (_, index) =>

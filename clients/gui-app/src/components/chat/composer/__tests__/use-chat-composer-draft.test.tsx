@@ -101,6 +101,7 @@ function ChatDraftWithAttachHarness(props: {
   const route = useMemo<ComposerFileRoute>(
     () => ({
       target: targetFor("host-1"),
+      awaitsUpload: true,
       put,
       settleDraft: () => undefined,
     }),

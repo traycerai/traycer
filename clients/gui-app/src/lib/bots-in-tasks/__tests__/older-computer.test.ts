@@ -19,13 +19,15 @@ import {
   BRANCH_COMPUTER_METHODS,
 } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import {
-  hostNeedsUpdateToStart,
-  hostRunsOlderTraycer,
   olderComputerCreateRefusal,
   olderComputerNotice,
   useNeedsUpdateToStartNotice,
   useOlderTraycerHostIds,
 } from "@/lib/bots-in-tasks/older-computer";
+import {
+  hostNeedsUpdateToStart,
+  hostRunsOlderTraycer,
+} from "@/lib/host/older-host";
 import {
   listedComputerEntry,
   stoppedSandboxEntry,

@@ -121,12 +121,14 @@ function slackServer(places: readonly ConnectorPlaceRow[]): Server {
 }
 
 function rowButton(): HTMLElement | null {
-  return screen.queryByRole("button", { name: "Slack" });
+  return screen.queryByRole("button", { name: "Slack settings" });
 }
 
 async function openPanel(user: UserEvent): Promise<HTMLElement> {
   await sectionLoaded();
-  await user.click(await screen.findByRole("button", { name: "Slack" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Slack settings" }),
+  );
   return screen.findByRole("dialog", { name: PANEL });
 }
 
@@ -177,7 +179,7 @@ describe("the Slack row", () => {
     mount(slackServer([ENG]), EDITABLE);
     await openPanel(user);
 
-    await user.click(screen.getByRole("button", { name: "Slack" }));
+    await user.click(screen.getByRole("button", { name: "Slack settings" }));
 
     expect(screen.queryByRole("dialog", { name: PANEL })).toBeNull();
   });
@@ -205,7 +207,7 @@ describe("the Slack row", () => {
     });
     mount(server, EDITABLE);
     await sectionLoaded();
-    await screen.findByRole("switch", { name: "Slack" });
+    await screen.findByRole("button", { name: "Add to Slack" });
 
     expect(rowButton()).toBeNull();
     expect(opsOf(server, "places.list")).toEqual([]);

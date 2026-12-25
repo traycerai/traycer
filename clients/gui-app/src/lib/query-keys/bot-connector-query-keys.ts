@@ -147,6 +147,15 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  chatServices: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "chat-services",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
   /** `set`: what somebody set or asked for. `all`: every place and thread. */
   places: (
     scope: BotConnectorReadScope,
@@ -294,6 +303,11 @@ export const botConnectorMutationKeys = {
     [
       "bot-connector-settings.slackApp",
       hashAppQueryKey(botConnectorQueryKeys.slackApp(scope, bot)),
+    ] as const,
+  writeChatService: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.writeChatService",
+      hashAppQueryKey(botConnectorQueryKeys.chatServices(scope, bot)),
     ] as const,
   saveAudience: (
     scope: BotConnectorReadScope,

@@ -68,9 +68,9 @@ export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
  * the post it made (`connectorPost`), its quiet line (`connectorLine`) and the
  * message it answers (`answersEvent`), which the bot's own text and a question
  * carry too. A permission request carries the change it is for (`change`,
- * `listening`), and a proposal card whether it adds the bot itself (`channel`),
- * who gets the events (`to`) and why it is asked for (`heldBecause`). Below it
- * the host deletes the three keys on blocks; an older reader drops the others
- * itself.
+ * `listening`), and a proposal card whether it adds the bot itself (`channel`)
+ * or adds it to one place (`place`), who gets the events (`to`) and why it is
+ * asked for (`heldBecause`). Below it the host deletes the three keys on
+ * blocks; an older reader drops the others itself.
  */
 export const CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR = 71;

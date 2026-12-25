@@ -124,7 +124,7 @@ export function unifiedConnectStep(
   return { kind: "unavailable" };
 }
 
-export function reconnectConnectStep(
+function reconnectConnectStep(
   service: EnvironmentConnectorSummary,
 ): UnifiedConnectStep {
   if (service.catalogueId === "slack" && hasDirectEvents(service)) {
@@ -151,7 +151,7 @@ function catalogueServerName(id: string, names: readonly string[]): string {
   }
 }
 
-export function sameInstallSnapshot(
+function sameInstallSnapshot(
   left: ConnectorServiceActionSnapshot["install"] | undefined,
   right: ConnectorServiceActionSnapshot["install"] | undefined,
 ): boolean {

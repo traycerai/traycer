@@ -732,7 +732,13 @@ function textCard(
       managedCommand.event === "restarted"
         ? managedCommand.effectiveCommand
         : asked;
-    return { cardId: commandUnitId, texts: [{ unitId: commandUnitId, text }] };
+    return {
+      cardId: commandUnitId,
+      texts: [
+        { unitId, text: searchableLine(managedCommand.description) },
+        { unitId: commandUnitId, text },
+      ],
+    };
   }
   return null;
 }
@@ -1424,7 +1430,7 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
     return [searchableLine(segment.skillChange.name)];
   // The same for an app row: the app is a sandboxed document too.
   if (isMcpAppToolCall(segment)) return [];
-  // Its line names it by a description; the command is a unit of its own.
+  // Its name and its command are units of its card (`textCard`).
   if (segment.managedCommand !== null) return [];
   // Its card shows the picture, and what was asked for in a fold.
   if (segment.toolName === "image_generation") return [];

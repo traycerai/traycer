@@ -9,6 +9,7 @@ import { servingBehaviour } from "@traycer-clients/shared/cloud-chat/__tests__/_
 import { chatSubscribeV17 } from "@traycer/protocol/host/agent/gui/contracts";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
 import { handleHostIds } from "@/lib/registries/epic-session-registry";
@@ -291,7 +292,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     };
     act(() => {
       owner.store.getState().sendMessage({
-        content,
+        content: sendable(content),
         sender: { type: "user", userId: "u-1" },
         settings: {
           ultracode: false,

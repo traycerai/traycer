@@ -139,6 +139,11 @@ function choiceAvailability(
   };
 }
 
+/** Whether work could start on `host` now, as its picker row reads it. */
+export function hostRowReady(host: HostScopeOption): boolean {
+  return choiceAvailability(host).ready;
+}
+
 function identityCues(
   host: HostScopeOption,
 ): NonNullable<HostChoice["qualifiers"]> {
