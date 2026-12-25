@@ -1,4 +1,5 @@
-import { groupInputFromTask } from "../../../gui-app/src/components/layout/tabs/side-strip/task-list-grouping";
+import { groupInputFromTask } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
 import {
   CURRENT_EPIC_VERSION,
   CURRENT_PHASE_VERSION,
@@ -143,9 +144,16 @@ export async function listChats(
   );
   checkConnection(remote);
   if (result.kind !== "snapshot") throw new Error("Refresh to load chats.");
-  // A personal task includes chats on the account’s other computers. The
-  // serving host is authoritative for its own rows even after a move.
-  const own = result.chats.filter((row) => row.ownerUserId === remote.userId);
+  // A task includes the person's chats on their other computers, and a team
+  // computer lists the chats it runs for the person under another owner.
+  const own = result.chats.filter((row) =>
+    isChatVisibleToUser(
+      row.origin,
+      row.ownerUserId,
+      remote.userId,
+      remote.userId,
+    ),
+  );
   const chatIds = new Set(own.map((row) => row.chatId));
   return own
     .filter(
@@ -171,26 +179,4 @@ export async function listChats(
         threadOf: row.threadOf || null,
       };
     });
-}
-
-// Validate against the serving registry before using any of the owner's
-// chat, attachment, workspace or settings endpoints.
-export async function resolveChatOwner(
-  computer: ComputerClient,
-  hostId: string,
-  taskId: string,
-  chatId: string,
-): Promise<ComputerClient> {
-  const source = computer.remote;
-  if (!source || !computer.peer) throw new Error("Computer unavailable.");
-  checkConnection(source);
-  const owner = await computer.peer(hostId);
-  const target = owner.remote;
-  if (!target || target.userId !== source.userId || target.hostId !== hostId)
-    throw new Error("Computer unavailable.");
-  const rows = await listChats(target, taskId);
-  checkConnection(source);
-  if (!rows.some((row) => row.id === chatId && !row.remoteHostId))
-    throw new Error("Chat unavailable.");
-  return owner;
 }
