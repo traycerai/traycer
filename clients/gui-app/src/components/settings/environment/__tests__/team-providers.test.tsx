@@ -57,6 +57,12 @@ import {
   profileTriggerName,
   handlers,
 } from "./team-providers-test-support";
+import {
+  askedKinds,
+  itemReadsCloud,
+  PROVIDERS_PAGE_KINDS,
+  rowsOfEveryKind,
+} from "./every-kind-items-test-support";
 
 function phoneProviderButton(providerId: string): HTMLButtonElement {
   const button = document.querySelector<HTMLButtonElement>(
@@ -1360,5 +1366,40 @@ describe("Provider settings for an environment", () => {
       startSignIn: false,
       focusTab: null,
     });
+  });
+
+  it("draws from its own kinds what it draws from every kind", async () => {
+    const open = async (widened: boolean) => {
+      const source = poolSource("editor");
+      const harness = mountTeamPage(
+        source,
+        handlers(() => rowsOfEveryKind()),
+      );
+      seedLegacyProviderRecords(harness, source);
+      const service = itemReadsCloud(
+        harness.auth.environmentCloud(),
+        widened ? rowsOfEveryKind() : null,
+      );
+      harness.auth.environmentCloud = () => service.cloud;
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+      await screen.findByRole("navigation", { name: "Providers" });
+      await waitFor(() => {
+        expect(service.reads().length).toBeGreaterThan(0);
+        expect(harness.queryClient.isFetching()).toBe(0);
+        expect(document.querySelector("[data-settings-loading]")).toBeNull();
+      });
+      return {
+        page: document.body.textContent,
+        kinds: askedKinds(service.reads()),
+      };
+    };
+    const own = await open(false);
+    cleanup();
+    resetTeamPageHarness();
+
+    const every = await open(true);
+
+    expect(every.page).toBe(own.page);
+    expect(own.kinds).toEqual([...PROVIDERS_PAGE_KINDS].sort());
   });
 });

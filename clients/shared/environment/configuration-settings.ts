@@ -36,7 +36,7 @@ import {
   isConnectorKey,
 } from "@traycer/protocol/environment/custom-connector-requests";
 import {
-  ITEM_ROUTE_KINDS,
+  type ITEM_ROUTE_KINDS,
   MANAGED_PROFILE_IDENTITY_CAPABILITY,
   managedProfileEntryId,
   authnHarnessConnectionsResponseSchema,
@@ -135,28 +135,26 @@ export async function readConfigurationRevision(
   );
 }
 
-/** `capabilities` is what this reader declares to authn; none reads the released value shapes. */
+export type ConfigurationItemRouteKind = (typeof ITEM_ROUTE_KINDS)[number];
+
+/**
+ * Reads the items of each of `kinds`, one request a kind; one that fails fails
+ * the read. `capabilities` is what this reader declares to authn; none reads the
+ * released value shapes.
+ */
 export async function readConfigurationItems(
   cloud: EnvironmentCloud,
   environmentId: string,
+  kinds: readonly ConfigurationItemRouteKind[],
   capabilities: readonly string[],
 ): Promise<EnvironmentConfigurationItemsResponse> {
-  return readConfigurationItemsWithSettlement(
-    cloud,
-    environmentId,
-    false,
-    capabilities,
+  const pages = await Promise.all(
+    kinds.map((kind) =>
+      readConfigurationItemKind(cloud, environmentId, kind, capabilities, null),
+    ),
   );
+  return { items: pages.flatMap((page) => page.items) };
 }
-
-export async function readConfigurationItemsSettled(
-  cloud: EnvironmentCloud,
-  environmentId: string,
-): Promise<EnvironmentConfigurationItemsResponse> {
-  return readConfigurationItemsWithSettlement(cloud, environmentId, true, []);
-}
-
-type ConfigurationItemRouteKind = (typeof ITEM_ROUTE_KINDS)[number];
 
 /**
  * Reads one `kind`'s items in `environmentId`. `capabilities` is what this
@@ -180,32 +178,6 @@ export async function readConfigurationItemKind(
     return { items: [] };
   }
   return parseSettings(answer, authnItemsResponseSchema);
-}
-
-async function readConfigurationItemsWithSettlement(
-  cloud: EnvironmentCloud,
-  environmentId: string,
-  settleAll: boolean,
-  capabilities: readonly string[],
-): Promise<EnvironmentConfigurationItemsResponse> {
-  const reads = ITEM_ROUTE_KINDS.map((kind) =>
-    readConfigurationItemKind(cloud, environmentId, kind, capabilities, null),
-  );
-  if (!settleAll) {
-    const pages = await Promise.all(reads);
-    return { items: pages.flatMap((page) => page.items) };
-  }
-  const results = await Promise.allSettled(reads);
-  const failures = results.flatMap((result) =>
-    result.status === "rejected" ? [result.reason] : [],
-  );
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) throw new AggregateError(failures);
-  return {
-    items: results.flatMap((result) =>
-      result.status === "fulfilled" ? result.value.items : [],
-    ),
-  };
 }
 
 /**
