@@ -2,19 +2,20 @@ const { app, BrowserWindow } = require("electron");
 
 const pageUrl = process.argv.at(-1);
 if (pageUrl === undefined || !pageUrl.startsWith("http")) {
-  throw new Error("The Pierre tree Electron fixture requires a page URL");
+  throw new Error("The Electron page app requires a page URL");
 }
 
 (async () => {
   await app.whenReady();
   const window = new BrowserWindow({
     show: false,
-    width: 1000,
-    height: 800,
     webPreferences: {
       sandbox: true,
     },
   });
+  // Without a display a window keeps a page of 1 x 1 pixel until its size
+  // changes, and only a change before the first load reaches the page.
+  window.setSize(1000, 800);
   await window.loadURL(pageUrl);
 
   let input = "";
