@@ -101,7 +101,10 @@ import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-a
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
 import { SecretsSettingsPanel } from "@/components/settings/panels/secrets-settings-panel";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
-import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
+import {
+  PERSONAL_PICK,
+  type EnvironmentPick,
+} from "@/lib/settings-environment-pages";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { browserTabId } from "@/lib/browser-tab-identity";
 import type { SettingsSectionId } from "@/lib/settings-sections";
@@ -151,7 +154,6 @@ import {
   SAVED_CHOICE,
 } from "./local-pick-computer-away-support";
 
-const UPDATE_HOST_TEXT = "Update this host to use your secrets here.";
 const AWAY_DETAIL = "No connection is available to this host.";
 
 afterEach(resetAwayFixture);
@@ -296,13 +298,6 @@ interface EnvironmentPage {
 
 const PAGES: readonly EnvironmentPage[] = [
   {
-    name: "Secrets",
-    section: "secrets",
-    Panel: SecretsSettingsPanel,
-    ownFailure: UPDATE_HOST_TEXT,
-    body: () => screen.findByTestId("secrets-page"),
-  },
-  {
     name: "Providers",
     section: "providers",
     Panel: ProvidersSettingsPanel,
@@ -344,7 +339,7 @@ async function addSecret(add: HTMLElement): Promise<void> {
 }
 
 describe("Personal pick, window computer moved to Personal: Secrets lists and saves Personal's secrets", () => {
-  it("shows the real page, not the update line, and reads and writes Personal's environment", async () => {
+  it("shows the page, and reads and writes Personal's environment", async () => {
     world.activeHostId = WINDOW_HOST_ID;
     serveComputer(WINDOW_HOST_ID);
     world.registry = [listItem(WINDOW_HOST_ID, "connectable")];
@@ -374,7 +369,6 @@ describe("Personal pick, window computer moved to Personal: Secrets lists and sa
     render(pageTree(harness, "secrets", SecretsSettingsPanel));
 
     expect(await screen.findByTestId("secrets-page")).not.toBeNull();
-    expect(screen.queryByText(UPDATE_HOST_TEXT)).toBeNull();
     const add = await screen.findByRole("button", { name: "Add a secret" });
     await waitFor(() => {
       expect(harness.paramsOf("environment.secrets.list")).toEqual([
@@ -418,8 +412,7 @@ describe("Local pick of a computer the HOSTS list shows offline", () => {
       // Nothing dialled the away computer to find that out.
       expect(away.messenger.calls).toEqual([]);
 
-      // G returns. Secrets' status is Personal with its secrets already
-      // moved, so the page reads Personal's environment in the cloud.
+      // G returns.
       setHostLists({ awayConnectivity: "connectable", leases: [] });
       world.clients.set(AWAY_HOST_ID, reachableAwayClient("moved"));
       rerender(pageTree(harness, page.section, page.Panel));
@@ -428,65 +421,6 @@ describe("Local pick of a computer the HOSTS list shows offline", () => {
       expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
     },
   );
-
-  it("Secrets on a Local pick whose secrets moved reads and saves Personal's environment, not the computer's", async () => {
-    recordManifests();
-    localPick();
-    setHostLists({ awayConnectivity: "connectable", leases: [] });
-    // G's own client and the cloud stand-in (the window harness) are
-    // distinct: a secrets call that reached G's client would be a call to
-    // the computer's own, unmoved, environment.
-    const reachable = buildEnvironmentClient({
-      hostId: AWAY_HOST_ID,
-      handlers: personalStatusHandler("moved"),
-    });
-    world.clients.set(AWAY_HOST_ID, reachable.client);
-    const harness = mountWindowHost({
-      ...personalStatusHandler("moved"),
-      "environment.list": () => ({ environments: [PERSONAL_ENVIRONMENT] }),
-      "environment.secrets.list": () => ({
-        secrets: [secretRowFixture({})],
-        removed: [],
-      }),
-      "environment.secrets.versions": () => ({
-        versions: [],
-        removal: null,
-      }),
-      "environment.secrets.rotation": () => ({
-        rotation: null,
-        lastVerify: null,
-      }),
-      "environment.secrets.create": () => ({
-        outcome: "created" as const,
-        secret: secretRowFixture({ secretId: "sec-2", name: "NEW_KEY" }),
-      }),
-    });
-    render(pageTree(harness, "secrets", SecretsSettingsPanel));
-
-    const add = await screen.findByRole("button", { name: "Add a secret" });
-    await waitFor(() => {
-      expect(harness.paramsOf("environment.secrets.list")).toEqual([
-        { environmentId: PERSONAL_ENV },
-      ]);
-    });
-
-    await addSecret(add);
-
-    await waitFor(() => {
-      expect(harness.paramsOf("environment.secrets.create")).toHaveLength(1);
-    });
-    expect(harness.paramsOf("environment.secrets.create")).toEqual([
-      expect.objectContaining({
-        environmentId: PERSONAL_ENV,
-        name: "NEW_KEY",
-      }),
-    ]);
-    expect(
-      reachable.messenger.calls.filter((call) =>
-        call.method.startsWith("environment.secrets."),
-      ),
-    ).toEqual([]);
-  });
 
   it("a ready lease from another surface reopens the page", async () => {
     recordManifests();
@@ -549,37 +483,6 @@ describe("Local pick of a computer the HOSTS list shows offline", () => {
     expect(result.current.status).toBe("unreachable");
     expect(result.current.client).toBeNull();
     expect(away.messenger.calls).toEqual([]);
-  });
-
-  it("keeps the update line for a Local pick whose secrets have not moved", async () => {
-    recordManifests();
-    localPick();
-    setHostLists({ awayConnectivity: "connectable", leases: [] });
-    const reachable = buildEnvironmentClient({
-      hostId: AWAY_HOST_ID,
-      handlers: personalStatusHandler("local"),
-    });
-    world.clients.set(AWAY_HOST_ID, reachable.client);
-    const harness = mountWindowHost(personalStatusHandler("moved"));
-    render(pageTree(harness, "secrets", SecretsSettingsPanel));
-
-    await waitFor(() => {
-      expect(
-        reachable.messenger.calls.some(
-          (call) => call.method === "environment.status",
-        ),
-      ).toBe(true);
-    });
-    expect((await screen.findByTestId("secrets-update-host")).textContent).toBe(
-      UPDATE_HOST_TEXT,
-    );
-    expect(screen.queryByTestId("secrets-page")).toBeNull();
-    expect(harness.paramsOf("environment.secrets.list")).toEqual([]);
-    expect(
-      reachable.messenger.calls.some(
-        (call) => call.method === "environment.secrets.list",
-      ),
-    ).toBe(false);
   });
 });
 
@@ -707,6 +610,7 @@ const MOVE_PAGES: ReadonlyArray<{
   readonly name: string;
   readonly section: SettingsSectionId;
 }> = [
+  { name: "Secrets", section: "secrets" },
   { name: "Sandboxes", section: "sandboxes" },
   { name: "Storage", section: "storage" },
 ];
@@ -756,6 +660,50 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
       });
     },
   );
+
+  it("Secrets on a computer whose move stopped after its secrets moved shows the stopped move, and Personal shows the secrets", async () => {
+    world.activeHostId = WINDOW_HOST_ID;
+    serveComputer(WINDOW_HOST_ID);
+    world.registry = [listItem(WINDOW_HOST_ID, "connectable")];
+    world.directory = [mockLocalHostEntry];
+    recordRegionManifests();
+    const pickEnvironment = (pick: EnvironmentPick) =>
+      useSettingsEnvironmentPickStore.setState({ pick });
+    pickEnvironment({
+      kind: "local",
+      hostId: WINDOW_HOST_ID,
+      hostName: "window-box",
+    });
+    const harness = mountWindowHost({
+      "environment.status": () =>
+        environmentStatusFixture({
+          principal: null,
+          planes: { records: "local", broker: "moved", room: "local" },
+          consent: null,
+          setup: { stage: "moving_settings", state: "stalled" },
+        }),
+      "environment.list": () => ({ environments: [PERSONAL_ENVIRONMENT] }),
+      "environment.secrets.list": () => ({
+        secrets: [secretRowFixture({ name: "MOVED_KEY" })],
+        removed: [],
+      }),
+    });
+    render(settingsPage(harness, "secrets"));
+
+    expect(
+      await screen.findByTestId("host-settings-card-move-stopped"),
+    ).not.toBeNull();
+    expect(screen.queryByTestId("local-move-page-move")).toBeNull();
+    expect(harness.paramsOf("environment.secrets.list")).toEqual([]);
+
+    act(() => pickEnvironment(PERSONAL_PICK));
+
+    expect(await screen.findByText("MOVED_KEY")).not.toBeNull();
+    expect(screen.queryByTestId("local-move-page")).toBeNull();
+    expect(harness.paramsOf("environment.secrets.list")).toEqual([
+      { environmentId: PERSONAL_ENV },
+    ]);
+  });
 
   // Every corner raises the floor to 1.4.0. A listed-offline computer is away
   // whatever its version, unless a lease shows it serving; an online one

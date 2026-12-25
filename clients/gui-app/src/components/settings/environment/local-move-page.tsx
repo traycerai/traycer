@@ -2,6 +2,7 @@ import { useHostLease } from "@/hooks/host/use-host-lease";
 import type { ReactNode } from "react";
 import { SANDBOXES } from "@/components/settings/environment/sandboxes-page.definitions";
 import { STORAGE } from "@/components/settings/environment/storage-page.definitions";
+import { SECRETS } from "@/components/settings/panels/secrets.definitions";
 import { MoveProgressLine } from "@/components/settings/move/move-progress-line";
 import { hostSettingsCardState } from "@/components/settings/panels/host-overview-settings-card-model";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
@@ -29,12 +30,21 @@ interface LocalMovePageCopy {
 
 /**
  * The pages a computer that has not moved has none of: a cloud
- * configuration's. Under a Local pick, Sandboxes and Storage are hidden from
- * the rail and show this move offer if opened directly; Connectors shows the
- * computer's own MCP servers instead.
+ * configuration's. Under a Local pick they show this move offer, and
+ * `PAGES_HIDDEN_BY_PICK` says which of them the rail leaves out.
  */
 const LOCAL_MOVE_PAGES: ReadonlyMap<SettingsSectionId, LocalMovePageCopy> =
   new Map<SettingsSectionId, LocalMovePageCopy>([
+    [
+      "secrets",
+      {
+        title: SECRETS.page.label,
+        description: SECRETS.page.description,
+        gain: "Secrets are kept in an environment, not on a computer.",
+        afterMove: (hostName) =>
+          `Move ${hostName} to Personal to see Personal's secrets here.`,
+      },
+    ],
     [
       "sandboxes",
       {
@@ -58,10 +68,10 @@ const LOCAL_MOVE_PAGES: ReadonlyMap<SettingsSectionId, LocalMovePageCopy> =
   ]);
 
 /**
- * `section`'s page under the Environment pick: on a Local pick, Sandboxes and
- * Storage are this offer in place of their panel when visited directly; every
- * other page (including Connectors and Skills), and every page on any other
- * pick, is `children`.
+ * `section`'s page under the Environment pick: on a Local pick, the pages of
+ * `LOCAL_MOVE_PAGES` are this offer in place of their panel; every other page
+ * (including Connectors and Skills), and every page on any other pick, is
+ * `children`.
  */
 export function LocalMovePageOr(props: {
   readonly section: SettingsSectionId;
