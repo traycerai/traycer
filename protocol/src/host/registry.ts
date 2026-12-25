@@ -397,6 +397,7 @@ import {
   agentActivitySubscribeV12,
   agentActivitySubscribeV13,
   agentActivitySubscribeV14,
+  agentActivitySubscribeV15,
 } from "@traycer/protocol/host/agent/activity";
 import {
   agentGuiGetPlanV10,
@@ -839,7 +840,10 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
   hostSandboxResourcesV10,
+  hostSandboxUsageSummaryDowngradeV20ToV10,
+  hostSandboxUsageSummaryUpgradeV10ToV20,
   hostSandboxUsageSummaryV10,
+  hostSandboxUsageSummaryV20,
   hostUsageSummaryDowngradeV20ToV10,
   hostUsageSummaryDowngradeV30ToV10,
   hostUsageSummaryDowngradeV30ToV20,
@@ -857,14 +861,31 @@ import {
   hostUsageSummaryV30,
 } from "@traycer/protocol/host/usage-analytics/contracts";
 import {
+  hostFactoryDashboardCopyLayoutV10,
+  hostFactoryDashboardEditV10,
+  hostFactoryDashboardGetDowngradeV20ToV10,
+  hostFactoryDashboardGetUpgradeV10ToV20,
   hostFactoryDashboardGetV10,
+  hostFactoryDashboardGetV20,
+  hostFactoryDashboardLayoutDefaultV10,
+  hostFactoryDashboardRequestV10,
+  hostFactoryDashboardResetDowngradeV20ToV10,
+  hostFactoryDashboardResetUpgradeV10ToV20,
   hostFactoryDashboardResetV10,
+  hostFactoryDashboardResetV20,
+  hostFactoryDashboardUndoV10,
   hostFactoryMetricsCustomV10,
   hostFactoryMetricsPublishV10,
   hostFactoryMetricsV10,
+  hostWorkAgentsV10,
   hostWorkItemsAttentionV10,
+  hostWorkItemsListDowngradeV20ToV10,
+  hostWorkItemsListUpgradeV10ToV20,
   hostWorkItemsListV10,
+  hostWorkItemsListV20,
+  hostWorkItemsReadUpgradeV10ToV11,
   hostWorkItemsReadV10,
+  hostWorkItemsReadV11,
 } from "@traycer/protocol/host/factory-dashboard/contracts";
 import {
   hostGetRateLimitUsageV10,
@@ -8586,112 +8607,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // The Task and Factory dashboard: optional like `host.usage.sandboxSummary`
-  // below. An older host lacks them and the client hides the work widgets.
-  "host.factory.metrics": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostFactoryMetricsV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.factory.metrics.publish": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostFactoryMetricsPublishV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.factory.metrics.custom": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostFactoryMetricsCustomV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.factory.dashboard.get": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostFactoryDashboardGetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.factory.dashboard.reset": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostFactoryDashboardResetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.work.items.list": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostWorkItemsListV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.work.items.attention": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostWorkItemsAttentionV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.work.items.read": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostWorkItemsReadV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "host.usage.sandboxResources": {
     degrade: { kind: "unsupported" },
     1: {
@@ -8699,19 +8614,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: hostSandboxResourcesV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.usage.sandboxSummary": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostSandboxUsageSummaryV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -16064,6 +15966,267 @@ const HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION = {
 } as const;
 
 /**
+ * A fifth cut for the TS7056 declaration-emit reason given on
+ * `HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION`: the base literal crossed the
+ * ceiling when the task dashboard opened `@2` lines. These are the task and
+ * factory dashboard's methods, all optional: an older host lacks them and the
+ * client hides what they answer.
+ */
+const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
+  "host.factory.metrics": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryMetricsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.metrics.publish": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryMetricsPublishV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.metrics.custom": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryMetricsCustomV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.get": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardGetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    // Every tab. `@1` stays the Work tab alone, without the new sources.
+    2: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardGetV20,
+          upgradeFromPreviousVersion: hostFactoryDashboardGetUpgradeV10ToV20,
+        },
+      },
+      downgradePathsFromLatest: {
+        1: hostFactoryDashboardGetDowngradeV20ToV10,
+      },
+    },
+  },
+  "host.factory.dashboard.reset": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardResetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    // A MAJOR: the request is `.strict()`. `@1` resets the Work tab.
+    2: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardResetV20,
+          upgradeFromPreviousVersion: hostFactoryDashboardResetUpgradeV10ToV20,
+        },
+      },
+      downgradePathsFromLatest: {
+        1: hostFactoryDashboardResetDowngradeV20ToV10,
+      },
+    },
+  },
+  "host.work.items.list": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostWorkItemsListV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    // A MAJOR: the request is `.strict()`. The downgrade refuses a new filter.
+    2: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostWorkItemsListV20,
+          upgradeFromPreviousVersion: hostWorkItemsListUpgradeV10ToV20,
+        },
+      },
+      downgradePathsFromLatest: {
+        1: hostWorkItemsListDowngradeV20ToV10,
+      },
+    },
+  },
+  "host.work.items.attention": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostWorkItemsAttentionV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.work.items.read": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 1,
+      versions: {
+        0: {
+          contract: hostWorkItemsReadV10,
+          upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostWorkItemsReadV11,
+          upgradeFromPreviousVersion: hostWorkItemsReadUpgradeV10ToV11,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.edit": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardEditV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.undo": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardUndoV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.request": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardRequestV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.copyLayout": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardCopyLayoutV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.layoutDefault": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardLayoutDefaultV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.work.agents": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostWorkAgentsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.usage.sandboxSummary": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostSandboxUsageSummaryV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    // A MAJOR: the request is `.strict()`. The downgrade refuses a page by time awake.
+    2: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostSandboxUsageSummaryV20,
+          upgradeFromPreviousVersion: hostSandboxUsageSummaryUpgradeV10ToV20,
+        },
+      },
+      downgradePathsFromLatest: {
+        1: hostSandboxUsageSummaryDowngradeV20ToV10,
+      },
+    },
+  },
+} as const;
+
+/**
  * A fourth cut for the TS7056 declaration-emit reason given on
  * `HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION`: the base literal crossed the
  * ceiling again when the Kimi rate-limit arm opened a new major on the three
@@ -16520,6 +16683,19 @@ type DuplicateHostRpcMethodNames =
       keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
     >
   | Extract<
+      keyof typeof HOST_RPC_DASHBOARD_REGISTRY_DEFINITION,
+      | keyof typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION
+      | keyof HostRpcEnvironmentRedesignMethods
+      | keyof HostRpcEnvironmentMethods
+      | keyof HostRpcBaseMethods
+      | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
+      | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
+      | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
+      | keyof typeof HOST_RPC_NOTIFICATION_METHODS
+      | keyof typeof HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION
+      | keyof typeof HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION
+    >
+  | Extract<
       keyof typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION,
       | keyof HostRpcEnvironmentRedesignMethods
       | keyof HostRpcEnvironmentMethods
@@ -16636,6 +16812,7 @@ type HostRpcRegistryDefinition = HostRpcBaseMethods &
   typeof HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION &
   typeof HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION &
   typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION &
+  typeof HOST_RPC_DASHBOARD_REGISTRY_DEFINITION &
   HostRpcNotificationMethodMap &
   Record<AssertNever<DuplicateHostRpcMethodNames>, never>;
 
@@ -16651,6 +16828,7 @@ const HOST_RPC_REGISTRY_DEFINITION: HostRpcRegistryDefinition = {
   ...HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION,
   ...HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION,
   ...HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION,
+  ...HOST_RPC_DASHBOARD_REGISTRY_DEFINITION,
   ...HOST_RPC_NOTIFICATION_METHODS,
 };
 
@@ -17610,7 +17788,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // registered verbatim so a newer client bridges down to an older host.
   "agent.activity.subscribe": {
     1: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: agentActivitySubscribeV10,
@@ -17626,6 +17804,9 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         },
         4: {
           contract: agentActivitySubscribeV14,
+        },
+        5: {
+          contract: agentActivitySubscribeV15,
         },
       },
     },

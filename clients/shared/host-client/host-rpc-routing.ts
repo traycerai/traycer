@@ -41,7 +41,9 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   (`epic.getChatTitle`), the notification cloud feed
  *   (`host.notifications.cloudFeed.subscribe`), `environment.list` and
  *   `environment.binding.read`, `organization.*`, `autoPolicy.*` and
- *   `chatAutoArchive.*` (the account's auto-archive policy), a
+ *   `chatAutoArchive.*` (the account's auto-archive policy), a dashboard's
+ *   layout in a person's other tasks (`host.factory.dashboard.copyLayout`,
+ *   `.layoutDefault`), which a team's computer may not write, a
  *   configuration's own cloud state (its records, secrets, members, host
  *   list, history, plans and skills: what
  *   its Settings pages read and edit, so they work with no host running it; a
@@ -936,8 +938,13 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.communicationGraph.readPairPage": "addressed-peer",
   "host.doctor": "target-host",
   "host.effectiveSettings.read": "target-host",
+  "host.factory.dashboard.copyLayout": "account-wide",
+  "host.factory.dashboard.edit": "target-host",
   "host.factory.dashboard.get": "target-host",
+  "host.factory.dashboard.layoutDefault": "account-wide",
+  "host.factory.dashboard.request": "target-host",
   "host.factory.dashboard.reset": "target-host",
+  "host.factory.dashboard.undo": "target-host",
   "host.factory.metrics": "target-host",
   "host.factory.metrics.custom": "target-host",
   "host.factory.metrics.publish": "target-host",
@@ -985,6 +992,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.usage.sandboxResources": "addressed-peer",
   "host.usage.sandboxSummary": "addressed-peer",
   "host.usage.summary": "addressed-peer",
+  "host.work.agents": "target-host",
   "host.work.items.attention": "target-host",
   "host.work.items.list": "target-host",
   "host.work.items.read": "target-host",
