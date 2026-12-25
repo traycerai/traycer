@@ -11,6 +11,24 @@ export interface FirstBotPicker {
   readonly onOpenFor: (catalogueId: string | null) => void;
 }
 
+function isLinkFor(link: ConnectorLink, environmentId: string): boolean {
+  return link.environmentId === null || link.environmentId === environmentId;
+}
+
+/**
+ * Drops a link its page closed on unanswered, so that a later visit opens no
+ * picker. A page closed by a link to another environment leaves that link.
+ */
+export function useDropLinkOnClose(environmentId: string | null): void {
+  const link = useConnectorLinkStore((state) => state.link);
+  const drop = useConnectorLinkStore((state) => state.drop);
+  useEffect(() => {
+    if (link === null || environmentId === null) return undefined;
+    if (!isLinkFor(link, environmentId)) return undefined;
+    return () => drop(link);
+  }, [link, environmentId, drop]);
+}
+
 /**
  * Its button opens the picker, and so does a link to the service, once the
  * bots have been read and the service has none.
@@ -52,11 +70,7 @@ export function useFirstBotPicker(input: {
     );
   };
   if (environmentId !== null && typeof usage === "object") {
-    if (
-      link !== null &&
-      link !== taken &&
-      (link.environmentId === null || link.environmentId === environmentId)
-    ) {
+    if (link !== null && link !== taken && isLinkFor(link, environmentId)) {
       setTaken(link);
       show(wantsFirst(link.catalogueId) ? link.catalogueId : null);
     } else if (openFor !== null && !wantsFirst(openFor)) {

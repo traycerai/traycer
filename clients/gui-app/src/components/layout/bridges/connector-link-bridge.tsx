@@ -1,6 +1,10 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
+import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
+import { connectorServicesViewerFilter } from "@/hooks/environment/use-connector-services";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { useRunnerHost } from "@/providers/use-runner-host";
@@ -19,6 +23,7 @@ import { useSystemTabModalApiPublished } from "@/stores/tabs/system-tab-modal-br
  */
 export function ConnectorLinkBridge(): null {
   const runnerHost = useRunnerHost();
+  const queryClient = useQueryClient();
   const [link, setLink] = useState<ConnectorLink | null>(null);
   /** Each arrival is its own object, so the same link sent twice opens twice. */
   const opened = useRef<ConnectorLink | null>(null);
@@ -52,9 +57,15 @@ export function ConnectorLinkBridge(): null {
             ? PERSONAL_PICK
             : { kind: "team", environmentId },
         );
+    // A page already open must not judge the link by what it read before the
+    // press on the dashboard.
+    void queryClient.invalidateQueries(
+      connectorServicesViewerFilter(readCloudChatViewerId()),
+    );
+    void refreshConnectorUsage(queryClient);
     useConnectorLinkStore.getState().arrive(link);
     navigateToSettingsSection("mcp-servers");
-  }, [link, environmentId, personalId, resolved, canOpen]);
+  }, [link, environmentId, personalId, resolved, canOpen, queryClient]);
 
   return null;
 }

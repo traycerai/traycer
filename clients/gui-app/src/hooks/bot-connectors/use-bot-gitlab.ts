@@ -50,25 +50,29 @@ export function isGitlabAdding(bot: GitlabBotResponse["bot"]): boolean {
  * `GET /api/connector-bindings/gitlab`: this bot on GitLab. An older server
  * answers `not_found`.
  */
+function botGitlabRead(viewer: BotConnectorViewer, bot: ConnectorBotKey) {
+  return queryOptions<GitlabBotResponse>({
+    queryKey: botConnectorQueryKeys.gitlab(viewer, bot),
+    meta: signInReadMeta(viewer.userId, null),
+    queryFn: async () =>
+      (await sendBotConnectorRead(viewer, { op: "gitlab.get", bot })).gitlab,
+    retry: retryBotConnectorRead,
+  });
+}
+
 export function useBotGitlabQuery(
   bot: ConnectorBotKey,
   enabled: boolean,
 ): UseQueryResult<GitlabBotResponse> {
   const viewer = useBotConnectorViewer();
-  return useQuery(
-    queryOptions<GitlabBotResponse>({
-      queryKey: botConnectorQueryKeys.gitlab(viewer, bot),
-      meta: signInReadMeta(viewer.userId, null),
-      queryFn: async () =>
-        (await sendBotConnectorRead(viewer, { op: "gitlab.get", bot })).gitlab,
-      enabled: enabled && viewer.ready,
-      retry: retryBotConnectorRead,
-      refetchInterval: (query) =>
-        isGitlabAdding(query.state.data?.bot ?? null)
-          ? GITLAB_ADDING_POLL_MS
-          : false,
-    }),
-  );
+  return useQuery({
+    ...botGitlabRead(viewer, bot),
+    enabled: enabled && viewer.ready,
+    refetchInterval: (query) =>
+      isGitlabAdding(query.state.data?.bot ?? null)
+        ? GITLAB_ADDING_POLL_MS
+        : false,
+  });
 }
 
 export type GitlabWrite =
@@ -172,6 +176,24 @@ function isNameRefusal(error: unknown): boolean {
   );
 }
 
+/** Asks GitLab's state anew, also while nothing shows it. Null: no answer. */
+async function readGitlabAnew({
+  viewer,
+  client,
+  bot,
+}: PressedGitlabWrite): Promise<GitlabBotResponse | null> {
+  const read = botGitlabRead(viewer, bot);
+  // An answer already on its way can predate the write.
+  await client.cancelQueries({ queryKey: read.queryKey, exact: true });
+  return client.fetchQuery({ ...read, staleTime: 0 }).catch(() => null);
+}
+
+/** Whether `read` shows done what a write that failed was for. */
+function isDoneAnyway(write: GitlabWrite, read: GitlabBotResponse): boolean {
+  if (write.op === "add") return read.bot !== null;
+  return write.op === "remove" && read.bot === null;
+}
+
 async function runGitlabWrite(
   pressed: PressedGitlabWrite,
   write: GitlabWrite,
@@ -193,12 +215,11 @@ async function runGitlabWrite(
   } catch (error: unknown) {
     if (isNameRefusal(error)) throw error;
     // Any other failure can have landed all the same: the reads decide.
-    await Promise.all([
-      refreshBotConnectorReads(client, { queryKey }),
+    const [read] = await Promise.all([
+      readGitlabAnew(pressed),
       refreshBotConnectorReads(client, bindings),
     ]);
-    const read = client.getQueryData<GitlabBotResponse>(queryKey);
-    if (write.op === "remove" && read?.bot === null) return read;
+    if (read !== null && isDoneAnyway(write, read)) return read;
     throw error;
   }
 }

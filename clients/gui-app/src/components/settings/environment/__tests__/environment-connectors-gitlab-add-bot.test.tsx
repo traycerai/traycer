@@ -1,6 +1,7 @@
 import {
   act,
   fireEvent,
+  render,
   screen,
   waitFor,
   within,
@@ -8,6 +9,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
 import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { ConnectorLinkBridge } from "@/components/layout/bridges/connector-link-bridge";
 import {
   closeBotSettings,
   useBotSettingsDialogStore,
@@ -16,6 +18,8 @@ import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-sett
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { gitlabBot } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { useConnectorLinkStore } from "@/stores/settings/connector-link-store";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import {
   json,
   servicesReads,
@@ -117,6 +121,23 @@ function arrive(environmentId: string | null): void {
   });
 }
 
+/** The app beside the open page: answers with the shell handing it a link. */
+async function linksReach(harness: TeamPageHarness): Promise<() => void> {
+  const listen = vi.spyOn(harness.runnerHost, "onConnectorLink");
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
+  render(<ConnectorLinkBridge />, { wrapper: harness.Wrapper });
+  await waitFor(() => expect(listen).toHaveBeenCalled());
+  const [handler] = listen.mock.calls[0];
+  return () =>
+    act(() => handler({ catalogueId: "gitlab", environmentId: null }));
+}
+
+function answerServices(harness: TeamPageHarness, shape: GitlabShape): void {
+  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+    json(200, { connectors: [gitlabService(shape)] }),
+  );
+}
+
 /** Asks which bots are on GitLab again. */
 function readBotsAgain(harness: TeamPageHarness): void {
   act(() => {
@@ -127,6 +148,7 @@ function readBotsAgain(harness: TeamPageHarness): void {
 afterEach(() => {
   closeBotSettings();
   useConnectorLinkStore.getState().clear();
+  setSystemTabModalApi(null);
   navigation.activated.mockReset();
 });
 
@@ -246,6 +268,35 @@ describe("picking a bot for GitLab", () => {
     await waitFor(() => expect(adds(client)).toHaveLength(2));
   });
 
+  it.each(["unavailable", "gitlab_unavailable"] as const)(
+    "opens the Channels of a bot that was added though the answer was %s",
+    async (kind) => {
+      const client = botsClient(0);
+      client.add = () => {
+        client.bots = 1;
+        client.bot = gitlabBot({ state: "adding", names: [] });
+        return Promise.resolve({ kind });
+      };
+      const { harness } = await openRow(client, "editor", CONNECTED);
+      openPicker();
+
+      fireEvent.click(await offeredBot());
+
+      await waitFor(() =>
+        expect(useBotSettingsDialogStore.getState().pendingUsage).toMatchObject(
+          { bot: REVIEWER, initialTab: "channels" },
+        ),
+      );
+      await settled(harness);
+      expect(screen.queryByText(/Couldn't add/u)).toBeNull();
+      expect(adds(client)).toHaveLength(1);
+      // One read for the connection to add to, and one for what became of it.
+      expect(client.sent.filter(({ op }) => op === "gitlab.get")).toHaveLength(
+        2,
+      );
+    },
+  );
+
   it.each([
     { title: "disconnected", connection: null },
     {
@@ -347,9 +398,7 @@ describe("the link to GitLab's connector", () => {
       ...CONNECTED,
       ended: true,
     });
-    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
-      json(200, { connectors: [gitlabService(CONNECTED)] }),
-    );
+    answerServices(harness, CONNECTED);
 
     act(() => {
       void harness.queryClient.invalidateQueries({
@@ -361,13 +410,77 @@ describe("the link to GitLab's connector", () => {
     expect(picker()).toBeNull();
   });
 
-  it("is left alone when it names another environment", async () => {
-    arrive("env-b");
-    const link = useConnectorLinkStore.getState().link;
+  it.each([
+    {
+      title: "GitLab was connected",
+      was: { ...CONNECTED, tools: false, events: false },
+      botsThen: 0,
+      botsNow: 0,
+      opens: true,
+    },
+    {
+      title: "its only bot was taken off",
+      was: CONNECTED,
+      botsThen: 1,
+      botsNow: 0,
+      opens: true,
+    },
+    {
+      title: "it got its first bot",
+      was: CONNECTED,
+      botsThen: 0,
+      botsNow: 1,
+      opens: false,
+    },
+  ])(
+    "judges by what is true now where the page was open before $title",
+    async ({ was, botsThen, botsNow, opens }) => {
+      const client = botsClient(botsThen);
+      const harness = mountGitlab(was, projectsAnswer({}));
+      openPageWithBots(harness, "editor", client);
+      await screen.findAllByText("GitLab");
+      const send = await linksReach(harness);
+      await settled(harness);
+      answerServices(harness, CONNECTED);
+      client.bots = botsNow;
 
-    await openRow(botsClient(0), "editor", CONNECTED);
+      send();
+
+      await waitFor(() =>
+        expect(useConnectorLinkStore.getState().link).toBeNull(),
+      );
+      await settled(harness);
+      expect(picker() !== null).toBe(opens);
+    },
+  );
+
+  it.each([{ environmentId: null }, { environmentId: "env-a" }])(
+    "goes with a page that couldn't read the bots, for environment $environmentId",
+    async ({ environmentId }) => {
+      const client = botsClient(null);
+      arrive(environmentId);
+      const { harness, page } = await openRow(client, "editor", CONNECTED);
+      expect(useConnectorLinkStore.getState().link).not.toBeNull();
+
+      page.unmount();
+      client.bots = 0;
+      openPageWithBots(harness, "editor", client);
+
+      await waitFor(() => expect(addButton()).not.toBeNull());
+      await settled(harness);
+      expect(picker()).toBeNull();
+    },
+  );
+
+  it("outlives the page of another environment than it names", async () => {
+    const { page } = await openRow(botsClient(0), "editor", CONNECTED);
+    arrive("env-b");
+    const { link } = useConnectorLinkStore.getState();
 
     expect(picker()).toBeNull();
+    page.unmount();
+
+    expect(link).not.toBeNull();
     expect(useConnectorLinkStore.getState().link).toBe(link);
   });
 

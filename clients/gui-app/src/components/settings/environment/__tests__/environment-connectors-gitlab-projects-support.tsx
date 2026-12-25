@@ -189,6 +189,8 @@ export class GitlabBotsClient implements BotConnectorSettingsClient {
   readonly sent: BotConnectorSettingsRequest[] = [];
   /** What GitLab is to a bot that isn't on it yet. */
   connection: GitlabBotResponse["connection"] = GITLAB_CONNECTED;
+  /** The picked bot, once it is on GitLab. */
+  bot: GitlabBotResponse["bot"] = null;
   /** Answers `bots.list`. */
   list: () => Promise<BotConnectorSettingsResult> = () =>
     Promise.resolve({ kind: "not_found" });
@@ -226,7 +228,7 @@ export class GitlabBotsClient implements BotConnectorSettingsClient {
         kind: "ok",
         answer: {
           op: request.op,
-          gitlab: { connection: this.connection, bot: null },
+          gitlab: { connection: this.connection, bot: this.bot },
         },
       });
     if (request.op !== "usage.list")
