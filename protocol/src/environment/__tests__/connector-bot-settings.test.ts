@@ -18,6 +18,7 @@ import {
   connectorBindingAllowRequestSchema,
   connectorBindingDetailsReaderSchema,
   connectorUnnamedBotResponseReaderSchema,
+  connectorUnnamedBotResponseSchema,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 
@@ -600,49 +601,41 @@ describe("connector binding wire", () => {
   });
 });
 
-describe("the bot that takes a Linear message without a name", () => {
-  const BOT = {
-    taskId: "task-1",
-    botOwnerKey: "env-1",
-    botChatId: "chat-1",
-  };
-  const ANSWER = {
+describe("the answer about Linear's unnamed bot", () => {
+  const bot = { taskId: "task-1", botOwnerKey: "owner-1", botChatId: "c-1" };
+  const older = {
     kind: "bot",
-    bot: BOT,
+    bot,
     name: "Reviewer",
     stored: true,
     canChange: true,
-  } as const;
+  };
+  const choice = { bot, name: "Reviewer" };
 
-  it("reads an answer from a server that doesn't list the choices", () => {
-    expect(connectorUnnamedBotResponseReaderSchema.parse(ANSWER)).toEqual(
-      ANSWER,
+  it.each([
+    { ...older, choices: [choice] },
+    { kind: "nobody", canChange: false },
+    { kind: "none", canChange: false },
+  ])("is read as $kind, without a newer server's keys", (answer) => {
+    expect(connectorUnnamedBotResponseSchema.parse(answer)).toStrictEqual(
+      answer,
     );
-  });
-
-  it("drops fields it doesn't know, also inside a choice", () => {
-    const choice = { bot: BOT, name: "Reviewer" };
-
+    const later = { ...bot, later: true };
     expect(
       connectorUnnamedBotResponseReaderSchema.parse({
-        ...ANSWER,
-        later: 1,
-        bot: { ...BOT, later: 1 },
-        choices: [{ ...choice, later: 1, bot: { ...BOT, later: 1 } }],
+        ...answer,
+        later: true,
+        ...(answer.kind === "bot" && {
+          bot: later,
+          choices: [{ ...choice, bot: later, later: true }],
+        }),
       }),
-    ).toEqual({ ...ANSWER, choices: [choice] });
+    ).toStrictEqual(answer);
   });
 
-  it.each(["nobody", "none"] as const)(
-    "drops a field it doesn't know from an answer of %s",
-    (kind) => {
-      expect(
-        connectorUnnamedBotResponseReaderSchema.parse({
-          kind,
-          canChange: false,
-          later: 1,
-        }),
-      ).toEqual({ kind, canChange: false });
-    },
-  );
+  it("is read from a server that doesn't list the choices", () => {
+    expect(connectorUnnamedBotResponseReaderSchema.parse(older)).toStrictEqual(
+      older,
+    );
+  });
 });
