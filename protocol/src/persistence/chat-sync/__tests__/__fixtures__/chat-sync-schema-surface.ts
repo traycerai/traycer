@@ -3128,6 +3128,22 @@ export const chatSyncSchemaSurfaceBaseline = {
                                           "onAt"
                                         ],
                                         "additionalProperties": false
+                                      },
+                                      "state": {
+                                        "type": "object",
+                                        "properties": {
+                                          "resolved": {
+                                            "type": "boolean"
+                                          },
+                                          "at": {
+                                            "type": "number"
+                                          }
+                                        },
+                                        "required": [
+                                          "resolved",
+                                          "at"
+                                        ],
+                                        "additionalProperties": false
                                       }
                                     },
                                     "required": [

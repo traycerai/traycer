@@ -126,7 +126,9 @@ export type ExternalMessageNote = z.infer<typeof externalMessageNoteSchema>;
  * writes them. `batch` counts the events of one message that stands for
  * several; its times are epoch milliseconds. `waited`: it came in while the
  * bot's computer was off, between these two times. `offAt` is null where nobody
- * knows since when.
+ * knows since when. `state`: what the service has told since without a message
+ * of its own, an incident resolved or reopened, at the service's own time.
+ * Absent: nothing.
  */
 export const externalMessageEventSchema = lazySchema(() =>
   z.object({
@@ -151,6 +153,10 @@ export const externalMessageEventSchema = lazySchema(() =>
         offAt: z.number().nullable(),
         onAt: z.number(),
       })
+      .optional()
+      .catch(undefined),
+    state: z
+      .object({ resolved: z.boolean(), at: z.number() })
       .optional()
       .catch(undefined),
   }),
