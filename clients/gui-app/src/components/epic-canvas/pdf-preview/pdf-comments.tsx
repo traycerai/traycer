@@ -25,6 +25,7 @@ import {
   markDocumentPin,
   pendingCommentText,
 } from "@/lib/comments/pending-comment-text";
+import { useIsActiveTileOwner } from "@/stores/active-tile-owner";
 import { openArtifactAnchorReporter } from "@/stores/comments/anchor-positions-store";
 import {
   ownsAnchoredDraft,
@@ -215,6 +216,7 @@ export function PdfComments({
   const pendingStatuses = usePendingCommentStatuses(epicId, artifactId);
   const activate = useActivateCommentThread({ ...scope, artifactType: "file" });
   const active = useActiveThreadId(epicId);
+  const inActiveTile = useIsActiveTileOwner(tileId);
   const focused = usePaneFocused();
   const [requested, setRequested] = useState(false);
   const [drawing, setDrawing] = useState(false);
@@ -260,7 +262,7 @@ export function PdfComments({
       artifactId,
       tileId,
       draftOwner: { tileId },
-      isActive: focused,
+      isActive: focused && inActiveTile,
       reveal(threadId) {
         const anchor = targets.get(threadId);
         const container = containerRef.current;
@@ -290,7 +292,16 @@ export function PdfComments({
       unregister();
       report.close();
     };
-  }, [epicId, artifactId, tileId, focused, targets, containerRef, rotation]);
+  }, [
+    epicId,
+    artifactId,
+    tileId,
+    focused,
+    inActiveTile,
+    targets,
+    containerRef,
+    rotation,
+  ]);
 
   const marks = useMemo(() => {
     const result: PdfCommentMark[] = [];

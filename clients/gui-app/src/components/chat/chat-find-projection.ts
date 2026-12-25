@@ -107,9 +107,9 @@ import {
   THREAD_OPENING_FIND_ID,
 } from "@/components/courier/courier-find-units";
 import { isCourierLine } from "@/components/courier/courier-lines";
-import { courierSkillChangeOf } from "@/components/courier/courier-skills";
 import type { CourierNames } from "@/components/courier/use-courier-names";
 import type { ThreadOpening } from "@/components/courier/use-thread-opening";
+import { courierSkillChangesOf } from "@/components/courier/courier-skills";
 import {
   questionBodyFindUnitId,
   questionLabelFindUnitId,
@@ -119,6 +119,7 @@ import {
   questionAnswerWords,
   settledFieldValue,
 } from "@/components/chat/segments/request-question-values";
+import { skillsLineFindText } from "@/components/chat/segments/skills-line-find";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import type {
   ChatRequestInput,
@@ -605,9 +606,15 @@ function courierLineUnits(
       ...foldingCardUnits(card, reading, []),
     ];
   }
-  const skillChange = courierSkillChangeOf(item);
+  const skillChanges = courierSkillChangesOf(item);
   return compactUnits([
-    skillChange === null ? null : lineUnit([skillChange.name]),
+    skillChanges === null
+      ? null
+      : chatFindUnit({
+          unitId: chatFindSegmentUnitId(item.id),
+          text: skillsLineFindText(skillChanges),
+          owningChain: [],
+        }),
   ]);
 }
 

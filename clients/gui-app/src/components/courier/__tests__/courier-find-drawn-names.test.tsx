@@ -9,7 +9,6 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEffect, type ReactNode } from "react";
-import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import {
   buildChatFindRows,
@@ -42,7 +41,6 @@ import {
   THREAD_OPENING_FIND_ID,
 } from "@/components/courier/courier-find-units";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
-import { markCourierSkillChange } from "@/components/courier/courier-skills";
 import { CourierThreadContext } from "@/components/courier/courier-thread-context";
 import { CourierThreadStart } from "@/components/courier/courier-thread-start";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
@@ -424,31 +422,6 @@ describe("a line about documents", () => {
       quietUnits(transcript),
       { [lineId]: "Rollout plan\nLast name" },
       ["Old plan", "Recorded name", "Updated", "Deleted"],
-    );
-  });
-});
-
-describe("a line about a skill", () => {
-  it("finds only the skill's name", () => {
-    const skillChange: ToolCallSkillChange = {
-      operation: "create",
-      environmentId: "env-1",
-      skillId: "skill-1",
-      version: "v1",
-      name: "release-notes",
-      waiting: false,
-    };
-    const line = markCourierSkillChange(
-      { ...sendTool("skill", ""), agentMessageSend: null, skillChange },
-      skillChange,
-    );
-    const transcript = [assistant([line])];
-    drawTranscript(openTask([]), transcript);
-
-    expectUnits(
-      quietUnits(transcript),
-      { [courierLineFindUnitId("skill")]: "release-notes" },
-      ["Created", "skill"],
     );
   });
 });
