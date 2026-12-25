@@ -754,15 +754,17 @@ describe("PoolComposerActions", () => {
       scenario:
         "keeps a listed Personal pick pending past the default budget until the sandbox serves",
       readyAt: 120_001,
+      directoryReads: 60,
       timedOut: false,
     },
     {
       scenario:
         "ignores a late Personal lease after the extended Start deadline without another notice",
       readyAt: 185_001,
+      directoryReads: 61,
       timedOut: true,
     },
-  ])("$scenario", async ({ readyAt, timedOut }) => {
+  ])("$scenario", async ({ readyAt, directoryReads, timedOut }) => {
     vi.useFakeTimers();
     acceptCreate(185_000);
     authority.publishFleet([PERSONAL_SANDBOX], null);
@@ -785,8 +787,8 @@ describe("PoolComposerActions", () => {
 
     await advanceClock(readyAt);
     // This directory never lists the sandbox awake, so after the wake it is
-    // read again as often as that is tried.
-    expect(harness.refreshWakeDirectory).toHaveBeenCalledTimes(5);
+    // read again until the reads give up, 2 minutes on.
+    expect(harness.refreshWakeDirectory).toHaveBeenCalledTimes(directoryReads);
     expect(harness.place).not.toHaveBeenCalled();
     expect(start.matches(":disabled")).toBe(!timedOut);
     if (timedOut) {

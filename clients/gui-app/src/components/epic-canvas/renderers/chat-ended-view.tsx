@@ -17,7 +17,6 @@ import { useAskedModelPicker } from "@/hooks/epic/use-asked-model-picker";
 import { useNewBotHandoffPending } from "@/hooks/sandboxes/use-new-bot-handoff-pending";
 import { KEYBOARD_FOCUS_OWNER_PROPS } from "@/hooks/ui/use-keyboard-focus-layout";
 import { KeyboardOwnerContext } from "@/hooks/use-primary-action-shortcut";
-import { dropEmptyNewBotPick } from "@/lib/composer/new-bot-pick";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { goOnAsNewChat } from "@/lib/sandboxes/opening-send-ending";
 import { cn } from "@/lib/utils";
@@ -56,7 +55,6 @@ export function ChatEndedView(props: {
   const handingOff = useNewBotHandoffPending(request.epicId, viewTabId);
   const dismissPickerRef = useRef<(() => boolean) | null>(null);
   useHostListLeft(request.epicId, visible);
-  useEmptyPickLeft(request.epicId, visible || handingOff);
   const modelsOpened = useCallback(() => forgetOpeningModels(chatId), [chatId]);
   useAskedModelPicker(
     newConversationSurfaceKey(request.epicId),
@@ -108,21 +106,6 @@ export function ChatEndedView(props: {
       </div>
     </div>
   );
-}
-
-/** As the dialog does when it closes, an empty box keeps no picked host once it leaves. */
-function useEmptyPickLeft(epicId: string, shown: boolean): void {
-  const mounted = useRef(false);
-  useEffect(() => {
-    if (!shown) return undefined;
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      queueMicrotask(() => {
-        if (!mounted.current) dropEmptyNewBotPick(epicId);
-      });
-    };
-  }, [epicId, shown]);
 }
 
 /** A host list left open by a shortcut to another tab is closed on the way back. */

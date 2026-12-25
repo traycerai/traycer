@@ -221,11 +221,10 @@ function tabPhrase(
       ];
     }
     case "renameTab": {
-      const before = tabs.find((tab) => tab.tabId === edit.tabId);
-      if (before === undefined || before.title === edit.title) return [];
-      return [
-        `renames the tab ${quoted(before.title)} to ${quoted(edit.title)}`,
-      ];
+      const before = renamedFrom(edit, preview, tabs);
+      return before === null
+        ? []
+        : [`renames the tab ${quoted(before)} to ${quoted(edit.title)}`];
     }
     case "moveTab":
       return [
@@ -238,6 +237,22 @@ function tabPhrase(
         `brings back the tab ${quoted(tabNames(preview, tabs)(edit.tabId))}`,
       ];
   }
+}
+
+/** The saved name an edit replaces; `null` when a later one names the tab. */
+function renamedFrom(
+  edit: PreviewEdit,
+  preview: FactoryDashboardPreview,
+  tabs: readonly FactoryDashboardTab[],
+): string | null {
+  if (edit.op !== "renameTab") return null;
+  const last = preview.edits.findLast(
+    (other) => other.op === "renameTab" && other.tabId === edit.tabId,
+  );
+  const before = tabs.find((tab) => tab.tabId === edit.tabId);
+  return last !== edit || before === undefined || before.title === edit.title
+    ? null
+    : before.title;
 }
 
 function chartPhrases(input: {
@@ -322,12 +337,15 @@ export function previewCounts(
   const charts = previewedCharts(preview, tabs).filter(
     (chart) => !added.has(chart.tabId),
   );
+  const renamed = preview.edits.filter(
+    (edit) => renamedFrom(edit, preview, tabs) !== null,
+  );
   const marked = (mark: PreviewMark): number =>
     charts.filter((chart) => chart.mark === mark).length;
   return joinCounts([
     { count: ops("addTab"), noun: "tab", did: "added" },
     { count: ops("bringBackTab"), noun: "tab", did: "brought back" },
-    { count: ops("renameTab"), noun: "tab", did: "renamed" },
+    { count: renamed.length, noun: "tab", did: "renamed" },
     { count: ops("moveTab"), noun: "tab", did: "moved" },
     { count: ops("removeTab"), noun: "tab", did: "removed" },
     { count: marked("new"), noun: "chart", did: "added" },

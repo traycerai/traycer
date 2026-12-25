@@ -544,7 +544,7 @@ export function reserveDesktopSandboxDraft(
   return answer.kind === "chat-draft-send-tracked";
 }
 
-interface PreparedSandboxDraftReturn {
+export interface PreparedSandboxDraftReturn {
   readonly outcome: "ordinary" | "slot" | "displaced" | "held" | "cleared";
   /** The draft main put the message in; this window's copy can come later. */
   readonly draftId: string | undefined;
