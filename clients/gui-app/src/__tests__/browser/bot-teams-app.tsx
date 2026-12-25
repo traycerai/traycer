@@ -321,6 +321,7 @@ export function BotTeamsAppPage(): ReactNode {
         ) : (
           <Dialog open>
             <DialogContent
+              data-bot-editor=""
               layout="padded"
               className="overflow-visible sm:max-w-154"
             >
