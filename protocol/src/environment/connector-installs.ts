@@ -975,6 +975,27 @@ export function connectorServiceConnection(
     : "not_connected";
 }
 
+/**
+ * The tools server of a service that ended the access, while the service offers
+ * no tools. Only Connect on the service brings that server's sign-in back, so it
+ * is no connector of its own, though a server list read earlier can still show
+ * it signed in. Null for Slack, whose tools can keep a sign-in of their own.
+ */
+export function endedToolsServerId(
+  connector: EnvironmentConnectorSummary,
+): string | null {
+  const { catalogueId, tools, events, actionSnapshot } = connector;
+  const install = events?.installs[0];
+  const ended =
+    install?.access === "ended" ||
+    (install?.status === "disconnected" &&
+      (install.statusReason === CONNECTOR_ACCESS_ENDED ||
+        install.statusReason === "credential_revoked"));
+  return ended && tools === null && catalogueId !== "slack"
+    ? (actionSnapshot.tools?.serverId ?? null)
+    : null;
+}
+
 export const environmentConnectorsResponseSchema = lazySchema(() =>
   z.strictObject({
     connectors: z.array(environmentConnectorSummarySchema),
