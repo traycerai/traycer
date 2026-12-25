@@ -209,6 +209,73 @@ function answerOfRead(
 }
 
 /**
+ * Reads the image again when the answer kept for it is no longer the image
+ * held: another computer's image, or another account's sign-out, took its
+ * place. Once for each image that displaced it, or two computers holding
+ * different copies would take the image from each other without end.
+ * `listedAs` is `null` while the image is not being read.
+ */
+function useReadAgainWhenDisplaced(
+  read: SingleHostQueryResult<SpriteSheetReadVerdict>,
+  listedAs: string | null,
+  heldSha256: string | null,
+): void {
+  const outdated =
+    listedAs !== null &&
+    read.data?.outcome === "read" &&
+    read.data.sha256 !== heldSha256 &&
+    !read.isFetching;
+  const displaced = outdated ? `${listedAs}\n${heldSha256 ?? ""}` : null;
+  const readAgain = read.refetch;
+  const readAgainFor = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (displaced === null || readAgainFor.current.has(displaced)) return;
+    readAgainFor.current.add(displaced);
+    void readAgain({ cancelRefetch: false });
+  }, [displaced, readAgain]);
+}
+
+/** Whether `answer` is the image of the hash the list gives the sheet. */
+function contradicts(
+  answer: SpriteSheetReadVerdict | undefined,
+  listedAs: string,
+): boolean {
+  if (listedAs === SPRITE_SHEET_UNLISTED || listedAs === SPRITE_SHEET_ABSENT) {
+    return false;
+  }
+  return (
+    answer?.outcome === "not_found" ||
+    (answer?.outcome === "read" && answer.sha256 !== listedAs)
+  );
+}
+
+/**
+ * Reads the image again when its answer is not the image of the listed
+ * hash and was taken before a list, answered at `listedAt`, that still
+ * gives that hash: the sheet changed and changed back between the two.
+ * Once for each such list. `listedAs` is `null` while the image is not
+ * being read.
+ */
+function useReadAgainWhenContradicted(
+  read: SingleHostQueryResult<SpriteSheetReadVerdict>,
+  listedAs: string | null,
+  listedAt: number,
+): void {
+  const contradicted =
+    listedAs !== null &&
+    !read.isFetching &&
+    contradicts(read.data, listedAs) &&
+    read.dataUpdatedAt < listedAt;
+  const readAgain = read.refetch;
+  const reconciledFor = useRef<number | null>(null);
+  useEffect(() => {
+    if (!contradicted || reconciledFor.current === listedAt) return;
+    reconciledFor.current = listedAt;
+    void readAgain({ cancelRefetch: false });
+  }, [contradicted, listedAt, readAgain]);
+}
+
+/**
  * What `client`'s computer says of a sheet once it is `asked`. The hash its
  * list gives the sheet is followed while a mark is drawn, and the image is
  * read only when that hash is not the held image's: a sheet changed or
@@ -245,23 +312,12 @@ function useSpriteSheetOn(
     { environmentId, fileName, listedAs: listedAs ?? SPRITE_SHEET_UNLISTED },
     reading,
   );
-  // An answer kept from before another computer's image, or another
-  // account's sign-out, took its place: its image is read again, once for
-  // each image that displaced it. Two computers holding different copies
-  // would otherwise take the image from each other without end.
-  const outdated =
-    reading &&
-    read.data?.outcome === "read" &&
-    read.data.sha256 !== heldSha256 &&
-    !read.isFetching;
-  const displaced = outdated ? `${listedAs}\n${heldSha256 ?? ""}` : null;
-  const readAgain = read.refetch;
-  const readAgainFor = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    if (displaced === null || readAgainFor.current.has(displaced)) return;
-    readAgainFor.current.add(displaced);
-    void readAgain({ cancelRefetch: false });
-  }, [displaced, readAgain]);
+  useReadAgainWhenDisplaced(read, reading ? listedAs : null, heldSha256);
+  useReadAgainWhenContradicted(
+    read,
+    reading ? listedAs : null,
+    list.dataUpdatedAt,
+  );
   if (!asked || listedAs === null) return "waiting";
   if (client === null) return "passed";
   return drawn ? "held" : answerOfRead(read);

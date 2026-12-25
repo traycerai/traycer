@@ -705,3 +705,67 @@ describe("a mark left drawn while its sheet changes elsewhere", () => {
     expect(own.imagesRead).toEqual([QUESTION, QUESTION]);
   });
 });
+
+describe("a sheet that changed and changed back between two lists", () => {
+  it("reads the image of the listed hash after another hash's image was answered under it", async () => {
+    const own = computer("own", true, sheetOf("first", FIRST));
+    own.image = sheetOf("second", SECOND);
+    render(marks([["mark", [own]]]));
+    await draws("mark", "blob:sheet/1");
+    expect(readHeldSpriteSheet(ENVIRONMENT_ID, SHEET).image?.sha256).toBe(
+      SECOND,
+    );
+
+    own.image = sheetOf("first", FIRST);
+    await wait(LIST_POLL_MS);
+
+    await draws("mark", "blob:sheet/2");
+    expect(readHeldSpriteSheet(ENVIRONMENT_ID, SHEET).image?.sha256).toBe(
+      FIRST,
+    );
+    expect(own.imagesRead).toEqual([QUESTION, QUESTION]);
+  });
+
+  it("reads the image again after the listed sheet was answered as gone", async () => {
+    const own = computer("own", true, sheetOf("first", FIRST));
+    own.image = { outcome: "not_found" };
+    render(marks([["mark", [own]]]));
+    await vi.waitFor(() => expect(own.imagesRead).toEqual([QUESTION]));
+    expect(drawn("mark")).toBe("no image");
+
+    own.image = sheetOf("first", FIRST);
+    await wait(LIST_POLL_MS);
+
+    await draws("mark", "blob:sheet/1");
+    expect(readHeldSpriteSheet(ENVIRONMENT_ID, SHEET).image?.sha256).toBe(
+      FIRST,
+    );
+    expect(own.imagesRead).toEqual([QUESTION, QUESTION]);
+  });
+
+  it("reads once for each list answer the image contradicts, and not once they agree", async () => {
+    const own = computer("own", true, sheetOf("first", FIRST));
+    own.image = sheetOf("second", SECOND);
+    render(marks([["mark", [own]]]));
+    await draws("mark", "blob:sheet/1");
+    expect(own.listReads()).toBe(1);
+    expect(own.imagesRead).toHaveLength(1);
+
+    await wait(LIST_POLL_MS);
+    await wait(LIST_POLL_MS);
+    await wait(LIST_POLL_MS);
+    expect(own.listReads()).toBe(4);
+    expect(own.imagesRead).toHaveLength(4);
+
+    own.image = sheetOf("first", FIRST);
+    await wait(LIST_POLL_MS);
+    await draws("mark", "blob:sheet/2");
+    expect(own.imagesRead).toHaveLength(5);
+
+    await wait(LIST_POLL_MS);
+    await wait(LIST_POLL_MS);
+    await wait(LIST_POLL_MS);
+    expect(own.listReads()).toBe(8);
+    expect(own.imagesRead).toHaveLength(5);
+  });
+});
