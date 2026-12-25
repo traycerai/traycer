@@ -15,7 +15,7 @@ import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { CopyRequestButton } from "@/components/task-bots/bot-channels/copy-request-button";
-import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
+import type { ConnectorUsageReads } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { GuardedConnectorFence } from "@/hooks/environment/team/use-mcp-servers";
 import { AddToTeamButton } from "./add-to-team-button";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
@@ -42,6 +42,7 @@ import {
   takesBots,
   type ConnectorBots,
   type ConnectorListing,
+  type ConnectorUse,
   type RenderedConnectorRows,
   type SlackStanding,
 } from "./connector-list-model";
@@ -72,11 +73,10 @@ import { useServerRemoval, useServerSwitch } from "./use-server-writes";
 import { useWebhookSwitch, type WebhookSwitch } from "./use-webhook-switch";
 
 /** What every row of the list takes from the page. */
-export interface ConnectorRowPage {
+export interface ConnectorRowPage extends ConnectorUsageReads {
   readonly canEdit: boolean;
   /** A write of the page's own holds the rows' actions. */
   readonly held: boolean;
-  readonly usage: ConnectorUsageRead;
   readonly providers: readonly ProviderId[];
   readonly overrideHosts: ReadonlyMap<string, EnvironmentOverrideHost>;
   readonly differences: ReadonlyMap<string, ConnectorDifference>;
@@ -478,8 +478,10 @@ function SettledRow(
 ): ReactNode {
   const { listing, page, toolsServer, slackBots } = props;
   const { service, catalogueId, name } = listing;
-  const usedBy = connectorBots(service, page.usage);
-  const [open, setOpen] = useRowPanel(usedBy);
+  const { open, setOpen, listed, usedBy } = useRowPanel(
+    connectorBots(service, page.usage),
+    connectorBots(service, page.lastUsage),
+  );
   const adding = useAddedBot(usedBy, () => setOpen("bots"));
   const { difference, addToTeam } = rowExtras(listing, page);
   const givesBots = page.canEdit && takesBots(service);
@@ -587,7 +589,7 @@ function SettledRow(
       <SettledRowPanel
         listing={listing}
         page={page}
-        usedBy={usedBy}
+        listed={listed}
         givesBots={givesBots}
         adding={adding}
         refusal={webhook.refusal}
@@ -602,7 +604,8 @@ function SettledRow(
 /** What is open under a settled row. */
 function SettledRowPanel(
   props: ListingProps & {
-    readonly usedBy: ConnectorBots;
+    /** The bots, while they are open. */
+    readonly listed: ConnectorUse | null;
     readonly givesBots: boolean;
     readonly adding: AddingBots;
     /** What Switch on was just refused for. */
@@ -612,8 +615,7 @@ function SettledRowPanel(
     readonly onClose: () => void;
   },
 ): ReactNode {
-  const { listing, page, toolsServer, open } = props;
-  const listed = open === "bots" ? listedBots(props.usedBy) : null;
+  const { listing, page, listed, toolsServer, open } = props;
   const editable = page.canEdit && listing.standing !== "unsure";
   return (
     <ConnectorRowPanel>

@@ -60,7 +60,8 @@ export function BotServiceRow(
   },
 ): ReactNode {
   const { service, usedBy, held } = props;
-  const [open, setOpen] = useRowPanel(usedBy);
+  // These are the last known ones already.
+  const { open, setOpen, listed } = useRowPanel(usedBy, usedBy);
   return (
     <>
       <ConnectorRowHead
@@ -103,16 +104,16 @@ export function BotServiceRow(
           </>
         }
       />
-      {open === "bots" ? (
+      {listed === null ? null : (
         <ConnectorRowPanel>
           <ConnectorBotList
-            usedBy={usedBy}
+            usedBy={listed}
             catalogueId={service.id}
             canEdit={false}
             adding={null}
           />
         </ConnectorRowPanel>
-      ) : null}
+      )}
     </>
   );
 }

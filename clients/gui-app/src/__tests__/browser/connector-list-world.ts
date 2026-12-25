@@ -1,5 +1,9 @@
 import { z } from "zod";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import type {
+  ConnectorBindingDetails,
+  ConnectorReceivedEvent,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
 import {
   CONNECTOR_ACCESS_ENDED,
@@ -31,6 +35,9 @@ const CONNECTOR_USER = "u-1";
 /** What is open in every scope the server is asked to count. */
 const OPEN_NOW = 38;
 const SAVED_AT = "2026-12-12T08:30:00.000Z";
+/** What a trigger on every new PagerDuty incident listens to. */
+export const EVERY_INCIDENT =
+  "All services · Incident triggered · High and low urgency";
 
 /** The services whose events the server receives, by the name their install carries. */
 const EVENTS: Readonly<
@@ -129,6 +136,13 @@ export class ConnectorListWorld {
   firstBotName: string | null = null;
   /** What the server also says of each bot, where a scene has it say more. */
   botDetails: Partial<ConnectorUsageBot> = {};
+  /** What a service sent the first bot, where a scene opens that list. */
+  received: ConnectorReceivedEvent[] = [];
+  /** The trigger the page added last, on the bot of that number. */
+  private added: {
+    readonly bot: number;
+    readonly binding: ConnectorBindingDetails;
+  } | null = null;
   /** The name of who connected every service, where a scene gives one. */
   connectedBy: string | null = null;
   /** The bots this person may change, by the names of the bot and its task. */
@@ -266,26 +280,56 @@ export class ConnectorListWorld {
             })),
           },
         };
-      case "bindings.list":
+      case "bindings.list": {
+        const { added } = this;
+        const mine = added?.binding.botChatId === request.bot.botChatId;
         return {
           kind: "ok",
           answer: {
             op: request.op,
             supportsPause: true,
-            bindings: (this.botDetails.triggers ?? []).map(({ bindingId }) => ({
-              ...request.bot,
-              id: bindingId,
-              environmentId: ENVIRONMENT_ID,
-              provider: "sentry",
-              installKey: this.installKey("sentry"),
-              scopeKey: "all",
-              triggers: [{ kind: "issue.created", parameters: {} }],
-              createdByUserId: "u-1",
-              createdAt: SAVED_AT,
-              updatedAt: SAVED_AT,
-              paused: false,
-              origin: "manual",
-            })),
+            bindings: mine
+              ? [added.binding]
+              : (this.botDetails.triggers ?? []).map(({ bindingId }) => ({
+                  ...request.bot,
+                  id: bindingId,
+                  environmentId: ENVIRONMENT_ID,
+                  provider: "sentry",
+                  installKey: this.installKey("sentry"),
+                  scopeKey: "all",
+                  triggers: [{ kind: "issue.created", parameters: {} }],
+                  createdByUserId: "u-1",
+                  createdAt: SAVED_AT,
+                  updatedAt: SAVED_AT,
+                  paused: false,
+                  origin: "manual",
+                })),
+          },
+        };
+      }
+      case "bindings.create": {
+        const { binding } = request;
+        const bot = this.bots.get(binding.provider) ?? 0;
+        this.added = {
+          bot,
+          binding: { ...binding, paused: false, origin: "manual" },
+        };
+        this.setBots(binding.provider, bot + 1);
+        return {
+          kind: "ok",
+          answer: { op: request.op, binding: this.added.binding },
+        };
+      }
+      case "bindings.remove":
+        this.added = null;
+        this.setBots("pagerduty", (this.bots.get("pagerduty") ?? 1) - 1);
+        return { kind: "ok", answer: { op: request.op } };
+      case "received.list":
+        return {
+          kind: "ok",
+          answer: {
+            op: request.op,
+            page: { received: this.received, next: null },
           },
         };
       case "counts.list":
@@ -316,8 +360,15 @@ export class ConnectorListWorld {
         botChatId: `chat-${String(bot)}`,
         title:
           (bot === 0 ? this.firstBotName : null) ??
+          (bot === this.added?.bot ? this.editable[bot][0] : null) ??
           ["Release bot", "Triage bot", "Support bot"][bot % 3],
         ...this.botDetails,
+        ...(bot === this.added?.bot && {
+          lastEvent: null,
+          triggers: [
+            { bindingId: this.added.binding.id, line: EVERY_INCIDENT },
+          ],
+        }),
       })),
     };
   }

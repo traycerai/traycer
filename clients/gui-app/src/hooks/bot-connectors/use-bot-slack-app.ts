@@ -31,7 +31,7 @@ import {
   BotConnectorSettingsError,
   botConnectorReadsOf,
   refreshBotConnectorReads,
-  refreshConnectorUsage,
+  rereadConnectorUsage,
   retryBotConnectorRead,
   sendBotConnectorCall,
   sendBotConnectorRead,
@@ -310,7 +310,7 @@ async function runSlackAppWrite(input: {
   };
   try {
     const slackApp = await send();
-    void refreshConnectorUsage(pressed.queryClient);
+    void rereadConnectorUsage(pressed.queryClient);
     // A press made since, by a Cancel or in an editor opened anew, may already
     // have changed the app: the read decides.
     if (!stands() || lifetime.current !== pressed.lifetime) {

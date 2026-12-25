@@ -49,6 +49,11 @@ export function eventKindWords(kind: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** The same beside what it happened to: "incident.triggered" is "Triggered". */
+export function eventKindWord(kind: string): string {
+  return eventKindWords(kind.slice(kind.indexOf(".") + 1));
+}
+
 /**
  * The service of a proposal, or of a line about a trigger, whose triggers read
  * as one row in a chat too, not as an event with its filters, because every

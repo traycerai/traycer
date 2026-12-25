@@ -13,11 +13,7 @@ import { writeClipboardTextWhenReady } from "@/lib/native-clipboard";
 import type { ConnectorApprovalWait } from "./connector-approval";
 import { ATTEMPT_LOOKS, type AttemptLook } from "./attempt-look";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
-import {
-  connectorBots,
-  listedBots,
-  type ConnectorListing,
-} from "./connector-list-model";
+import { connectorBots, type ConnectorListing } from "./connector-list-model";
 import {
   ConnectorRowHead,
   ConnectorRowPanel,
@@ -45,9 +41,10 @@ export function ConnectorApprovalRow(props: {
     wait,
     page.environmentId,
   );
-  const usedBy = connectorBots(service, page.usage);
-  const [open, setOpen] = useRowPanel(usedBy);
-  const listed = open === "bots" ? listedBots(usedBy) : null;
+  const { open, setOpen, listed, usedBy } = useRowPanel(
+    connectorBots(service, page.usage),
+    connectorBots(service, page.lastUsage),
+  );
   const { tone, line } = connectorApprovalLine(
     phase,
     connectorShortName(catalogueId, name),
