@@ -3,9 +3,20 @@ import {
   skillName,
   type ListedSkill,
   type SkillHistory,
+  type SkillHistoryVersion,
 } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import type { SkillOpened } from "@/stores/tabs/settings-open-intent-store";
+
+/** A change an agent's skill tool made: its stamp, and what that leaves out. */
+export interface AgentSkillChange extends ToolCallSkillChange {
+  /**
+   * It settled what waited on the skill: accepted it, declined it or merged
+   * it. The stamp does not tell which, and reads as an update or a removal
+   * even for a decline.
+   */
+  readonly settles: boolean;
+}
 
 /**
  * One of the viewer's environments skill changes are read in, and the Skills
@@ -29,16 +40,20 @@ export interface SkillHome {
  * - `proposed`: it waited, and nothing more can be claimed: the reads that say
  *   where it stands have not answered, never tell this person, or say that
  *   another change took its place undecided.
+ * - `declining`: it settled what waited by declining it, and changed nothing.
+ * - `reviewed`: it settled what waited, and which way is not known.
  */
 export type SkillChangeOutcome =
   | "applied"
   | "waiting"
   | "declined"
-  | "proposed";
+  | "proposed"
+  | "declining"
+  | "reviewed";
 
 /** Where a change stands for the person viewing it. */
 export interface SkillChangeStanding {
-  readonly change: ToolCallSkillChange;
+  readonly change: AgentSkillChange;
   /** The skill's name now. */
   readonly name: string;
   readonly outcome: SkillChangeOutcome;
@@ -46,14 +61,20 @@ export interface SkillChangeStanding {
   readonly opens: SkillOpened | null;
   /** It waits, and the person may decide it. */
   readonly reviewable: boolean;
+  /**
+   * As far as known, it only decided another change, by accepting it as it was
+   * or declining it: that change says what became of it, where both are shown.
+   */
+  readonly onlyDecides: boolean;
 }
 
 /** Where a change stands before anything is read: what its stamp says. */
-export function stampedStanding(
-  change: ToolCallSkillChange,
-): SkillChangeStanding {
+export function stampedStanding(change: AgentSkillChange): SkillChangeStanding {
   return standingOf(change, null, null, null);
 }
+
+/** `waits`: it still waits. `over`: its wait is over. `null`: the list does not tell. */
+type WaitTold = "waits" | "over" | null;
 
 /**
  * What a list tells of a change's wait: that it still waits, that the wait is
@@ -66,7 +87,7 @@ export function listTells(
   change: ToolCallSkillChange,
   home: SkillHome | null,
   skills: readonly ListedSkill[] | null,
-): "waits" | "over" | null {
+): WaitTold {
   if (!change.waiting || skills === null) return null;
   const listed = listedSkill(change, skills);
   if (home?.madeIn !== true && listed?.reviewer !== true) return null;
@@ -84,8 +105,8 @@ function listedSkill(
 }
 
 /**
- * A change's standing from its environment's skills and, once its wait is
- * over, the skill's History, each null until read.
+ * A change's standing from its environment's skills and, once its wait is over
+ * or when it settled another's, the skill's History, each null until read.
  *
  * A click opens a waiting change's review, for an admin and a member alike; a
  * declined change's skill, while there is one (a declined new skill never
@@ -93,39 +114,62 @@ function listedSkill(
  * chosen there even after later changes. Whether that skill is listed or under
  * Deleted is the Skills page's to find. While where it stands is unknown it
  * opens nothing: it may still wait, or have been declined. One that this
- * person's list can never place opens the skill, as its row would.
+ * person's list can never place opens the skill, as its row would. In another
+ * environment than its own, a change of a skill that is not listed there has
+ * nothing to open.
  */
 export function standingOf(
-  change: ToolCallSkillChange,
+  change: AgentSkillChange,
   home: SkillHome | null,
   skills: readonly ListedSkill[] | null,
   history: SkillHistory | null,
 ): SkillChangeStanding {
   const listed = listedSkill(change, skills);
-  // A new skill that only waits, or was declined, has no copy to open.
-  const opensSkill: SkillOpened | null =
-    listed === undefined || listed.inUse === null ? null : { kind: "skill" };
   const applied: SkillChangeStanding = {
     change,
     name: listed === undefined ? change.name : skillName(listed),
     outcome: "applied",
-    opens: { kind: "history", version: change.version },
+    opens:
+      home?.madeIn === true || listed !== undefined
+        ? { kind: "history", version: change.version }
+        : null,
     reviewable: false,
+    onlyDecides: false,
   };
-  if (!change.waiting) return applied;
-  const told = listTells(change, home, skills);
+  const entry = history?.versions.find(
+    ({ version }) => version === change.version,
+  );
+  if (change.waiting)
+    return proposalStanding(
+      applied,
+      listTells(change, home, skills),
+      listed,
+      entry,
+    );
+  // A merge changed the skill itself, as any other update.
+  if (!change.settles || entry?.settled === null) return applied;
+  return { ...applied, outcome: decidedAs(entry), onlyDecides: true };
+}
+
+/** Where a change that waited stands, `applied` being where it does once it took effect. */
+function proposalStanding(
+  applied: SkillChangeStanding,
+  told: WaitTold,
+  listed: ListedSkill | undefined,
+  entry: SkillHistoryVersion | undefined,
+): SkillChangeStanding {
   if (told === "waits")
     return {
       ...applied,
       outcome: "waiting",
-      opens: { kind: "review", version: change.version },
+      opens: { kind: "review", version: applied.change.version },
       reviewable: listed?.reviewer === true,
     };
+  // A new skill that only waits, or was declined, has no copy to open.
+  const opensSkill: SkillOpened | null =
+    listed === undefined || listed.inUse === null ? null : { kind: "skill" };
   if (told === null)
     return { ...applied, outcome: "proposed", opens: opensSkill };
-  const entry = history?.versions.find(
-    ({ version }) => version === change.version,
-  );
   if (entry === undefined)
     return { ...applied, outcome: "proposed", opens: null };
   if (entry.decided === "declined")
@@ -134,4 +178,12 @@ export function standingOf(
   return entry.decided === "accepted" || entry.shared
     ? applied
     : { ...applied, outcome: "proposed" };
+}
+
+/** What a settling that merged nothing did, from its own version in History. */
+function decidedAs(
+  settling: SkillHistoryVersion | undefined,
+): SkillChangeOutcome {
+  if (settling === undefined) return "reviewed";
+  return settling.settled?.took === "nothing" ? "declining" : "applied";
 }

@@ -42,7 +42,11 @@ function SkillChangeCardAt(props: {
   readonly findUnitId: string | null;
 }): ReactNode {
   const { change, home } = props;
-  const [standing] = useSkillChangeStandings([change], home);
+  // The card says what the stamp says, also of a settling.
+  const [standing] = useSkillChangeStandings(
+    [{ ...change, settles: false }],
+    home,
+  );
   const open = skillOpener(home, {
     skillId: change.skillId,
     opens: standing.opens,

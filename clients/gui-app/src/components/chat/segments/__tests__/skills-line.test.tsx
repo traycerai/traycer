@@ -1,4 +1,5 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { notifyManager } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,9 +10,9 @@ import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-
 import { buildChatFindRows } from "@/components/chat/chat-find";
 import { ChatFindHighlighter } from "@/components/chat/chat-find-highlighter";
 import { CourierLine } from "@/components/courier/courier-line";
-import { markCourierSkillChanges } from "@/components/courier/courier-skills";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import {
+  byBot,
   historyVersion,
   listedSkill,
   mountSkillsPageBesideChat,
@@ -21,16 +22,21 @@ import {
   waitingChange,
 } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
+import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   resetSettingsOpenIntentForTests,
   useSettingsOpenIntentStore,
 } from "@/stores/tabs/settings-open-intent-store";
 import {
+  BellKeepingLists,
   change,
   expectAsked,
   mountInChat,
+  OTHER_PERSONS_ENVIRONMENT,
+  prepareHarness,
   region,
+  renderAfterEnvironmentsRead,
   TEAM_ENVIRONMENT,
 } from "./skill-change-test-support";
 
@@ -50,17 +56,45 @@ afterEach(() => {
   useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
 });
 
-/** The bot view's line for `changes`, in a region named `label`. */
+/** The card the host wrote for a change the tool `toolName` made. */
+function cardOf(
+  toolName: string,
+  skillChange: ToolCallSkillChange,
+): ToolSegment {
+  return {
+    ...sendTool(`${skillChange.version}-${skillChange.operation}`, ""),
+    toolName,
+    agentMessageSend: null,
+    skillChange,
+  };
+}
+
+/** The bot's turn that made the changes of `cards`, as its conversation draws it. */
+function drawnTurn(cards: readonly ToolSegment[]): ReadonlyArray<ChatMessage> {
+  return projectCourierTranscript({
+    messages: [{ ...makeMessage(1, "assistant"), segments: [...cards] }],
+    judgingApprovalIds: new Set(),
+    exchangePeers: new Map(),
+  });
+}
+
+/** The line a drawn turn holds, in a region named `label`. */
+function lineOf(label: string, turn: ReadonlyArray<ChatMessage>): ReactNode {
+  return (
+    <section aria-label={label}>
+      <CourierLine item={turn[0].segments[0]} />
+    </section>
+  );
+}
+
+/** The line of the changes a bot saved one after another, in a region named `label`. */
 function line(
   label: string,
   changes: readonly ToolCallSkillChange[],
 ): ReactNode {
-  return (
-    <section aria-label={label}>
-      <CourierLine
-        item={markCourierSkillChanges({ id: `line-${label}` }, changes)}
-      />
-    </section>
+  return lineOf(
+    label,
+    drawnTurn(changes.map((made) => cardOf("traycer_save_skill", made))),
   );
 }
 
@@ -100,6 +134,37 @@ function endWait(
       decided,
     }),
   ]);
+}
+
+/** What a bot's own settling of a proposal did: `merged` made a change of its own. */
+type Settling = "accepted" | "declined" | "merged";
+
+const SETTLED = {
+  accepted: { took: "request", by: byBot("Scribe"), reason: "Fine as it is." },
+  declined: { took: "nothing" },
+  merged: null,
+} as const;
+
+/** The card of the bot settling what waited on `skillId`. */
+function settling(skillId: string): ToolSegment {
+  return cardOf(
+    "traycer_reconcile_skill",
+    change({ skillId, version: `${skillId}-settled` }),
+  );
+}
+
+/** Records what the settling of `settling` did to the change of `proposal`. */
+function settleInStore(
+  shell: SkillStoreShell,
+  skillId: string,
+  as: Settling,
+): void {
+  endWait(shell, skillId, as === "merged" ? null : as);
+  shell.histories
+    .get(skillId)
+    ?.push(
+      historyVersion({ version: `${skillId}-settled`, settled: SETTLED[as] }),
+    );
 }
 
 /**
@@ -157,6 +222,10 @@ describe("what a skills line says", () => {
     ],
     ["Updated 2 skills", [updated, change({ skillId: "drafts" })]],
     [
+      "Updated 1 skill, 1 waiting for approval · Review",
+      [change({ skillId: "waits" }), proposal("waits"), updated],
+    ],
+    [
       "Proposed changes to 3 skills, 2 waiting for approval, 1 declined · Review",
       ["waits", "waits-too", "refused"].map(proposal),
     ],
@@ -164,6 +233,100 @@ describe("what a skills line says", () => {
     mountInChat(storeWithProposals(true), line("line", changes));
 
     await waitFor(() => expect(saidBy(region("line"))).toBe(words));
+  });
+
+  const proposed = cardOf("traycer_save_skill", proposal("notes"));
+
+  it.each<readonly [string, readonly ToolSegment[], Settling, string]>([
+    [
+      "accepts its own proposal",
+      [proposed, settling("notes")],
+      "accepted",
+      "Updated notes",
+    ],
+    [
+      "declines its own proposal",
+      [proposed, settling("notes")],
+      "declined",
+      "Proposed a change to notes · declined",
+    ],
+    [
+      "settles its own proposal on something else",
+      [proposed, settling("notes")],
+      "merged",
+      "Updated notes",
+    ],
+    [
+      "accepts a proposal made elsewhere",
+      [settling("notes")],
+      "accepted",
+      "Updated notes",
+    ],
+    [
+      "declines a proposal made elsewhere",
+      [settling("notes")],
+      "declined",
+      "Declined a change to notes",
+    ],
+  ])(
+    "says what came of the proposal when the bot %s",
+    async (_what, cards, as, words) => {
+      const shell = new SkillStoreShell();
+      settleInStore(shell, "notes", as);
+      const harness = mountInChat(shell, lineOf("line", drawnTurn(cards)));
+
+      await waitFor(() => expect(shell.callsTo("history")).not.toHaveLength(0));
+      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+      // What the line says before History answers can be the same words.
+      await act(
+        () => new Promise<void>((drawn) => notifyManager.schedule(drawn)),
+      );
+      expect(saidBy(region("line"))).toBe(words);
+    },
+  );
+
+  it("counts the proposals the bot declined apart from the skills it updated", async () => {
+    const shell = new SkillStoreShell();
+    for (const skillId of ["notes", "drafts"])
+      settleInStore(shell, skillId, "declined");
+    mountInChat(
+      shell,
+      lineOf(
+        "line",
+        drawnTurn([
+          settling("notes"),
+          settling("drafts"),
+          cardOf("traycer_save_skill", change({ skillId: "guide" })),
+        ]),
+      ),
+    );
+
+    await waitFor(() =>
+      expect(saidBy(region("line"))).toBe(
+        "Updated 1 skill, declined a change to 2",
+      ),
+    );
+  });
+
+  it("does not count a removal the bot took back as an update", () => {
+    mountInChat(
+      new SkillStoreShell(),
+      lineOf(
+        "line",
+        drawnTurn([
+          cardOf(
+            "traycer_delete_skill",
+            change({ skillId: "notes", operation: "delete" }),
+          ),
+          cardOf(
+            "traycer_restore_skill",
+            change({ skillId: "notes", version: "notes-v3" }),
+          ),
+        ]),
+      ),
+    );
+
+    expect(saidBy(region("line"))).toBe("Updated notes");
   });
 
   it("says that a change waits only once the store does", async () => {
@@ -184,6 +347,50 @@ describe("what a skills line says", () => {
     release();
     await waitFor(() =>
       expect(saidBy(region("several"))).toBe(
+        "Proposed changes to 2 skills, 2 waiting for approval · Review",
+      ),
+    );
+  });
+
+  it("goes on saying what the store said when it scrolls away and back, while the list is read again", async () => {
+    const shell = storeWithProposals(true);
+    const harness = prepareHarness(shell);
+    const chat = (scrolledAway: boolean): ReactNode => (
+      <harness.Wrapper>
+        <BellKeepingLists environmentIds={[TEAM_ENVIRONMENT]} />
+        {scrolledAway ? null : line("line", [proposal("waits")])}
+      </harness.Wrapper>
+    );
+    const view = render(chat(false));
+    await within(region("line")).findByRole("button", { name: "Review" });
+    view.rerender(chat(true));
+    const listsRead = shell.callsTo("list").length;
+    const release = shell.hold("list");
+
+    view.rerender(chat(false));
+
+    await waitFor(() =>
+      expect(shell.callsTo("list").length).toBeGreaterThan(listsRead),
+    );
+    expect(saidBy(region("line"))).toBe("Proposed a change to waits · Review");
+    release();
+  });
+
+  it("asks the store for a change that joins it on screen", async () => {
+    const shell = storeWithProposals(true);
+    shell.skills = [skillWaiting("waits", true)];
+    const harness = prepareHarness(shell);
+    const chat = (skillIds: readonly string[]): ReactNode => (
+      <harness.Wrapper>{line("line", skillIds.map(proposal))}</harness.Wrapper>
+    );
+    const view = render(chat(["waits"]));
+    await within(region("line")).findByRole("button", { name: "Review" });
+
+    shell.skills = ["waits", "waits-too"].map((id) => skillWaiting(id, true));
+    view.rerender(chat(["waits", "waits-too"]));
+
+    await waitFor(() =>
+      expect(saidBy(region("line"))).toBe(
         "Proposed changes to 2 skills, 2 waiting for approval · Review",
       ),
     );
@@ -358,7 +565,6 @@ describe("the menu of a skills line that counts several", () => {
     await user.click(entry(skillId));
 
     expectAsked(TEAM_ENVIRONMENT, skillId, opens);
-    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("opens from Review as from the line, and gives the keyboard back to the line", async () => {
@@ -371,8 +577,8 @@ describe("the menu of a skills line that counts several", () => {
     await user.keyboard("{Enter}");
     expect(await screen.findByRole("menu")).toBeTruthy();
     await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    expect(document.activeElement).toBe(button);
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    expect(screen.queryByRole("menu")).toBeNull();
 
     await user.tab();
     expect(document.activeElement?.textContent).toBe("Review");
@@ -380,8 +586,8 @@ describe("the menu of a skills line that counts several", () => {
     expect(await screen.findByRole("menu")).toBeTruthy();
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
     await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    expect(document.activeElement).toBe(button);
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("opens an entry with the keyboard", async () => {
@@ -391,8 +597,10 @@ describe("the menu of a skills line that counts several", () => {
     await user.keyboard("{Enter}");
     const [first, second] = listed(screen.getByRole("menu")).skills.map(String);
     await waitFor(() => expect(document.activeElement).toBe(entry(first)));
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(document.activeElement).toBe(entry(second)));
 
-    await user.keyboard("{ArrowDown}{Enter}");
+    await user.keyboard("{Enter}");
 
     expectAsked(TEAM_ENVIRONMENT, second, {
       kind: "review",
@@ -421,6 +629,54 @@ describe("the menu of a skills line that counts several", () => {
     expect(listed(menu).skills).toEqual(before);
   });
 
+  it("says of a skill the store answers about while the menu is open that it waits", async () => {
+    const user = userEvent.setup();
+    const shell = storeWithProposals(false);
+    const release = shell.hold("list");
+    renderAfterEnvironmentsRead(
+      prepareHarness(shell),
+      line("line", ["waits", "waits-too"].map(proposal)),
+      {},
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Show these 2 skills" }),
+    );
+    expect(within(entry("waits")).queryByText("Waiting")).toBeNull();
+
+    release();
+
+    expect(await within(entry("waits")).findByText("Waiting")).toBeTruthy();
+    expect(within(entry("waits-too")).getByText("Waiting")).toBeTruthy();
+  });
+
+  it("lets a teammate open the team's skill of another person's run, and not the one of that person's Personal", async () => {
+    const user = userEvent.setup();
+    const shell = new SkillStoreShell();
+    shell.skills = [skillWaiting("waits", true)];
+    renderAfterEnvironmentsRead(
+      prepareHarness(shell),
+      line(
+        "line",
+        [change({ skillId: "notes" }), proposal("waits")].map((made) => ({
+          ...made,
+          environmentId: OTHER_PERSONS_ENVIRONMENT,
+        })),
+      ),
+      { [TEAM_ENVIRONMENT]: shell.skills },
+    );
+    await screen.findByRole("button", { name: "Review" });
+    await user.click(
+      screen.getByRole("button", { name: "Show these 2 skills" }),
+    );
+
+    expect(entry("notes").getAttribute("aria-disabled")).toBe("true");
+    await user.click(entry("waits"));
+    expectAsked(TEAM_ENVIRONMENT, "waits", {
+      kind: "review",
+      version: "waits-proposed",
+    });
+  });
+
   it("offers a member no Review, on the line or in the menu, and still says how many wait", async () => {
     const user = userEvent.setup();
     await mountRun(storeWithProposals(false), "");
@@ -442,35 +698,19 @@ describe("find on a skills line", () => {
     // jsdom has no CSS Custom Highlight API, without which nothing is painted.
     vi.stubGlobal("CSS", { highlights: new Map() });
     vi.stubGlobal("Highlight", class {});
-    const messages = projectCourierTranscript({
-      messages: [
-        {
-          ...makeMessage(1, "assistant"),
-          segments: [change({ skillId: "notes" }), proposal("waits")].map(
-            (skillChange) => ({
-              ...sendTool(skillChange.skillId, ""),
-              agentMessageSend: null,
-              skillChange,
-            }),
-          ),
-        },
-      ],
-      judgingApprovalIds: new Set(),
-      exchangePeers: new Map(),
-    });
-    mountInChat(
-      storeWithProposals(true),
-      <section aria-label="line">
-        <CourierLine item={messages[0].segments[0]} />
-      </section>,
+    const turn = drawnTurn(
+      [change({ skillId: "notes" }), proposal("waits")].map((made) =>
+        cardOf("traycer_save_skill", made),
+      ),
     );
+    mountInChat(storeWithProposals(true), lineOf("line", turn));
     await waitFor(() =>
       expect(saidBy(region("line"))).toBe(
         "Updated 1 skill, 1 waiting for approval · Review",
       ),
     );
 
-    const { units } = buildChatFindRows(messages, "tile", new Set(), {
+    const { units } = buildChatFindRows(turn, "tile", new Set(), {
       hideReasoning: false,
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,

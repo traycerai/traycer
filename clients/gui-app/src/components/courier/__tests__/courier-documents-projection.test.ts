@@ -667,9 +667,9 @@ describe("Focused skill change line projection", () => {
     }
 
     expect(result.segments.map((segment) => segment.id)).toEqual(["skill-top"]);
-    expect(courierSkillChangesOf(result.segments[0])).toEqual([
-      top.skillChange,
-      nested.skillChange,
+    expect(courierSkillChangesOf(result.segments[0])).toMatchObject([
+      { ...top.skillChange, blockId: top.id },
+      { ...nested.skillChange, blockId: nested.id },
     ]);
     expect(result.segments.every((segment) => isCourierLine(segment))).toBe(
       true,

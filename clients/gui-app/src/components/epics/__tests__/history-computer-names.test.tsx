@@ -6,7 +6,10 @@ import {
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
-import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
+import type {
+  EnvironmentHostSummary,
+  IdleSandboxes,
+} from "@traycer-clients/shared/environment/configuration-hosts";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -27,6 +30,7 @@ const reads = vi.hoisted(() => ({
   hostLists: new Map<string, ReportedHost[]>(),
   /** The environments each host-list read was allowed to ask. */
   askedEnvironmentIds: [] as string[],
+  askedIdleSandboxes: new Set<string>(),
   /** The account's directory: what says whether its computers were read. */
   service: null as HostDirectoryService | null,
 }));
@@ -50,7 +54,9 @@ vi.mock("@/hooks/environment/use-environment-host-lists-query", () => ({
   useEnvironmentHostLists: (
     environmentIds: ReadonlyArray<string>,
     enabled: boolean,
+    idleSandboxes: IdleSandboxes,
   ) => {
+    reads.askedIdleSandboxes.add(idleSandboxes);
     const asked = enabled ? environmentIds : [];
     reads.askedEnvironmentIds.push(...asked);
     return {
@@ -127,6 +133,7 @@ beforeEach(async () => {
   historyFilterSources.directory = [computer("host-here", "Studio Mac")];
   reads.hostLists = new Map();
   reads.askedEnvironmentIds = [];
+  reads.askedIdleSandboxes = new Set();
   await directoryOf(() => Promise.resolve(answered([]))).start();
 });
 
@@ -155,6 +162,8 @@ describe("History computer names", () => {
       host: { removed: true },
     });
     expect(folderComputers).toEqual(["Build box"]);
+    // A chat can be on a sandbox that has since gone idle.
+    expect(reads.askedIdleSandboxes).toEqual(new Set(["listed"]));
   });
 
   it("keeps the name of a sandbox that was destroyed", () => {
