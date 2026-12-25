@@ -186,6 +186,7 @@ import {
   stageBodyCarries,
   type StagedBodyCarryBatch,
 } from "./runtime/worker/stage-body-carries";
+import { createDocumentArrivals } from "./runtime/document-arrivals";
 import {
   createNamedBodyObligations,
   type AcknowledgedBodyCarry,
@@ -1582,6 +1583,15 @@ type NotePlacing = (
   waitMs: number,
 ) => Promise<void> | null;
 
+/** Edits kept by an earlier run, restored into a document's binding. */
+export interface HeldBodyRestore extends RestoredBodyEdits {
+  /**
+   * Runs `arrived` once a server serves the document. Null when it is shown, or
+   * was served since the edits were restored: it is not what is missing.
+   */
+  readonly waitForDocument: (arrived: () => void) => (() => void) | null;
+}
+
 export interface OpenEpicStoreHandle {
   readonly epicId: string;
   readonly userId: string | null;
@@ -1644,7 +1654,7 @@ export interface OpenEpicStoreHandle {
   readonly restoreHeldBodyEdits?: (
     artifactId: string,
     edits: readonly RestoredRendererEdit[],
-  ) => RestoredBodyEdits;
+  ) => HeldBodyRestore;
   /**
    * Goes on asking which of `edits` arrived after their body was opened without
    * the answer, while the person types in it. True once they can be restored
@@ -6140,6 +6150,7 @@ export function createOpenEpicStore(
     }
   }
 
+  const documentArrivals = createDocumentArrivals();
   /** The last question asked for each document, and whether it has its answer. */
   const openings = new Map<string, { answered: boolean }>();
   /**
@@ -6527,6 +6538,9 @@ export function createOpenEpicStore(
         NO_TRANSFER,
       );
       if (body.docGuid === null || body.update === null) return body;
+      // Kept edits that waited for this document are held again before it is
+      // installed, so it is never shown without them.
+      documentArrivals.served(artifactId);
       const sessions = heldSessions(body.sources ?? []);
       const placed =
         sessions.length === 0
@@ -8069,10 +8083,17 @@ export function createOpenEpicStore(
       });
     },
     restoreHeldBodyEdits: (artifactId, edits) => {
+      const waitForDocument = documentArrivals.watch(artifactId);
       const release = holdBodyForRestore(artifactId);
       const restored = namedBodies.restore(artifactId, edits);
       void restored.placed.then(release);
-      return restored;
+      return {
+        ...restored,
+        waitForDocument: (arrived) =>
+          namedBodies.displayed(artifactId) === null
+            ? waitForDocument(arrived)
+            : null,
+      };
     },
     readLateBodyRecords,
     waitForBodyInput: (artifactId, idle) => {
