@@ -71,6 +71,12 @@ export function hostAnswersNow(host: HostScopeOption): boolean {
   return host.connectable && !isSleepingSandboxPick(host);
 }
 
+/** {@link hostAnswersNow} for a host by its id; an unlisted one does not. */
+export function useHostAnswersNow(hostId: string): boolean {
+  const host = useHostOptions().hosts.find((row) => row.hostId === hostId);
+  return host !== undefined && hostAnswersNow(host);
+}
+
 /**
  * Whether the rows this app holds place `host` in the chat's environment, or
  * `null` when they do not say and the host's binding has to be read.

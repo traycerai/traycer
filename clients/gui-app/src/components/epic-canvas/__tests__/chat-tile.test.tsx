@@ -22635,6 +22635,7 @@ describe("<ChatTile />", () => {
     }
 
     it("moves the chat again from a failed move's Try again, waiting until the host takes it", async () => {
+      directoryListTestState.entries = [remoteEntry(HOST_ID, null)];
       renderDestinationMidMove();
       await screen.findByTestId("chat-live-move-status");
       closeForFailedMove();
@@ -22680,6 +22681,7 @@ describe("<ChatTile />", () => {
     });
 
     it("keeps the carried conversation up while a second try waits, until that try fails", async () => {
+      directoryListTestState.entries = [remoteEntry(HOST_ID, null)];
       renderDestinationMidMove();
       await screen.findByTestId("chat-live-move-status");
       closeForFailedMove();
@@ -22781,22 +22783,29 @@ describe("<ChatTile />", () => {
       expect(screen.getByText("Couldn't move to Studio.")).toBeTruthy();
     });
 
-    it.each([
-      {
-        target: "sleeps",
-        listed: [
-          remoteEntry("host-target", {
-            ...sandboxFacts(null),
-            state: "suspended",
-          }),
-        ],
-      },
-      {
-        target: "is offline",
-        listed: [offline(remoteEntry("host-target", null))],
-      },
-      { target: "is not listed", listed: [] },
-    ])(
+    function nonAnsweringHostRows(hostId: string): ReadonlyArray<{
+      readonly target: string;
+      readonly listed: ReadonlyArray<HostDirectoryEntry>;
+    }> {
+      return [
+        {
+          target: "sleeps",
+          listed: [
+            remoteEntry(hostId, {
+              ...sandboxFacts(null),
+              state: "suspended",
+            }),
+          ],
+        },
+        {
+          target: "is offline",
+          listed: [offline(remoteEntry(hostId, null))],
+        },
+        { target: "is not listed", listed: [] },
+      ];
+    }
+
+    it.each(nonAnsweringHostRows("host-target"))(
       "opens the list from a failed move's Retry, sending nothing, while its host $target",
       async ({ listed }) => {
         directoryListTestState.entries = [
@@ -22821,6 +22830,38 @@ describe("<ChatTile />", () => {
         expect(
           screen.getByRole("dialog", { name: "Change host" }),
         ).toBeTruthy();
+      },
+    );
+
+    it.each(nonAnsweringHostRows(HOST_ID))(
+      "opens the list from a failed move's Try again, sending nothing, while its host $target",
+      async ({ listed }) => {
+        directoryListTestState.entries = listed;
+        openThisChatTab();
+        renderDestinationMidMove();
+        await screen.findByTestId("chat-live-move-status");
+        closeForFailedMove();
+        const retry = vi.fn();
+        act(() => {
+          failChatLiveMove({
+            ...move("host-source", HOST_ID),
+            errorMessage: null,
+            retry,
+          });
+        });
+
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+        expect(retry).not.toHaveBeenCalled();
+        expect(
+          screen.getByRole("dialog", { name: "Change host" }),
+        ).toBeTruthy();
+        expect(
+          useChangeHostDialogStore.getState().byTabId[CHAT_TILE_TAB_ID]?.chat,
+        ).toMatchObject({
+          chatId: CHAT_ARTIFACT.id,
+          sourceHostId: "host-source",
+        });
       },
     );
 
