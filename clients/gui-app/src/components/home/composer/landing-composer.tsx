@@ -267,6 +267,7 @@ import {
 } from "@/components/home/composer/composer-host-notice";
 import { LandingTeamChatLine } from "@/components/home/composer/landing-team-chat-line";
 import { usePendingTaskFailure } from "@/stores/home/pending-task";
+import { measureSentBox, startTaskEntrance } from "@/stores/home/task-entrance";
 import { NewTaskIdeas } from "@/components/home/new-task-ideas";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
@@ -2865,6 +2866,7 @@ function ComputerLandingComposer(
       if (source !== null && editorRef.current !== null) {
         const task = source.pendingTask;
         if (task.view.getState()?.failed === false) return false;
+        const sentBox = measureSentBox(source.draftId);
         if (
           !actions.beginTask({
             runtime: source,
@@ -2875,6 +2877,7 @@ function ComputerLandingComposer(
           })
         )
           return false;
+        startTaskEntrance(source.draftId, sentBox);
         const release = source.beginWork();
         return sendWithDeadline(null, true, authority).finally(() => {
           task.cancelAdmission();
