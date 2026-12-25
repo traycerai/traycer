@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { Check } from "lucide-react";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
 import { proposalFindUnitId } from "./proposal-card-text";
+import type { Offer } from "./answer-offer";
+import { OfferedButton } from "./offered-button";
 import type { RenderProposalRequest } from "./request-shell";
 import {
   SERVICE_CARD_TARGET,
@@ -10,6 +12,7 @@ import {
   ServiceCardHead,
 } from "./service-card";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 const COPY = {
   connect: "Connect",
@@ -32,7 +35,8 @@ interface ConnectorProposalCardProps {
   readonly workspace: string | null | undefined;
   readonly connected: boolean;
   readonly dismissed: boolean;
-  readonly showConnect: boolean;
+  /** Whether there is something to connect, which its reads may still say. */
+  readonly connectOffer: Offer;
   /** The person may answer the bot's request, so "Not now" is theirs too. */
   readonly showDismiss: boolean;
   /** Connect is for a service that is partly connected. */
@@ -122,10 +126,11 @@ export function ConnectorProposalCard(
 }
 
 function ConnectorActions(props: ConnectorProposalCardProps): ReactNode {
-  if (!props.showDismiss && !props.showConnect) return null;
+  const { connectOffer, showDismiss } = props;
+  if (!showDismiss && connectOffer !== "ready") return null;
   return (
     <ServiceCardActions>
-      {props.showDismiss ? (
+      {showDismiss ? (
         <Button
           type="button"
           variant="ghost"
@@ -137,17 +142,16 @@ function ConnectorActions(props: ConnectorProposalCardProps): ReactNode {
           {COPY.dismiss}
         </Button>
       ) : null}
-      {props.showConnect ? (
-        <Button
-          type="button"
-          size="sm"
-          className={SERVICE_CARD_TARGET}
-          disabled={props.connectDisabled}
-          onClick={props.onConnect}
-        >
-          {connectVerb(props)}
-        </Button>
-      ) : null}
+      {/* As wide for either verb: the read that picks one moves nothing. */}
+      <OfferedButton
+        offer={connectOffer}
+        size="sm"
+        className={cn(SERVICE_CARD_TARGET, "min-w-24")}
+        disabled={props.connectDisabled}
+        onClick={props.onConnect}
+      >
+        {connectVerb(props)}
+      </OfferedButton>
     </ServiceCardActions>
   );
 }

@@ -132,6 +132,7 @@ function Tile(props: {
           hostId={HOST_ID}
           canEdit={props.person !== "reader"}
           canWrite={props.person !== "reader"}
+          canDismissConnect={false}
           surfaceId={SURFACE}
           waitingTriggers={waitingTriggersOf(props.session)}
         >
@@ -742,6 +743,7 @@ describe("the bot tile's registration as an editor", () => {
           hostId={HOST_ID}
           canEdit={options.canEdit}
           canWrite={options.canEdit}
+          canDismissConnect={options.canEdit}
           surfaceId={SURFACE}
           waitingTriggers={waitingTriggersOf(session)}
         >
