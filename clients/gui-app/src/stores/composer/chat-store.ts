@@ -66,6 +66,7 @@ import type {
   WorkflowMeta,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
+  ConnectorLine,
   ConnectorProposalStamp,
   TriggerProposalStamp,
   DeferredTriggerProposalStamp,
@@ -272,6 +273,10 @@ export interface ToolSegment {
   // call and from an older host. Never a send: no reader of a bot's message to
   // the person sees it.
   readonly personReaction?: ToolCallPersonReaction;
+  // What changed about one of the bot's services because of this call, in the
+  // server's words (`chat.subscribe@1.71`). Drawn as a quiet line of its own.
+  // Absent for every other call and from an older host.
+  readonly connectorLine?: ConnectorLine;
 }
 
 // Recursive: a subagent's own children can themselves be nested subagent
@@ -444,6 +449,9 @@ export interface ApprovalSegment {
   // as the permission card where it sits. Absent for every other prompt and
   // from an older host.
   readonly request?: ChatRequestStamp;
+  // How the change this prompt asked about ended (`chat.subscribe@1.71`).
+  // Absent until it has, for every other prompt and from an older host.
+  readonly connectorLine?: ConnectorLine;
 }
 
 export interface PlanSegmentModel {

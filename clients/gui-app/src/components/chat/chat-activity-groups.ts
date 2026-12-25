@@ -6,6 +6,7 @@ import {
   isKnownInterviewDisplayToolName,
   toolUseIdFromInterviewBlockId,
 } from "@traycer/protocol/host/agent/gui/interview-tools";
+import { drawnConnectorLine } from "@/components/courier/courier-connector-lines";
 import { filePathFromInputDetail } from "@/lib/segment-summary";
 import {
   deniedCommandAttemptIds,
@@ -572,6 +573,8 @@ function shouldPromoteToolSegment(
   // A feedback draft waits on the reader: its card stands on its own.
   if (segment.feedbackDraft !== null) return true;
   if (isHostMadeCard(segment)) return true;
+  // Its line about one of the bot's services stands under it.
+  if (drawnConnectorLine(segment.connectorLine) !== null) return true;
   // So does a question the agent raised.
   if (segment.request !== undefined) return true;
   if (segment.agentMessageSend !== null) return true;

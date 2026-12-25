@@ -37,6 +37,12 @@ import {
   markCourierDocuments,
   withDocumentChanges,
 } from "@/components/courier/courier-documents";
+import {
+  courierConnectorLineOf,
+  drawnConnectorLine,
+  markCourierConnectorLine,
+  type DrawnConnectorLine,
+} from "@/components/courier/courier-connector-lines";
 import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
 import {
   courierSkillChangesOf,
@@ -104,6 +110,10 @@ export interface CourierTranscriptInput {
  *   segment (a copy, timed by that change, marked with every change:
  *   `courierSkillChangesOf`); across turns, and what draws nothing, as the
  *   documents line;
+ * - a call the host stamped with a line about one of the bot's services (a
+ *   change it made without asking), as that line (a copy of its segment marked
+ *   with it: `courierConnectorLineOf`), one each; a change that asked first
+ *   draws its line in the question's card;
  * - the settled routing card (its error and the notice it absorbs), the error
  *   a failed turn ended on, and the error row a failed send's notification
  *   points at;
@@ -1082,10 +1092,8 @@ function projectToolSegment(
         ]
       : [];
   }
-  if (segment.skillChange !== undefined) {
-    return [skillLine(segment, segment.skillChange)];
-  }
-  return projectToolCard(segment, false);
+  const line = stampedLine(segment);
+  return line === null ? projectToolCard(segment, false) : [line];
 }
 
 function projectToolCard(
@@ -1110,6 +1118,15 @@ function projectToolCard(
   return [nested ? segment : timed(segment, segment.startedAt)];
 }
 
+/** The line a call draws for what the host stamped it changed, or `null`. */
+function stampedLine(segment: ToolSegment): ToolSegment | null {
+  if (segment.skillChange !== undefined) {
+    return skillLine(segment, segment.skillChange);
+  }
+  const line = drawnConnectorLine(segment.connectorLine);
+  return line === null ? null : connectorLine(segment, line);
+}
+
 /** A copy of a skill card's segment, marked to draw as a line, at its call's start. */
 function skillLine(
   segment: ToolSegment,
@@ -1123,6 +1140,17 @@ function skillLine(
         blockId: segment.id,
       },
     ]),
+    segment.startedAt,
+  );
+}
+
+/** A copy of a call's segment, marked to draw as its line, at its start. */
+function connectorLine(
+  segment: ToolSegment,
+  line: DrawnConnectorLine,
+): ToolSegment {
+  return timed(
+    markCourierConnectorLine({ ...segment }, line),
     segment.startedAt,
   );
 }
@@ -1273,6 +1301,7 @@ const KEPT_BESIDE_SEGMENT: ReadonlyArray<(segment: MessageSegment) => unknown> =
     courierExchangeOf,
     courierDocumentsOf,
     courierSkillChangesOf,
+    courierConnectorLineOf,
   ];
 
 /**
@@ -1307,8 +1336,8 @@ export function courierLiftedSendCard(segment: MessageSegment): string | null {
 }
 
 /**
- * A subagent's artifact calls, proposals, sandbox cards, skill cards and
- * clean sends to the person, at any depth, in block order, each send as
+ * A subagent's artifact calls, proposals, sandbox cards, skill cards, lines
+ * about a service and clean sends to the person, at any depth, in block order, each send as
  * the text the person reads.
  * The subagent's card is dropped; these are the only part of it the person
  * sees. `cardId` is the turn's own subagent card they all sit under.
@@ -1327,10 +1356,8 @@ function nestedKeptCalls(
       for (const send of sends) liftedSendCards.set(send, cardId);
       return sends;
     }
-    if (child.skillChange !== undefined) {
-      return [skillLine(child, child.skillChange)];
-    }
-    return projectToolCard(child, true);
+    const line = stampedLine(child);
+    return line === null ? projectToolCard(child, true) : [line];
   });
 }
 
