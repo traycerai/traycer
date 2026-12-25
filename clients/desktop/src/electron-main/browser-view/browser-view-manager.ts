@@ -14,7 +14,7 @@ import type {
   BrowserViewportGeometry,
 } from "@traycer/protocol/host/browser/contracts";
 import type { NativeCaptureDrawSignal } from "./capture/cdp-screencast-source";
-import { dispatchLongPressContextClick } from "./manager/long-press-context-click";
+import { dispatchPageClick } from "./manager/long-press-context-click";
 import type { NativeCaptureSource } from "./capture/native-capture-source";
 import type { RelayedDialog } from "./capture/native-dialog-relay";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
@@ -130,6 +130,7 @@ import {
 import { BrowserViewPopups } from "./manager/browser-view-popups";
 import { BrowserViewProvisioning } from "./manager/browser-view-provisioning";
 import { BrowserViewWindowAttachment } from "./manager/browser-view-window-attachment";
+import type { BrowserDebugSession } from "./debug/browser-debug-session";
 import { BrowserViewDebugSessions } from "./manager/debug-session-for";
 import { BrowserViewViewport } from "./manager/browser-view-viewport";
 
@@ -524,23 +525,15 @@ export class BrowserViewManager {
         };
         entry.webContents.on("context-menu", suppressNativePopup);
         try {
-          await this.userActivation.whileDriven(entry, "command", async () => {
-            await dispatchLongPressContextClick(
-              (command, issuedAt, refusal) =>
-                this.agentFocus.dispatchInput(
-                  entry,
-                  debugSession,
-                  { kind: "root" },
-                  command,
-                  issuedAt,
-                  refusal,
-                ),
-              issuedAt,
-              refusal,
-              clientX,
-              clientY,
-            );
-          });
+          await this.clickPage(
+            entry,
+            debugSession,
+            "right",
+            clientX,
+            clientY,
+            issuedAt,
+            refusal,
+          );
         } finally {
           if (!entry.webContents.isDestroyed()) {
             entry.webContents.off("context-menu", suppressNativePopup);
@@ -1440,10 +1433,10 @@ export class BrowserViewManager {
       };
     }
     if (isBrowserCdpInputCommand(command)) {
-      const dispatch = (
+      const dispatch = async (
         refusal: () => string | null,
-      ): Promise<BrowserCdpResult> =>
-        this.agentFocus.dispatchInput(
+      ): Promise<BrowserCdpResult> => {
+        const result = await this.agentFocus.dispatchInput(
           entry,
           debugSession,
           input.target,
@@ -1451,6 +1444,25 @@ export class BrowserViewManager {
           issuedAt,
           refusal,
         );
+        // Once that input's turn is over, and answered only after the click:
+        // the host then reads which field the tap left focused.
+        const tap =
+          command.kind === "cdpDispatchTouchEvent"
+            ? debugSession.takeRefusedTap()
+            : null;
+        if (tap !== null) {
+          await this.clickPage(
+            entry,
+            debugSession,
+            "left",
+            tap.x,
+            tap.y,
+            tap.issuedAt,
+            refusal,
+          );
+        }
+        return result;
+      };
       if (!waitsForGuestFrame(command)) return dispatch(input.refusal);
       // Input still unsent when its drawing ends would land on a parked guest
       // that may never draw the frame it waits on.
@@ -1463,6 +1475,35 @@ export class BrowserViewManager {
       });
     }
     return debugSession.dispatch(input.target, command);
+  }
+
+  private clickPage(
+    entry: BrowserViewEntry,
+    debugSession: BrowserDebugSession,
+    button: "left" | "right",
+    x: number,
+    y: number,
+    issuedAt: number,
+    refusal: () => string | null,
+  ): Promise<void> {
+    return this.userActivation.whileDriven(entry, "command", () =>
+      dispatchPageClick(
+        (command, issuedAt, refusal) =>
+          this.agentFocus.dispatchInput(
+            entry,
+            debugSession,
+            { kind: "root" },
+            command,
+            issuedAt,
+            refusal,
+          ),
+        issuedAt,
+        refusal,
+        x,
+        y,
+        button,
+      ),
+    );
   }
 
   /**

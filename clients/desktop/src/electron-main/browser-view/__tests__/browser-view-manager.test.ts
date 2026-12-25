@@ -3229,6 +3229,96 @@ describe("BrowserViewManager native tab lifecycle", () => {
     );
   });
 
+  describe("a finger that another tab keeps out of the window's touch", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each([
+      {
+        name: "clicks a tap where it landed, before its lift is answered",
+        liftedAt: 10.08,
+        isReset: false,
+        clicks: [
+          { type: "mousePressed", x: 40, y: 55, buttons: 1, clickCount: 1 },
+          { type: "mouseReleased", x: 40, y: 55, buttons: 0, clickCount: 1 },
+        ],
+      },
+      {
+        name: "clicks nothing for a long hold",
+        liftedAt: 10.6,
+        isReset: false,
+        clicks: [],
+      },
+      {
+        name: "clicks nothing for a tap whose tab's input was reset before its lift",
+        liftedAt: 10.08,
+        isReset: true,
+        clicks: [],
+      },
+    ])("$name", async ({ liftedAt, isReset, clicks }) => {
+      const harness = createHarnessWithOptions({ focusGuardWindow: true });
+      const openTab = async (key: BrowserViewTileKey) => {
+        const { capability, view } = await attachNativeTab(
+          harness,
+          "window-1",
+          key,
+          "https://example.com/",
+        );
+        Object.defineProperty(view, "hostWebContents", {
+          value: hostWebContents(harness, "window-1"),
+        });
+        const touch = (type: "touchStart" | "touchEnd", timestamp: number) =>
+          harness.manager.dispatchElectronTabCdp({
+            ...capability,
+            target: { kind: "root" },
+            sendsFingerPairs: false,
+            command: {
+              kind: "cdpDispatchTouchEvent",
+              type,
+              touchPoints: type === "touchEnd" ? [] : [{ id: 1, x: 40, y: 55 }],
+              modifiers: null,
+              timestamp,
+              frameDocument: null,
+            },
+            refusal: noRefusal,
+          });
+        return { capability, view, touch };
+      };
+      const holder = await openTab(BASE_KEY);
+      const tab = await openTab({
+        ...BASE_KEY,
+        paneId: "pane-2",
+        tileInstanceId: "tile-2",
+        pageSessionId: "page-2",
+      });
+      await holder.touch("touchStart", 9);
+      vi.useFakeTimers();
+      const start = tab.touch("touchStart", 10);
+      await vi.advanceTimersByTimeAsync(1_500);
+      await expect(start).resolves.toMatchObject({ ok: true });
+
+      const sent = (method: string) =>
+        tab.view.debugger.commands
+          .filter((command) => command.method === method)
+          .map((command) => command.params);
+      if (isReset) harness.manager.resetNativeTabInput(tab.capability);
+      const lift = tab.touch("touchEnd", liftedAt).then((answer) => ({
+        answer,
+        clicks: sent("Input.dispatchMouseEvent").filter(
+          (params) => params["button"] === "left",
+        ),
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      await expect(lift).resolves.toEqual({
+        answer: { kind: "cdpDispatchTouchEvent", ok: true },
+        clicks: clicks.map((click) => expect.objectContaining(click)),
+      });
+      expect(sent("Input.dispatchTouchEvent")).toEqual([]);
+    });
+  });
+
   it("dispatches a field read without focus handling or clearing a person's activation", async () => {
     const harness = createHarness();
     const { capability, view } = await attachNativeTab(
