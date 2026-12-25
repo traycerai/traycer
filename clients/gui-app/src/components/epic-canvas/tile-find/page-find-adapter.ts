@@ -98,7 +98,6 @@ export function createPageFindAdapter(args: {
     tileInstanceId: args.tileInstanceId,
     tileKind: args.tileKind,
     replace: null,
-    searchesOnReopen: true,
     getSnapshot: () => snapshot,
     subscribe: (listener) => {
       listeners.add(listener);
