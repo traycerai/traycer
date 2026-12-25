@@ -777,7 +777,7 @@ afterEach(() => {
 });
 
 describe("unified connector return broker", () => {
-  it("prepares and saves the app attempt before starting, then only reads status on focus", async () => {
+  it("prepares and saves the app attempt before starting, then reads status on focus", async () => {
     const test = harness({});
     await beginConnector(test.press, test.runtime);
 
@@ -819,6 +819,40 @@ describe("unified connector return broker", () => {
     expect(
       test.requests.filter(({ path }) => path.endsWith("/start")),
     ).toHaveLength(1);
+  });
+
+  it("notices by itself that the browser ended an open attempt", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const { test, wire, view } = await startedSlack({
+      statusResult: { kind: "waiting" },
+    });
+    await advance(10_000);
+    expect(statusSeconds(test)).toEqual([5, 10]);
+    expect(view().state.kind).toBe("waiting");
+
+    wire.statusResult = DENIED;
+    await advance(5_000);
+
+    expect(view().state.kind).toBe("failed");
+    await advance(60_000);
+    expect(statusSeconds(test)).toEqual([5, 10, 15]);
+  });
+
+  it("keeps what an open attempt says over its own reads, lost ones too", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const { test, view } = await startedSlack({
+      statusResult: { kind: "waiting" },
+      statusFailures: ["lost"],
+    });
+    returnActions(view()).submit({ kind: "copy" });
+    await advance(0);
+    const said = view();
+    expect(said.state).toEqual({ kind: "waiting", copied: true });
+
+    await advance(10_000);
+
+    expect(statusSeconds(test)).toEqual([5, 10]);
+    expect(view()).toBe(said);
   });
 
   it("restores one exact sign-in scoped attempt and never starts it again", async () => {
@@ -2248,7 +2282,7 @@ describe("unified connector return broker", () => {
       await advance(60_000);
 
       // The read at 6 s finds the second approval waiting again after its claim.
-      expect(statusSeconds(test)).toEqual([0, 3, 6]);
+      expect(statusSeconds(test).slice(0, 4)).toEqual([0, 3, 6, 11]);
       expect(redemptions(test).map(({ id }) => id)).toEqual([firstId, NEXT_ID]);
       expect(redemptions(test)[1].body).toMatchObject({
         proof: { kind: "receipt", receipt: RECEIPT_PROOF },
