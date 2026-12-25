@@ -280,21 +280,29 @@ describe("the channel list", () => {
   });
 
   it.each([
-    ["fails", { kind: "unavailable" }],
-    ["is not found", { kind: "not_found" }],
+    ["with Retry when the mentions read fails", { kind: "unavailable" }, 1],
+    ["alone when the mentions are not found", { kind: "not_found" }, 0],
   ] as const)(
-    "keeps Slack and Telegram, with Retry, when the mentions read %s",
-    async (_name, failure) => {
+    "keeps Slack and Telegram, %s",
+    async (_name, failure, errors) => {
       const server = createServer({
         channels: [ENABLED_SLACK, ENABLED_TELEGRAM],
         descriptors: [UNCONNECTED_GITHUB],
         mentionsFailure: failure,
       });
-      mount(server, EDITABLE);
+      const { queryClient } = mount(server, EDITABLE);
       await sectionLoaded();
-      await screen.findByText("Couldn't load Channels.");
+      await waitFor(() =>
+        expect(opsOf(server, "mentions.list")).not.toEqual([]),
+      );
+      await idle(queryClient);
 
-      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(screen.queryAllByText("Couldn't load Channels.")).toHaveLength(
+        errors,
+      );
+      expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(
+        errors,
+      );
       expect(switchNamed("Slack")).toBeTruthy();
       expect(
         await screen.findByRole("switch", { name: "Telegram" }),
@@ -1018,9 +1026,12 @@ describe("Telegram's first read failing", () => {
   });
 });
 
-describe("a teammate who can't edit the bot", () => {
+describe.each([
+  ["as the task says too", false],
+  ["as only the server says", true],
+])("a teammate who can't edit the bot, %s", (_name, canEdit) => {
   const NOT_FOUND = { kind: "not_found" } as const;
-  const TEAMMATE: HarnessOptions = { ...EDITABLE, canEdit: false };
+  const TEAMMATE: HarnessOptions = { ...EDITABLE, canEdit };
 
   /** Refuses them the channel list and the mention reads, as for any bot. */
   function teammateServer(telegram: Partial<Server["state"]>): Server {
@@ -1036,6 +1047,25 @@ describe("a teammate who can't edit the bot", () => {
     telegram: { ...telegramRead(telegramConnected({})), canEdit: false },
     places: placesPage({}),
   };
+  const IN_NOTHING = {
+    telegram: { ...telegramRead({ kind: "none" }), canEdit: false },
+  };
+
+  it("reads that the channels couldn't load when the server is out", async () => {
+    const out = { kind: "unavailable" } as const;
+    mount(
+      createServer({
+        channelsFailure: out,
+        descriptorsFailure: out,
+        telegramReadFailure: out,
+      }),
+      TEAMMATE,
+    );
+
+    expect(
+      await screen.findAllByText("Couldn't load Channels."),
+    ).not.toHaveLength(0);
+  });
 
   it("sees the bot's Telegram with Open in Telegram, and nothing to change", async () => {
     const server = teammateServer(IN_TELEGRAM);
@@ -1079,8 +1109,15 @@ describe("a teammate who can't edit the bot", () => {
     ]);
   });
 
-  it("sees nothing where Telegram answers not found too", async () => {
-    const server = teammateServer({});
+  it.each([
+    ["the bot isn't in Telegram", IN_NOTHING],
+    ["Telegram answers not found too", { telegramReadFailure: NOT_FOUND }],
+    [
+      "Telegram alone would let them add it",
+      { telegram: telegramRead({ kind: "none" }) },
+    ],
+  ])("sees nothing where %s", async (_case, telegram) => {
+    const server = teammateServer(telegram);
     const { queryClient } = mount(server, TEAMMATE);
     await screen.findByText("channels failed");
     await waitFor(() => expect(opsOf(server, "telegram.get")).not.toEqual([]));

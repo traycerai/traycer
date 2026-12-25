@@ -545,7 +545,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   // none hides another by failing.
   const chats = channels.isError ? null : (channels.data ?? null);
   if (
-    !mentionsDraw(mentions, sandboxRemoved, form.canEdit) &&
+    !mentionsDraw(mentions) &&
     !telegramDraws(telegram) &&
     (chats === null || offersNothing(form))
   )
@@ -573,48 +573,28 @@ function telegramDraws({ row, tile, unread }: TelegramChannel): boolean {
   return row !== null || tile !== null || unread !== null;
 }
 
-/**
- * A mentions read that failed and can be tried again. Someone who can't edit
- * the bot is answered not found, whatever it is connected to.
- */
-function mentionsUnread(
-  mentions: BotMentionsForm,
-  sandboxRemoved: boolean,
-  canEdit: boolean,
-): boolean {
-  return (
-    mentions.failed && !(mentions.notFound && (sandboxRemoved || !canEdit))
-  );
-}
-
-function mentionsDraw(
-  mentions: BotMentionsForm,
-  sandboxRemoved: boolean,
-  canEdit: boolean,
-): boolean {
+function mentionsDraw(mentions: BotMentionsForm): boolean {
   return (
     mentions.services.length > 0 ||
     mentions.unavailable ||
-    mentionsUnread(mentions, sandboxRemoved, canEdit) ||
+    mentions.unread ||
     mentions.pending
   );
 }
 
 function MentionStatus({
   mentions,
-  unread,
   locked,
   sandboxRemoved,
 }: {
   mentions: BotMentionsForm;
-  unread: boolean;
   locked: boolean;
   sandboxRemoved: boolean;
 }) {
   return (
     <>
       {sandboxRemoved ? <SandboxRemovedLine /> : null}
-      {unread ? (
+      {mentions.unread ? (
         <LoadFailed fetching={mentions.pending} onRetry={mentions.retry} />
       ) : null}
       {mentions.pending && mentions.services.length === 0 ? (
@@ -841,7 +821,6 @@ function ChannelList(props: ChannelListProps): ReactNode {
   }
   useAskedSlackAdd(slack, form, chatsRead && !locked);
   const own = ownSlack();
-  const unread = mentionsUnread(mentions, sandboxRemoved, form.canEdit);
   const services = [
     own,
     telegram.row === null
@@ -865,12 +844,11 @@ function ChannelList(props: ChannelListProps): ReactNode {
       {chatsRead ? null : <ChannelsReadStatus channels={form.channels} />}
       <MentionStatus
         mentions={mentions}
-        unread={unread}
         locked={removeLocked}
         sandboxRemoved={sandboxRemoved}
       />
       {/* While the mentions failed too, their Retry reads Telegram again. */}
-      {telegram.unread === null || unread ? null : (
+      {telegram.unread === null || mentions.unread ? null : (
         <LoadFailed
           fetching={telegram.unread.fetching}
           onRetry={telegram.unread.retry}

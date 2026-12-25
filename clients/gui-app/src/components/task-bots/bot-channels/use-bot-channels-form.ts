@@ -24,6 +24,7 @@ import {
 import {
   BotConnectorSettingsError,
   botConnectorReadsOf,
+  isBotConnectorNotFound,
   refreshBotConnectorReads,
   sendBotConnectorCall,
   useBotConnectorViewer,
@@ -311,10 +312,12 @@ export function useBotChannelsForm(args: {
 }): BotChannelsForm {
   const { bot } = args;
   const viewer = useBotConnectorViewer();
-  const canEdit = mayEdit(args.canEdit, viewer);
   const queryClient = useQueryClient();
   const stamp = botDraftStamp(bot, viewer);
   const offered = useBotChannelsQuery(bot);
+  // The server answers not found to someone who can't edit the bot.
+  const canEdit =
+    mayEdit(args.canEdit, viewer) && !isBotConnectorNotFound(offered.error);
   // Slack is turned on only after this, so the press alone decides that the
   // picture is wanted.
   const connectPicture = (): Promise<void> =>

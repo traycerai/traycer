@@ -6,7 +6,7 @@ import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import {
   botConnectorReadsOf,
-  isBotConnectorNotFound,
+  isBotConnectorOutage,
   refreshBotConnectorReads,
   retryBotConnectorRead,
   sendBotConnectorRead,
@@ -51,8 +51,8 @@ export interface BotMentionsForm {
   readonly active: MentionService | null;
   readonly names: MentionNames;
   readonly failed: boolean;
-  /** The read that failed answered not found. */
-  readonly notFound: boolean;
+  /** It failed without an answer, so it can be tried again. */
+  readonly unread: boolean;
   readonly pending: boolean;
   readonly unavailable: boolean;
   readonly saveBlocked: boolean;
@@ -152,6 +152,7 @@ function useMentionReads(bot: ConnectorBotKey) {
   const live = rows ?? [];
   const failed =
     descriptors.isError || (supported && mentions.isError) || rows === null;
+  const error = descriptors.error ?? mentions.error;
   const pending =
     descriptors.isFetching ||
     (supported && (mentions.isPending || mentions.isFetching));
@@ -163,7 +164,7 @@ function useMentionReads(bot: ConnectorBotKey) {
     stamp,
     failed,
     facts: factsOf(mentions.data),
-    notFound: isBotConnectorNotFound(descriptors.error ?? mentions.error),
+    unread: failed && isBotConnectorOutage(error),
     pending,
     live:
       rename === null
@@ -240,7 +241,7 @@ export function useBotMentions(
     stamp,
     failed,
     facts,
-    notFound,
+    unread,
     pending,
     live,
   } = useMentionReads(bot);
@@ -427,7 +428,7 @@ export function useBotMentions(
     active,
     names,
     failed,
-    notFound,
+    unread,
     pending,
     unavailable,
     writes,
