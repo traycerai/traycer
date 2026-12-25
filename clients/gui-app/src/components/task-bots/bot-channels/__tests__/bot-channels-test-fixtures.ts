@@ -1,6 +1,8 @@
 import { act, render, screen } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { QueryClient } from "@tanstack/react-query";
-import { createElement } from "react";
+import { createElement, Fragment, type ReactNode } from "react";
+import type { ChannelService } from "@/components/task-bots/bot-channels/channel-row";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type {
   BotConnectorSettingsFailure,
@@ -14,22 +16,24 @@ import type {
   ConnectorBotAudienceWrite,
   ConnectorServiceAudienceResponse,
 } from "@traycer/protocol/environment/connector-bot-audience";
+import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
 import type { ConnectorBotPeopleResponse } from "@traycer/protocol/environment/connector-bot-people";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
   connectorChatMentionProviderSchema,
   connectorMentionProviderSchema,
   type ConnectorChatMention,
-  type ConnectorGitlabConnected,
   type ConnectorMentionChoice,
-  type ConnectorMentionProject,
   type ConnectorMentionNameResponse,
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type {
-  BotChannelProvider,
+  ChatService,
+  ChatServiceWrite,
+} from "@traycer/protocol/environment/connector-chat-services";
+import type {
   BotChannelWrite,
   ConnectorBindingDetails,
   ConnectorBindingStateWrite,
@@ -39,8 +43,14 @@ import type {
   SlackConnectedChannel,
   ConnectedBotChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  NO_PLACES,
+  answerPlaces,
+  isPlacesRequest,
+  type PlacesState,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
+import { MarkTask } from "@/components/task-bots/__tests__/mark-task";
 import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
-import type { BotChannelConnectOptions } from "@/components/task-bots/bot-channels/slack-app-channel";
 import {
   sameSignIn,
   type BotConnectorSettingsClient,
@@ -48,6 +58,7 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 export const BOT = {
   taskId: "task-1",
@@ -86,6 +97,46 @@ export const GITLAB_DESCRIPTOR: ConnectorTriggerDescriptor = {
   },
   installs: [{ installKey: GITLAB_INSTALL, accountDisplayName: "Acme" }],
 };
+
+export type GitlabConnection = NonNullable<GitlabBotResponse["connection"]>;
+export type GitlabBot = NonNullable<GitlabBotResponse["bot"]>;
+
+export const GITLAB_CONNECTION: GitlabConnection = {
+  installKey: "00000000-0000-4000-8000-000000000071",
+  state: "connected",
+  account: "sam",
+  projects: {
+    all: false,
+    count: 2,
+    connected: [
+      { id: "42", label: "acme/web" },
+      { id: "43", label: "acme/infra" },
+    ],
+  },
+};
+
+export const GITLAB_NAME: GitlabBot["names"][number] = {
+  username: "reviewer-acme",
+  scope: "group",
+  scopeId: "7",
+  scopeLabel: "acme",
+  url: "https://gitlab.com/acme",
+};
+
+/** A bot on GitLab, under one name and hearing every project. */
+export function gitlabBot(differs: Partial<GitlabBot>): GitlabBot {
+  return {
+    state: "on",
+    base: "reviewer",
+    ending: "-acme",
+    version: "00000000-0000-4000-8000-000000000072",
+    names: [GITLAB_NAME],
+    mentions: "all",
+    missing: [],
+    failure: null,
+    ...differs,
+  };
+}
 
 /** A Discord or Teams connection the bot answers in, as the mentions read lists it. */
 export function chatMention(
@@ -171,11 +222,13 @@ export function storedPicture(
   };
 }
 
-interface ServerState {
+interface ServerState extends PlacesState {
   channels: BotChannel[];
   bindings: Array<
     ConnectorBindingWrite &
-      Partial<Pick<ConnectorBindingDetails, "paused" | "origin">>
+      Partial<
+        Pick<ConnectorBindingDetails, "paused" | "origin" | "receiverChatId">
+      >
   >;
   supportsPause: boolean;
   options: Array<{ key: string; label: string }>;
@@ -256,11 +309,16 @@ interface ServerState {
   descriptorsFailure: BotConnectorSettingsFailure | null;
   descriptorsGate: Promise<void> | null;
   mentions: ConnectorMentionChoice[];
-  gitlabProjects: ConnectorMentionProject[] | null;
   /** Discord and Teams; null is a server that cannot answer them. */
   chatMentions: ConnectorChatMention[] | null;
-  /** Every connected GitLab project; null is a server that cannot list them. */
-  gitlabConnected: ConnectorGitlabConnected[] | null;
+  /** The bot on GitLab; null is a server from before it, which answers not found. */
+  gitlab: GitlabBotResponse | null;
+  /** Fails each gitlab.get with this. */
+  gitlabReadFailure: BotConnectorSettingsFailure | null;
+  /** Fails each GitLab write with this, storing nothing. */
+  gitlabWriteFailure: BotConnectorSettingsFailure | null;
+  /** Holds each GitLab write until it settles. */
+  gitlabWriteGate: Promise<void> | null;
   mentionsFailure: BotConnectorSettingsFailure | null;
   mentionsUpdateFailure: BotConnectorSettingsFailure | null;
   mentionName: ConnectorMentionNameResponse;
@@ -302,6 +360,13 @@ interface ServerState {
   onSlackAppDisconnect:
     | ((installKey: string) => SlackAppState | BotConnectorSettingsResult)
     | null;
+  /** What `chat-services.list` answers. Null: a server without the route. */
+  chatServices: readonly ChatService[] | null;
+  chatServicesGate: Promise<void> | null;
+  /** Fails each chat-services.update with this. */
+  chatServiceUpdateFailure: BotConnectorSettingsFailure | null;
+  /** Runs for each chat-services.update and names the page to open, if any. */
+  onChatServiceUpdate: ((write: ChatServiceWrite) => string | null) | null;
 }
 
 /**
@@ -932,9 +997,7 @@ function answerMentions(
           answer: {
             op: request.op,
             mentions: state.mentions,
-            gitlabProjects: state.gitlabProjects,
             chatMentions: state.chatMentions,
-            gitlabConnected: state.gitlabConnected,
           },
         }
       );
@@ -989,6 +1052,86 @@ function answerMentions(
       };
     }
   }
+}
+
+type GitlabRequest = Extract<
+  BotConnectorSettingsRequest,
+  {
+    op:
+      | "gitlab.get"
+      | "gitlab.add"
+      | "gitlab.rename"
+      | "gitlab.mentions"
+      | "gitlab.remove";
+  }
+>;
+
+function isGitlabRequest(
+  request: BotConnectorSettingsRequest,
+): request is GitlabRequest {
+  return request.op.startsWith("gitlab.");
+}
+
+/** The bot as a write leaves it. An add starts the server on it. */
+function gitlabAfter(
+  current: GitlabBotResponse,
+  request: Exclude<GitlabRequest, { op: "gitlab.get" }>,
+): GitlabBot | null {
+  const { bot, connection } = current;
+  switch (request.op) {
+    case "gitlab.add":
+      return bot?.state === "on"
+        ? { ...bot, missing: [] }
+        : gitlabBot({ state: "adding", names: [] });
+    case "gitlab.rename": {
+      if (bot === null) return null;
+      const { base } = request.write;
+      const names = bot.names.map((name, index) =>
+        index === 0 ? { ...name, username: `${base}${bot.ending}` } : name,
+      );
+      return { ...bot, base, names };
+    }
+    case "gitlab.mentions": {
+      if (bot === null) return null;
+      const { scopes } = request.write;
+      const mentions =
+        scopes === "all"
+          ? scopes
+          : (connection?.projects.connected ?? [])
+              .filter(({ id }) => scopes.includes(id))
+              .map(({ id, label }) => ({
+                projectId: id,
+                label,
+                connected: true,
+              }));
+      return { ...bot, mentions };
+    }
+    case "gitlab.remove":
+      return null;
+  }
+}
+
+function answerGitlab(
+  state: ServerState,
+  request: GitlabRequest,
+): BotConnectorSettingsResult {
+  const current = state.gitlab;
+  if (current === null) return { kind: "not_found" };
+  const { op } = request;
+  if (request.op === "gitlab.get")
+    return (
+      state.gitlabReadFailure ?? {
+        kind: "ok",
+        answer: { op: request.op, gitlab: current },
+      }
+    );
+  if (state.gitlabWriteFailure !== null) return state.gitlabWriteFailure;
+  const gitlab = { ...current, bot: gitlabAfter(current, request) };
+  state.gitlab = gitlab;
+  // A removal takes the bot's GitLab triggers with it.
+  if (op === "gitlab.remove")
+    state.bindings = state.bindings.filter((row) => row.provider !== "gitlab");
+  return { kind: "ok", answer: { op: request.op, gitlab } };
 }
 
 function answerBindings(
@@ -1098,6 +1241,49 @@ function answerSlackApp(
   };
 }
 
+/** A Slack that has nothing to say beyond the channel list. */
+export function slackService(overrides: Partial<ChatService>): ChatService {
+  return {
+    provider: "slack",
+    account: "Acme",
+    reconnect: false,
+    whoCanConnect: null,
+    organisationWide: false,
+    waiting: null,
+    permissions: null,
+    pausedSince: null,
+    removed: false,
+    requestText: null,
+    channels: 0,
+    threads: 0,
+    everything: [],
+    ...overrides,
+  };
+}
+
+function answerChatServices(
+  state: ServerState,
+  request: Extract<
+    BotConnectorSettingsRequest,
+    { op: "chat-services.list" | "chat-services.update" }
+  >,
+): BotConnectorSettingsResult {
+  if (request.op === "chat-services.list") {
+    return {
+      kind: "ok",
+      answer: { op: request.op, services: state.chatServices },
+    };
+  }
+  if (state.chatServiceUpdateFailure !== null) {
+    return state.chatServiceUpdateFailure;
+  }
+  const openUrl = state.onChatServiceUpdate?.(request.write) ?? null;
+  return {
+    kind: "ok",
+    answer: { op: request.op, service: slackService({}), openUrl },
+  };
+}
+
 function answerSettings(
   state: ServerState,
   answerPicture: PictureAnswer,
@@ -1115,12 +1301,20 @@ function answerSettings(
   ) {
     return answerSlackApp(state, request);
   }
+  if (
+    request.op === "chat-services.list" ||
+    request.op === "chat-services.update"
+  ) {
+    return answerChatServices(state, request);
+  }
   if (request.op === "usage.list") return { kind: "not_found" };
   if (request.op === "descriptors.list") return answerDescriptors(state);
+  if (isGitlabRequest(request)) return answerGitlab(state, request);
   if (isMentionSettingsRequest(request)) return answerMentions(state, request);
   if (isWhoCanMessageRequest(request))
     return answerWhoCanMessage(state, request);
   if (isWebhookRequest(request)) return answerWebhook(state, request.op);
+  if (isPlacesRequest(request)) return answerPlaces(state, request);
   return { kind: "unavailable" };
 }
 
@@ -1172,9 +1366,11 @@ export function createServer(init: Partial<ServerState>): Server {
     descriptorsFailure: null,
     descriptorsGate: null,
     mentions: [],
-    gitlabProjects: null,
     chatMentions: null,
-    gitlabConnected: null,
+    gitlab: null,
+    gitlabReadFailure: null,
+    gitlabWriteFailure: null,
+    gitlabWriteGate: null,
     mentionsFailure: null,
     mentionsUpdateFailure: null,
     mentionName: {
@@ -1213,6 +1409,11 @@ export function createServer(init: Partial<ServerState>): Server {
     slackAppDisconnectGate: null,
     onSlackAppConnect: null,
     onSlackAppDisconnect: null,
+    chatServices: null,
+    chatServicesGate: null,
+    chatServiceUpdateFailure: null,
+    onChatServiceUpdate: null,
+    ...NO_PLACES,
     ...init,
   };
   const requests: BotConnectorSettingsRequest[] = [];
@@ -1251,8 +1452,8 @@ export function createServer(init: Partial<ServerState>): Server {
       return committed;
     }
     const gate =
-      request.op === "bindings.create"
-        ? state.bindingCreateGate
+      request.op === "places.update"
+        ? state.placeUpdateGate
         : gateFor(state, request);
     if (gate !== null) await gate;
     if (request.op === "bindings.remove") {
@@ -1272,6 +1473,26 @@ export function createServer(init: Partial<ServerState>): Server {
       });
     },
   };
+}
+
+/** The holds of the requests `gateFor` does not name. */
+function otherGate(
+  state: ServerState,
+  request: BotConnectorSettingsRequest,
+): Promise<void> | null {
+  switch (request.op) {
+    case "bindings.create":
+      return state.bindingCreateGate;
+    case "chat-services.list":
+      return state.chatServicesGate;
+    case "gitlab.add":
+    case "gitlab.rename":
+    case "gitlab.mentions":
+    case "gitlab.remove":
+      return state.gitlabWriteGate;
+    default:
+      return null;
+  }
 }
 
 function gateFor(
@@ -1308,7 +1529,7 @@ function gateFor(
     case "mention-name.check":
       return state.nameCheckGate;
     default:
-      return null;
+      return otherGate(state, request);
   }
 }
 
@@ -1323,10 +1544,7 @@ export function opsOf<T extends BotConnectorSettingsRequest["op"]>(
 }
 
 /** The providers the section asked to connect, in press order. */
-export const connectRequests: (
-  | BotChannelProvider
-  | ConnectorMentionChoice["provider"]
-)[] = [];
+export const connectRequests: ChannelService[] = [];
 
 export interface HarnessOptions {
   /** The bot's computer. */
@@ -1337,11 +1555,7 @@ export interface HarnessOptions {
   readonly botName: string;
   readonly canEdit: boolean;
   readonly saving: boolean;
-  readonly onConnect?: (
-    provider: BotChannelProvider | ConnectorMentionChoice["provider"],
-    success: () => void,
-    options: BotChannelConnectOptions | undefined,
-  ) => void;
+  readonly onConnect?: (provider: ChannelService, success: () => void) => void;
 }
 
 interface Mounted {
@@ -1359,6 +1573,25 @@ export function withoutPictureRoutes(server: Server): void {
 }
 
 export function mount(server: Server, options: HarnessOptions): Mounted {
+  return mountUnder(server, options, Fragment);
+}
+
+/** Mounts the section inside a task's session, as the open task does. */
+export function mountInTask(
+  server: Server,
+  options: HarnessOptions,
+  task: OpenEpicStoreHandle,
+): Mounted {
+  return mountUnder(server, options, (props) =>
+    createElement(MarkTask, { handle: task, children: props.children }),
+  );
+}
+
+function mountUnder(
+  server: Server,
+  options: HarnessOptions,
+  wrapper: (props: { readonly children: ReactNode }) => ReactNode,
+): Mounted {
   if (!options.pictureRoutes) withoutPictureRoutes(server);
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -1376,6 +1609,7 @@ export function mount(server: Server, options: HarnessOptions): Mounted {
   });
   const view = render(
     createElement(HarnessTree, { queryClient, server, options, runnerHost }),
+    { wrapper },
   );
   return {
     queryClient,
@@ -1420,6 +1654,20 @@ export function pendingFields(): string | null {
 export function buttonOf(element: HTMLElement): HTMLButtonElement {
   if (!(element instanceof HTMLButtonElement)) throw new Error("not a button");
   return element;
+}
+
+/**
+ * The tile that adds the bot to `service`. A bot in a chat service keeps its
+ * tiles behind the list's "Add" row.
+ */
+export async function addTile(
+  user: UserEvent,
+  service: string,
+): Promise<HTMLButtonElement> {
+  if (screen.queryByRole("group", { name: "Add" }) === null) {
+    await user.click(await screen.findByRole("button", { name: "Add" }));
+  }
+  return buttonNamed(`Add to ${service}`);
 }
 
 export function buttonNamed(name: string): HTMLButtonElement {

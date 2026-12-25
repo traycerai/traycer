@@ -18,6 +18,7 @@ import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
 import { authnMcpServer } from "./team-environment-cloud-handlers";
@@ -47,6 +48,7 @@ import {
   returnView,
   type ConnectorPress,
   type ConnectorRuntime,
+  type ReturnEnd,
   type ReturnView,
 } from "../connector-return-broker";
 import { ConnectorReturnControls } from "../connector-return-controls";
@@ -4249,6 +4251,27 @@ async function startedSlack(options: Partial<HarnessOptions>) {
   return { test, wire, attemptId, view, startedOnce };
 }
 
+describe("a trip that a waiting bot started", () => {
+  it("names the bot to the server and leaves it out of the saved attempt", async () => {
+    const test = harness({});
+    await beginConnector(
+      {
+        ...test.press,
+        target: { kind: "service", row, waitingBot: "bot-chat" },
+      },
+      test.runtime,
+    );
+
+    expect(sentTo(test, "/prepare")[0].body).toHaveProperty(
+      "selection.botChatId",
+      "bot-chat",
+    );
+    // An older app must still read its saved list after a rollback.
+    const [saved] = test.store.records.values();
+    expect(saved.selection).not.toHaveProperty("botChatId");
+  });
+});
+
 describe("Not an admin? and Start again", () => {
   it("cancels this attempt and starts exactly one new one", async () => {
     const { test, view, startedOnce } = await startedSlack({});
@@ -4457,5 +4480,225 @@ describe("Try again after the app restarted", () => {
     expect(sentTo(test, "/prepare")).toEqual([]);
     expect(sentTo(test, "/start")).toEqual([]);
     expect(returnView(key)).toBeNull();
+  });
+});
+
+describe("waiting bots and followers on an open attempt", () => {
+  const BOT_A: ConnectorBotKey = {
+    taskId: "task-1",
+    botOwnerKey: "owner-1",
+    botChatId: "chat-1",
+  };
+  const BOT_B: ConnectorBotKey = {
+    taskId: "task-1",
+    botOwnerKey: "owner-2",
+    botChatId: "chat-2",
+  };
+  const COMMITTED = installRow("77777777-7777-4777-8777-777777777777", 3);
+
+  async function finishConnected(
+    test: Harness,
+    wire: {
+      readbackRow?: EnvironmentConnectorSummary;
+      redeemResult?: unknown;
+    },
+  ): Promise<void> {
+    await settled(test);
+    wire.readbackRow = COMMITTED;
+    wire.redeemResult = {
+      kind: "connected",
+      actionSnapshot: COMMITTED.actionSnapshot,
+      githubLink: null,
+    };
+    expect(
+      deliverConnectorReturn({
+        attemptId: preparedAttempt(test),
+        receipt: "A".repeat(43),
+      }),
+    ).toBe(true);
+    await vi.waitFor(() => expect(returnView(key)).toBeNull());
+    await settled(test);
+  }
+
+  it("tells a bot press it connected after its settings closed, and not a closed press without a bot", async () => {
+    const wire: {
+      readbackRow?: EnvironmentConnectorSummary;
+      redeemResult?: unknown;
+    } = {};
+    const test = harness(wire);
+    let open = true;
+    const botEnded = vi.fn<(end: ReturnEnd) => void>();
+    const pageEnded = vi.fn<(end: ReturnEnd) => void>();
+    await beginConnector(
+      {
+        ...test.press,
+        lifetime: () => open,
+        bot: BOT_A,
+        ended: botEnded,
+      },
+      test.runtime,
+    );
+    await beginConnector(
+      {
+        ...test.press,
+        lifetime: () => open,
+        ended: pageEnded,
+      },
+      test.runtime,
+    );
+    open = false;
+
+    await finishConnected(test, wire);
+
+    expect(botEnded).toHaveBeenCalledExactlyOnceWith("connected");
+    expect(pageEnded).not.toHaveBeenCalled();
+  });
+
+  it("joins a second bot onto the open attempt with one browser launch, and tells both when connected", async () => {
+    const wire: {
+      readbackRow?: EnvironmentConnectorSummary;
+      redeemResult?: unknown;
+    } = {};
+    const test = harness(wire);
+    const firstEnded = vi.fn<(end: ReturnEnd) => void>();
+    const secondEnded = vi.fn<(end: ReturnEnd) => void>();
+    await beginConnector(
+      { ...test.press, bot: BOT_A, ended: firstEnded },
+      test.runtime,
+    );
+    await beginConnector(
+      { ...test.press, bot: BOT_B, ended: secondEnded },
+      test.runtime,
+    );
+
+    expect(returnView(key)?.bots).toEqual([BOT_A, BOT_B]);
+    expect(
+      test.writes.filter((write) => write.startsWith("open:")),
+    ).toHaveLength(1);
+    expect(sentTo(test, "/start")).toHaveLength(1);
+
+    await finishConnected(test, wire);
+
+    expect(firstEnded).toHaveBeenCalledExactlyOnceWith("connected");
+    expect(secondEnded).toHaveBeenCalledExactlyOnceWith("connected");
+  });
+
+  it("tells every waiting bot when the open attempt is cancelled after settings closed", async () => {
+    const test = harness({});
+    let open = true;
+    const firstEnded = vi.fn<(end: ReturnEnd) => void>();
+    const secondEnded = vi.fn<(end: ReturnEnd) => void>();
+    await beginConnector(
+      {
+        ...test.press,
+        lifetime: () => open,
+        bot: BOT_A,
+        ended: firstEnded,
+      },
+      test.runtime,
+    );
+    await beginConnector(
+      {
+        ...test.press,
+        lifetime: () => open,
+        bot: BOT_B,
+        ended: secondEnded,
+      },
+      test.runtime,
+    );
+    await settled(test);
+    open = false;
+    const waiting = returnView(key);
+    if (waiting === null) throw new Error("The attempt is gone.");
+
+    returnActions(waiting).cancel();
+    await vi.waitFor(() => expect(returnView(key)).toBeNull());
+    await settled(test);
+
+    expect(firstEnded).toHaveBeenCalledExactlyOnceWith("cancelled");
+    expect(secondEnded).toHaveBeenCalledExactlyOnceWith("cancelled");
+  });
+
+  it("tells a live follower why the attempt failed, and skips a closed follower", async () => {
+    const { test, wire } = await startedSlack({});
+    let closedFollowerOpen = true;
+    const openRefused = vi.fn<ConnectorPress["refused"]>();
+    const closedRefused = vi.fn<ConnectorPress["refused"]>();
+    await beginConnector(
+      { ...test.press, lifetime: () => true, refused: openRefused },
+      test.runtime,
+    );
+    await beginConnector(
+      {
+        ...test.press,
+        lifetime: () => closedFollowerOpen,
+        refused: closedRefused,
+      },
+      test.runtime,
+    );
+    await settled(test);
+    closedFollowerOpen = false;
+
+    wire.statusResult = DENIED;
+    refreshConnectorReturns();
+    await vi.waitFor(() => expect(returnView(key)?.state.kind).toBe("failed"));
+    await settled(test);
+
+    expect(openRefused).toHaveBeenCalledExactlyOnceWith(
+      "connector_access_denied",
+      null,
+      returnView(key),
+    );
+    expect(closedRefused).not.toHaveBeenCalled();
+  });
+
+  it("keeps the waiting bots across Try again on a failed attempt and tells them when the retry connects", async () => {
+    const wire: {
+      statusResult?: unknown;
+      readbackRow?: EnvironmentConnectorSummary;
+      redeemResult?: unknown;
+    } = {};
+    const test = harness(wire);
+    let open = true;
+    const firstEnded = vi.fn<(end: ReturnEnd) => void>();
+    const secondEnded = vi.fn<(end: ReturnEnd) => void>();
+    await beginConnector(
+      {
+        ...test.press,
+        lifetime: () => open,
+        bot: BOT_A,
+        ended: firstEnded,
+      },
+      test.runtime,
+    );
+    await beginConnector(
+      {
+        ...test.press,
+        lifetime: () => open,
+        bot: BOT_B,
+        ended: secondEnded,
+      },
+      test.runtime,
+    );
+    await settled(test);
+    open = false;
+
+    wire.statusResult = DENIED;
+    refreshConnectorReturns();
+    await vi.waitFor(() => expect(returnView(key)?.state.kind).toBe("failed"));
+    await settled(test);
+    const failed = returnView(key);
+    if (failed === null) throw new Error("The failed attempt is gone.");
+
+    wire.statusResult = { kind: "waiting" };
+    returnActions(failed).again();
+    await vi.waitFor(() => expect(sentTo(test, "/start")).toHaveLength(2));
+    await settled(test);
+    expect(returnView(key)?.bots).toEqual([BOT_A, BOT_B]);
+
+    await finishConnected(test, wire);
+
+    expect(firstEnded).toHaveBeenCalledExactlyOnceWith("connected");
+    expect(secondEnded).toHaveBeenCalledExactlyOnceWith("connected");
   });
 });

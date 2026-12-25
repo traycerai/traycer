@@ -65,8 +65,8 @@ export function ConnectorProposalCard(props: ConnectorProposalCardProps) {
     return props.renderRequest({
       kind: "Connector",
       readOnly: props.readOnly,
-      subject: props.name,
-      verdict: props.connected ? COPY.connected : null,
+      subject: props.connected ? "" : props.name,
+      verdict: props.connected ? `${props.name} connected` : null,
       body: (
         <>
           <span

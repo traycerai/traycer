@@ -907,7 +907,8 @@ export type HostNotificationCloudEntryV214 = z.infer<
 
 /**
  * A bot can't answer in a service outside Traycer until a person acts: it is
- * out of credits, or its sign-in ran out. One row per bot, service and cause,
+ * out of credits, or its sign-in ran out. Or a message of it did not reach the
+ * service (`post_failed`). One row per bot, service and cause,
  * written on the bot's computer and resolved there once the cause is gone.
  *
  * Shaped exactly like the released `needs_action` arms (`outcome: null` plus a

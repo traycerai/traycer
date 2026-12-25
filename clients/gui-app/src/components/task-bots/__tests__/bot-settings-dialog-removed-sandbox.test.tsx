@@ -29,10 +29,17 @@ import {
   createServer,
   DISABLED_SLACK,
   ENABLED_SLACK,
+  gitlabBot,
   isChecked,
   opsOf,
   type Server,
+  addTile,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  GITLAB_EVENTS,
+  onGitlab,
+  openRowMenu,
+} from "@/components/task-bots/bot-channels/gitlab/__tests__/gitlab-test-support";
 import { openService } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 
@@ -361,11 +368,12 @@ describe("a bot whose sandbox was removed", () => {
     const channels = screen.getByRole("tabpanel", { name: "Channels" });
     if (slackApp.state === "connected") {
       await user.click(
-        await within(channels).findByRole("switch", { name: "Slack" }),
+        await within(channels).findByRole("button", { name: "More for Slack" }),
       );
       await user.click(
-        await screen.findByRole("button", { name: "Disconnect" }),
+        await screen.findByRole("menuitem", { name: "Remove from Slack" }),
       );
+      await user.click(await screen.findByRole("button", { name: "Remove" }));
     } else {
       await user.click(
         await within(channels).findByRole("button", { name: "Cancel" }),
@@ -382,6 +390,30 @@ describe("a bot whose sandbox was removed", () => {
     );
     expect(channels.textContent).toContain(REMOVED);
     expect(within(channels).queryByRole("switch")).toBeNull();
+  });
+
+  it("still removes the bot from GitLab, and offers no new name", async () => {
+    taskHosts.view = listed(REMOVED_SANDBOX);
+    const server = createServer({
+      channels: [],
+      descriptors: [GITLAB_EVENTS],
+      gitlab: onGitlab(gitlabBot({})),
+    });
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const user = userEvent.setup();
+
+    const menu = await openRowMenu(user);
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Copy @reviewer-acme", "Remove from GitLab"]);
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "Remove from GitLab" }),
+    );
+    await user.click(await screen.findByRole("button", { name: "Remove" }));
+
+    await waitFor(() => expect(opsOf(server, "gitlab.remove")).toHaveLength(1));
   });
 
   it("offers no Slack app to connect", async () => {
@@ -473,9 +505,8 @@ describe("a bot whose sandbox was removed", () => {
     openDialogAtTab(connectedServer(), OWNER_ID, false, "channels");
 
     const channels = screen.getByRole("tabpanel", { name: "Channels" });
-    const connect = await within(channels).findByRole("button", {
-      name: "Connect Discord",
-    });
+    await within(channels).findByRole("button", { name: "Add" });
+    const connect = await addTile(userEvent.setup(), "Discord");
     expect(buttonOf(connect).disabled).toBe(false);
     const triggers = showTriggers();
     expect(buttonNames(triggers)).toContain("Add by hand");

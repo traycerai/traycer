@@ -134,6 +134,7 @@ import {
   requestPanelChatReveal,
   useSidebarNodeRevealRequest,
 } from "@/stores/epics/sidebar-node-reveal-store";
+import { useListensIn } from "@/stores/task-bots/listening-agents-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
   useTaskPanelStore,
@@ -2097,10 +2098,10 @@ function TaskThreadRow(props: {
       ? (state.chats.byId[thread.chat.id].external ?? null)
       : null,
   );
+  const listensIn = useListensIn(thread.chat.id);
+  const service = external?.provider ?? listensIn;
   const externalMark =
-    external === null ? null : (
-      <ExternalProviderMark provider={external.provider} />
-    );
+    service === null ? null : <ExternalProviderMark provider={service} />;
   const {
     setNodeRef: dragRef,
     onPointerDown,

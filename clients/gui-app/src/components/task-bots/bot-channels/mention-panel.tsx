@@ -10,17 +10,14 @@ import {
 } from "@/hooks/bot-triggers/use-bot-connector-options";
 import { unnamedPlace } from "@/hooks/bot-triggers/bot-trigger-model";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
-import { cn } from "@/lib/utils";
 import { BotEditorOverlay } from "../bot-editor-overlay";
 import { TypedText } from "./channel-row";
 import { ChannelSubmenu } from "./channel-submenu";
 import {
-  PROJECT_OFF_NOTE,
   mentionAccount,
   mentionCopy,
   mentionText,
   sameScope,
-  takesMentions,
   type MentionService,
   type MentionWorkspace,
   type MentionScope,
@@ -166,10 +163,8 @@ function Place(props: {
   readonly label: string;
   readonly checked: boolean;
   readonly disabled: boolean;
-  readonly note?: string;
   readonly select: () => void;
 }) {
-  const noted = props.note !== undefined;
   return (
     <Button
       type="button"
@@ -177,18 +172,11 @@ function Place(props: {
       size="sm"
       aria-pressed={props.checked}
       disabled={props.disabled}
-      // The note says why the place is off, so only the name fades.
-      retainEnabledAppearance={noted}
       className="w-full justify-between"
       onClick={props.select}
     >
-      <span className={cn("truncate", noted && props.disabled && "opacity-50")}>
-        {props.label}
-      </span>
-      <span className="flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
-        {props.note}
-        {props.checked ? <Check aria-hidden /> : null}
-      </span>
+      <span className="truncate">{props.label}</span>
+      {props.checked ? <Check aria-hidden /> : null}
     </Button>
   );
 }
@@ -208,10 +196,7 @@ function InstallPlaces(props: PlacesProps & { readonly installKey: string }) {
     enabled: true,
   });
   const scopes = choice?.scopes ?? [];
-  const options = places.options.filter(
-    ({ key }) =>
-      key !== "all" && takesMentions(service, { installKey, scopeKey: key }),
-  );
+  const options = places.options.filter(({ key }) => key !== "all");
   const toggle = (scope: MentionScope, checked: boolean) =>
     form.choose(
       service,
@@ -236,14 +221,6 @@ function InstallPlaces(props: PlacesProps & { readonly installKey: string }) {
         );
       })}
       <PlacesStatus places={places} />
-      {provider === "gitlab" && places.status !== "loading" ? (
-        <ProjectPlaces
-          {...props}
-          covered={options}
-          named={places.options}
-          toggle={toggle}
-        />
-      ) : null}
     </>
   );
 }
@@ -275,75 +252,6 @@ function PlacesStatus(props: { readonly places: BotTriggerScopeOptions }) {
       ) : null}
     </>
   );
-}
-
-const PROJECT_NOTES = {
-  unavailable: "Hears events, can't reply",
-  plan: "Hears events, can't reply",
-  "setting-up": "Setting up",
-} as const;
-
-/** The projects no place lists: a connected one Traycer can't post to, and one
- * the bot is narrowed to that is no longer connected. */
-function ProjectPlaces(
-  props: ServiceProps & {
-    readonly installKey: string;
-    readonly covered: BotTriggerScopeOptions["options"];
-    readonly named: BotTriggerScopeOptions["options"];
-    readonly toggle: (scope: MentionScope, checked: boolean) => void;
-  },
-) {
-  const { bot, service, installKey, covered, locked, toggle } = props;
-  const { provider, choice } = service;
-  const scopes: readonly MentionScope[] = (choice?.scopes ?? []).filter(
-    (scope) => scope.installKey === installKey,
-  );
-  const connected = service.projects.filter(
-    (project) => project.installKey === installKey,
-  );
-  const listed = new Set(covered.map((option) => option.key));
-  const projects = [
-    ...connected.flatMap(({ scopeKey, state, label }) =>
-      state === "ready"
-        ? []
-        : [{ scopeKey, label, note: PROJECT_NOTES[state] }],
-    ),
-    ...scopes
-      .filter(
-        (scope) =>
-          !connected.some((project) => project.scopeKey === scope.scopeKey),
-      )
-      .map((scope) => ({
-        ...scope,
-        note: service.listsProjects ? PROJECT_OFF_NOTE : undefined,
-      })),
-  ].filter((project) => !listed.has(project.scopeKey));
-  const all = useBotTriggerScopeOptions({
-    bot,
-    provider,
-    installKey,
-    scopeKind: "project",
-    enabled: projects.some((project) => project.label === undefined),
-  });
-  return projects.map(({ scopeKey, note, ...project }) => {
-    const label =
-      project.label ??
-      [...props.named, ...all.options].find((item) => item.key === scopeKey)
-        ?.label ??
-      unnamedPlace(provider, scopeKey);
-    const scope = { installKey, scopeKey, label };
-    const checked = scopes.some((item) => item.scopeKey === scopeKey);
-    return (
-      <Place
-        key={scopeKey}
-        label={label}
-        checked={checked}
-        note={note}
-        disabled={locked || !checked}
-        select={() => toggle(scope, checked)}
-      />
-    );
-  });
 }
 
 function AccountPlaces(
@@ -379,25 +287,18 @@ function ScopeToken(props: {
   readonly scope: MentionScope;
 }) {
   const { bot, scope, provider, where } = props;
-  const read = { bot, provider, installKey: scope.installKey };
-  const named = (places: BotTriggerScopeOptions) =>
-    places.options.find((item) => item.key === scope.scopeKey)?.label;
   const places = useBotTriggerScopeOptions({
-    ...read,
+    bot,
+    provider,
+    installKey: scope.installKey,
     scopeKind: where.optionsKind,
     enabled: scope.label === undefined,
   });
-  const label = scope.label ?? named(places);
-  // The places leave out a project Traycer can't post to.
-  const projects = useBotTriggerScopeOptions({
-    ...read,
-    scopeKind: "project",
-    enabled:
-      provider === "gitlab" &&
-      label === undefined &&
-      places.status !== "loading",
-  });
-  return label ?? named(projects) ?? unnamedPlace(provider, scope.scopeKey);
+  return (
+    scope.label ??
+    places.options.find((item) => item.key === scope.scopeKey)?.label ??
+    unnamedPlace(provider, scope.scopeKey)
+  );
 }
 
 /** What to type on this service, and where when it is narrowed. */

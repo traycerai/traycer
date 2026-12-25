@@ -55,6 +55,7 @@ export async function connectUnifiedConnectorService(
               connected: input.githubConnected ?? null,
             }
           : { kind: "service", row: input.row },
+      ...input.forBot,
       name,
       current: input.current,
       lifetime: input.lifetime,

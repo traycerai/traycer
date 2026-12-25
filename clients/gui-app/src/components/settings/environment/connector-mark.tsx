@@ -96,8 +96,6 @@ const LIST_MARK_SIZES: Readonly<Record<string, string>> = {
   asana: "size-8",
   paypal: "size-8",
   stripe: "size-8",
-  // GitLab's file leaves a wide margin around its mark.
-  gitlab: "size-9.5",
 };
 
 /** The bundled URL of a mark file; `null` for one this build does not carry. */
@@ -129,7 +127,12 @@ export function ConnectorMarkImage(props: {
   const urls = connectorMarkUrls(props.id);
   if (urls === null) return props.fallback;
   const [light, dark] = urls;
-  const className = cn(props.className, "object-contain");
+  const className = cn(
+    props.className,
+    "object-contain",
+    // GitLab's file leaves a wide margin around its mark.
+    props.id === "gitlab" && "scale-190",
+  );
   return light === dark ? (
     <img alt="" src={light} className={className} />
   ) : (

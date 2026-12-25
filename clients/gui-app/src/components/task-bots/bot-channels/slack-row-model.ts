@@ -1,0 +1,368 @@
+import { placeName } from "./listening/listening-names";
+import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
+import type {
+  SlackAppRefusal,
+  SlackAppState,
+} from "@traycer/protocol/environment/connector-slack-app";
+import { connectorFailureLine } from "@traycer/protocol/environment/connector-list";
+import {
+  attemptPhase,
+  attemptStatus,
+} from "@/components/settings/environment/connector-attempt-status";
+import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
+import type { BotSlackApp } from "@/hooks/bot-connectors/use-bot-slack-app";
+import type { ServiceRowStatus } from "./service-row";
+
+export type SlackRowPress =
+  | "add"
+  | "finish"
+  | "connect_again"
+  | "copy_request"
+  | "rename"
+  | "manage_apps"
+  | "install"
+  | "permissions"
+  | "open"
+  | "read_again";
+
+interface SlackRowButton {
+  readonly press: SlackRowPress;
+  readonly label: string;
+  /** The step that brings the bot into Slack, or keeps it working there. */
+  readonly next: boolean;
+  /** Opens Slack. */
+  readonly external: boolean;
+}
+
+/** How a bot stands with Slack in one line, and what can be done about it. */
+export interface SlackRowState {
+  readonly status: ServiceRowStatus;
+  readonly buttons: readonly SlackRowButton[];
+  /** The browser trip that is under way, with its own ways back. */
+  readonly attempt: ReturnView | null;
+  readonly menu: "in_slack" | "turned_down" | null;
+  /** What ✕ does. Null where there is nothing to end or clear. */
+  readonly leave: "Cancel" | "Dismiss" | null;
+}
+
+export interface SlackRowFacts {
+  readonly botName: string;
+  readonly canEdit: boolean;
+  readonly app: SlackAppState | undefined;
+  readonly readFailed: boolean;
+  /** Null when this server doesn't say more than the app's own state. */
+  readonly service: ChatService | null;
+  readonly refusal: SlackAppRefusal | null;
+  readonly failed: BotSlackApp["failed"];
+  readonly holder: BotSlackApp["holder"];
+  /** An attempt that belongs to this bot. */
+  readonly attempt: ReturnView | null;
+  /** The person pressed Slack, and one more thing has to happen first. */
+  readonly asked: boolean;
+  /** "It was turned down", ✕ or the permissions press did not go through. */
+  readonly pressFailed: boolean;
+}
+
+function button(
+  press: SlackRowPress,
+  label: string,
+  look: "next" | "other" | "next_in_slack" | "other_in_slack",
+): SlackRowButton {
+  return {
+    press,
+    label,
+    next: look === "next" || look === "next_in_slack",
+    external: look === "next_in_slack" || look === "other_in_slack",
+  };
+}
+
+const TRY_AGAIN = button("add", "Try again", "next");
+const RENAME = button("rename", "Rename", "next");
+const OPEN = button("open", "Open in Slack", "other_in_slack");
+const CONNECT_AGAIN = button(
+  "connect_again",
+  "Connect Slack again",
+  "next_in_slack",
+);
+
+function row(
+  status: ServiceRowStatus,
+  buttons: SlackRowState["buttons"],
+  leave: SlackRowState["leave"],
+): SlackRowState {
+  return { status, buttons, leave, attempt: null, menu: null };
+}
+
+const plain = (text: string): ServiceRowStatus => ({ text, tone: "plain" });
+const waiting = (text: string): ServiceRowStatus => ({ text, tone: "waiting" });
+const failed = (text: string): ServiceRowStatus => ({ text, tone: "failed" });
+
+function copyRequest(service: ChatService | null): SlackRowButton[] {
+  return service === null || service.requestText === null
+    ? []
+    : [button("copy_request", "Copy request", "next")];
+}
+
+const COULD_NOT_CONNECT = row(
+  failed("Couldn't connect."),
+  [TRY_AGAIN],
+  "Dismiss",
+);
+const REMOVED_IN_SLACK = row(
+  plain("Removed in Slack · comes back with no channels"),
+  [button("add", "Add again", "next")],
+  "Dismiss",
+);
+const ORGANISATION_WIDE = row(
+  failed(
+    "This Slack is part of an organisation-wide install, which isn't supported.",
+  ),
+  [],
+  "Dismiss",
+);
+
+function turnedDown(service: ChatService | null): SlackRowState {
+  return row(
+    failed("A Slack admin turned this down."),
+    [...copyRequest(service), button("add", "Try again", "other")],
+    "Dismiss",
+  );
+}
+
+function refused(
+  refusal: SlackAppRefusal,
+  service: ChatService | null,
+): SlackRowState {
+  switch (refusal) {
+    case "name_needs_latin":
+      return row(
+        failed("Slack needs a name in Latin letters."),
+        [RENAME],
+        "Dismiss",
+      );
+    case "name_reserved":
+      return row(failed("Slack doesn't allow this name."), [RENAME], "Dismiss");
+    case "admin_denied":
+      return turnedDown(service);
+    case "app_limit":
+      return row(
+        failed("This workspace has reached Slack's app limit."),
+        [button("manage_apps", "Manage apps in Slack", "other_in_slack")],
+        "Dismiss",
+      );
+    case "guest":
+      return row(failed("A Slack guest can't do this."), [], "Dismiss");
+  }
+}
+
+function everythingIn(names: readonly string[]): string {
+  if (names.length === 0) return "";
+  return ` · everything in ${names.length === 1 ? placeName(names[0], null) : `${names.length} channels`}`;
+}
+
+function inSlack(
+  name: string,
+  { canEdit, failed: write, pressFailed, service }: SlackRowFacts,
+): SlackRowState {
+  const permissions = service?.permissions ?? null;
+  const state = (
+    status: ServiceRowStatus,
+    buttons: readonly SlackRowButton[],
+  ): SlackRowState => ({
+    ...row(status, buttons, null),
+    menu: canEdit ? "in_slack" : null,
+  });
+  const ask =
+    permissions === "needs_request"
+      ? "Request new permissions"
+      : "Allow new permissions";
+  const outdated =
+    canEdit && (permissions === "refused" || permissions === "needs_request");
+  const buttons = outdated ? [button("permissions", ask, "next")] : [OPEN];
+  if (write === "disconnect")
+    return state(failed("Couldn't remove it. Try again."), buttons);
+  if (pressFailed)
+    return state(failed("Couldn't ask Slack. Try again."), buttons);
+  if (outdated) return state(plain("Needs new permissions in Slack"), buttons);
+  if (service !== null && service.pausedSince !== null)
+    return state(
+      plain(
+        `Slack is pausing messages to ${service.account === null ? "this workspace's" : `${service.account}'s`} bots.`,
+      ),
+      buttons,
+    );
+  return state(
+    {
+      text: `@${name}`,
+      detail:
+        permissions === "requested"
+          ? " · permissions waiting for approval"
+          : everythingIn(service?.everything ?? []),
+      tone: "plain",
+    },
+    buttons,
+  );
+}
+
+/** Slack's admins decide, about Traycer or about this bot's own app. */
+function awaitingAdmins(
+  botName: string,
+  service: ChatService | null,
+): SlackRowState {
+  const wait = service?.waiting ?? null;
+  if (wait?.turnedDown === true) return turnedDown(service);
+  const ownPage = wait?.for === "workspace";
+  return {
+    ...row(
+      {
+        text:
+          wait?.for === "first_bot"
+            ? `Waiting for approval of @${botName}`
+            : "Waiting for approval",
+        tone: "asked",
+      },
+      [
+        ...copyRequest(service),
+        ...(ownPage || (wait !== null && wait.finishUrl !== null)
+          ? [button("finish", "Finish in Slack", "other_in_slack")]
+          : []),
+      ],
+      "Cancel",
+    ),
+    menu: ownPage ? "turned_down" : null,
+  };
+}
+
+/** Null once the attempt has nothing more to say than the server's own facts. */
+function browserTrip(
+  view: ReturnView,
+  service: ChatService | null,
+): SlackRowState | null {
+  const phase = attemptPhase(view);
+  if (phase !== "failed") {
+    const { tone, line } = attemptStatus(
+      view,
+      phase,
+      "Slack",
+      "Waiting for Slack",
+    );
+    return {
+      ...row(tone === "failed" ? failed(line) : waiting(line), [], "Cancel"),
+      attempt: view,
+    };
+  }
+  const code = view.failure?.code ?? "";
+  // Slack's request page never sends the person back, so their trip runs out.
+  if (code === "connector_state_expired" && (service?.waiting ?? null) !== null)
+    return null;
+  if (code === "connector_organisation_install") return ORGANISATION_WIDE;
+  const { retry, line } = connectorFailureLine(
+    view.failure ?? { code, reason: null, approvalUrl: null },
+    { catalogueId: "slack", name: "Slack", environment: null },
+  );
+  return retry ? COULD_NOT_CONNECT : row(failed(line), [], "Dismiss");
+}
+
+/** What Slack still has to settle before the bot can be added. */
+function stillOpen(
+  app: Exclude<SlackAppState, { readonly state: "connected" }>,
+  { botName, service }: SlackRowFacts,
+): SlackRowState | null {
+  if (service?.organisationWide === true) return ORGANISATION_WIDE;
+  if (app.state === "waiting" || (service?.waiting ?? null) !== null)
+    return awaitingAdmins(botName, service);
+  if (app.state === "install")
+    return row(
+      plain("Not in Slack yet"),
+      [button("install", "Install in Slack", "next_in_slack")],
+      "Cancel",
+    );
+  return null;
+}
+
+/** The person pressed Slack, and somebody has to connect it first. */
+function needsConnection(service: ChatService | null): SlackRowState | null {
+  if (service === null) return null;
+  if (service.whoCanConnect !== null)
+    return row(
+      plain(`${service.whoCanConnect} can connect Slack`),
+      copyRequest(service),
+      "Dismiss",
+    );
+  return service.reconnect
+    ? row(plain("Not in Slack yet"), [CONNECT_AGAIN], "Dismiss")
+    : null;
+}
+
+/** For somebody who only looks: the line without anything to press. */
+function readOnly(state: SlackRowState): SlackRowState {
+  return { ...row(state.status, [], null), attempt: null };
+}
+
+/**
+ * How the bot stands with Slack. Null while it is out of Slack with nothing to
+ * say, so that Slack is offered among the services to add.
+ */
+export function slackRowState(facts: SlackRowFacts): SlackRowState | null {
+  const { app } = facts;
+  if (app === undefined)
+    return facts.readFailed
+      ? row(
+          failed("Couldn't load Slack."),
+          [button("read_again", "Retry", "other")],
+          null,
+        )
+      : row(waiting("Loading"), [], null);
+  if (app.state === "connected") return inSlack(app.name, facts);
+  const state = outsideSlack(app, facts);
+  return state === null || facts.canEdit ? state : readOnly(state);
+}
+
+/** A press or an add under way, and a Cancel of it that did not go through. */
+function underWay(
+  app: SlackAppState,
+  { botName, holder, failed: write }: SlackRowFacts,
+): SlackRowState | null {
+  const adding = row(waiting(`Adding @${botName}`), [], "Cancel");
+  if (holder === "connect") return adding;
+  if (holder === "sign_in")
+    return row(waiting("Waiting for Slack"), [], "Cancel");
+  if (write === "disconnect")
+    return row(failed("Couldn't cancel. Try again."), [], "Cancel");
+  return app.state === "creating" ? adding : null;
+}
+
+function outsideSlack(
+  app: Exclude<SlackAppState, { readonly state: "connected" }>,
+  facts: SlackRowFacts,
+): SlackRowState | null {
+  const { attempt, refusal, service } = facts;
+  const busy =
+    (attempt === null ? null : browserTrip(attempt, service)) ??
+    underWay(app, facts);
+  if (busy !== null) return busy;
+  if (facts.pressFailed)
+    return row(failed("Couldn't update Slack. Try again."), [], "Dismiss");
+  return (
+    stillOpen(app, facts) ??
+    // The last press outranks what the server knew before it.
+    (facts.failed === "connect" ? COULD_NOT_CONNECT : null) ??
+    (refusal === null ? null : refused(refusal, service)) ??
+    (service?.removed === true ? REMOVED_IN_SLACK : null) ??
+    (facts.asked ? needsConnection(service) : null)
+  );
+}
+
+/** What "Remove from Slack" costs, before it is done. */
+export function slackRemovalLine(service: ChatService | null): string {
+  const again = "Added again, it starts with no channels.";
+  if (service === null || service.channels === 0) return again;
+  const { channels, everything } = service;
+  const leaves = `It leaves ${channels} ${channels === 1 ? "channel" : "channels"}`;
+  if (everything.length === 0) return `${leaves}. ${again}`;
+  const watched =
+    everything.length === 1
+      ? placeName(everything[0], null)
+      : `${everything.length} of them`;
+  return `${leaves} and stops watching ${watched}. ${again}`;
+}
