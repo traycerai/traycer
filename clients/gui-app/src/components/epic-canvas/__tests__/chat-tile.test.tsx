@@ -11939,6 +11939,17 @@ describe("<ChatTile />", () => {
       show();
       await settleLegendList();
       return {
+        /** The sandbox is up again and the chat's own stream is back. */
+        wake: async () => {
+          taskSandboxTestState.sandboxes = box("awake");
+          act(() => {
+            chatHarness
+              .callbacks()
+              .onConnectionStatus("open", null, null, null);
+            show();
+          });
+          await settleLegendList();
+        },
         fallAsleep: async () => {
           taskSandboxTestState.sandboxes = box("suspended");
           act(() => {
@@ -12079,6 +12090,53 @@ describe("<ChatTile />", () => {
       await tile.fallAsleep();
 
       expect(screen.queryByRole("button", { name: "React" })).toBeNull();
+    });
+
+    it("starts the sandbox for a Send with a folder change staged, and sends the text once from the next press", async () => {
+      const text: JsonContent = {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "move to the other folder" }],
+          },
+        ],
+      };
+      useComposerDraftStore.getState().setSnapshot(CHAT_ADDRESS, text, null);
+      const tile = await liveTile([hostUserMessage()], true);
+      stageChatWorktreeDraft("/wt/a");
+      await tile.fallAsleep();
+      vi.mocked(startSandboxWake).mockClear();
+      vi.mocked(startSandboxWake).mockResolvedValueOnce(null);
+      const send = await screen.findByRole("button", { name: "Send" });
+      await waitFor(() => expect(send).toHaveProperty("disabled", false));
+
+      fireEvent.click(send);
+
+      expect(
+        vi
+          .mocked(startSandboxWake)
+          .mock.calls.map((call) => [call[2], call[3]]),
+      ).toEqual([[HOST_ID, "send"]]);
+      expect(CHAT_SENDS()).toHaveLength(0);
+      expect(chatHarness.sent).toHaveLength(0);
+      expect(
+        JSON.stringify(readComposerDraftSnapshot(CHAT_ADDRESS).content),
+      ).toContain("move to the other folder");
+
+      await tile.wake();
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await settleLegendList();
+
+      expect(chatHarness.sent).toHaveLength(1);
+      expect(chatHarness.sent[0]).toMatchObject({
+        kind: "send",
+        worktreeIntent: { entries: [{ worktreePath: "/wt/a" }] },
+      });
+      expect(JSON.stringify(chatHarness.sent)).toContain(
+        "move to the other folder",
+      );
+      expect(CHAT_SENDS()).toHaveLength(0);
     });
 
     it("starts it for /btw and keeps the question in the box", async () => {

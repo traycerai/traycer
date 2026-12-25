@@ -6733,6 +6733,27 @@ function useChatTileSessionViewModel(
     target:
       props.restingSandbox?.kind === "resting" ? props.restingSandbox : null,
   });
+  const { onStartSandbox } = props;
+  const sandboxSleeps = props.restingSandbox?.kind === "resting";
+  const startAsleepSandbox = useMemo(
+    () =>
+      sandboxSleeps && onStartSandbox !== undefined
+        ? () => onStartSandbox("send")
+        : null,
+    [onStartSandbox, sandboxSleeps],
+  );
+  // What a staged folder change would stop, only the running sandbox can say:
+  // the press starts it, and the next one asks.
+  const submitHeldMessage = useCallback(
+    (submit: ChatComposerSubmitInput): boolean => {
+      if (judgeGatedSend(STAGED_SEND_FOLDERS)?.commitsRebind === true) {
+        startAsleepSandbox?.();
+        return false;
+      }
+      return submitBoundSandboxMessage(submit);
+    },
+    [judgeGatedSend, startAsleepSandbox, submitBoundSandboxMessage],
+  );
   // The ordinary road for a message on this session: the parked message of an
   // evicted chat takes it too, once the session is the host's.
   const submitLiveMessage = useCallback(
@@ -6960,8 +6981,7 @@ function useChatTileSessionViewModel(
           },
         }).accepted;
       }
-      if (props.restingSandbox !== undefined)
-        return submitBoundSandboxMessage(input);
+      if (props.restingSandbox !== undefined) return submitHeldMessage(input);
       if (evictedSend?.parks === true) {
         return evictedSend.park(input, {
           type: "user",
@@ -6976,7 +6996,7 @@ function useChatTileSessionViewModel(
       uiState.queueEditReplyQuote,
       uiState.queueEditSessionId,
       props.restingSandbox,
-      submitBoundSandboxMessage,
+      submitHeldMessage,
       evictedSend,
       submitLiveMessage,
       submitThroughRebindGate,
@@ -7061,15 +7081,6 @@ function useChatTileSessionViewModel(
     state.connectionStatus,
   ]);
   useEvictedSendAckRefusals(handle, evictedSend?.refuse ?? null);
-  const { onStartSandbox } = props;
-  const sandboxSleeps = props.restingSandbox?.kind === "resting";
-  const startAsleepSandbox = useMemo(
-    () =>
-      sandboxSleeps && onStartSandbox !== undefined
-        ? () => onStartSandbox("send")
-        : null,
-    [onStartSandbox, sandboxSleeps],
-  );
   const startSideChatFromComposer = useStartSideChatFromComposer({
     epicId: currentEpicId,
     chatId: node.id,
@@ -7097,18 +7108,6 @@ function useChatTileSessionViewModel(
     );
   const canSendOnceReady = (canAct || sendsHeld) && takesSends;
   const canSendNextStep = canSendOnceReady && !sendWait.waits;
-  // What a staged folder change would stop, only the running sandbox can say:
-  // the press starts it, and the next one asks.
-  const submitHeldMessage = useCallback(
-    (submit: ChatComposerSubmitInput): boolean => {
-      if (judgeGatedSend(STAGED_SEND_FOLDERS)?.commitsRebind === true) {
-        startAsleepSandbox?.();
-        return false;
-      }
-      return submitBoundSandboxMessage(submit);
-    },
-    [judgeGatedSend, startAsleepSandbox, submitBoundSandboxMessage],
-  );
   // Where nothing can go out yet, only a sandbox on its way is worth a reason.
   const sendOffReason = canSendOnceReady
     ? sendWait.reason
