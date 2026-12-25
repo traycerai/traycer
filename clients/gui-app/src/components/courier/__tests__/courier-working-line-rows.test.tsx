@@ -15,6 +15,8 @@ import type {
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { setGivenPlaces } from "@/stores/task-bots/listening-agents-store";
+import { givenPlace } from "@/stores/task-bots/__tests__/given-place-fixture";
 import { setWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
 import { workerListOpen } from "@/stores/task-bots/__tests__/worker-list-open-probe";
 import { courierWorker } from "./courier-workers-fixture";
@@ -104,6 +106,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   setWorkerListOpen(EPIC_ID, CHAT_ID, null);
+  setGivenPlaces(CHAT_ID, "slack", []);
 });
 
 describe("the working list's rows", () => {
@@ -249,6 +252,33 @@ describe("a row's title and icon", () => {
       await user.tab();
       expect(document.activeElement).not.toBe(title);
     }
+  });
+
+  it("leads the name of a worker that listens with the service's mark", () => {
+    setGivenPlaces(CHAT_ID, "slack", [
+      givenPlace("triage", {
+        name: "#sentry-alerts",
+        level: "everything",
+        posts: null,
+      }),
+    ]);
+    setWorkerListOpen(EPIC_ID, CHAT_ID, "working");
+    show({
+      working: [
+        courierWorker("triage", { title: "Sentry triage" }),
+        courierWorker("build", { title: "Build" }),
+      ],
+      failed: [],
+    });
+
+    const [listening, other] = rows();
+    const title = within(listening).getByRole("button", {
+      name: /Sentry triage/,
+    });
+    expect(title.firstElementChild).toBe(
+      within(listening).getByRole("img", { name: "Slack" }),
+    );
+    expect(within(other).queryByRole("img", { name: "Slack" })).toBeNull();
   });
 
   it("names an untitled worker", () => {

@@ -121,7 +121,7 @@ const messages =
         ),
       ];
 mountFixturePage(() => (
-  <OutsideEventBot bindingId={TRIGGER_ID} paused={scene === "paused"}>
+  <OutsideEventBot bindingId={TRIGGER_ID} paused={scene === "paused"} added>
     <SavedConversation
       botName={worker ? "Sentry triage" : BOT_NAME}
       kind={worker ? "agent" : "bot"}

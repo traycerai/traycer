@@ -770,8 +770,8 @@ describe("runPreReady - scheme/crash-reporter ordering", () => {
         authnBaseUrl: "",
       },
       pendingAuthReturnSignal: false,
-      pendingChatLink: null,
-      openChatLink: null,
+      pendingAppLink: null,
+      openAppLink: null,
       connectorReturns: new ConnectorReturnInbox(),
       bridge: null,
     });

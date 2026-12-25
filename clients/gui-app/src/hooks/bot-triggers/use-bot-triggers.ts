@@ -12,7 +12,6 @@ import {
   type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import { connectorMentionProviderSchema } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import type {
@@ -39,7 +38,6 @@ import {
   holdBindings,
   refreshBindings,
   refreshBotReads,
-  sendPause,
   settledBindingList,
   withAnswer,
   type BindingsWrite,
@@ -61,9 +59,7 @@ import {
   advertisementsFromDescriptors,
   applyBindingTouch,
   bindingBelongsToCard,
-  bindingDirty,
   contentDirty,
-  canPauseBinding,
   bindingWrite,
   createBindingWrite,
   draftFromBinding,
@@ -141,8 +137,9 @@ export type BotTriggersController = {
   readonly setEditing: (bindingId: string | null) => void;
   readonly form: OpenTriggerForm | null;
   readonly services: readonly BotTriggerServiceAdvertisement[];
+  /** Whether a service lost its approval, as advertised or as it last answered. */
+  readonly accessEnded: (service: BotTriggerServiceAdvertisement) => boolean;
   readonly bindings: readonly ConnectorBindingDetails[];
-  readonly drafts: readonly ExistingBindingDraft[];
   readonly newDrafts: Readonly<Record<string, NewTriggerDraft>>;
   readonly saving: boolean;
   readonly webhookPending: boolean;
@@ -237,7 +234,7 @@ export function useBotTriggers(input: {
   readonly newId: () => string;
   /** Defaults to true so a caller that is not the settings dialog can edit. */
   readonly canEdit?: boolean;
-  /** Closes every form and drops every held edit but a trigger's removal. */
+  /** Closes every form, dropping what it holds: only the list still works. */
   readonly removalsOnly: boolean;
 }): BotTriggersController {
   const { bot, services, now, newId } = input;
@@ -281,10 +278,6 @@ export function useBotTriggers(input: {
     );
   }, []);
   const planned = servicesForWrites(read.visible, closed);
-  const currentServices = useRef(planned);
-  useLayoutEffect(() => {
-    currentServices.current = allowed ? planned : [];
-  }, [allowed, planned]);
   const stamp = heldStamp(bot, viewer);
   const [held, setHeld] = useState<Held>(() => emptyHeld(stamp, viewer.client));
   const [saveFailed, setSaveFailed] = useState(false);
@@ -315,7 +308,7 @@ export function useBotTriggers(input: {
     descriptorsFetching: descriptors.isFetching,
     planned,
   });
-  const draft = input.removalsOnly ? onlyRemovals(reconciled) : reconciled;
+  const draft = input.removalsOnly ? withoutForms(reconciled) : reconciled;
   if (draft !== held) setHeld(draft);
   const shown = shownDrafts(read.owned, draft.touches, draft.pruned);
   const open = openDrafts(draft);
@@ -366,7 +359,6 @@ export function useBotTriggers(input: {
       newDrafts: open,
       planned,
       phase: read.phase,
-      currentServices,
       now,
       newId,
     });
@@ -392,8 +384,9 @@ export function useBotTriggers(input: {
     setEditing: (editing) => reopen((closed) => ({ ...closed, editing })),
     form: openForm(draft, read, planned, shown),
     services: read.visible,
+    accessEnded: (service) =>
+      servicesForWrites([service], closed).some(({ connected }) => !connected),
     bindings: read.owned,
-    drafts: shown,
     newDrafts: read.phase === "ready" ? draft.newDrafts : {},
     saving,
     webhookPending,
@@ -518,9 +511,6 @@ type SaveOwner = {
 };
 
 type SaveRun = {
-  readonly currentServices: {
-    readonly current: readonly BotTriggerServiceAdvertisement[];
-  };
   readonly savingRef: { current: boolean };
   readonly saveOwnerRef: { current: SaveOwner };
   readonly saveGenerationRef: { current: number };
@@ -544,7 +534,6 @@ type SaveRun = {
 };
 
 type WriteIO = BindingsWrite & {
-  readonly currentServices: SaveRun["currentServices"];
   readonly userId: string;
   readonly setHeld: Dispatch<SetStateAction<Held>>;
   readonly stamp: string;
@@ -592,27 +581,7 @@ function withoutForms(held: Held): Held {
     adding: null,
     editing: null,
   };
-  if (held.editing === null) return closed;
-  const touch = touchAt(held.touches, held.editing);
-  if (touch === null || touch.removed) return closed;
-  // Pausing is pressed in the list, so closing the form leaves it.
-  return touch.paused === null
-    ? dropTouch(closed, held.editing)
-    : {
-        ...closed,
-        touches: {
-          ...held.touches,
-          [held.editing]: {
-            ...held.touches[held.editing],
-            removed: false,
-            paused: touch.paused,
-            scopeKey: null,
-            kindsOn: [],
-            kindsOff: [],
-            parameters: {},
-          },
-        },
-      };
+  return held.editing === null ? closed : dropTouch(closed, held.editing);
 }
 
 /** The draft of the form "Add by hand" opened, when its account is known. */
@@ -648,8 +617,7 @@ function openForm(
   if (held.editing !== null) {
     const binding = read.owned.find((row) => row.id === held.editing);
     const draft = shown.find((row) => row.bindingId === held.editing);
-    if (binding === undefined || draft === undefined || draft.removed)
-      return null;
+    if (binding === undefined || draft === undefined) return null;
     const service = connectedService(planned, binding);
     if (service === undefined || service.installKey === null) return null;
     const serviceKey = serviceDraftKey(service.provider, service.installKey);
@@ -661,16 +629,6 @@ function openForm(
   return newDraftService(planned, draft) === undefined
     ? null
     : { kind: "new", serviceKey: key, draft };
-}
-
-/** The same draft when it holds nothing else, so a render settles on it. */
-function onlyRemovals(held: Held): Held {
-  const closed = withoutForms(held);
-  const touches = Object.entries(closed.touches);
-  const removals = touches.filter(([, touch]) => touch.removed);
-  return removals.length === touches.length
-    ? closed
-    : { ...closed, touches: Object.fromEntries(removals) };
 }
 
 function ownsHeld(
@@ -950,7 +908,7 @@ function holdsEdit(
       const binding = listed.find((row) => row.id === id);
       return (
         binding === undefined ||
-        bindingDirty(applyBindingTouch(binding, touch), binding)
+        contentDirty(applyBindingTouch(binding, touch), binding)
       );
     })
   );
@@ -984,11 +942,9 @@ function discardUnavailableAction(
     const binding = owned.find((row) => row.id === id);
     if (binding === undefined) return true;
     const service = connectedService(services, binding);
-    const touch = held.touches[id];
     return (
-      (service === undefined ||
-        (touch.removed && unsafeRemoval(binding, service))) &&
-      bindingDirty(applyBindingTouch(binding, touch), binding)
+      service === undefined &&
+      contentDirty(applyBindingTouch(binding, held.touches[id]), binding)
     );
   });
   const open = openDrafts(held);
@@ -1059,9 +1015,6 @@ function withExistingTouch(
     activeTouch(current.touches, current.pruned, next.bindingId),
   );
   if (
-    !next.removed &&
-    !shown.removed &&
-    shown.paused === next.paused &&
     shown.scopeKey === next.scopeKey &&
     sameTriggers(shown.triggers, next.triggers)
   ) {
@@ -1182,26 +1135,6 @@ function newDraftService(
   );
 }
 
-function unsafeRemoval(
-  binding: ConnectorBindingDetails,
-  service: BotTriggerServiceAdvertisement,
-) {
-  // Readers can omit a newer event definition while retaining its stored
-  // rule. An unclassified kind on a mention service may be addressed.
-  const mayAddress = connectorMentionProviderSchema.safeParse(
-    binding.provider,
-  ).success;
-  return binding.triggers.some((trigger) => {
-    const definitions = service.descriptor.triggers.filter(
-      (def) => def.kind === trigger.kind,
-    );
-    return (
-      (mayAddress && definitions.length === 0) ||
-      definitions.some((def) => def.addressesBot)
-    );
-  });
-}
-
 function saveIsReady(
   drafts: readonly ExistingBindingDraft[],
   owned: readonly ConnectorBindingDetails[],
@@ -1211,17 +1144,10 @@ function saveIsReady(
   let dirty = false;
   for (const draft of drafts) {
     const binding = owned.find((item) => item.id === draft.bindingId);
-    if (binding === undefined || !bindingDirty(draft, binding)) continue;
+    if (binding === undefined || !contentDirty(draft, binding)) continue;
     const service = connectedService(services, binding);
     if (service === undefined) continue;
-    if (draft.removed && unsafeRemoval(binding, service)) return false;
-    if (
-      !draft.removed &&
-      contentDirty(draft, binding) &&
-      !selectionComplete(draft.triggers, service.descriptor)
-    ) {
-      return false;
-    }
+    if (!selectionComplete(draft.triggers, service.descriptor)) return false;
     dirty = true;
   }
   for (const draft of Object.values(newDrafts)) {
@@ -1268,7 +1194,6 @@ function saveGate(input: SaveRun): SaveGate {
   return {
     kind: "go",
     io: {
-      currentServices: input.currentServices,
       client: viewer.client,
       origin,
       scope: { client: viewer.client, signIn: viewer.signIn },
@@ -1435,34 +1360,20 @@ async function writeDrafts(input: {
     services: input.services,
   });
   if (planned === "unavailable") return "unavailable";
-  if (
-    planned.updates.some((update) => update.base.paused !== update.paused) &&
-    !supportsPause(input.io)
-  )
-    return "unavailable";
   const creates = planCreates(input);
   if (creates === "unavailable") return "unavailable";
-  const removed = await sendRemovals(input.io, planned.removals);
-  if (removed === "idle") return removed;
   const updated = await sendUpdates(input.io, planned.updates);
   if (updated === "idle") return updated;
   const created = await sendCreates(input.io, creates.creates);
   if (created !== "saved") return created;
-  if (
-    removed === "partial" ||
-    updated === "partial" ||
-    planned.heldBack ||
-    creates.heldBack
-  ) {
-    return "partial";
-  }
-  return "saved";
+  return updated === "partial" || planned.heldBack || creates.heldBack
+    ? "partial"
+    : "saved";
 }
 
 type PlannedUpdate = {
   readonly base: ConnectorBindingDetails;
-  readonly content: ConnectorBindingWrite | null;
-  readonly paused: boolean;
+  readonly content: ConnectorBindingWrite;
 };
 
 function planDraftWrites(input: {
@@ -1472,46 +1383,29 @@ function planDraftWrites(input: {
   readonly services: readonly BotTriggerServiceAdvertisement[];
 }):
   | {
-      readonly removals: readonly ConnectorBindingDetails[];
       readonly updates: readonly PlannedUpdate[];
       readonly heldBack: boolean;
     }
   | "unavailable" {
-  const removals: ConnectorBindingDetails[] = [];
   const updates: PlannedUpdate[] = [];
   let heldBack = hasUnlistedTouch(input.touches, input.owned);
   for (const draft of input.drafts) {
     const binding = input.owned.find((item) => item.id === draft.bindingId);
-    if (binding === undefined || !bindingDirty(draft, binding)) continue;
+    if (binding === undefined || !contentDirty(draft, binding)) continue;
     const service = connectedService(input.services, binding);
     if (service === undefined) {
       heldBack = true;
       continue;
     }
-    if (draft.removed) {
-      if (unsafeRemoval(binding, service)) return "unavailable";
-      removals.push(binding);
-      continue;
-    }
     // The list used for planning may be newer than the one that enabled Save.
-    const changed = contentDirty(draft, binding);
-    if (changed && !selectionComplete(draft.triggers, service.descriptor)) {
+    if (!selectionComplete(draft.triggers, service.descriptor))
       return "unavailable";
-    }
-    const content = changed
-      ? bindingWrite(binding, draft.scopeKey, draft.triggers)
-      : null;
-    if (changed && (content === null || service.provider === "webhook"))
+    const content = bindingWrite(binding, draft.scopeKey, draft.triggers);
+    if (content === null || service.provider === "webhook")
       return "unavailable";
-    if (
-      draft.paused !== binding.paused &&
-      (!canPauseBinding(service, binding.triggers) ||
-        !canPauseBinding(service, draft.triggers))
-    )
-      return "unavailable";
-    updates.push({ base: binding, content, paused: draft.paused });
+    updates.push({ base: binding, content });
   }
-  return { removals, updates, heldBack };
+  return { updates, heldBack };
 }
 
 function planCreates(input: {
@@ -1551,120 +1445,12 @@ function planCreates(input: {
   return { creates, heldBack };
 }
 
-// The previous DELETE can yield to a refresh of either the list or the
-// provider catalogue. Check both immediately before each whole-row write.
-function removableNow(
-  io: WriteIO,
-  original: ConnectorBindingDetails,
-  listed: readonly ConnectorBindingDetails[],
-): boolean {
-  const row = listed.find((item) => item.id === original.id);
-  if (
-    !row ||
-    row.provider !== original.provider ||
-    row.installKey !== original.installKey ||
-    row.createdAt !== original.createdAt
-  )
-    return false;
-  const service = connectedService(io.currentServices.current, row);
-  if (!service || unsafeRemoval(row, service)) return false;
-  return stillOffered(io, service, row);
-}
-
-function stillOffered(
-  io: WriteIO,
-  service: BotTriggerServiceAdvertisement,
-  row: ConnectorBindingDetails,
-): boolean {
-  const state = io.queryClient.getQueryState<ConnectorTriggerDescriptors>(
-    botConnectorQueryKeys.descriptors(io.scope, io.bot),
-  );
-  if (
-    state?.status !== "success" ||
-    state.fetchStatus !== "idle" ||
-    state.isInvalidated ||
-    !state.data
-  )
-    return false;
-  const current = connectedService(
-    advertisementsFromDescriptors(state.data.providers),
-    row,
-  );
-  return (
-    current !== undefined &&
-    current.installKey === service.installKey &&
-    !unsafeRemoval(row, current)
-  );
-}
-
-async function sendRemovals(
-  io: WriteIO,
-  removals: readonly ConnectorBindingDetails[],
-): Promise<"saved" | "partial" | "idle"> {
-  let result: "saved" | "partial" = "saved";
-  for (const original of removals) {
-    const listed = settledBindingList(io);
-    if (listed === null) return "idle";
-    // An intervening refresh can hide a disconnected install's rows.
-    // Retire a removal only once the server has acknowledged it.
-    if (!removableNow(io, original, listed)) {
-      result = "partial";
-      continue;
-    }
-    const seen = bindingsSnapshot(io);
-    await sendBotConnectorCall(
-      io.client,
-      {
-        op: "bindings.remove",
-        query: { ...io.bot, bindingId: original.id },
-      },
-      io.origin,
-    );
-    holdBindings(io, seen, (list) =>
-      list.filter((row) => row.id !== original.id),
-    );
-    io.setHeld(retireTouch(original.id));
-  }
-  return result;
-}
-
-function withPauseOnly(
-  current: Held,
-  binding: ConnectorBindingDetails,
-  paused: boolean,
-): Held {
-  return {
-    ...current,
-    touches: {
-      ...current.touches,
-      [binding.id]: {
-        provider: binding.provider,
-        installKey: binding.installKey,
-        removed: false,
-        paused,
-        scopeKey: null,
-        kindsOn: [],
-        kindsOff: [],
-        parameters: {},
-      },
-    },
-  };
-}
-
-function supportsPause(io: WriteIO): boolean {
-  return (
-    io.queryClient.getQueryData<BotBindingsList>(
-      botConnectorQueryKeys.bindings(io.scope, io.bot),
-    )?.supportsPause === true
-  );
-}
-
 async function sendUpdates(
   io: WriteIO,
   updates: readonly PlannedUpdate[],
 ): Promise<"saved" | "partial" | "idle"> {
   let result: "saved" | "partial" = "saved";
-  for (const { base: binding, content, paused } of updates) {
+  for (const { base: binding, content } of updates) {
     const listed = settledBindingList(io);
     if (listed === null) return "idle";
     // A refresh can hide a disconnected install while an earlier write runs.
@@ -1673,32 +1459,13 @@ async function sendUpdates(
       result = "partial";
       continue;
     }
-    const stateChanged = paused !== binding.paused;
-    if (stateChanged && !supportsPause(io)) return "idle";
-    // A changed rule must stay inactive throughout the edit. Each CAS
-    // spends the version returned by the previous step on this same row.
-    let version = binding.updatedAt;
-    if (stateChanged && paused) {
-      version = await sendPause(io, binding.id, true, version);
-      if (content !== null)
-        io.setHeld((current) => withoutPause(current, binding.id));
-    }
-    if (content !== null) {
-      const seen = bindingsSnapshot(io);
-      const answer = await sendBotConnectorCall(
-        io.client,
-        { op: "bindings.update", binding: { ...content, updatedAt: version } },
-        io.origin,
-      );
-      holdBindings(io, seen, (list) => withAnswer(list, answer.binding));
-      version = answer.binding.updatedAt;
-      if (stateChanged && !paused)
-        io.setHeld((current) => withPauseOnly(current, binding, false));
-    }
-    if (stateChanged && !paused) {
-      if (!supportsPause(io)) return "idle";
-      await sendPause(io, binding.id, false, version);
-    }
+    const seen = bindingsSnapshot(io);
+    const answer = await sendBotConnectorCall(
+      io.client,
+      { op: "bindings.update", binding: content },
+      io.origin,
+    );
+    holdBindings(io, seen, (list) => withAnswer(list, answer.binding));
     io.setHeld(retireTouch(binding.id));
   }
   return result;
@@ -1758,13 +1525,4 @@ function sameNewDraft(left: NewTriggerDraft, right: NewTriggerDraft): boolean {
     left.scopeKey === right.scopeKey &&
     sameTriggers(left.triggers, right.triggers)
   );
-}
-
-function withoutPause(current: Held, id: string): Held {
-  const touch = current.touches[id];
-  if (!Object.hasOwn(current.touches, id) || touch.removed) return current;
-  return {
-    ...current,
-    touches: { ...current.touches, [id]: { ...touch, paused: null } },
-  };
 }

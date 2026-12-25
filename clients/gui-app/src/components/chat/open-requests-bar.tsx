@@ -25,7 +25,10 @@ import {
   useChatDockListFit,
 } from "@/components/chat/chat-dock-overlay-list";
 import { OpenRequestsShownContext } from "@/components/chat/open-requests-shown";
-import type { PermissionSubject } from "@/components/chat/segments/request-card-text";
+import {
+  listeningAsk,
+  type PermissionSubject,
+} from "@/components/chat/segments/request-card-text";
 import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
 import { questionReplyText } from "@/components/chat/segments/request-question-values";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
@@ -115,7 +118,9 @@ function requestTitle(
         KIND_NOUN.input.label
       );
     case "permission": {
-      const approval = request.payload.approval;
+      const { approval, change, listening } = request.payload;
+      if (change !== undefined) return change.question;
+      if (listening !== undefined) return listeningAsk(listening);
       if (approval.kind === "fileEdit") {
         return fileEditPathSummary(
           approval.card.operation,
@@ -427,9 +432,11 @@ function ChildRequestCard(props: {
       client: null,
     };
   }, [chat.hostId, chat.id, scope]);
-  const approval = request.payload.approval;
+  const { approval, listening } = request.payload;
   let subject: PermissionSubject;
-  if (approval.kind === "fileEdit") {
+  if (listening !== undefined) {
+    subject = { kind: "listening", listening };
+  } else if (approval.kind === "fileEdit") {
     subject = {
       kind: "fileEdit",
       paths: approval.card.paths,

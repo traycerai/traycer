@@ -9,14 +9,24 @@ import type {
   ChatRequestSecret,
   ChatRequestSettlement,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import type {
+  ChatRequestChange,
+  ChatRequestListening,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
+import {
+  heardPlace,
+  postsIn24h,
+} from "@/components/chat/external-sender-label";
+import { LEVEL_LABELS } from "@/components/task-bots/bot-channels/listening/listening-levels";
+import { displayTitle } from "@/lib/display-title";
 import { searchableLine } from "@/lib/find-engine/searchable-text";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
 
 /**
  * What a permission is for, as the transcript records it: a tool call, at its
  * approval block, or a file edit, at its stamped `file_change` row with the
- * paths of the rows folded into it. A child's request in its parent's chat
- * has no block and passes the live card's.
+ * paths of the rows folded into it, or more to hear in a place outside. A
+ * child's request in its parent's chat has no block and passes the live card's.
  */
 export type PermissionSubject =
   | { readonly kind: "tool"; readonly segment: ApprovalSegment }
@@ -24,7 +34,25 @@ export type PermissionSubject =
       readonly kind: "fileEdit";
       readonly paths: ReadonlyArray<string>;
       readonly operation: string;
-    };
+    }
+  | { readonly kind: "listening"; readonly listening: ChatRequestListening };
+
+/** What a request to hear more asks for, "#sentry-alerts: Everything". */
+export function listeningAsk(listening: ChatRequestListening): string {
+  const { place, thread, threadTitle, level } = listening;
+  return `${heardPlace({ ...place, thread, threadTitle })}: ${LEVEL_LABELS[level]}`;
+}
+
+/** How much would come, and to whom: "214 posts in 24 h, to Sentry triage", or "". */
+export function listeningVolume(listening: ChatRequestListening): string {
+  const { posts, receiver } = listening;
+  return [
+    posts === null ? "" : postsIn24h(posts),
+    receiver === null ? "" : `to ${displayTitle(receiver.name, "agent")}`,
+  ]
+    .filter((part) => part.length > 0)
+    .join(", ");
+}
 
 /**
  * What a call's card says of it. `call` names a tool and its input; a shell
@@ -110,7 +138,7 @@ export function denialNote(
 }
 
 /**
- * Find's units in a permission or secret card: what is asked for, what stands
+ * Find's units in a permission, change or secret card: what is asked for, what stands
  * under it, and the person's note. The card marks them and the projection
  * counts them, so what is counted is what can be lit; the card's fixed words
  * are in none.
@@ -143,12 +171,32 @@ export function permissionCardFindTexts(
   ];
 }
 
+/** The question before a change in a service, as its card draws it. */
+export function changeCardFindTexts(
+  requestId: string,
+  change: ChatRequestChange,
+): ReadonlyArray<FindUnitText> {
+  return [
+    {
+      unitId: requestCardFindUnitId(requestId, "asked"),
+      text: change.question,
+    },
+    {
+      unitId: requestCardFindUnitId(requestId, "details"),
+      text: change.subject,
+    },
+  ];
+}
+
 function permissionCardWords(subject: PermissionSubject): {
   readonly asked: string;
   readonly details: string;
 } {
   if (subject.kind === "fileEdit") {
     return { asked: "", details: subject.paths.join("\n") };
+  }
+  if (subject.kind === "listening") {
+    return { asked: listeningAsk(subject.listening), details: "" };
   }
   const text = toolPermissionText(subject.segment, null);
   switch (text.kind) {

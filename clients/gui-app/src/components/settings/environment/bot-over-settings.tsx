@@ -13,9 +13,16 @@ import {
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { useUsageBotStatus } from "@/components/task-bots/use-usage-bot-status";
+import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
+import { useEpicParked } from "@/lib/epics/epic-parking";
 import { holdEpicSession } from "@/lib/epics/epic-parking-open-tabs";
+import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { EpicSessionProvider } from "@/providers/epic-session-provider";
+
+/** How long a bot may take to open before the person is told it didn't. */
+const OPEN_DEADLINE_MS = 30_000;
 
 interface HeldBot {
   readonly taskId: string;
@@ -65,10 +72,26 @@ function HeldTask({ bot }: { readonly bot: HeldBot }): ReactNode {
   return (
     <EpicSessionProvider epicId={taskId} tabId={holderId}>
       <EpicViewTabContext.Provider value={holderId}>
+        <EpicSessionGate fallback={null}>
+          <TaskChatsRead taskId={taskId} />
+        </EpicSessionGate>
         <BotOnceReady bot={bot} />
       </EpicViewTabContext.Provider>
     </EpicSessionProvider>
   );
+}
+
+/**
+ * Keeps the task's chats read, as the task's own page does. A task that has no
+ * page here would otherwise never learn which bots it has.
+ */
+function TaskChatsRead({ taskId }: { readonly taskId: string }): ReactNode {
+  return useEpicParked(taskId) ? null : <TaskChatsReader taskId={taskId} />;
+}
+
+function TaskChatsReader({ taskId }: { readonly taskId: string }): ReactNode {
+  useEpicSyncChatRecords(taskId);
+  return null;
 }
 
 function BotOnceReady({ bot }: { readonly bot: HeldBot }): ReactNode {
@@ -77,7 +100,11 @@ function BotOnceReady({ bot }: { readonly bot: HeldBot }): ReactNode {
   // Once drawn, the window itself says what becomes of the bot.
   const [ready, setReady] = useState(false);
   if (status === "ready" && !ready) setReady(true);
-  const failed = status === "failed" && !ready;
+  const late = useLoadDeadline(
+    status === "pending" && !ready ? bot.holderId : null,
+    OPEN_DEADLINE_MS,
+  );
+  const failed = (status === "failed" || late) && !ready;
   useEffect(() => {
     if (!failed) return;
     toast("Couldn't open this bot");

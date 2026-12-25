@@ -43,6 +43,7 @@ export function AddServices(props: {
         {addable && inChatService ? (
           <button
             type="button"
+            data-add=""
             className="flex items-center gap-2 rounded-b-lg px-2 py-3.5 text-left text-ui-sm text-muted-foreground outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring sm:gap-3.5 sm:px-3.5"
             aria-expanded={opened}
             aria-controls={opened ? id : undefined}
@@ -99,6 +100,7 @@ function ServiceTile(props: AddableService): ReactNode {
       type="button"
       className="flex min-w-0 flex-col items-center gap-1.5 rounded-lg border border-border px-1 pt-2.5 pb-2 text-ui-sm text-foreground transition-colors outline-none hover:bg-foreground/5 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset active:press-scrim disabled:pointer-events-none disabled:opacity-50 sm:gap-2 sm:pt-3 sm:pb-2.5"
       aria-label={`Add to ${name}`}
+      data-service={props.provider}
       disabled={props.disabled}
       onClick={props.onPress}
     >

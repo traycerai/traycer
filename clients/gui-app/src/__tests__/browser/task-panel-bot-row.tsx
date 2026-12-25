@@ -1,5 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { recordNegotiatedStreamMethodVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import { CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import {
   closeBotSettings,
   useBotSettingsDialogStore,
@@ -25,6 +27,10 @@ import {
   slackAppRefusalSchema,
   type SlackAppState,
 } from "@traycer/protocol/environment/connector-slack-app";
+import type {
+  ConnectorPlaceRow,
+  ConnectorPlacesResponse,
+} from "@traycer/protocol/environment/connector-places";
 import type {
   BotChannel,
   ConnectedBotChannel,
@@ -74,6 +80,11 @@ import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-t
 import "@/lib/theme-applier";
 import "@/index.css";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import {
+  SharedTaskCollaboratorsContext,
+  type SharedTaskCollaborators,
+} from "@/hooks/epic/task-shared-reads-context";
+import type { EpicCollaboratorView } from "@/hooks/epics/use-epic-collaborators-query";
 import { createPageQueryClient } from "./page-query-client";
 import { signInTriggerRunner, triggerFormWorld } from "./trigger-form-world";
 
@@ -135,6 +146,7 @@ const EPIC_ID = "bot-row-epic";
 const HOST_ID = "bot-row-host";
 const VIEW_TAB_ID = "bot-row-tab";
 const IDLE_BOT_ID = "bot-row-idle";
+const SETTINGS_WORKER_ID = "bot-row-idle-worker";
 const WORKING_BOT_ID = "bot-row-working";
 const FAILED_BOT_ID = "bot-row-failed";
 const UNCHECKED_BOT_ID = "bot-row-unchecked";
@@ -875,6 +887,12 @@ const SETTINGS_CHANNELS = PARAMS.get("settings-channels");
  * `&settings-slack-app-name=<name>` is what a connected app is called.
  */
 const SETTINGS_SLACK_APP = PARAMS.get("settings-slack-app");
+/**
+ * `&settings-listening=<set|long|none>` answers what the bot hears in Slack:
+ * a channel with a worker and a thread, the same with long names, or nothing
+ * set. Without it the server has no such list.
+ */
+const SETTINGS_LISTENING = PARAMS.get("settings-listening");
 const SETTINGS_NAME_TAKEN = PARAMS.has("settings-name-taken");
 const SETTINGS_NAME_UPDATE_TAKEN = PARAMS.has("settings-name-update-taken");
 const SLACK_INSTALL_KEY = "11111111-1111-4111-8111-111111111111";
@@ -1000,6 +1018,124 @@ function slackAppOf(name: string | null): SlackAppState {
     }
   );
 }
+function placeRow(over: Partial<ConnectorPlaceRow>): ConnectorPlaceRow {
+  return {
+    place: "C1",
+    thread: null,
+    name: "#general",
+    kind: "public",
+    inPlace: null,
+    level: "mentions",
+    receiverChatId: null,
+    posts: null,
+    setBy: null,
+    updatedAt: null,
+    ...over,
+  };
+}
+function placesOf(view: "set" | "all"): ConnectorPlacesResponse {
+  const long = SETTINGS_LISTENING === "long";
+  const alerts = placeRow({
+    place: "C2",
+    name: long
+      ? "#production-sentry-alerts-for-the-payments-and-billing-services"
+      : "#sentry-alerts",
+    level: "everything",
+    receiverChatId: "bot-row-idle-worker",
+    posts: { count: long ? 1_214 : 214, more: false },
+    setBy: {
+      how: "set",
+      name: long ? "Maximiliana Featherstonehaugh-Cholmondeley" : "Mia Chen",
+    },
+    updatedAt: CONNECTOR_STAMP,
+  });
+  const deploy = placeRow({
+    place: "C3",
+    thread: "1.1",
+    name: long
+      ? "Deploy failed on main after the third retry and nobody knows why"
+      : "Deploy failed on main",
+    inPlace: long ? "#engineering-platform-and-infrastructure" : "#eng",
+    level: "replies",
+    receiverChatId: "bot-row-idle-thread",
+    setBy: { how: "asked", name: "Dana Reed" },
+    updatedAt: CONNECTOR_STAMP,
+  });
+  const none = SETTINGS_LISTENING === "none";
+  const set = {
+    places: none ? [] : [alerts],
+    threads: none ? [] : [deploy],
+    counts: none ? { places: 0, threads: 0 } : { places: 5, threads: 12 },
+    levels: {
+      place: ["mentions", "replies", "everything"],
+      thread: ["mentions", "replies"],
+    },
+    nextCursor: null,
+  } satisfies ConnectorPlacesResponse;
+  if (view === "set") return set;
+  return {
+    ...set,
+    places: [
+      alerts,
+      ...["#general", "#eng", "#incidents", "#releases"].map((name, index) =>
+        placeRow({ place: `C${String(index + 4)}`, name }),
+      ),
+    ],
+    threads: [
+      deploy,
+      ...Array.from({ length: 11 }, (_, index) =>
+        placeRow({
+          place: "C5",
+          thread: `2.${String(index)}`,
+          name: `Which release has fix ${String(index + 1)}?`,
+          inPlace: "#eng",
+          level: "replies",
+        }),
+      ),
+    ],
+  };
+}
+function connectorPlacesAnswer(
+  view: "set" | "all",
+): BotConnectorSettingsResult {
+  const page = SETTINGS_LISTENING === null ? null : placesOf(view);
+  return { kind: "ok", answer: { op: "places.list", page } };
+}
+/**
+ * Who can message in Slack. `settings-listening=refused`: to someone the server
+ * keeps it from.
+ */
+function connectorPeopleAnswer(
+  op: "service-audience.get" | "people.list",
+): BotConnectorSettingsResult {
+  if (SETTINGS_LISTENING === "refused") return { kind: "not_found" };
+  const long = SETTINGS_LISTENING === "long";
+  if (op === "service-audience.get")
+    return {
+      kind: "ok",
+      answer: {
+        op,
+        audience: { audience: long ? "approved" : "anyone", updatedAt: null },
+      },
+    };
+  return {
+    kind: "ok",
+    answer: {
+      op,
+      people: long
+        ? [
+            {
+              person: "U1",
+              displayName: "Maximiliana Featherstonehaugh-Cholmondeley",
+              username: "maximiliana.featherstonehaugh",
+              answer: "yes",
+              answeredAt: CONNECTOR_STAMP,
+            },
+          ]
+        : [],
+    },
+  };
+}
 const SLACK_CONNECTED: SlackConnectedChannel = {
   provider: "slack",
   state: "connected",
@@ -1112,6 +1248,29 @@ const SLACK_BINDINGS: ConnectorBindingDetails[] = SLACK_CHANNEL_OPTIONS.map(
   }),
 ).slice(0, SLACK_BINDING_COUNT);
 const connectorOperations: string[] = [];
+/** Who made the bot's triggers, for the window's rows. */
+const SAM: EpicCollaboratorView = {
+  key: `user:${OWNER_ID}`,
+  userId: OWNER_ID,
+  displayName: "Sam Rivera",
+  email: "",
+  handle: "",
+  avatarUrl: null,
+  role: "editor",
+  accessSource: "direct-user",
+  teamId: null,
+  teamName: null,
+};
+const PEOPLE: SharedTaskCollaborators = {
+  epicId: EPIC_ID,
+  collaborators: {
+    directUsers: [SAM],
+    teams: [],
+    ownerTeam: null,
+    flatRows: [SAM],
+  },
+};
+
 /** `&settings-triggers=<scene>` gives the bot Sentry triggers, see the world. */
 const SETTINGS_TRIGGERS = PARAMS.get("settings-triggers");
 const TRIGGER_WORLD =
@@ -1126,6 +1285,8 @@ const TRIGGER_WORLD =
           botChatId: IDLE_BOT_ID,
         },
         viewerId: VIEWER_ID,
+        authorId: OWNER_ID,
+        workerId: SETTINGS_WORKER_ID,
       });
 /** The Slack rules as the server holds them: the dialog sends each change. */
 let slackBindings: ConnectorBindingDetails[] = SLACK_BINDINGS;
@@ -1241,6 +1402,41 @@ function connectorChannels(): BotChannel[] {
     : [SLACK_CONNECTED, TEAMS_DISABLED];
 }
 
+function connectorBindings(): ConnectorBindingDetails[] {
+  return SETTINGS_CHANNELS === null ? [] : slackBindings;
+}
+
+function connectorBindingAnswer(
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult {
+  switch (request.op) {
+    case "bindings.list":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          bindings: connectorBindings(),
+          supportsPause: true,
+        },
+      };
+    case "bindings.create":
+    case "bindings.update": {
+      const stored: ConnectorBindingDetails = {
+        ...request.binding,
+        paused: false,
+        origin: "manual",
+      };
+      slackBindings = [
+        ...slackBindings.filter((binding) => binding.id !== stored.id),
+        stored,
+      ];
+      return { kind: "ok", answer: { op: request.op, binding: stored } };
+    }
+    default:
+      return { kind: "unavailable" };
+  }
+}
+
 /**
  * The bot's connector settings as the server answers them for a bot whose
  * Slack is not connected yet, on a server without the trigger descriptors
@@ -1258,28 +1454,6 @@ function connectorAnswer(
           channels: connectorChannels(),
         },
       };
-    case "bindings.list":
-      return {
-        kind: "ok",
-        answer: {
-          op: request.op,
-          bindings: SETTINGS_CHANNELS === null ? [] : slackBindings,
-          supportsPause: true,
-        },
-      };
-    case "bindings.create":
-    case "bindings.update": {
-      const stored: ConnectorBindingDetails = {
-        ...request.binding,
-        paused: false,
-        origin: "manual",
-      };
-      slackBindings = [
-        ...slackBindings.filter((binding) => binding.id !== stored.id),
-        stored,
-      ];
-      return { kind: "ok", answer: { op: request.op, binding: stored } };
-    }
     case "options.list":
       return {
         kind: "ok",
@@ -1298,6 +1472,11 @@ function connectorAnswer(
         kind: "ok",
         answer: { op: request.op, slackApp: slackAppOf(SETTINGS_SLACK_APP) },
       };
+    case "places.list":
+      return connectorPlacesAnswer(request.query.view);
+    case "service-audience.get":
+    case "people.list":
+      return connectorPeopleAnswer(request.op);
     case "descriptors.list":
       return connectorDescriptorAnswer(request);
     case "mentions.list":
@@ -1307,7 +1486,7 @@ function connectorAnswer(
     case "mention-name.update":
       return connectorMentionAnswer(request);
     default:
-      return { kind: "unavailable" };
+      return connectorBindingAnswer(request);
   }
 }
 
@@ -1358,7 +1537,6 @@ if (WITH_SETTINGS_DIALOG && SETTINGS_TRIGGERS === null) {
 }
 
 const SETTINGS_THREAD_ID = "bot-row-idle-thread";
-const SETTINGS_WORKER_ID = "bot-row-idle-worker";
 const SETTINGS_BOT_DESCRIPTION =
   "Reviews pull requests for the payments service and reports what needs a fix before merge.";
 
@@ -1398,6 +1576,10 @@ if (WITH_SETTINGS_DIALOG) {
           hostId: HOST_ID,
           userId: OWNER_ID,
           parentId: SETTINGS_THREAD_ID,
+          title:
+            SETTINGS_LISTENING === "long"
+              ? "Payments and billing alerts, first look"
+              : "Notes worker",
         }),
       },
     },
@@ -1409,6 +1591,18 @@ if (WITH_SETTINGS_DIALOG) {
     chatRecordListAuthoritative: true,
   }));
 }
+
+// From this line on a chat can propose triggers, so the window offers to ask.
+if (SETTINGS_TRIGGERS !== null)
+  recordNegotiatedStreamMethodVersions(
+    HOST_ID,
+    new Map([
+      [
+        "chat.subscribe",
+        { major: 1, minor: CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR },
+      ],
+    ]),
+  );
 
 /** The menu's New thread shows from `epic.createChat` 1.6 on, Archive from `epic.setChatArchived`. */
 recordNegotiatedHostManifest(HOST_ID, {
@@ -1597,7 +1791,11 @@ export function BotRowFixture(): ReactNode {
           {WITH_SETTINGS_DIALOG ? (
             <EpicViewTabContext value={VIEW_TAB_ID}>
               <BotConnectorSettingsClientContext value={CONNECTOR_CLIENT}>
-                <BotSettingsDialogMount epicId={EPIC_ID} />
+                <SharedTaskCollaboratorsContext
+                  value={SETTINGS_TRIGGERS === null ? null : PEOPLE}
+                >
+                  <BotSettingsDialogMount epicId={EPIC_ID} />
+                </SharedTaskCollaboratorsContext>
               </BotConnectorSettingsClientContext>
             </EpicViewTabContext>
           ) : null}

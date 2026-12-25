@@ -32,7 +32,10 @@ import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
-import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
+import type {
+  ConnectorBindingSchema,
+  ConnectorProviderId,
+} from "@traycer/protocol/environment/connector-bindings";
 import type {
   ConnectorBindingDetails,
   ConnectorBindingWrite,
@@ -40,6 +43,12 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { ConnectorBindingStateWrite } from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  NO_PLACES,
+  answerPlaces,
+  isPlacesRequest,
+  type PlacesState,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
 import {
   BotConnectorSettingsClientContext,
@@ -96,19 +105,6 @@ export const PUSH_WITH_MENTION_DESCRIPTOR: ConnectorBindingSchema = {
       addressesBot: false,
       parameters: [{ key: "branch", type: "string", required: true }],
     },
-    {
-      kind: "mention",
-      label: "Mention",
-      sender: "human",
-      requiresExistingConversation: false,
-      addressesBot: true,
-      parameters: [],
-    },
-  ],
-};
-export const MENTION_ONLY_DESCRIPTOR: ConnectorBindingSchema = {
-  scopeKinds: ["repo"],
-  triggers: [
     {
       kind: "mention",
       label: "Mention",
@@ -277,7 +273,7 @@ export interface OptionsPage {
   readonly nextCursor: string | null;
 }
 
-export interface ServerState {
+export interface ServerState extends PlacesState {
   bindings: ConnectorBindingDetails[];
   descriptors: ConnectorTriggerDescriptors | null;
   supportsPause: boolean;
@@ -482,6 +478,7 @@ export function createServer(init: Partial<ServerState>): Server {
     optionsHolds: [],
     webhook: null,
     intercept: null,
+    ...NO_PLACES,
     ...init,
   };
   const requests: BotConnectorSettingsRequest[] = [];
@@ -521,7 +518,9 @@ export function createServer(init: Partial<ServerState>): Server {
         );
         return { kind: "ok", answer: { op: "bindings.remove" } };
       default:
-        return webhookAnswer(state, request);
+        return isPlacesRequest(request)
+          ? answerPlaces(state, request)
+          : webhookAnswer(state, request);
     }
   };
   const respond = async (
@@ -643,10 +642,6 @@ export function bindingsKey(server: Server) {
   return botConnectorQueryKeys.bindings(readScope(server.client), BOT);
 }
 
-export function descriptorsKey(server: Server) {
-  return botConnectorQueryKeys.descriptors(readScope(server.client), BOT);
-}
-
 function providerDescriptor(
   provider: ConnectorTriggerDescriptors["providers"][number]["provider"],
   bindingSchema: ConnectorBindingSchema,
@@ -665,34 +660,6 @@ export function linearDescriptors(
       ]),
     ],
   };
-}
-
-export function githubDescriptors(
-  bindingSchema: ConnectorBindingSchema,
-): ConnectorTriggerDescriptors {
-  return {
-    providers: [
-      providerDescriptor("github", bindingSchema, [
-        { installKey: "G1", accountDisplayName: "acme-org" },
-        { installKey: "G2", accountDisplayName: "octo-org" },
-      ]),
-    ],
-  };
-}
-
-export async function refreshDescriptors(
-  queryClient: QueryClient,
-  server: Server,
-  descriptors: ConnectorTriggerDescriptors,
-): Promise<void> {
-  server.state.descriptors = descriptors;
-  const reads = only(server, "descriptors.list").length;
-  await act(async () => {
-    await queryClient.invalidateQueries({ queryKey: descriptorsKey(server) });
-  });
-  await waitFor(() =>
-    expect(only(server, "descriptors.list").length).toBeGreaterThan(reads),
-  );
 }
 
 export function cachedTriggers(queryClient: QueryClient, server: Server) {
@@ -752,7 +719,12 @@ export interface MountOptions {
   readonly injected: boolean;
   readonly bot: ConnectorBotKey;
   readonly services: readonly BotTriggerServiceAdvertisement[];
-  readonly onConnectors: (provider: string) => void;
+  readonly onConnectors: (provider: ConnectorProviderId) => void;
+  readonly onReconnect?: (provider: ConnectorProviderId) => void;
+  /** Given, the section offers "Ask in chat", as the editor does. */
+  readonly onAsk?: (() => void) | null;
+  readonly sandboxRemoved?: boolean;
+  readonly projectOff?: (binding: ConnectorBindingDetails) => boolean;
   readonly canEdit?: boolean;
   /** When set, this client is the session instead of `server.client`. */
   readonly client?: FakeClient;
@@ -803,11 +775,14 @@ function Harness(props: MountOptions) {
         Run captured
       </button>
       <BotTriggersSection
+        onAsk={props.onAsk}
         controller={controller}
         hostId={BOT_HOST}
         bot={props.bot}
-        projectOff={() => false}
+        sandboxRemoved={props.sandboxRemoved}
+        projectOff={props.projectOff ?? (() => false)}
         onConnectors={props.onConnectors}
+        onReconnect={props.onReconnect ?? (() => undefined)}
       />
     </>
   );
@@ -893,16 +868,17 @@ export function signOut(): void {
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 }
 
-export async function githubCards(): Promise<
-  readonly [HTMLElement, HTMLElement]
-> {
-  const cards = await screen.findAllByTestId("bot-trigger-service-github");
-  const first = cards.at(0);
-  const second = cards.at(1);
-  if (first === undefined || second === undefined || cards.length !== 2) {
-    throw new Error("expected one GitHub card for each account");
-  }
-  return [first, second];
+/** Radix's select: open with the keyboard, then commit the named option. */
+export function openCombobox(name: string): void {
+  fireEvent.keyDown(screen.getByRole("combobox", { name }), {
+    key: "ArrowDown",
+  });
+}
+
+export function chooseOption(name: string): void {
+  const item = screen.getByRole("option", { name });
+  fireEvent.focus(item);
+  fireEvent.keyDown(item, { key: "Enter" });
 }
 
 /**
@@ -934,12 +910,6 @@ export function branchInput(): HTMLInputElement {
   return namedInput("Branch");
 }
 
-export function nth(list: readonly HTMLElement[], index: number): HTMLElement {
-  const element = list.at(index);
-  if (element === undefined) throw new Error(`no element at ${index}`);
-  return element;
-}
-
 export function isChecked(element: HTMLElement): boolean {
   return element.getAttribute("aria-checked") === "true";
 }
@@ -962,8 +932,9 @@ export function controlDisabled(element: HTMLElement): boolean {
 
 /** The list "Add by hand" shows, opened if it is closed. */
 export async function showServices(): Promise<HTMLElement> {
-  const add = await screen.findByRole("button", { name: "Add by hand" });
-  if (add.getAttribute("aria-expanded") === "false") fireEvent.click(add);
+  const open = screen.queryByRole("list", { name: "Services" });
+  if (open !== null) return open;
+  fireEvent.click(await screen.findByRole("button", { name: "Add by hand" }));
   return screen.findByRole("list", { name: "Services" });
 }
 
@@ -980,12 +951,21 @@ export async function scopeLoaded(name: string): Promise<HTMLElement> {
   return within(trigger).findByTestId(/^bot-trigger-scope-/);
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Matches the Edit button of a row by its place (or `<service>, <place>`). */
+export function editName(place: string): RegExp {
+  return new RegExp(`^Edit (?:.+?, )?${escapeRegExp(place)}(?:$|,| · )`);
+}
+
 /** Presses Edit on the stored row of `place`, once that row can be edited. */
 export async function openEdit(
   user: UserEvent,
   place: string,
 ): Promise<HTMLElement> {
-  const edit = await screen.findByRole("button", { name: `Edit ${place}` });
+  const edit = await screen.findByRole("button", { name: editName(place) });
   await waitFor(() => expect(controlDisabled(edit)).toBe(false));
   await user.click(edit);
   return screen.findByRole("group", { name: /^Edit .+ trigger$/ });
@@ -1017,15 +997,6 @@ export async function choosePlace(
 ): Promise<void> {
   await openPlaces(user, provider);
   await user.click(await screen.findByRole("option", { name: label }));
-}
-
-export async function removeBinding(
-  user: UserEvent,
-  bindingId: string,
-): Promise<void> {
-  await user.click(
-    await screen.findByTestId(`bot-trigger-remove-${bindingId}`),
-  );
 }
 
 /** Resolves when `resolve` is called, so a test can hold one answer back. */

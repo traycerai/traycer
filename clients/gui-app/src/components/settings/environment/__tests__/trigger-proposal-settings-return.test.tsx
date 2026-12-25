@@ -19,6 +19,7 @@ import {
 } from "./environment-connectors-support";
 import {
   connectedOAuthAuthnServer,
+  sentryServiceRow,
   serverDeclaration,
   startedOAuthAuthnServer,
 } from "./environment-connectors-plain-row-support";
@@ -28,7 +29,10 @@ import {
   wireEnvelope,
   wireJson,
 } from "./connector-return-runtime-test-support";
-import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
+import {
+  CONNECTOR_ACCESS_ENDED,
+  type EnvironmentConnectorSummary,
+} from "@traycer/protocol/environment/connector-installs";
 import type { GithubChoice } from "@/hooks/environment/use-github-connect";
 
 const EVENTS_INSTALL_KEY = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
@@ -294,6 +298,8 @@ describe("Settings return evidence for a trigger proposal", () => {
         harness.queryClient
           .getQueriesData({
             queryKey: ["environment", "connector-services"],
+            // What Slack's row adds is a read of its own under the same key.
+            predicate: ({ queryKey }) => queryKey.at(-1) !== "slack",
           })
           .map(([, data]) => data),
       ).toMatchObject([{ value: { connectors: [trip.toolsOnly] } }]),
@@ -379,6 +385,46 @@ describe("Settings return evidence for a trigger proposal", () => {
     await screen.findByRole("button", { name: "Cancel" });
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(onReturn).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it("starts a new sign-in for a service whose access ended, and does not finish on its own", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+      wireJson(200, {
+        connectors: [
+          sentryServiceRow({
+            status: "disconnected",
+            statusReason: CONNECTOR_ACCESS_ENDED,
+            approval: null,
+            tools: null,
+          }),
+        ],
+      }),
+    );
+    const { wire, runtime } = await mountConnectorReturns(harness, {});
+    const onReturn = vi.fn<(connected: boolean) => void>();
+    render(
+      <ConnectorSettingsVisit
+        intent={visitIntent("sentry")}
+        onReturn={onReturn}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    const press = await screen.findByRole("button", {
+      name: "Continue in browser",
+    });
+    await waitFor(() => expect(press).toHaveProperty("disabled", false));
+    expect(onReturn).not.toHaveBeenCalled();
+
+    await userEvent.click(press);
+
+    await waitFor(() => expect(runtime.opened).toHaveLength(1));
+    expect(wire.prepares()).toHaveLength(1);
+    expect(onReturn).not.toHaveBeenCalled();
   });
 
   it("reports A then replacement B across a second Refresh while the service read is pending", async () => {

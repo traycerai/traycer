@@ -5,7 +5,6 @@ import {
   dialogState,
   host,
   openDialogAtTab,
-  saveTriggersButton,
   setupDialogChannelsHooks,
   writesSettled,
 } from "./bot-settings-dialog-channels-support";
@@ -32,6 +31,7 @@ import {
   isChecked,
   opsOf,
   type Server,
+  addTile,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { openService } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
@@ -318,17 +318,12 @@ describe("a bot whose sandbox was removed", () => {
 
     const triggers = showTriggers();
     expect(triggers.textContent).toContain(REMOVED);
-    expect(buttonNames(triggers)).toEqual(["Edit repo:G1", "Remove repo:G1"]);
+    const remove =
+      "Remove GitHub (acme-org), 1 repository · Push, Branch: main";
+    expect(buttonNames(triggers)).toEqual([remove]);
     expect(within(triggers).queryByRole("switch")).toBeNull();
-    expect(
-      buttonOf(within(triggers).getByRole("button", { name: "Edit repo:G1" }))
-        .disabled,
-    ).toBe(true);
-    await user.click(
-      within(triggers).getByRole("button", { name: "Remove repo:G1" }),
-    );
+    await user.click(within(triggers).getByRole("button", { name: remove }));
 
-    await user.click(saveTriggersButton());
     await waitFor(() =>
       expect(
         opsOf(server, "bindings.remove").map((op) => op.query.bindingId),
@@ -361,11 +356,12 @@ describe("a bot whose sandbox was removed", () => {
     const channels = screen.getByRole("tabpanel", { name: "Channels" });
     if (slackApp.state === "connected") {
       await user.click(
-        await within(channels).findByRole("switch", { name: "Slack" }),
+        await within(channels).findByRole("button", { name: "More for Slack" }),
       );
       await user.click(
-        await screen.findByRole("button", { name: "Disconnect" }),
+        await screen.findByRole("menuitem", { name: "Remove from Slack" }),
       );
+      await user.click(await screen.findByRole("button", { name: "Remove" }));
     } else {
       await user.click(
         await within(channels).findByRole("button", { name: "Cancel" }),
@@ -473,9 +469,8 @@ describe("a bot whose sandbox was removed", () => {
     openDialogAtTab(connectedServer(), OWNER_ID, false, "channels");
 
     const channels = screen.getByRole("tabpanel", { name: "Channels" });
-    const connect = await within(channels).findByRole("button", {
-      name: "Connect Discord",
-    });
+    await within(channels).findByRole("button", { name: "Add" });
+    const connect = await addTile(userEvent.setup(), "Discord");
     expect(buttonOf(connect).disabled).toBe(false);
     const triggers = showTriggers();
     expect(buttonNames(triggers)).toContain("Add by hand");
@@ -563,7 +558,7 @@ describe("a bot whose sandbox was removed", () => {
     expect(buttonNames(triggers)).toEqual(["Retry"]);
   });
 
-  it("drops an unfinished new trigger and saves a removal beside it", async () => {
+  it("drops an unfinished new trigger, and a removal after that still goes out", async () => {
     taskHosts.view = listed(SANDBOX);
     const server = connectedServer();
     openDialogAtTab(server, OWNER_ID, false, "triggers");
@@ -577,9 +572,10 @@ describe("a bot whose sandbox was removed", () => {
     await waitFor(() => expect(draft.isConnected).toBe(false));
     const triggers = screen.getByRole("tabpanel", { name: "Triggers" });
     await user.click(
-      within(triggers).getByRole("button", { name: "Remove repo:G1" }),
+      within(triggers).getByRole("button", {
+        name: /^Remove GitHub \(acme-org\), /,
+      }),
     );
-    await user.click(saveTriggersButton());
 
     await waitFor(() =>
       expect(opsOf(server, "bindings.remove")).toHaveLength(1),
@@ -617,22 +613,17 @@ describe("a bot whose sandbox was removed", () => {
     const triggers = screen.getByRole("tabpanel", { name: "Triggers" });
     const user = userEvent.setup();
 
-    const edit = await within(triggers).findByRole("button", {
-      name: /^Edit /,
+    const remove = await within(triggers).findByRole("button", {
+      name: /^Remove /,
     });
-    await user.click(edit);
-    expect(buttonOf(edit).disabled).toBe(true);
     expect(
-      within(triggers).queryByRole("group", { name: / trigger$/ }),
+      within(triggers).queryByRole("button", { name: /^Edit / }),
     ).toBeNull();
     expect(
       within(triggers).queryByRole("button", { name: "Add by hand" }),
     ).toBeNull();
 
-    await user.click(
-      within(triggers).getByRole("button", { name: /^Remove / }),
-    );
-    await user.click(within(triggers).getByRole("button", { name: /^Save/ }));
+    await user.click(remove);
 
     await waitFor(() => {
       expect(opsOf(server, "bindings.remove")).toMatchObject([
@@ -679,8 +670,7 @@ describe("a bot whose sandbox was removed", () => {
     });
     expect(buttonOf(remove).disabled).toBe(true);
     expect(
-      buttonOf(within(triggers).getByRole("button", { name: /^Edit / }))
-        .disabled,
-    ).toBe(true);
+      within(triggers).queryByRole("button", { name: /^Edit / }),
+    ).toBeNull();
   });
 });

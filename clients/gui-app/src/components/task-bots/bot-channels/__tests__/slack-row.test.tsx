@@ -12,14 +12,17 @@ import type {
   SlackAppRefusal,
   SlackAppState,
 } from "@traycer/protocol/environment/connector-slack-app";
+import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
 import {
   BOT,
   DISABLED_SLACK,
   EDITABLE,
   ENABLED_SLACK,
   NOT_CONNECTED_SLACK,
+  addTile,
   buttonNamed,
   buttonOf,
   createServer,
@@ -27,11 +30,12 @@ import {
   mount,
   opsOf,
   sectionLoaded,
-  type HarnessOptions,
+  slackService,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
 import { setupBotChannelsHooks } from "./bot-channels-support";
+import { slackPage } from "./slack-page-mock";
 
 setupBotChannelsHooks();
 
@@ -40,8 +44,10 @@ const INSTALL_KEY = "22222222-2222-4222-8222-222222222222";
 const OPEN_URL = "https://slack.com/app_redirect?app=A1&team=T1";
 const INSTALL_URL = "https://slack.com/oauth/v2/authorize?client_id=1";
 
-const CONNECT_FAILED = "Couldn't connect. Try again.";
-const DISCONNECT_FAILED = "Couldn't disconnect. Try again.";
+const CONNECT_FAILED = "Couldn't connect.";
+const CANCEL_FAILED = "Couldn't cancel. Try again.";
+const REMOVE_FAILED = "Couldn't remove it. Try again.";
+const TURNED_DOWN = "A Slack admin turned this down.";
 const NONE: SlackAppState = { state: "none", refusal: null };
 const SIGN_IN: SlackAppState = { state: "sign_in" };
 const CONNECTED: SlackAppState = {
@@ -75,61 +81,47 @@ function connectAnswer(slackApp: SlackAppState): BotConnectorSettingsResult {
   return { kind: "ok", answer: { op: "slack-app.connect", slackApp } };
 }
 
-type Trip = Parameters<NonNullable<HarnessOptions["onConnect"]>>;
-
-/** The dialog's Connect seam, held open: the test returns from Slack's page. */
-function slackPage(): {
-  readonly trips: Trip[];
-  readonly options: HarnessOptions;
-  /** The person comes back with Slack connected. */
-  readonly signedIn: (trip: number) => void;
-  /** The person leaves Slack's page without finishing. */
-  readonly cancel: (trip: number) => void;
-} {
-  const trips: Trip[] = [];
-  const tripAt = (index: number): Trip => {
-    const trip = trips.at(index);
-    if (trip === undefined) throw new Error(`no trip ${index}`);
-    return trip;
-  };
-  return {
-    trips,
-    options: {
-      ...EDITABLE,
-      onConnect: (...trip) => {
-        trips.push(trip);
-      },
-    },
-    signedIn: (index) => {
-      act(() => tripAt(index)[1]());
-    },
-    cancel: (index) => {
-      const options = tripAt(index)[2];
-      if (options === undefined) throw new Error("no way to cancel");
-      act(() => options.onCancel());
-    },
-  };
+/** Ends a trip to Slack's page that the row asked for. */
+function endTrip(
+  index: number,
+  end: "connected" | "cancelled" | "failed",
+): void {
+  const trip = slackPage.trips.at(index);
+  if (trip === undefined) throw new Error(`no trip ${index}`);
+  act(() => trip.onEnd(end));
 }
 
-const ANY_FUNCTION: unknown = expect.any(Function);
-const SLACK_TRIP = [
-  "slack",
-  ANY_FUNCTION,
-  { reconnect: true, onCancel: ANY_FUNCTION },
-];
-
-function slackSwitch(): HTMLElement {
-  return screen.getByRole("switch", { name: "Slack" });
+/** The tile that adds the bot to Slack; null while Slack has a row. */
+function tile(): HTMLElement | null {
+  return screen.queryByRole("button", { name: "Add to Slack" });
 }
 
-function findSlackSwitch(): Promise<HTMLElement> {
-  return screen.findByRole("switch", { name: "Slack" });
+function findTile(): Promise<HTMLElement> {
+  return screen.findByRole("button", { name: "Add to Slack" });
 }
 
-async function slackSwitchOn(): Promise<void> {
-  await waitFor(() => {
-    expect(isChecked(slackSwitch())).toBe(true);
+/** The row's "⋯", which only a bot in Slack has. */
+function more(): HTMLElement | null {
+  return screen.queryByRole("button", { name: "More for Slack" });
+}
+
+async function inSlack(): Promise<void> {
+  await screen.findByRole("button", { name: "More for Slack" });
+}
+
+async function askToRemove(user: UserEvent): Promise<HTMLElement> {
+  await user.click(buttonNamed("More for Slack"));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Remove from Slack" }),
+  );
+  return screen.findByRole("dialog", {
+    name: "Remove @Triage Bot from Slack?",
   });
+}
+
+async function remove(user: UserEvent): Promise<void> {
+  const asked = await askToRemove(user);
+  await user.click(within(asked).getByRole("button", { name: "Remove" }));
 }
 
 /** Moves the fake clock, with the reads and writes it lets through. */
@@ -143,10 +135,10 @@ function reads(server: Server): number {
   return opsOf(server, "slack-app.get").length;
 }
 
-/** Presses the switch under fake timers and waits for Connect to be sent. */
+/** Presses the tile under fake timers and waits for Connect to be sent. */
 async function pressConnect(server: Server): Promise<void> {
   act(() => {
-    fireEvent.click(slackSwitch());
+    fireEvent.click(buttonNamed("Add to Slack"));
   });
   // The picture step before the request is real async work, which the fake
   // clock does not drive.
@@ -173,11 +165,12 @@ describe("a bot that answers in Slack with its handle", () => {
     expect(
       within(panel).getByRole("button", { name: "Edit handle" }).textContent,
     ).toBe("@triage-bot");
-    expect(isChecked(slackSwitch())).toBe(true);
+    expect(isChecked(screen.getByRole("switch", { name: "Slack" }))).toBe(true);
+    expect(tile()).toBeNull();
   });
 });
 
-describe("turning a bot's own Slack app on", () => {
+describe("adding a bot's own Slack app", () => {
   it("connects on one press, with no Save, and shows the app", async () => {
     const server = createServer({
       channels: [DISABLED_SLACK],
@@ -185,14 +178,13 @@ describe("turning a bot's own Slack app on", () => {
     });
     const user = userEvent.setup();
     mount(server, EDITABLE);
-    const toggle = await findSlackSwitch();
-    expect(isChecked(toggle)).toBe(false);
 
-    await user.click(toggle);
+    await user.click(await findTile());
 
-    await slackSwitchOn();
+    await inSlack();
     expect(screen.getByText("@Triage Bot")).not.toBeNull();
     expect(buttonNamed("Open in Slack")).not.toBeNull();
+    expect(screen.queryByRole("switch", { name: "Slack" })).toBeNull();
     expect(opsOf(server, "slack-app.connect")).toEqual([
       { op: "slack-app.connect", bot: BOT },
     ]);
@@ -207,18 +199,18 @@ describe("turning a bot's own Slack app on", () => {
       slackAppConnectGate: gate.promise,
     });
     const view = mount(server, EDITABLE);
-    const toggle = await findSlackSwitch();
+    const add = await findTile();
 
     act(() => {
-      fireEvent.click(toggle);
-      fireEvent.click(toggle);
+      fireEvent.click(add);
+      fireEvent.click(add);
     });
     await waitFor(() => {
       expect(opsOf(server, "slack-app.connect").length).toBeGreaterThan(0);
     });
     act(() => gate.resolve());
 
-    await slackSwitchOn();
+    await inSlack();
     await waitFor(() => {
       expect(view.queryClient.isMutating()).toBe(0);
     });
@@ -234,10 +226,9 @@ describe("turning a bot's own Slack app on", () => {
       });
       mount(server, EDITABLE);
 
-      const toggle = await findSlackSwitch();
-
-      expect(isChecked(toggle)).toBe(false);
-      expect(screen.getByRole("alert").textContent).toBe(line);
+      expect(await screen.findByText(line)).not.toBeNull();
+      expect(more()).toBeNull();
+      expect(tile()).toBeNull();
     },
   );
 });
@@ -245,12 +236,12 @@ describe("turning a bot's own Slack app on", () => {
 describe("a Connect that fails", () => {
   it.each<[string, SlackAppState, BotConnectorSettingsResult]>([
     ["with no answer", NONE, { kind: "unavailable" }],
+    ["with no app and no reason", NONE, connectAnswer(NONE)],
     [
       "after an earlier refusal",
       { state: "none", refusal: "admin_denied" },
       { kind: "unavailable" },
     ],
-    ["with no app and no reason", NONE, connectAnswer(NONE)],
   ])("says so %s, and the next press clears it", async (_n, before, result) => {
     let answer: SlackAppState | BotConnectorSettingsResult = result;
     const server = createServer({
@@ -259,18 +250,25 @@ describe("a Connect that fails", () => {
       onSlackAppConnect: () => answer,
     });
     const user = userEvent.setup();
-    mount(server, EDITABLE);
+    const view = mount(server, EDITABLE);
 
-    await user.click(await findSlackSwitch());
+    await user.click(
+      before === NONE
+        ? await findTile()
+        : await screen.findByRole("button", { name: "Try again" }),
+    );
+    await waitFor(() => {
+      expect(opsOf(server, "slack-app.connect")).toHaveLength(1);
+      expect(view.queryClient.isMutating()).toBe(0);
+    });
 
     expect(await screen.findByText(CONNECT_FAILED)).not.toBeNull();
-    expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(isChecked(slackSwitch())).toBe(false);
+    expect(more()).toBeNull();
 
     answer = CONNECTED;
-    await user.click(slackSwitch());
-    await slackSwitchOn();
-    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(buttonNamed("Try again"));
+    await inSlack();
+    expect(screen.queryByText(CONNECT_FAILED)).toBeNull();
   });
 
   it("says nothing when the app was made all the same", async () => {
@@ -285,10 +283,10 @@ describe("a Connect that fails", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
-    await user.click(await findSlackSwitch());
+    await user.click(await findTile());
 
-    await slackSwitchOn();
-    expect(screen.queryByRole("alert")).toBeNull();
+    await inSlack();
+    expect(screen.queryByText(CONNECT_FAILED)).toBeNull();
   });
 });
 
@@ -330,50 +328,48 @@ describe("a Connect that Slack refuses", () => {
       await advance(10);
 
       expect(view.queryClient.isMutating()).toBe(0);
-      expect(screen.getByRole("alert").textContent).toBe(line);
-      expect(isChecked(slackSwitch())).toBe(false);
+      expect(screen.getByText(line)).not.toBeNull();
+      expect(more()).toBeNull();
     },
   );
 
-  it("drops the reason on the next press, also once that press's app is disconnected", async () => {
+  it("drops the reason on the next press, also once that press's app is removed", async () => {
     let answer: SlackAppState | BotConnectorSettingsResult = connectAnswer({
       state: "none",
-      refusal: "app_limit",
+      refusal: "admin_denied",
     });
-    const server = refusingServer("app_limit", {
+    const server = refusingServer("admin_denied", {
       onSlackAppConnect: () => answer,
     });
     const user = userEvent.setup();
     mount(server, EDITABLE);
-    await user.click(await findSlackSwitch());
-    expect(await screen.findByRole("alert")).not.toBeNull();
+    await user.click(await findTile());
+    expect(await screen.findByText(TURNED_DOWN)).not.toBeNull();
 
     answer = CONNECTED;
-    await user.click(slackSwitch());
-    await slackSwitchOn();
-    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(buttonNamed("Try again"));
+    await inSlack();
+    expect(screen.queryByText(TURNED_DOWN)).toBeNull();
 
-    await user.click(slackSwitch());
-    await user.click(await screen.findByRole("button", { name: "Disconnect" }));
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(isChecked(slackSwitch())).toBe(false);
-    });
-    expect(screen.queryByRole("alert")).toBeNull();
+    await remove(user);
+    expect(await findTile()).not.toBeNull();
+    expect(screen.queryByText(TURNED_DOWN)).toBeNull();
   });
 
   it("drops the reason once the bot is renamed", async () => {
     const server = refusingServer("name_reserved", {});
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
-    const toggle = await findSlackSwitch();
+    const add = await findTile();
     const before = reads(server);
-    await user.click(toggle);
-    expect(await screen.findByRole("alert")).not.toBeNull();
+    await user.click(add);
+    const line = "Slack doesn't allow this name.";
+    expect(await screen.findByText(line)).not.toBeNull();
 
     view.rerender({ ...EDITABLE, botName: "Triage" }, server);
 
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(line)).toBeNull();
+    expect(tile()).not.toBeNull();
     // No read has replaced Connect's answer: the rename alone dropped it.
     expect(reads(server)).toBe(before);
   });
@@ -385,7 +381,7 @@ describe("a Connect that Slack refuses", () => {
     });
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
-    await user.click(await findSlackSwitch());
+    await user.click(await findTile());
     await waitFor(() => {
       expect(opsOf(server, "slack-app.connect")).toHaveLength(1);
     });
@@ -404,114 +400,451 @@ describe("a Connect that Slack refuses", () => {
       />,
     );
 
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "A Slack admin turned this down.",
-    );
+    expect(await screen.findByText(TURNED_DOWN)).not.toBeNull();
   });
 });
 
-describe("a Connect that needs Slack's own page first", () => {
-  it("opens the page without sending, and connects once on the return", async () => {
-    const server = createServer({
-      channels: [NOT_CONNECTED_SLACK],
+describe("a Connect that needs Slack's own page", () => {
+  /** A Connect that asks for Slack's page first, then answers `after`. */
+  function pageFirst(channel: BotChannel, after: SlackAppState): Server {
+    let answers = 0;
+    return createServer({
+      channels: [channel],
       slackApp: SIGN_IN,
+      onSlackAppConnect: () => {
+        answers += 1;
+        return answers === 1 ? SIGN_IN : after;
+      },
     });
-    const page = slackPage();
+  }
+
+  async function addUntilTheTrip(server: Server) {
     const user = userEvent.setup();
-    const view = mount(server, page.options);
+    const view = mount(server, EDITABLE);
+    await user.click(await findTile());
+    await waitFor(() => {
+      expect(slackPage.trips).toHaveLength(1);
+    });
+    return view;
+  }
 
-    await user.click(await findSlackSwitch());
-    expect(page.trips).toEqual([SLACK_TRIP]);
-    expect(opsOf(server, "slack-app.connect")).toEqual([]);
+  it("opens the page, waits for it, and connects once more on the return", async () => {
+    const server = pageFirst(NOT_CONNECTED_SLACK, CONNECTED);
+    const view = await addUntilTheTrip(server);
+    expect(screen.getByText("Waiting for Slack")).not.toBeNull();
+    expect(opsOf(server, "slack-app.connect")).toHaveLength(1);
 
-    page.signedIn(0);
+    endTrip(0, "connected");
 
-    await slackSwitchOn();
+    await inSlack();
     await waitFor(() => {
       expect(view.queryClient.isMutating()).toBe(0);
     });
+    expect(opsOf(server, "slack-app.connect")).toHaveLength(2);
+  });
+
+  it.each([
+    [
+      "names the bot, which the server says waits",
+      [
+        slackService({
+          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+        }),
+      ],
+      BOT.botChatId,
+    ],
+    ["names no bot where the server says nothing of a wait", null, null],
+  ] as const)("%s", async (_title, afterConnect, waitingBot) => {
+    const server = createServer({
+      channels: [NOT_CONNECTED_SLACK],
+      slackApp: SIGN_IN,
+      onSlackAppConnect: () => {
+        server.state.chatServices = afterConnect;
+        return SIGN_IN;
+      },
+    });
+    await addUntilTheTrip(server);
+
+    expect(slackPage.trips[0]).toMatchObject({ waitingBot });
+  });
+
+  it("offers Slack again once the trip is cancelled, and the next press opens the page", async () => {
+    const server = pageFirst(NOT_CONNECTED_SLACK, SIGN_IN);
+    await addUntilTheTrip(server);
+
+    endTrip(0, "cancelled");
+    const user = userEvent.setup();
+    await user.click(await findTile());
+
+    await waitFor(() => {
+      expect(slackPage.trips).toHaveLength(2);
+    });
+  });
+
+  it("says Couldn't connect when the trip cannot start, and Try again opens the page", async () => {
+    const server = pageFirst(NOT_CONNECTED_SLACK, SIGN_IN);
+    await addUntilTheTrip(server);
+
+    endTrip(0, "failed");
+    expect(await screen.findByText(CONNECT_FAILED)).not.toBeNull();
+    const user = userEvent.setup();
+    await user.click(buttonNamed("Try again"));
+
+    await waitFor(() => {
+      expect(slackPage.trips).toHaveLength(2);
+    });
+  });
+
+  it("keeps the row's buttons when Finish in Slack cannot start a trip", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: NONE,
+      chatServices: [
+        slackService({
+          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+          requestText: "Please approve",
+        }),
+      ],
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await user.click(
+      await screen.findByRole("button", { name: "Finish in Slack" }),
+    );
+    await waitFor(() => {
+      expect(slackPage.trips).toHaveLength(1);
+    });
+
+    endTrip(0, "failed");
+
+    expect(
+      await screen.findByText("Couldn't connect. Try again."),
+    ).not.toBeNull();
+    expect(buttonNamed("Finish in Slack")).not.toBeNull();
+    expect(buttonNamed("Copy request")).not.toBeNull();
+    expect(buttonNamed("Cancel")).not.toBeNull();
+  });
+
+  function attemptView(
+    state: ReturnView["state"],
+    failure: ReturnView["failure"],
+  ): ReturnView {
+    return {
+      github: false,
+      key: "slack",
+      name: "Slack",
+      catalogueId: "slack",
+      phase: 1,
+      state,
+      busy: false,
+      doing: null,
+      failure,
+      browserFailed: false,
+      second: false,
+      cancelling: false,
+      exhausted: false,
+      copyLimit: false,
+      line: null,
+      workspace: null,
+      approvedPlace: null,
+      asksForEvents: true,
+    };
+  }
+
+  it("keeps the attempt open when Cancel fails, and ignores a late connected return", async () => {
+    const server = pageFirst(NOT_CONNECTED_SLACK, CONNECTED);
+    slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
+    const view = await addUntilTheTrip(server);
+    const user = userEvent.setup();
+
+    await user.click(buttonNamed("Cancel"));
+    slackPage.attempt = attemptView({ kind: "cancel-retry" }, null);
+    view.rerender(EDITABLE, server);
+
+    expect(await screen.findByText("Couldn't cancel")).not.toBeNull();
+    expect(buttonNamed("Cancel again")).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([]);
+
+    slackPage.attempt = null;
+    endTrip(0, "connected");
+
+    expect(await findTile()).not.toBeNull();
     expect(opsOf(server, "slack-app.connect")).toHaveLength(1);
   });
 
-  it("stays off when the page is left, and opens it again on the next press", async () => {
-    const server = createServer({
-      channels: [NOT_CONNECTED_SLACK],
-      slackApp: SIGN_IN,
-    });
-    const page = slackPage();
+  it("lets Try again recover when a joined attempt fails without telling the row", async () => {
+    const server = pageFirst(NOT_CONNECTED_SLACK, CONNECTED);
+    slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
+    const view = await addUntilTheTrip(server);
     const user = userEvent.setup();
-    const view = mount(server, page.options);
-    await user.click(await findSlackSwitch());
 
-    page.cancel(0);
-    expect(isChecked(slackSwitch())).toBe(false);
-    await user.click(slackSwitch());
+    slackPage.attempt = attemptView(
+      { kind: "failed" },
+      { code: "connector_state_expired", reason: null, approvalUrl: null },
+    );
+    view.rerender(EDITABLE, server);
 
-    expect(page.trips).toEqual([SLACK_TRIP, SLACK_TRIP]);
+    expect(await screen.findByText(CONNECT_FAILED)).not.toBeNull();
+    slackPage.attempt = null;
+    await user.click(buttonNamed("Try again"));
+
+    await inSlack();
+    expect(opsOf(server, "slack-app.connect")).toHaveLength(2);
+  });
+
+  it("reads both again and calls no route when it is canceled on Slack's page", async () => {
+    const server = pageFirst(NOT_CONNECTED_SLACK, CONNECTED);
+    await addUntilTheTrip(server);
+    const before = server.requests.length;
+
+    endTrip(0, "cancelled");
+
     await waitFor(() => {
-      expect(view.queryClient.isMutating()).toBe(0);
+      expect(
+        server.requests
+          .slice(before)
+          .map((request) => request.op)
+          .sort(),
+      ).toEqual(["chat-services.list", "slack-app.get"]);
     });
-    expect(opsOf(server, "slack-app.connect")).toEqual([]);
+    expect(await findTile()).not.toBeNull();
   });
 
   it("opens today's Slack panel when the bot turns out to answer with its handle", async () => {
-    const server = createServer({
-      channels: [DISABLED_SLACK],
-      slackApp: SIGN_IN,
-      onSlackAppConnect: () => ({ state: "unavailable" }),
-    });
-    const page = slackPage();
-    const user = userEvent.setup();
-    mount(server, page.options);
-    await user.click(await findSlackSwitch());
+    const server = pageFirst(DISABLED_SLACK, { state: "unavailable" });
+    await addUntilTheTrip(server);
 
-    page.signedIn(0);
+    endTrip(0, "connected");
 
     const panel = await screen.findByRole("dialog", { name: "Slack" });
     expect(
       within(panel).getByRole("button", { name: "Edit handle" }),
     ).not.toBeNull();
-    expect(isChecked(slackSwitch())).toBe(false);
+    expect(isChecked(screen.getByRole("switch", { name: "Slack" }))).toBe(
+      false,
+    );
   });
 
   it("does not open the page a second time when the server asks for it again", async () => {
-    const server = createServer({
-      channels: [NOT_CONNECTED_SLACK],
-      slackApp: SIGN_IN,
-      onSlackAppConnect: () => SIGN_IN,
-    });
-    const page = slackPage();
-    const user = userEvent.setup();
-    const view = mount(server, page.options);
-    await user.click(await findSlackSwitch());
+    const server = pageFirst(NOT_CONNECTED_SLACK, SIGN_IN);
+    const view = await addUntilTheTrip(server);
 
-    page.signedIn(0);
+    endTrip(0, "connected");
+
     await waitFor(() => {
-      expect(opsOf(server, "slack-app.connect")).toHaveLength(1);
+      expect(opsOf(server, "slack-app.connect")).toHaveLength(2);
       expect(view.queryClient.isMutating()).toBe(0);
     });
+    expect(await screen.findByText(CONNECT_FAILED)).not.toBeNull();
+    expect(slackPage.trips).toHaveLength(1);
+  });
+});
 
-    expect((await screen.findByRole("alert")).textContent).toBe(CONNECT_FAILED);
-    expect(isChecked(slackSwitch())).toBe(false);
-    expect(page.trips).toHaveLength(1);
+describe("the presses that go to chat-services", () => {
+  const PERMISSIONS_URL = "https://slack.com/oauth/v2/authorize?scope=more";
+
+  it("asks for the new permissions and opens the page it answers", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      slackApp: CONNECTED,
+      chatServices: [slackService({ permissions: "refused" })],
+      onChatServiceUpdate: () => PERMISSIONS_URL,
+    });
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Allow new permissions" }),
+    );
+
+    await waitFor(() => {
+      expect(view.runnerHost.openedExternalLinks).toEqual([PERMISSIONS_URL]);
+    });
+    expect(opsOf(server, "chat-services.update")).toEqual([
+      {
+        op: "chat-services.update",
+        write: { ...BOT, provider: "slack", action: "permissions" },
+      },
+    ]);
   });
 
-  it("opens the page when a Connect finds Slack has to be passed again", async () => {
+  it('takes "It was turned down" from the menu of a wait', async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: { state: "waiting", installKey: INSTALL_KEY },
+      chatServices: [
+        slackService({
+          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+        }),
+      ],
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await screen.findByText("Waiting for approval");
+
+    await user.click(buttonNamed("More for Slack"));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "It was turned down" }),
+    );
+
+    await waitFor(() => {
+      expect(opsOf(server, "chat-services.update")).toEqual([
+        {
+          op: "chat-services.update",
+          write: { ...BOT, provider: "slack", action: "turned_down" },
+        },
+      ]);
+    });
+    expect(opsOf(server, "slack-app.disconnect")).toEqual([]);
+  });
+
+  it("keeps the wait's controls when It was turned down fails", async () => {
     const server = createServer({
       channels: [DISABLED_SLACK],
       slackApp: NONE,
-      onSlackAppConnect: () => SIGN_IN,
+      chatServiceUpdateFailure: { kind: "unavailable" },
+      chatServices: [
+        slackService({
+          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+          requestText: "Please approve",
+        }),
+      ],
     });
-    const page = slackPage();
     const user = userEvent.setup();
-    mount(server, page.options);
+    mount(server, EDITABLE);
+    await screen.findByText("Waiting for approval");
 
-    await user.click(await findSlackSwitch());
+    await user.click(buttonNamed("More for Slack"));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "It was turned down" }),
+    );
 
-    await waitFor(() => {
-      expect(page.trips).toEqual([SLACK_TRIP]);
+    expect(
+      await screen.findByText("Couldn't update Slack. Try again."),
+    ).not.toBeNull();
+    expect(buttonNamed("Copy request")).not.toBeNull();
+    expect(buttonNamed("Finish in Slack")).not.toBeNull();
+    expect(buttonNamed("More for Slack")).not.toBeNull();
+    expect(buttonNamed("Cancel")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+  });
+});
+
+describe("Add again and Try again when somebody has to connect Slack first", () => {
+  it.each<
+    [
+      string,
+      {
+        readonly slackApp: SlackAppState;
+        readonly facts: Partial<ChatService>;
+        readonly button: string;
+        readonly expected: string;
+      },
+    ]
+  >([
+    [
+      "removed and somebody else can connect",
+      {
+        slackApp: NONE,
+        facts: {
+          removed: true,
+          whoCanConnect: "Dana Reed",
+          requestText: "Please",
+        },
+        button: "Add again",
+        expected: "Dana Reed can connect Slack",
+      },
+    ],
+    [
+      "removed and Slack must be connected again",
+      {
+        slackApp: NONE,
+        facts: { removed: true, reconnect: true },
+        button: "Add again",
+        expected: "Connect Slack again",
+      },
+    ],
+    [
+      "turned-down wait and somebody else can connect",
+      {
+        slackApp: NONE,
+        facts: {
+          waiting: { for: "workspace", turnedDown: true, finishUrl: null },
+          whoCanConnect: "Dana Reed",
+        },
+        button: "Try again",
+        expected: "Dana Reed can connect Slack",
+      },
+    ],
+    [
+      "turned-down wait and Slack must be connected again",
+      {
+        slackApp: NONE,
+        facts: {
+          waiting: { for: "workspace", turnedDown: true, finishUrl: null },
+          reconnect: true,
+        },
+        button: "Try again",
+        expected: "Connect Slack again",
+      },
+    ],
+    [
+      "stored refusal and somebody else can connect",
+      {
+        slackApp: { state: "none", refusal: "admin_denied" },
+        facts: { whoCanConnect: "Dana Reed", requestText: "Please" },
+        button: "Try again",
+        expected: "Dana Reed can connect Slack",
+      },
+    ],
+  ])(
+    "shows who must connect after %s, and Dismiss returns without ending the server record",
+    async (_name, { slackApp, facts, button, expected }) => {
+      const server = createServer({
+        channels: [DISABLED_SLACK],
+        slackApp,
+        chatServices: [slackService(facts)],
+      });
+      const user = userEvent.setup();
+      mount(server, EDITABLE);
+
+      await user.click(await screen.findByRole("button", { name: button }));
+
+      expect(await screen.findByText(expected)).not.toBeNull();
+      expect(opsOf(server, "slack-app.connect")).toEqual([]);
+
+      await user.click(buttonNamed("Dismiss"));
+
+      expect(
+        await screen.findByRole("button", { name: button }),
+      ).not.toBeNull();
+      expect(opsOf(server, "chat-services.update")).toEqual([]);
+    },
+  );
+});
+
+describe("Add again on a bot removed in Slack", () => {
+  it("says why Slack refused it, in place of the removal", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: NONE,
+      chatServices: [slackService({ removed: true })],
+      onSlackAppConnect: () => ({
+        state: "none",
+        refusal: "name_needs_latin",
+      }),
     });
-    expect(opsOf(server, "slack-app.connect")).toHaveLength(1);
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    const removed = "Removed in Slack · comes back with no channels";
+    expect(await screen.findByText(removed)).not.toBeNull();
+
+    await user.click(buttonNamed("Add again"));
+
+    expect(
+      await screen.findByText("Slack needs a name in Latin letters."),
+    ).not.toBeNull();
+    expect(screen.queryByText(removed)).toBeNull();
   });
 });
 
@@ -524,8 +857,8 @@ describe("a Connect still running", () => {
     });
     mount(server, EDITABLE);
     await advance(10);
+    expect(screen.getByText("Adding @Triage Bot")).not.toBeNull();
     expect(buttonNamed("Cancel").disabled).toBe(false);
-    expect(screen.queryByRole("switch", { name: "Slack" })).toBeNull();
     const before = reads(server);
 
     await advance(2_900);
@@ -535,7 +868,7 @@ describe("a Connect still running", () => {
 
     server.state.slackApp = CONNECTED;
     await advance(3_000);
-    expect(isChecked(slackSwitch())).toBe(true);
+    expect(more()).not.toBeNull();
     expect(reads(server)).toBe(before + 2);
     await advance(9_000);
     expect(reads(server)).toBe(before + 2);
@@ -563,7 +896,7 @@ describe("a Connect still running", () => {
       const view = mount(server, EDITABLE);
       await advance(10);
       await pressConnect(server);
-      expect(screen.queryByRole("switch", { name: "Slack" })).toBeNull();
+      expect(screen.getByText("Adding @Triage Bot")).not.toBeNull();
       expect(buttonNamed("Cancel").disabled).toBe(true);
 
       server.state.slackApp = { state: "creating", installKey: INSTALL_KEY };
@@ -574,19 +907,20 @@ describe("a Connect still running", () => {
       });
       await advance(10);
       expect(opsOf(server, "slack-app.disconnect")).toEqual([DISCONNECT]);
-      expect(isChecked(slackSwitch())).toBe(false);
+      expect(tile()).not.toBeNull();
 
       act(() => gate.resolve());
       await advance(10);
 
       expect(view.queryClient.isMutating()).toBe(0);
-      expect(isChecked(slackSwitch())).toBe(false);
+      expect(tile()).not.toBeNull();
       expect(screen.queryByText("@Triage Bot")).toBeNull();
-      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByText("Slack doesn't allow this name.")).toBeNull();
+      expect(screen.queryByText(CONNECT_FAILED)).toBeNull();
     },
   );
 
-  it("does not bring the app back once the editor was left and the app disconnected", async () => {
+  it("does not bring the app back once the editor was left and the app removed", async () => {
     vi.useFakeTimers();
     const gate = Promise.withResolvers<void>();
     const server = createServer({
@@ -605,21 +939,27 @@ describe("a Connect still running", () => {
     view.rerender(EDITABLE, server);
     await advance(10);
     act(() => {
-      fireEvent.click(slackSwitch());
+      fireEvent.keyDown(buttonNamed("More for Slack"), { key: "Enter" });
     });
     await advance(10);
     act(() => {
-      fireEvent.click(buttonNamed("Disconnect"));
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: "Remove from Slack" }),
+      );
+    });
+    await advance(10);
+    act(() => {
+      fireEvent.click(buttonNamed("Remove"));
     });
     await advance(10);
     expect(opsOf(server, "slack-app.disconnect")).toEqual([DISCONNECT]);
-    expect(isChecked(slackSwitch())).toBe(false);
+    expect(tile()).not.toBeNull();
 
     act(() => gate.resolve());
     await advance(10);
 
     expect(view.queryClient.isMutating()).toBe(0);
-    expect(isChecked(slackSwitch())).toBe(false);
+    expect(tile()).not.toBeNull();
   });
 
   it("waits for Slack's admins: read again on focus and after 15 minutes, and ends on Cancel", async () => {
@@ -630,7 +970,7 @@ describe("a Connect still running", () => {
     });
     mount(server, EDITABLE);
     await advance(10);
-    expect(screen.getByText("Waiting for approval in Slack")).not.toBeNull();
+    expect(screen.getByText("Waiting for approval")).not.toBeNull();
     expect(reads(server)).toBe(1);
     const before = reads(server);
 
@@ -649,7 +989,7 @@ describe("a Connect still running", () => {
     });
     await advance(10);
     expect(opsOf(server, "slack-app.disconnect")).toEqual([DISCONNECT]);
-    expect(isChecked(slackSwitch())).toBe(false);
+    expect(tile()).not.toBeNull();
   });
 
   it("offers Slack's install page, reads again on focus, and ends on Cancel", async () => {
@@ -683,7 +1023,7 @@ describe("a Connect still running", () => {
     });
     await advance(10);
     expect(opsOf(server, "slack-app.disconnect")).toEqual([DISCONNECT]);
-    expect(isChecked(slackSwitch())).toBe(false);
+    expect(tile()).not.toBeNull();
   });
 });
 
@@ -708,7 +1048,7 @@ describe("a Cancel that fails", () => {
     // Past the next read of an app still being made, which changes nothing.
     await advance(3_100);
 
-    expect(screen.getByRole("alert").textContent).toBe(DISCONNECT_FAILED);
+    expect(screen.getByText(CANCEL_FAILED)).not.toBeNull();
     expect(buttonNamed("Cancel").disabled).toBe(false);
 
     server.state.onSlackAppDisconnect = null;
@@ -716,8 +1056,84 @@ describe("a Cancel that fails", () => {
       fireEvent.click(buttonNamed("Cancel"));
     });
     await advance(10);
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(isChecked(slackSwitch())).toBe(false);
+    expect(screen.queryByText(CANCEL_FAILED)).toBeNull();
+    expect(tile()).not.toBeNull();
+  });
+});
+
+describe("✕ on a row the server remembers without an install", () => {
+  it.each<[string, Partial<ChatService>, string]>([
+    [
+      "Dismiss",
+      { removed: true },
+      "Removed in Slack · comes back with no channels",
+    ],
+    [
+      "Cancel",
+      { waiting: { for: "workspace", turnedDown: false, finishUrl: null } },
+      "Waiting for approval",
+    ],
+  ])("is %s, and tells chat-services", async (name, facts, line) => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: NONE,
+      chatServices: [slackService(facts)],
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    expect(await screen.findByText(line)).not.toBeNull();
+
+    await user.click(buttonNamed(name));
+
+    await waitFor(() => {
+      expect(opsOf(server, "chat-services.update")).toEqual([
+        {
+          op: "chat-services.update",
+          write: { ...BOT, provider: "slack", action: "dismiss" },
+        },
+      ]);
+    });
+    expect(opsOf(server, "slack-app.disconnect")).toEqual([]);
+  });
+
+  it("does not call chat-services when dismissing admin_denied on a server without it", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: NONE,
+      chatServices: null,
+      chatServiceUpdateFailure: { kind: "unavailable" },
+      onSlackAppConnect: () =>
+        connectAnswer({ state: "none", refusal: "admin_denied" }),
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await user.click(await findTile());
+    expect(await screen.findByText(TURNED_DOWN)).not.toBeNull();
+
+    await user.click(buttonNamed("Dismiss"));
+
+    expect(await findTile()).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([]);
+  });
+
+  it("locks non-removal Slack actions when the bot's sandbox is removed", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      slackApp: CONNECTED,
+      chatServices: [slackService({ permissions: "refused" })],
+    });
+    const user = userEvent.setup();
+    mount(server, { ...EDITABLE, sandboxRemoved: true });
+    const allow = await screen.findByRole("button", {
+      name: "Allow new permissions",
+    });
+
+    expect(buttonOf(allow).disabled).toBe(true);
+    await user.click(buttonNamed("More for Slack"));
+    const item = await screen.findByRole("menuitem", {
+      name: "Remove from Slack",
+    });
+    expect(item.getAttribute("aria-disabled")).toBeNull();
   });
 });
 
@@ -731,16 +1147,21 @@ describe("a bot with its own Slack app connected", () => {
     });
   }
 
-  it("shows the name to copy and the way to Slack, and no handle row", async () => {
+  it("shows the name to copy and the way to Slack, and no switch", async () => {
     const server = connectedServer({});
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
-    await slackSwitchOn();
+    await inSlack();
     expect(screen.queryByRole("button", { name: "Slack" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Slack" })).toBeNull();
 
-    await user.click(buttonNamed("Copy"));
-    await screen.findByRole("button", { name: "Copied" });
-    expect(await navigator.clipboard.readText()).toBe("@Triage Bot");
+    await user.click(buttonNamed("More for Slack"));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Copy @Triage Bot" }),
+    );
+    await waitFor(async () => {
+      expect(await navigator.clipboard.readText()).toBe("@Triage Bot");
+    });
 
     await user.click(buttonNamed("Open in Slack"));
     await waitFor(() => {
@@ -748,55 +1169,50 @@ describe("a bot with its own Slack app connected", () => {
     });
   });
 
-  it("asks before disconnecting, keeps the app on a no, and disconnects on a yes", async () => {
-    const server = connectedServer({});
+  it("asks before removing, saying what it costs, and removes on a yes", async () => {
+    const server = connectedServer({
+      chatServices: [slackService({ channels: 2, everything: ["#general"] })],
+    });
     const user = userEvent.setup();
     mount(server, EDITABLE);
-    await slackSwitchOn();
+    await inSlack();
+    await screen.findByText(/everything in #general/);
 
-    await user.click(slackSwitch());
-    const asked = await screen.findByRole("dialog", {
-      name: "Disconnect Slack?",
-    });
+    const asked = await askToRemove(user);
     expect(
-      within(asked).getByText("This removes @Triage Bot from Slack."),
+      within(asked).getByText(
+        "It leaves 2 channels and stops watching #general. Added again, it starts with no channels.",
+      ),
     ).not.toBeNull();
     await user.click(within(asked).getByRole("button", { name: "Cancel" }));
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
-    expect(isChecked(slackSwitch())).toBe(true);
+    expect(more()).not.toBeNull();
     expect(opsOf(server, "slack-app.disconnect")).toEqual([]);
 
-    await user.click(slackSwitch());
-    await user.click(await screen.findByRole("button", { name: "Disconnect" }));
+    await remove(user);
 
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-    expect(isChecked(slackSwitch())).toBe(false);
+    expect(await findTile()).not.toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(opsOf(server, "slack-app.disconnect")).toEqual([DISCONNECT]);
   });
 
-  it("stays on and says so when the disconnect fails", async () => {
+  it("stays in Slack and says so when the removal fails", async () => {
     const server = connectedServer({
       onSlackAppDisconnect: () => ({ kind: "unavailable" }),
     });
     const user = userEvent.setup();
     mount(server, EDITABLE);
-    await slackSwitchOn();
-    await user.click(slackSwitch());
+    await inSlack();
 
-    await user.click(await screen.findByRole("button", { name: "Disconnect" }));
+    await remove(user);
 
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      DISCONNECT_FAILED,
-    );
+    expect(await screen.findByText(REMOVE_FAILED)).not.toBeNull();
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
-    expect(isChecked(slackSwitch())).toBe(true);
-    expect(screen.getByText("@Triage Bot")).not.toBeNull();
+    expect(more()).not.toBeNull();
     expect(opsOf(server, "slack-app.disconnect")).toHaveLength(1);
   });
 
@@ -804,7 +1220,7 @@ describe("a bot with its own Slack app connected", () => {
     const server = connectedServer({ channels: [ENABLED_SLACK, TELEGRAM] });
     const user = userEvent.setup();
     mount(server, EDITABLE);
-    await slackSwitchOn();
+    await inSlack();
 
     await user.click(buttonNamed("Telegram"));
     await user.click(
@@ -845,28 +1261,26 @@ describe("the Slack row's reach", () => {
           : CONNECTED;
       },
     });
-    const page = slackPage();
     const user = userEvent.setup();
-    const view = mount(server, page.options);
-    await user.click(await findSlackSwitch());
+    const view = mount(server, EDITABLE);
+    await user.click(await findTile());
     await waitFor(() => {
       expect(opsOf(server, "slack-app.connect")).toHaveLength(1);
     });
 
-    view.rerender({ ...page.options, bot: BOT_B }, server);
-    const other = await findSlackSwitch();
+    view.rerender({ ...EDITABLE, bot: BOT_B }, server);
+    const other = await findTile();
     act(() => gate.resolve());
     await waitFor(() => {
       expect(view.queryClient.isMutating()).toBe(0);
     });
-    expect(page.trips).toEqual([]);
-    expect(isChecked(other)).toBe(false);
+    expect(slackPage.trips).toEqual([]);
     expect(screen.queryByRole("dialog", { name: "Slack" })).toBeNull();
 
     server.state.slackAppConnectGate = null;
     await user.click(other);
 
-    await slackSwitchOn();
+    await inSlack();
     expect(opsOf(server, "slack-app.connect")).toEqual([
       { op: "slack-app.connect", bot: BOT },
       { op: "slack-app.connect", bot: BOT_B },
@@ -882,8 +1296,8 @@ describe("the Slack row's reach", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
     const region = await sectionLoaded();
-    expect(within(region).getByText("Couldn't load Channels.")).not.toBeNull();
-    expect(screen.queryByRole("switch", { name: "Slack" })).toBeNull();
+    expect(within(region).getByText("Couldn't load Slack.")).not.toBeNull();
+    expect(tile()).toBeNull();
     // Nor the handle row: this bot's own app has not been ruled out.
     expect(screen.queryByRole("button", { name: "Slack" })).toBeNull();
     const failed = reads(server);
@@ -897,52 +1311,51 @@ describe("the Slack row's reach", () => {
     server.state.slackAppFailure = null;
     await user.click(buttonNamed("Retry"));
 
-    expect(isChecked(await findSlackSwitch())).toBe(false);
-    expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
+    await waitFor(() => {
+      expect(screen.queryByText("Couldn't load Slack.")).toBeNull();
+    });
+    expect(await addTile(user, "Slack")).not.toBeNull();
     expect(reads(server)).toBe(failed + 1);
   });
 
-  it.each<[string, SlackAppState, () => HTMLElement]>([
-    ["switch", NONE, () => screen.getByRole("switch", { name: "Slack" })],
-    [
-      "Cancel",
-      { state: "waiting", installKey: INSTALL_KEY },
-      () => screen.getByRole("button", { name: "Cancel" }),
-    ],
-  ])(
-    "locks the %s for a person who can't edit",
-    async (_name, slackApp, control) => {
-      const server = createServer({ channels: [DISABLED_SLACK], slackApp });
-      mount(server, { ...EDITABLE, canEdit: false });
-      await sectionLoaded();
+  it("gives a person who can't edit an off tile to add Slack", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: NONE,
+    });
+    mount(server, { ...EDITABLE, canEdit: false });
+    await sectionLoaded();
 
-      expect(buttonOf(control()).disabled).toBe(true);
-    },
-  );
+    expect(buttonOf(await findTile()).disabled).toBe(true);
+  });
+
+  it("gives a person who can't edit the line of a wait, with nothing to press", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: { state: "waiting", installKey: INSTALL_KEY },
+    });
+    mount(server, { ...EDITABLE, canEdit: false });
+
+    expect(await screen.findByText("Waiting for approval")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    expect(more()).toBeNull();
+  });
 });
 
 /** The braille frame every spinner holds once. */
 const SPINNER_FRAME = "⠋";
 
 describe("while the read of the Slack app is out", () => {
-  const spinningRow = (region: HTMLElement): HTMLElement => {
-    expect(within(region).getAllByText(SPINNER_FRAME)).toHaveLength(1);
-    const row = within(region).getByText("Slack").parentElement;
-    if (row === null) throw new Error("the Slack title has no row");
-    return row;
-  };
-
-  it.each<[string, BotChannel, string, string]>([
-    ["installed", TELEGRAM, "Telegram", "Direct messages"],
+  it.each<[string, BotChannel, string]>([
+    ["installed", TELEGRAM, "Direct messages"],
     [
       "not installed",
       { provider: "telegram", state: "not_connected" },
-      "Connect Telegram",
       "Create bot",
     ],
   ])(
     "draws the rest with Telegram %s, and only the Slack row loads",
-    async (_name, telegram, press, control) => {
+    async (_name, telegram, control) => {
       const gate = Promise.withResolvers<void>();
       const server = createServer({
         channels: [DISABLED_SLACK, telegram],
@@ -951,31 +1364,34 @@ describe("while the read of the Slack app is out", () => {
       });
       const user = userEvent.setup();
       mount(server, EDITABLE);
-      const row = await screen.findByRole("button", { name: press });
+      await screen.findByText("Loading");
       const region = screen.getByRole("region", { name: "Channels" });
       expect(reads(server)).toBe(1);
-      expect(
-        within(spinningRow(region)).getByText(SPINNER_FRAME),
-      ).not.toBeNull();
-      expect(screen.queryByRole("switch", { name: "Slack" })).toBeNull();
-      expect(buttonOf(row).disabled).toBe(false);
-      await user.click(row);
+      expect(within(region).getAllByText(SPINNER_FRAME)).toHaveLength(1);
+      const press =
+        telegram.state === "connected"
+          ? buttonNamed("Telegram")
+          : await addTile(user, "Telegram");
+      expect(press.disabled).toBe(false);
+      await user.click(press);
       expect(await screen.findByText(control)).not.toBeNull();
 
       act(() => gate.resolve());
-      expect(await findSlackSwitch()).not.toBeNull();
+      await waitFor(() => {
+        expect(screen.queryByText("Loading")).toBeNull();
+      });
     },
   );
 });
 
 describe("one press at a time", () => {
-  it.each<[string, SlackAppState, () => Promise<HTMLElement>]>([
+  it.each<[string, SlackAppState, (user: UserEvent) => Promise<HTMLElement>]>([
     [
-      "confirms of Disconnect",
+      "confirms of Remove",
       CONNECTED,
-      async () => {
-        fireEvent.click(slackSwitch());
-        return screen.findByRole("button", { name: "Disconnect" });
+      async (user) => {
+        const asked = await askToRemove(user);
+        return within(asked).getByRole("button", { name: "Remove" });
       },
     ],
     [
@@ -992,9 +1408,11 @@ describe("one press at a time", () => {
         slackApp,
         slackAppDisconnectGate: gate.promise,
       });
+      const user = userEvent.setup();
       const view = mount(server, EDITABLE);
       await screen.findByText("channels loaded");
-      const button = await find();
+      if (slackApp.state === "connected") await inSlack();
+      const button = await find(user);
 
       act(() => {
         fireEvent.click(button);
@@ -1007,8 +1425,8 @@ describe("one press at a time", () => {
 
       await waitFor(() => {
         expect(view.queryClient.isMutating()).toBe(0);
-        expect(isChecked(slackSwitch())).toBe(false);
       });
+      expect(await findTile()).not.toBeNull();
       expect(opsOf(server, "slack-app.disconnect")).toEqual([DISCONNECT]);
     },
   );
@@ -1025,7 +1443,7 @@ describe("the right to edit lost while the picture is sent", () => {
     const options = { ...EDITABLE, pictureRoutes: true };
     const user = userEvent.setup();
     const view = mount(server, options);
-    await user.click(await findSlackSwitch());
+    await user.click(await findTile());
     await waitFor(() => {
       expect(opsOf(server, "picture.stage")).toHaveLength(1);
     });
@@ -1037,12 +1455,12 @@ describe("the right to edit lost while the picture is sent", () => {
       expect(view.queryClient.isMutating()).toBe(0);
     });
     expect(opsOf(server, "slack-app.connect")).toEqual([]);
-    expect(isChecked(slackSwitch())).toBe(false);
+    expect(more()).toBeNull();
   });
 });
 
-describe("a Disconnect that answers late", () => {
-  /** A connected bot whose Disconnect has been sent and is held. */
+describe("a removal that answers late", () => {
+  /** A connected bot whose removal has been sent and is held. */
   async function heldDisconnect(init: Partial<Server["state"]>) {
     const gate = Promise.withResolvers<void>();
     const server = createServer({
@@ -1053,9 +1471,8 @@ describe("a Disconnect that answers late", () => {
     });
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
-    await slackSwitchOn();
-    await user.click(slackSwitch());
-    await user.click(await screen.findByRole("button", { name: "Disconnect" }));
+    await inSlack();
+    await remove(user);
     await waitFor(() => {
       expect(opsOf(server, "slack-app.disconnect")).toHaveLength(1);
     });
@@ -1077,15 +1494,14 @@ describe("a Disconnect that answers late", () => {
       });
 
       view.rerender({ ...EDITABLE, bot: BOT_B }, server);
-      await slackSwitchOn();
-      // The second bot's own Disconnect is out while the first one answers.
+      // The row's own confirm stays up with the other bot; it is left first.
+      await user.keyboard("{Escape}");
+      await inSlack();
+      // The second bot's own removal is out while the first one answers.
       const own = Promise.withResolvers<void>();
       server.state.slackAppDisconnectGate = own.promise;
-      await user.click(slackSwitch());
-      const asked = await screen.findByRole("dialog", {
-        name: "Disconnect Slack?",
-      });
-      const confirm = within(asked).getByRole("button", { name: "Disconnect" });
+      const asked = await askToRemove(user);
+      const confirm = within(asked).getByRole("button", { name: "Remove" });
       await user.click(confirm);
       await waitFor(() => {
         expect(opsOf(server, "slack-app.disconnect")).toEqual([
@@ -1103,11 +1519,11 @@ describe("a Disconnect that answers late", () => {
 
       expect(asked.isConnected).toBe(true);
       expect(confirm.getAttribute("aria-disabled")).toBe("true");
-      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByText(REMOVE_FAILED)).toBeNull();
       act(() => own.resolve());
       await waitFor(() => {
         expect(screen.queryByRole("dialog")).toBeNull();
-        expect(isChecked(slackSwitch())).toBe(false);
+        expect(tile()).not.toBeNull();
       });
     },
   );
@@ -1206,7 +1622,7 @@ describe("the Slack row by keyboard", () => {
     expect(document.activeElement).toBe(target);
   }
 
-  it("turns on, copies the name, and asks before turning off", async () => {
+  it("adds, copies the name, and asks before removing", async () => {
     const server = createServer({
       channels: [DISABLED_SLACK],
       slackApp: NONE,
@@ -1214,40 +1630,64 @@ describe("the Slack row by keyboard", () => {
     });
     const user = userEvent.setup();
     mount(server, EDITABLE);
-    await tabTo(user, await findSlackSwitch());
+    await tabTo(user, await findTile());
 
     await user.keyboard(" ");
-    await slackSwitchOn();
+    await inSlack();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(
+      document.activeElement?.closest('[data-service="slack"]'),
+    ).not.toBeNull();
 
-    await tabTo(user, buttonNamed("Copy"));
+    await tabTo(user, buttonNamed("More for Slack"));
     await user.keyboard("{Enter}");
-    await screen.findByRole("button", { name: "Copied" });
-    expect(await navigator.clipboard.readText()).toBe("@Triage Bot");
+    await screen.findByRole("menuitem", { name: "Copy @Triage Bot" });
+    await user.keyboard("{Enter}");
+    await waitFor(async () => {
+      expect(await navigator.clipboard.readText()).toBe("@Triage Bot");
+    });
 
-    await tabTo(user, slackSwitch());
-    await user.keyboard("{Enter}");
-    await screen.findByRole("dialog", { name: "Disconnect Slack?" });
+    await tabTo(user, buttonNamed("More for Slack"));
+    await user.keyboard("{Enter}{ArrowDown}{Enter}");
+    await screen.findByRole("dialog", {
+      name: "Remove @Triage Bot from Slack?",
+    });
     await user.keyboard("{Escape}");
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
-      expect(document.activeElement).toBe(slackSwitch());
+      expect(document.activeElement).toBe(buttonNamed("More for Slack"));
     });
     expect(opsOf(server, "slack-app.disconnect")).toEqual([]);
 
-    await user.keyboard("{Enter}");
+    await user.keyboard("{Enter}{ArrowDown}{Enter}");
     const asked = await screen.findByRole("dialog", {
-      name: "Disconnect Slack?",
+      name: "Remove @Triage Bot from Slack?",
     });
-    await tabTo(
-      user,
-      within(asked).getByRole("button", { name: "Disconnect" }),
-    );
+    await tabTo(user, within(asked).getByRole("button", { name: "Remove" }));
     await user.keyboard("{Enter}");
 
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
-      expect(isChecked(slackSwitch())).toBe(false);
+      expect(tile()).not.toBeNull();
     });
+    expect(document.activeElement).toBe(tile());
     expect(opsOf(server, "slack-app.disconnect")).toEqual([DISCONNECT]);
+  });
+
+  it("moves focus to Add after Cancel when another service stays in the list", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK, TELEGRAM],
+      slackApp: { state: "waiting", installKey: INSTALL_KEY },
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await tabTo(user, await screen.findByRole("button", { name: "Cancel" }));
+
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    });
+    expect(document.activeElement).toBe(buttonNamed("Add"));
   });
 });
