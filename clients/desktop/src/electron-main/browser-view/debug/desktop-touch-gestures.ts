@@ -1128,6 +1128,14 @@ export class DesktopTouchGestures {
   private contact: TouchContact | null = null;
   private activeHold: ActiveLongPressHold | null = null;
   private longPressConsumedHold = false;
+  /** The scale of the page under the finger that made the long press. */
+  private heldScale = 1;
+  /** The finger that rested until a link's or picture's menu opened for it. */
+  private menuContact: TouchContact | null = null;
+  /** The finger that moved on: the page lost it and hears nothing more of it. */
+  private takenContact: TouchContact | null = null;
+  /** Whose step each input is: another finger can land before its turn comes. */
+  private readonly contacts = new WeakMap<DesktopTouchInput, TouchContact>();
   private queue: Promise<void> = Promise.resolve();
   private disposed = false;
 
@@ -1264,10 +1272,12 @@ export class DesktopTouchGestures {
         travel: 0,
         endMs: null,
       };
+      this.contacts.set(input, this.contact);
       return;
     }
     const contact = this.contact;
     if (contact === null) return;
+    this.contacts.set(input, contact);
     if (input.type === "touchMove" && pt !== undefined) {
       contact.travel = Math.max(
         contact.travel,
@@ -1285,6 +1295,27 @@ export class DesktopTouchGestures {
     if (hold !== null) this.cancelLongPressHold();
   }
 
+  /** Whether the page has lost the finger of `input` to a menu. */
+  hasTakenFinger(input: DesktopTouchInput): boolean {
+    const { takenContact } = this;
+    return takenContact !== null && this.contactOf(input) === takenContact;
+  }
+
+  /** A finger taken before a reset stays taken until another one lands. */
+  private contactOf(input: DesktopTouchInput): TouchContact | null {
+    return this.contacts.get(input) ?? this.contact ?? this.takenContact;
+  }
+
+  /**
+   * A touch step failed, maybe the one that takes the finger from the page: the
+   * finger's next step takes it again, which does nothing once it is gone.
+   */
+  touchFailed(input: DesktopTouchInput): void {
+    if (!this.hasTakenFinger(input)) return;
+    this.takenContact = null;
+    this.longPressConsumedHold = true;
+  }
+
   async beforeTouchDispatch(
     input: DesktopTouchInput,
     plan: DesktopTouchPlan,
@@ -1292,6 +1323,7 @@ export class DesktopTouchGestures {
     readonly effectiveInput: DesktopTouchInput;
     readonly consumedByLongPress: boolean;
   }> {
+    if (input.type === "touchStart") this.takenContact = null;
     if (!this.port.isTouchApplied() || plan.recipient.kind !== "top") {
       this.cancelLongPressHold();
       this.longPressConsumedHold = false;
@@ -1312,13 +1344,17 @@ export class DesktopTouchGestures {
       }
       return { effectiveInput: input, consumedByLongPress: false };
     }
-    if (
-      input.type === "touchEnd" &&
-      plan.nextContactCount === 0 &&
-      this.longPressConsumedHold
-    ) {
+    const isLastLift = input.type === "touchEnd" && plan.nextContactCount === 0;
+    // As on a phone, the page stands still under the menu of a link or picture.
+    const contact = this.contactOf(input);
+    const leavesMenu =
+      input.type === "touchMove" &&
+      contact !== null &&
+      contact === this.menuContact;
+    if (this.longPressConsumedHold && (isLastLift || leavesMenu)) {
       this.cancelLongPressHold();
       this.longPressConsumedHold = false;
+      this.takenContact = leavesMenu ? contact : null;
       return {
         effectiveInput: { type: "touchCancel", touchPoints: [] },
         consumedByLongPress: true,
@@ -1682,6 +1718,7 @@ export class DesktopTouchGestures {
       return;
     }
     this.longPressConsumedHold = true;
+    this.heldScale = hold.tileScale;
     // The click can wait its turn among other input.
     const { resetGeneration, documentGeneration } = this;
     const refusal = (): string | null => {
@@ -1720,6 +1757,15 @@ export class DesktopTouchGestures {
       src: safeGuestUrl(menu.src),
     };
     this.menu = { report: sanitized, id };
+    const { contact } = this;
+    // A finger that already scrolls the page goes on doing so.
+    if (
+      this.longPressConsumedHold &&
+      contact !== null &&
+      contact.travel * this.heldScale <= LONG_PRESS_SLOP_DIP &&
+      (menu.target === "link" || menu.target === "image")
+    )
+      this.menuContact = contact;
     this.emitGesture({ kind: "touchContextMenu", menu: sanitized });
     if (sanitized.target !== "text" && sanitized.target !== "editable") return;
     this.showHandles();

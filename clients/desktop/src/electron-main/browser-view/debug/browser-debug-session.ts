@@ -1024,6 +1024,9 @@ export class BrowserDebugSession {
               around,
               refusal,
             );
+          } catch (error) {
+            this.touchGestures.touchFailed(command);
+            throw error;
           } finally {
             if (isStart) this.touchFrames.setStarting(false);
           }
@@ -1183,6 +1186,7 @@ export class BrowserDebugSession {
       const refused = refusal();
       if (refused !== null) throw new Error(refused);
     };
+    if (this.touchGestures.hasTakenFinger(command)) return {};
     // The command itself: a long press knows its finger's start by it.
     const rawTouchInput: DesktopTouchInput = command;
     const caughtUp = await this.touchZoom.catchUpBefore(
@@ -1200,7 +1204,9 @@ export class BrowserDebugSession {
         issuedAt,
         around,
         refusal,
-      ).catch(() => undefined);
+      ).catch(() => {
+        this.touchGestures.touchFailed(command);
+      });
     const initialPlan = await this.touchFrames.plan(rawTouchInput);
     const gesturePre = await this.touchGestures.beforeTouchDispatch(
       rawTouchInput,
