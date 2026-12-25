@@ -45,6 +45,11 @@ describe("parseConnectorLink", () => {
       scheme: "traycer",
     },
     { title: "no service", url: link(""), scheme: "traycer" },
+    {
+      title: "Webhook's own address",
+      url: link("webhook?bot=a"),
+      scheme: "traycer",
+    },
     { title: "a service in capitals", url: link("GitLab"), scheme: "traycer" },
     {
       title: "a path under the service",

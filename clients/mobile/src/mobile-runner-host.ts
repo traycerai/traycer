@@ -149,6 +149,7 @@ import type {
   IFileSaveHost,
   ILinkCodeScanner,
   ILinkLoginDeepLinkSource,
+  IWebhookLinkSource,
   INotificationHost,
   IDeviceDictationHost,
   IPushPermissionHost,
@@ -442,6 +443,7 @@ export interface MobileRunnerHostOptions {
    * started by the entry point to buffer arrivals before the host exists.
    */
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
+  readonly webhookLinks: IWebhookLinkSource | null;
   readonly connectorReturns: MobileConnectorReturns | null;
   readonly connectorLinks: MobileConnectorLinks | null;
   /**
@@ -579,6 +581,7 @@ export class MobileRunnerHost implements IRunnerHost {
   readonly linkCodeScanner: ILinkCodeScanner | null;
   readonly deviceDescriber: IDeviceDescriber | null;
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
+  readonly webhookLinks: IWebhookLinkSource | null;
   private readonly connectorReturns: MobileConnectorReturns | null;
   private readonly connectorLinks: MobileConnectorLinks | null;
   readonly connectorReturnStore: ConnectorReturnStore;
@@ -667,6 +670,7 @@ export class MobileRunnerHost implements IRunnerHost {
     this.linkCodeScanner = options.linkCodeScanner;
     this.deviceDescriber = options.deviceDescriber;
     this.linkLoginDeepLinks = options.linkLoginDeepLinks;
+    this.webhookLinks = options.webhookLinks;
     this.connectorReturns = options.connectorReturns;
     this.connectorLinks = options.connectorLinks;
     this.fileSave = options.fileSave;

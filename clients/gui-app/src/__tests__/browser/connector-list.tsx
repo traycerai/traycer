@@ -131,6 +131,9 @@ const SCENES: Readonly<Record<string, () => void>> = {
       githubAccount(5, "acme-infra", { repositorySelection: "all" }),
     ];
   },
+  webhooks: () => {
+    world.setBots("webhook", 1);
+  },
   twoTrips: () => {
     world.oneTrip = false;
   },

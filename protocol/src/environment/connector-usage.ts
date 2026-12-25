@@ -70,3 +70,10 @@ export function connectorUsageBots(
   }
   return [...bots.values()];
 }
+
+/** The bots that have a webhook, or null where that couldn't be read. */
+export function webhookUsageBots(
+  usage: ConnectorUsageResponse | undefined,
+): readonly ConnectorUsageBot[] | null {
+  return usage?.webhooks?.complete === true ? usage.webhooks.bots : null;
+}

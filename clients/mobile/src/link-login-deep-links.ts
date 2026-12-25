@@ -6,8 +6,8 @@
  * launches that predate the listener. Capacitor can report a launch through
  * both paths and return it again when the WebView is recreated.
  *
- * Connector returns, links that open a connector and chat links share this one
- * launch read and are kept by their own classes.
+ * Connector returns, links that open a connector, chat links and the address of
+ * Webhook share this one launch read. Each has its own `LinkTaker`.
  * Sign-in input is parsed by the shared `parseLinkLoginInput`, never by
  * hand: it already owns every accepted payload shape, and it is what makes a
  * non-payload URL fall out silently. That silence is deliberate — this flow is
@@ -29,9 +29,6 @@ import type {
   LinkLoginDeepLinkDelivery,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
-import type { MobileChatLinks } from "./chat-links";
-import type { MobileConnectorLinks } from "./connector-links";
-import type { MobileConnectorReturns } from "./connector-returns";
 
 /**
  * The slice of `@capacitor/app` this module drives. Tests fake this boundary;
@@ -44,6 +41,14 @@ export interface AppPluginSlice {
     eventName: "appUrlOpen",
     listener: (event: { readonly url: string }) => void,
   ): Promise<PluginListenerHandle>;
+}
+
+/**
+ * Takes the addresses that are its own, and says whether it did. A
+ * "launch" address started the app, and every reload reads it again.
+ */
+export interface LinkTaker {
+  offer(url: string, arrival: "launch" | "open"): boolean;
 }
 
 /**
@@ -78,21 +83,11 @@ export class MobileLinkLoginDeepLinks implements ILinkLoginDeepLinkSource {
    * one sign-in shortcut, and the scan-in-app and typed-code paths are both
    * untouched.
    */
-  start(
-    connectorReturns: MobileConnectorReturns | null,
-    connectorLinks: MobileConnectorLinks | null,
-    chatLinks: MobileChatLinks | null,
-  ): void {
+  start(others: readonly LinkTaker[]): void {
     if (this.started) return;
     this.started = true;
     const route = (url: string, arrival: "launch" | "open"): void => {
-      if (
-        connectorReturns?.offer(url) ||
-        connectorLinks?.offer(url) ||
-        chatLinks?.offer(url, arrival)
-      ) {
-        return;
-      }
+      if (others.some((taker) => taker.offer(url, arrival))) return;
       this.offer(url);
     };
     void this.plugin
