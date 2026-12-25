@@ -1,8 +1,19 @@
 import "../../../../__tests__/test-browser-apis";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render } from "@testing-library/react";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQueryClient,
+} from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEffect, type ReactNode } from "react";
+import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type {
   ChatRequestSettlement,
   ChatRequestStamp,
@@ -23,7 +34,18 @@ import {
 import { queryMountedChatFindUnit } from "@/components/chat/chat-find-highlighter";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
-import { proposalFindUnitId } from "@/components/chat/segments/proposal-card-text";
+import {
+  proposalFindUnitId,
+  type ProposedEventLabelReader,
+} from "@/components/chat/segments/proposal-card-text";
+import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
+import { useProposedEventLabels } from "@/components/chat/segments/use-proposed-event-labels";
+import { SENTRY_DESCRIPTOR } from "@/components/task-bots/__tests__/bot-settings-dialog-trigger-support";
+import {
+  useBotConnectorViewer,
+  type BotConnectorViewer,
+} from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
 import {
   approvalReasonFindUnitId,
   requestCardFindUnitId,
@@ -80,6 +102,11 @@ vi.mock("@/components/chat/segments/use-approval-settings-reach", () => ({
     canOpenJudge: false,
     canDraftRule: false,
   }),
+}));
+// A trigger's card the person can act on asks its computer where it lives;
+// no computer is connected here, so it asks nothing.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
 }));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: () => undefined }),
@@ -143,11 +170,8 @@ function assistant(segments: MessageSegment[]): ChatMessageModel {
   return { ...makeMessage(2, "assistant"), segments };
 }
 
-function drawAssistant(
-  message: ChatMessageModel,
-  isBotConversation: boolean,
-): void {
-  draw(
+function assistantBody(message: ChatMessageModel): ReactNode {
+  return (
     <AssistantMessageBody
       turnId={null}
       segments={message.segments}
@@ -169,20 +193,39 @@ function drawAssistant(
       forkAction={null}
       interviewDeliveryRetry={null}
       routingSettledNoticeId={null}
-    />,
-    isBotConversation,
+    />
   );
+}
+
+function drawAssistant(
+  message: ChatMessageModel,
+  isBotConversation: boolean,
+): void {
+  draw(assistantBody(message), isBotConversation);
+}
+
+function unitsReading(
+  messages: ReadonlyArray<ChatMessageModel>,
+  isBotConversation: boolean,
+  eventLabel: ProposedEventLabelReader,
+): ReadonlyArray<ChatFindUnit> {
+  return buildChatFindRows(messages, TILE_INSTANCE_ID, new Set(), {
+    ...PLAIN_FIND_RENDERING,
+    isBotConversationRow: () => isBotConversation,
+    shownPath: (path) => path.replace(`${WORKSPACE}/`, ""),
+    eventLabel,
+  }).flatMap((row) => row.units);
 }
 
 function unitsOf(
   messages: ReadonlyArray<ChatMessageModel>,
   isBotConversation: boolean,
 ): ReadonlyArray<ChatFindUnit> {
-  return buildChatFindRows(messages, TILE_INSTANCE_ID, new Set(), {
-    ...PLAIN_FIND_RENDERING,
-    isBotConversationRow: () => isBotConversation,
-    shownPath: (path) => path.replace(`${WORKSPACE}/`, ""),
-  }).flatMap((row) => row.units);
+  return unitsReading(
+    messages,
+    isBotConversation,
+    PLAIN_FIND_RENDERING.eventLabel,
+  );
 }
 
 /** Opens what a match in any of `units` would open. */
@@ -483,6 +526,76 @@ describe("a proposal card's counted words and its drawn ones", () => {
     ]);
   });
 
+  it("agree on a trigger the person can act on, in its provider's words", async () => {
+    const bot = {
+      taskId: REQUEST_IDS.epicId,
+      botOwnerKey: "owner-1",
+      botChatId: REQUEST_IDS.chatId,
+    };
+    const providerWords = "Comment naming the bot";
+    const genericWords = "Sentry issue created";
+    let live: {
+      readonly client: QueryClient;
+      readonly viewer: BotConnectorViewer;
+      readonly eventLabel: ProposedEventLabelReader;
+    } | null = null;
+    function LiveHandle(): null {
+      const client = useQueryClient();
+      const viewer = useBotConnectorViewer();
+      const eventLabel = useProposedEventLabels();
+      useEffect(() => {
+        live = { client, viewer, eventLabel };
+      });
+      return null;
+    }
+    const message = assistant([tool(trigger(false))]);
+    draw(
+      <TriggerProposalProvider bot={bot} hostId="host-a" canEdit>
+        <LiveHandle />
+        {assistantBody(message)}
+      </TriggerProposalProvider>,
+      false,
+    );
+    const drawn = () => {
+      if (live === null) throw new Error("the card was not drawn");
+      return live;
+    };
+    const [event] = SENTRY_DESCRIPTOR.bindingSchema.triggers;
+
+    act(() => {
+      drawn().client.setQueryData<ConnectorTriggerDescriptors>(
+        botConnectorQueryKeys.descriptors(drawn().viewer, bot),
+        {
+          providers: [
+            {
+              ...SENTRY_DESCRIPTOR,
+              bindingSchema: {
+                ...SENTRY_DESCRIPTOR.bindingSchema,
+                triggers: [
+                  { ...event, kind: rule.eventKind, label: providerWords },
+                ],
+              },
+            },
+          ],
+        },
+      );
+    });
+    await screen.findByText(providerWords);
+
+    expectUnits(
+      unitsReading([message], false, drawn().eventLabel),
+      { [unitId]: `Sentry\nAcme web\n${providerWords}\nLevel · error, fatal` },
+      [genericWords],
+    );
+    // A dismissed card is no longer live, whatever the window holds.
+    const [dismissed] = unitsReading(
+      [assistant([tool(trigger(true))])],
+      true,
+      drawn().eventLabel,
+    );
+    expect(dismissed.text).toBe(triggerWords("Acme web"));
+  });
+
   it.each([
     ["trigger", trigger(true)],
     ["waiting trigger", deferredTrigger(true)],
@@ -525,6 +638,12 @@ describe("a decided approval's counted words and its drawn ones", () => {
 
     openForMatches([reason]);
 
+    expect(isLineOpen()).toBe("true");
+    const lineToggle = queryMountedChatFindUnit(document.body, line.unitId);
+    if (lineToggle === null) throw new Error("the line was not drawn");
+    fireEvent.click(lineToggle);
+    expect(isLineOpen()).toBe("false");
+    openForMatches([reason]);
     expect(isLineOpen()).toBe("true");
     expectUnits(
       [line, reason],

@@ -270,10 +270,18 @@ export interface ChatMessageActionsInput {
   readonly activeInlineEdit: InlineEditState | null;
   readonly canModifyMessages: boolean;
   /**
-   * Whether the chat's agent is still being installed on its computer. An
-   * edit's Save starts a turn, so it waits like Send; Delete does not.
+   * Whether a message has to wait: the chat's agent is still being installed
+   * on its computer, the model of a picked one is loading, or its sandbox is
+   * not awake. An edit's Save starts a turn, so it waits like Send; Delete does
+   * not.
    */
-  readonly agentInstalling: boolean;
+  readonly sendWaits: boolean;
+  /**
+   * Why it has to wait, as of the call, or `null` once it can go: for an edit
+   * whose send is decided after the press (the revert question answered, its
+   * images uploaded).
+   */
+  readonly sendWaitsRefusal: () => string | null;
   readonly canAct: boolean;
   /**
    * The host's delivery view of this chat's opening prompt, or `null` when there
@@ -690,7 +698,8 @@ export function useChatMessageActions(
     dispatchUi,
     activeInlineEdit,
     canModifyMessages,
-    agentInstalling,
+    sendWaits,
+    sendWaitsRefusal,
     canAct,
     messageDelivery,
     setupCardShown,
@@ -720,7 +729,7 @@ export function useChatMessageActions(
     messageInput,
     revertOnEditOpen,
   } = input;
-  const canSaveEdit = canModifyMessages && !agentInstalling;
+  const canSaveEdit = canModifyMessages && !sendWaits;
   // The chat an inline edit is re-sent to; its @-menu leaves the chat out.
   const chatId = node.id;
   // The transcript as a click reads it, so the fork callbacks keep their
@@ -934,7 +943,12 @@ export function useChatMessageActions(
       revertFileChanges: boolean,
       revertArtifacts: boolean,
     ) => {
-      if (!canSaveEdit) return;
+      if (!canModifyMessages) return;
+      const waits = sendWaitsRefusal();
+      if (waits !== null) {
+        toast(waits);
+        return;
+      }
       // Read again at the send itself: an image removed while its upload was
       // in flight can empty an edit Send was pressed on. With nothing of the
       // person's own left, a reply's held quote included, nothing is sent and
@@ -1006,7 +1020,8 @@ export function useChatMessageActions(
       }
     },
     [
-      canSaveEdit,
+      sendWaitsRefusal,
+      canModifyMessages,
       chatActions,
       chatId,
       dispatchUi,

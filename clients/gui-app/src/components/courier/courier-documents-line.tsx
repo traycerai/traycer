@@ -14,7 +14,7 @@ import { CourierDocumentOpenButton } from "@/components/courier/courier-document
 import { CourierDocumentsList } from "@/components/courier/courier-documents-list";
 import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
 import { useCourierDisclosure } from "@/components/courier/use-courier-disclosure";
-import { courierDocumentsRows } from "@/components/courier/courier-documents-rows";
+import { courierDocumentsLayout } from "@/components/courier/courier-documents-rows";
 import {
   sessionlessArtifactRowDisplay,
   type ArtifactRowDisplay,
@@ -48,10 +48,10 @@ export function CourierDocumentsLine(props: {
   const find = useCardFind(props.lineId);
   const open = chosenOpen || find?.forcedOpen === true;
   const listId = useId();
-  const rows = courierDocumentsRows(props.documents.documents);
+  const { documents } = props.documents;
+  const { rows, list } = courierDocumentsLayout(documents);
   if (rows.length === 0) return null;
   const stacked = rows.length > 1;
-  const { documents } = props.documents;
   return (
     <div
       data-courier-documents-line=""
@@ -130,11 +130,7 @@ export function CourierDocumentsLine(props: {
         </div>
       </div>
       {open ? (
-        <CourierDocumentsList
-          id={listId}
-          lineId={props.lineId}
-          documents={documents}
-        />
+        <CourierDocumentsList id={listId} lineId={props.lineId} list={list} />
       ) : null}
     </div>
   );

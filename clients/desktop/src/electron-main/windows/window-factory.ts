@@ -6,7 +6,6 @@ import {
 } from "electron";
 import { STRUCTURED_LOG_PREFIX } from "@traycer-clients/shared/platform/console-breadcrumb";
 import { canOpenDevTools, isDevBuild } from "../../config";
-import { createInitialRouteArg } from "../../ipc-contracts/window-bootstrap";
 import {
   log,
   redactLogText,
@@ -55,7 +54,6 @@ export interface MainWindowOptions {
   readonly devWindowTitle: string | null;
   readonly preloadPath: string;
   readonly windowId: string;
-  readonly initialRoute: string | null;
   readonly zoomFactor: number;
   readonly placement: WindowGeometryPlacement;
 }
@@ -124,11 +122,10 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
         ? true
         : undefined,
     webPreferences: {
+      // No `additionalArguments`: Electron starts a page process ahead of the
+      // first window, and a window with start arguments of its own cannot use
+      // it. The preload asks main for the route (`RunnerHostSync.initialRoute`).
       preload: options.preloadPath,
-      additionalArguments:
-        options.initialRoute === null
-          ? []
-          : [createInitialRouteArg(options.initialRoute)],
       contextIsolation: true,
       nodeIntegration: false,
       // Staging installs use shipped renderer/runtime wiring but still need
@@ -138,9 +135,9 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
       // Renderer + preload run inside Chromium's OS sandbox. Defense in
       // depth: a renderer compromise (V8 zero-day, contextIsolation bypass)
       // can no longer reach the filesystem, spawn processes, or open raw
-      // sockets. Preload is already Node-free (only `electron` imports +
-      // `process.argv`), so the flip is mechanical. All OS-touching work
-      // already lives in main behind IPC.
+      // sockets. Preload is already Node-free (only `electron` imports), so
+      // the flip is mechanical. All OS-touching work already lives in main
+      // behind IPC.
       sandbox: true,
       // Trusted-renderer guest birth (webview migration stage 1). Only this
       // window may create `<webview>` tags; attach is fail-closed in

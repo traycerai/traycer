@@ -30,7 +30,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
+import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { useHostBinding, type HostDirectoryService } from "@/lib/host";
 import { cn } from "@/lib/utils";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
@@ -391,10 +392,12 @@ function StartSandbox(props: {
         onReady: () => {
           if (guard.destination?.canPlace() === false) return;
           if (placement === null) {
-            openSandboxDetails({
-              summary: result.accepted.sandbox,
-              listBoundary,
-            });
+            // The tour goes on by itself: Settings cannot open over it.
+            if (getSystemTabModalApi() === null) return;
+            requestSandboxPage(
+              { summary: result.accepted.sandbox, listBoundary },
+              null,
+            );
             return;
           }
           placement.place(result.accepted.hostId);

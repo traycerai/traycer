@@ -631,6 +631,13 @@ export function createComposerToolbarStore(
       applySeed: (seedKey, values) => {
         const state = get();
         if (state.seedKey === seedKey) return;
+        // A seed that names what the box already holds takes nothing from an
+        // edit that still waits for its provider's models.
+        if (state.pendingSettingsEmit && seedNamesHeldValues(values, state)) {
+          seedAccount = accountOf(values);
+          set({ seedKey, values });
+          return;
+        }
         const derived = deriveToolbarState(
           values,
           state.catalog,
@@ -860,6 +867,23 @@ export interface SelectionOnList {
   readonly onList: AccountOnList;
 }
 
+function seedNamesHeldValues(
+  seed: ComposerToolbarValues,
+  state: ComposerToolbarState,
+): boolean {
+  const held = state.values;
+  return (
+    seed.selection.harnessId === held.selection.harnessId &&
+    seed.selection.profileId === held.selection.profileId &&
+    seed.selection.modelSlug === held.selection.modelSlug &&
+    seed.reasoning === held.reasoning &&
+    seed.serviceTier === held.serviceTier &&
+    seed.ultracode === held.ultracode &&
+    (seed.permission === held.permission ||
+      seed.permission === state.permission)
+  );
+}
+
 function accountOf(values: ComposerToolbarValues): SelectionAccount {
   const { harnessId, profileId } = values.selection;
   return { harnessId, profileId };
@@ -909,6 +933,47 @@ function profileIdForRunHistory(
     : null;
 }
 
+/**
+ * Whether another agent or model is shown, and launched, in place of the
+ * person's own: their agent cannot run here, or its list lacks their model.
+ */
+export function showsAnotherPick(
+  state: Pick<
+    ComposerToolbarState,
+    "values" | "selection" | "selectionHealedForDisplay"
+  >,
+): boolean {
+  return (
+    state.selection.harnessId !== state.values.selection.harnessId ||
+    state.selectionHealedForDisplay
+  );
+}
+
+/**
+ * Whether Send waits for the model list of the agent shown. That list settles
+ * an edit, and names the model when none is. One that answered or failed is
+ * never waited for: without a model from it, Send asks for one. Nor is an edit
+ * held only because another agent or model is shown in the pick's place: Send
+ * launches on the one shown, and the edit is written once the pick is back.
+ *
+ * `launchesShown` is whether Send launches with the settings shown. A thread
+ * whose bot's settings are unread sends none, so it needs no model.
+ */
+export function launchSettingsPending(
+  state: ComposerToolbarState,
+  launchesShown: boolean,
+): boolean {
+  const { catalog, selection } = state;
+  const listPending =
+    !catalogMatchesSelection(catalog, selection) ||
+    (!catalog.modelsLoaded && !catalog.modelsFailed);
+  return (
+    listPending &&
+    (state.pendingSettingsEmit ||
+      (launchesShown && selection.modelSlug.length === 0))
+  );
+}
+
 export type RunHistoryOverride = Pick<ChatRunSettings, "profileId"> &
   Partial<ChatRunSettings>;
 
@@ -921,11 +986,7 @@ export function runHistoryOverride(
   state: ComposerToolbarState,
 ): RunHistoryOverride | undefined {
   const { values } = state;
-  if (
-    values.selection.harnessId !== state.selection.harnessId ||
-    state.selectionHealedForDisplay
-  )
-    return buildChatRunSettings(values);
+  if (showsAnotherPick(state)) return buildChatRunSettings(values);
   const profileId = profileIdForRunHistory(state);
   if (profileId === undefined || profileId === state.selection.profileId)
     return undefined;

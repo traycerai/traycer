@@ -1,7 +1,7 @@
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useId, useState, type ReactNode } from "react";
 import type { SettingsEnvironment } from "@traycer-clients/shared/environment/environment-list";
-import { Link, useRouterState } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import {
   ArrowLeft,
   ChevronRight,
@@ -55,10 +55,7 @@ import {
   environmentPickValue,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
-import {
-  SETTINGS_SECTIONS,
-  type SettingsSectionId,
-} from "@/lib/settings-sections";
+import type { SettingsSectionId } from "@/lib/settings-sections";
 import { cn } from "@/lib/utils";
 import { useEnvironmentsPageStore } from "@/stores/settings/environments-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -93,23 +90,7 @@ interface SidebarGroupProps {
 export function EnvironmentSidebarGroupTop(
   props: SidebarGroupProps,
 ): ReactNode {
-  return props.mode.kind === "modal" ? (
-    <EnvironmentGroup {...props} section={props.mode.activeSection} />
-  ) : (
-    <RouteEnvironmentGroup {...props} />
-  );
-}
-
-function RouteEnvironmentGroup(props: SidebarGroupProps): ReactNode {
-  const section = useRouterState({
-    select: (state) => resolveSectionFromPathname(state.location.pathname),
-  });
-  return <EnvironmentGroup {...props} section={section} />;
-}
-
-function EnvironmentGroup(
-  props: SidebarGroupProps & { readonly section: SettingsSectionId | null },
-): ReactNode {
+  const section = props.mode.activeSection;
   const envList = useEnvironmentListQuery(true);
   const environments = environmentReadData(envList)?.environments ?? [];
   const status = useEnvironmentPickerModel(props.globalScope);
@@ -183,7 +164,7 @@ function EnvironmentGroup(
   const directory = (
     <EnvironmentDirectoryAction
       mode={props.mode}
-      section={props.section}
+      section={section}
       mobile={mobile}
       unresolved={pick.kind === "unresolved"}
       onPrepareOpen={openFromSidebar}
@@ -211,9 +192,9 @@ function EnvironmentGroup(
             clearAfterSwitch();
             const next = resolveTargetSectionForEnvironmentSwitch(
               target,
-              props.section,
+              section,
             );
-            if (next === props.section) return;
+            if (next === section) return;
             if (props.mode.kind === "modal") props.mode.onSelect(next);
             else navigateToSettingsSection(next);
           }}
@@ -520,16 +501,6 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
       </CommandList>
     </Command>
   );
-}
-
-function resolveSectionFromPathname(
-  pathname: string,
-): SettingsSectionId | null {
-  const prefix = "/settings/";
-  if (!pathname.startsWith(prefix)) return null;
-  const segment = pathname.slice(prefix.length).split("/")[0] ?? "";
-  const match = SETTINGS_SECTIONS.find((section) => section.id === segment);
-  return match === undefined ? null : match.id;
 }
 
 function InvitedTeamNameLabel(props: {

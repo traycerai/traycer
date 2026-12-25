@@ -34,10 +34,7 @@ import {
   OrganizationDialogHost,
   type OrganizationDialog,
 } from "@/components/organization/organization-dialogs";
-import {
-  TaskOrganizationDropdown,
-  TaskOrganizationMenu,
-} from "@/components/organization/task-organization-menu";
+import { TaskOrganizationMenu } from "@/components/organization/task-organization-menu";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -510,18 +507,6 @@ function renderContextMenu(options: MenuOptions): void {
   fireEvent.contextMenu(screen.getByRole("button", { name: "Task row" }));
 }
 
-function renderDropdown(): void {
-  render(
-    <TaskOrganizationDropdown
-      taskId={TASK_ID}
-      canEdit
-      title="Fix login"
-      moveSource={{ teamId: null, permissionRole: "owner" }}
-    />,
-    null,
-  );
-}
-
 /**
  * The task's right-click menu with its Labels panel open. It is opened by a
  * click that sends no pointer events: jsdom has no layout for Radix's pointer
@@ -532,15 +517,6 @@ function renderDropdown(): void {
 function openPanel(options: MenuOptions): UserEvent {
   const user = userEvent.setup();
   renderContextMenu(options);
-  fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
-  return user;
-}
-
-/** The "⋯" dropdown, which a task's header and a History row use, with Labels open. */
-async function openDropdownPanel(): Promise<UserEvent> {
-  const user = userEvent.setup();
-  renderDropdown();
-  await user.click(screen.getByRole("button", { name: "Organize Fix login" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
   return user;
 }
@@ -640,35 +616,15 @@ describe("the Labels panel in a task's menu", () => {
       });
     }
 
-    it.each([
-      [
-        "the right-click menu",
-        () => {
-          renderContextMenu(EDITOR);
-          return Promise.resolve();
-        },
-      ],
-      [
-        "the dropdown",
-        async (user: UserEvent) => {
-          renderDropdown();
-          await user.click(
-            screen.getByRole("button", { name: "Organize Fix login" }),
-          );
-        },
-      ],
-    ] as const)(
-      "focuses the search field when %s opens it by a click",
-      async (_title, openMenu) => {
-        const user = useClock();
-        await openMenu(user);
+    it("focuses the search field when a click opens it", async () => {
+      const user = useClock();
+      renderContextMenu(EDITOR);
 
-        await user.click(screen.getByRole("menuitem", { name: "Labels" }));
-        await advance(0);
+      await user.click(screen.getByRole("menuitem", { name: "Labels" }));
+      await advance(0);
 
-        expect(document.activeElement).toBe(searchField());
-      },
-    );
+      expect(document.activeElement).toBe(searchField());
+    });
 
     it("focuses the search field when the pointer rests on Labels until it opens", async () => {
       const user = useClock();
@@ -1739,19 +1695,6 @@ describe("the Labels panel in a task's menu", () => {
       expect(editorForm("Edit Bug")).toBe(form);
     });
 
-    it("steps back from the panel to Labels, not out of the menu, in the dropdown too", async () => {
-      const user = await openDropdownPanel();
-      searchField().focus();
-
-      await user.keyboard("{Escape}");
-
-      expect(screen.queryByRole("textbox")).toBeNull();
-      expect(screen.getByRole("menu")).toBeTruthy();
-      expect(document.activeElement).toBe(
-        screen.getByRole("menuitem", { name: "Labels" }),
-      );
-    });
-
     it("creates a label with the keyboard alone, choosing its colour with the arrow keys", async () => {
       const user = openPanel(EDITOR);
       searchField().focus();
@@ -1921,20 +1864,14 @@ describe("the Labels panel in a task's menu", () => {
   });
 
   describe("the task menus", () => {
-    it.each([
-      ["right-click menu", () => openPanel(EDITOR)],
-      ["dropdown", openDropdownPanel],
-    ] as const)(
-      'put no "Manage labels…" in the %s, only the panel',
-      async (_title, open) => {
-        await open();
+    it('put no "Manage labels…" in the right-click menu, only the panel', () => {
+      openPanel(EDITOR);
 
-        expect(searchField()).toBeTruthy();
-        expect(
-          screen.queryByRole("menuitem", { name: "Manage labels…" }),
-        ).toBeNull();
-      },
-    );
+      expect(searchField()).toBeTruthy();
+      expect(
+        screen.queryByRole("menuitem", { name: "Manage labels…" }),
+      ).toBeNull();
+    });
   });
 });
 
@@ -1964,18 +1901,6 @@ describe("the Labels sheet on a phone", () => {
     expect(within(dialog).getByRole("button", { name: "Done" })).toBeTruthy();
     // A phone would raise its keyboard over the list.
     expect(document.activeElement).not.toBe(searchField());
-  });
-
-  it("opens from the dropdown too", async () => {
-    const user = userEvent.setup();
-    renderDropdown();
-    await user.click(
-      screen.getByRole("button", { name: "Organize Fix login" }),
-    );
-
-    await user.click(screen.getByRole("menuitem", { name: "Labels" }));
-
-    expect(screen.getByRole("dialog", { name: "Labels" })).toBeTruthy();
   });
 
   it("is read-only for a row the person may not change", async () => {

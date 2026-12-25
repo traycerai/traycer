@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import { displayTitle } from "@/lib/display-title";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
+import { threadChipWords } from "@/components/courier/courier-thread-chip-words";
 import { courierThreadFindUnitId } from "@/components/courier/courier-find-units";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { PersonAvatar } from "@/components/identity/person-avatar";
@@ -17,7 +17,6 @@ import { openThread } from "@/lib/bots-in-tasks/open-task-pane";
 import {
   viewerThreadsAt,
   threadPreviewLine,
-  threadPreviewTitle,
 } from "@/lib/bots-in-tasks/start-thread";
 import { cn } from "@/lib/utils";
 import {
@@ -79,6 +78,11 @@ function ThreadChip(props: {
     hostId: thread.hostId,
     chatId: thread.id,
   });
+  const newestLine = useMentionNamesInText(
+    threadPreviewLine(summary?.newest?.text ?? ""),
+    "dropped",
+  );
+  const words = threadChipWords(thread, newestLine);
   const inFront = useThreadInFront(scope.taskId, thread.id);
   const count = summary?.count ?? null;
   const side = CHIP_ALIGN[props.align];
@@ -116,7 +120,7 @@ function ThreadChip(props: {
         <span className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="flex min-w-0 items-center gap-2.5">
             <span className="min-w-0 truncate font-semibold text-foreground">
-              {displayTitle(thread.title, "thread")}
+              {words.title}
             </span>
             <span
               data-find-skip=""
@@ -127,7 +131,11 @@ function ThreadChip(props: {
             </span>
           </span>
           {summary === null ? null : (
-            <ThreadChipNewest scope={scope} summary={summary} />
+            <ThreadChipNewest
+              scope={scope}
+              summary={summary}
+              words={words.newest}
+            />
           )}
         </span>
       </Button>
@@ -142,12 +150,9 @@ function ThreadChip(props: {
 function ThreadChipNewest(props: {
   readonly scope: CourierChatScope;
   readonly summary: CourierThreadSummary;
+  readonly words: string;
 }): ReactNode {
   const newest = props.summary.newest;
-  const newestLine = useMentionNamesInText(
-    threadPreviewLine(newest?.text ?? ""),
-    "dropped",
-  );
   if (newest === null) {
     return props.summary.count === 0 ? (
       <span
@@ -161,9 +166,7 @@ function ThreadChipNewest(props: {
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
       <ThreadChipAuthor scope={props.scope} newest={newest} />
-      <span className="min-w-0 flex-1 truncate">
-        {threadPreviewTitle(newestLine)}
-      </span>
+      <span className="min-w-0 flex-1 truncate">{props.words}</span>
       {newest.at === null ? null : (
         <span data-find-skip="" className="shrink-0 tabular-nums">
           {courierClockLabel(newest.at)}

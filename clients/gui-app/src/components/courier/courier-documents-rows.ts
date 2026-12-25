@@ -86,25 +86,34 @@ export function courierDocumentsListOrder(
   });
 }
 
-/**
- * The documents of the list the line itself does not name, in the list's
- * order: what find reads there, so a document counts once.
- */
-export function documentsNamedOnlyInList(
-  documents: ReadonlyArray<CourierDocumentChange>,
-): ReadonlyArray<CourierDocumentChange> {
-  const named = documentsNamedInLine(documents);
-  return courierDocumentsListOrder(documents).filter(
-    (document) => !named.includes(document),
-  );
+/** A line and the list it opens, worked out once for both and for find. */
+export interface CourierDocumentsLayout {
+  readonly rows: ReadonlyArray<CourierDocumentsRow>;
+  /** `namedInLine`: find counts the document there, and passes over it here. */
+  readonly list: ReadonlyArray<{
+    readonly document: CourierDocumentChange;
+    readonly namedInLine: boolean;
+  }>;
 }
 
-export function documentsNamedInLine(
+export function courierDocumentsLayout(
   documents: ReadonlyArray<CourierDocumentChange>,
+): CourierDocumentsLayout {
+  const rows = courierDocumentsRows(documents);
+  const named = documentsNamedIn(rows);
+  return {
+    rows,
+    list: courierDocumentsListOrder(documents).map((document) => ({
+      document,
+      namedInLine: named.includes(document),
+    })),
+  };
+}
+
+export function documentsNamedIn(
+  rows: ReadonlyArray<CourierDocumentsRow>,
 ): ReadonlyArray<CourierDocumentChange> {
-  return courierDocumentsRows(documents).flatMap((row) =>
-    "named" in row ? row.named : [],
-  );
+  return rows.flatMap((row) => ("named" in row ? row.named : []));
 }
 
 /** What a list row says on its right about the document's changes. */

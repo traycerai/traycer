@@ -12,7 +12,10 @@ import {
 } from "@/lib/notifications";
 import { appLocalNotificationsKey, basePersistOptions } from "@/lib/persist";
 import { setMovedChatStreamFailureCleaner } from "@/lib/chats/chat-live-move-state";
-import { taskVerdictCopy } from "@/lib/chats/fatal-close-copy";
+import {
+  CHAT_MOVE_FAILED,
+  taskVerdictCopy,
+} from "@/lib/chats/fatal-close-copy";
 import { quotedHostReference } from "@/hooks/agent/use-host-reachability";
 import type { HostNotificationsEntityRef } from "@traycer/protocol/host/notifications/contracts";
 import { clearAppLocalDisplayReceipts } from "@/lib/notifications/app-local-display-receipts";
@@ -993,7 +996,10 @@ export function chatStreamErrorNotification(input: {
       epicId: input.epicId,
       chatId: input.chatId,
     },
-    message: verdict?.headline ?? "Agent stream closed unexpectedly.",
+    message:
+      input.details.code === CHAT_MOVE_FAILED
+        ? "Couldn’t move to another computer."
+        : (verdict?.headline ?? "Agent stream closed unexpectedly."),
     detail: verdict?.notificationDetail ?? input.details.reason,
   };
 }

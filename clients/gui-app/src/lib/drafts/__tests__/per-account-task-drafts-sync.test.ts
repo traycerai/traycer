@@ -445,6 +445,7 @@ function createRecordingSink(): DraftMirrorSink & {
       install: () => undefined,
       rememberSynced: () => undefined,
     }),
+    flushEdit: () => undefined,
     applyDelete: () => undefined,
     collectDirtyWrites: () => Promise.resolve([]),
     rememberSynced: () => undefined,

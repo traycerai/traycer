@@ -5,6 +5,7 @@ import { useFocusedDraftTask } from "@/stores/tabs/use-focused-draft-task";
 import type { TabRef } from "@/stores/tabs/types";
 import {
   epicTabRightActionsKey,
+  historyRightActionsKey,
   landingTerminalRightActionsKey,
   useMobileHeaderStore,
 } from "@/stores/layout/mobile-header-store";
@@ -20,9 +21,9 @@ import {
  * terminal entry keyed by THAT draft - so switching between two mounted start
  * pages never renders the departing page's toggle across the focus commit; it
  * renders nothing until the panel's rebuild registers for the new host, the
- * same first-mount boundary every surface has. History and Settings present
- * nothing, so a registered entry from a surface merely retained behind them
- * can never leak into their header. No focus at all (an empty split slot's
+ * same first-mount boundary every surface has. Settings presents nothing, so
+ * a registered entry from a surface merely retained behind it can never leak
+ * into its header. No focus at all (an empty split slot's
  * chooser, a window with no tabs yet) also presents nothing: the toggle acts
  * on one start page's layout, and no start page is presented.
  */
@@ -35,9 +36,10 @@ export function resolveMobileHeaderRightActionsKey(
       return landingTerminalRightActionsKey(focused.id);
     case "epic":
       return epicTabRightActionsKey(focused.id);
+    case "history":
+      return historyRightActionsKey("page");
     // Home is never a strip ref, so it cannot be the focused one; it also
     // presents nothing of its own, which is the same answer either way.
-    case "history":
     case "settings":
     case "sample-workspace":
     case "home":

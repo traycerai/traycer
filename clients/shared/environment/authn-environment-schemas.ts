@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { SANDBOX_SECRET_ACCESS_MODES } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import {
   credentialVersionSchema,
   spendScopeKeySchema,
@@ -177,6 +178,15 @@ export const authnSecretRowSchema = lazySchema(() =>
     currentVersionId: z.string().min(1),
     updatedAt: z.number(),
     variables: z.array(z.object({ name: z.string().min(1) })).default([]),
+    /** Only to `include=version_dates`, from an authn that has it. */
+    currentVersionCreatedAt: z.number().optional(),
+    /**
+     * Only to `include=access`, from an authn that has it. A mode this app
+     * doesn't know reads as no mode, never as a list that can't be read.
+     */
+    accessMode: z.enum(SANDBOX_SECRET_ACCESS_MODES).optional().catch(undefined),
+    destinationPatterns: z.array(z.string()).optional(),
+    accessRevision: z.number().int().nonnegative().optional(),
   }),
 );
 export type AuthnSecretRow = z.infer<typeof authnSecretRowSchema>;
@@ -202,7 +212,17 @@ export const authnSecretsListSchema = lazySchema(() =>
   }),
 );
 
-export const SECRETS_LIST_INCLUDES = ["cleanup_failure"] as const;
+/**
+ * What the app's list asks for beyond the plain answer, and what it leaves
+ * out: who holds each secret, and each removal's per-host progress. An older
+ * authn ignores a name it doesn't know and answers in full.
+ */
+export const SECRETS_LIST_INCLUDES = [
+  "access",
+  "cleanup_failure",
+  "version_dates",
+] as const;
+export const SECRETS_LIST_OMITS = ["holders", "removal_targets"] as const;
 
 const authnHarnessConnectionSchema = lazySchema(() =>
   z.object({

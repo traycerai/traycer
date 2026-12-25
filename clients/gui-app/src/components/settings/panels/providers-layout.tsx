@@ -143,6 +143,7 @@ export function ProvidersLayout({
     // affordance and must never narrow what a phone can reach.
     <SettingsMasterDetail
       railLabel="Providers"
+      railSize="default"
       phoneDetailHidden={showList}
       // Built only on a phone: a wide window would otherwise hold a second,
       // hidden list of every provider beside the rail.
@@ -222,6 +223,7 @@ function ProvidersPhoneNav(props: {
             />
           ),
           trailing: null,
+          detail: null,
         }))}
         onSelect={onSelect}
       />

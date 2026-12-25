@@ -112,7 +112,6 @@ function pane(
       query={extra.query}
       differs={extra.differs}
       listSegment="computers"
-      canEdit
       reveal={extra.reveal}
       onQueryChange={extra.onQueryChange}
       onToggleDiffers={extra.onToggleDiffers}
@@ -379,7 +378,6 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
         query=""
         differs={false}
         listSegment="computers"
-        canEdit
         reveal={null}
         onQueryChange={handlers.onQueryChange}
         onToggleDiffers={handlers.onToggleDiffers}
@@ -420,7 +418,6 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
         query=""
         differs={false}
         listSegment="computers"
-        canEdit
         reveal={{ hostId: "h282", at: 1 }}
         onQueryChange={handlers.onQueryChange}
         onToggleDiffers={handlers.onToggleDiffers}

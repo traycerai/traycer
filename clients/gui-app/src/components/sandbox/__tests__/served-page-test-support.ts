@@ -4,6 +4,7 @@ import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { SandboxArtifactBridge } from "@traycer-clients/shared/platform/sandbox-artifacts";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type * as ArtifactServing from "@/lib/sandbox/artifact-serving";
+import type { CanvasPoint } from "@/lib/sandbox/canvas-bridge";
 
 const artifactServerCalls: ArtifactServing.ArtifactServerOptions[] = [];
 
@@ -127,6 +128,13 @@ export interface ServedPage {
   readonly follow: (answered: readonly PageRequest[]) => void;
   readonly crash: () => void;
   readonly serve: () => Promise<void>;
+  /**
+   * Where the page says it is scrolled to, the top until set. `null` leaves
+   * the question unanswered, as a page that hangs does.
+   */
+  readonly scrolledTo: (position: CanvasPoint | null) => void;
+  /** The document's first paint reached the screen. */
+  readonly painted: () => void;
 }
 
 /** Plays the newest mount's document in `iframe`. */
@@ -138,9 +146,23 @@ export function pageIn(iframe: HTMLIFrameElement): ServedPage {
   const requests: PageRequest[] = [];
   let answered = 0;
   let url = iframe.src;
+  let scrolled: CanvasPoint | null = { x: 0, y: 0 };
   vi.spyOn(frameWindow, "postMessage").mockImplementation(
     (message: unknown) => {
-      if (isRequest(message)) requests.push(message);
+      if (!isRequest(message)) return;
+      requests.push(message);
+      // Asked of the page on screen, which a test has no reason to drive
+      // while it serves the replacement.
+      if (message.method !== "traycer/canvas/scroll-position") return;
+      const position = scrolled;
+      if (position === null) return;
+      queueMicrotask(() =>
+        send({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: { nonce, ...position },
+        }),
+      );
     },
   );
   const send = (data: unknown): void => {
@@ -199,6 +221,10 @@ export function pageIn(iframe: HTMLIFrameElement): ServedPage {
       notify("traycer/notifications/early-error", {});
       documentReady(0);
     },
+    scrolledTo: (position): void => {
+      scrolled = position;
+    },
+    painted: (): void => notify("traycer/canvas/painted", {}),
     /** Loads the document and answers until the app asks nothing more. */
     serve: async (): Promise<void> => {
       open();

@@ -10,6 +10,7 @@ import {
   resetSandboxesPage,
   sandboxSettingsRowAnchor,
   selectSandboxesListPage,
+  toggleSandboxesListRow,
   useSandboxesPageView,
 } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
@@ -31,7 +32,7 @@ interface ListProps {
  */
 function useList(props: ListProps) {
   const { configurationKey, leading, ids, heldIds, changedIds } = props;
-  const { filter } = useSandboxesPageView(configurationKey);
+  const { filter, openRow } = useSandboxesPageView(configurationKey);
   const page = useSandboxesListPage({
     configurationKey,
     read: true,
@@ -48,7 +49,7 @@ function useList(props: ListProps) {
     shownIds: page.shownIds,
     listedIds: ids,
   });
-  return { ...page, search: filter.search };
+  return { ...page, search: filter.search, openRow };
 }
 
 function renderList(initialProps: ListProps) {
@@ -86,10 +87,14 @@ function goTo(configurationKey: string, page: number): void {
   act(() => selectSandboxesListPage(configurationKey, page));
 }
 
+function toggle(configurationKey: string, id: string): void {
+  act(() => toggleSandboxesListRow(configurationKey, id));
+}
+
 describe("the sandboxes list's pages", () => {
   beforeEach(() => {
     resetSandboxesPage();
-    useSettingsSearchStore.getState().clearReveal();
+    useSettingsSearchStore.setState({ pendingReveal: null });
   });
 
   afterEach(cleanup);
@@ -229,10 +234,61 @@ describe("the sandboxes list's pages", () => {
     expect([result.current.page, result.current.shownIds]).toEqual([2, ids]);
   });
 
-  it("keeps each configuration's own page and search", () => {
+  it("closes the open row for another page, not for the page already shown", () => {
+    const { result } = renderList(list(idsOf(25), []));
+    goTo("personal", 2);
+    toggle("personal", "box-11");
+
+    goTo("personal", 2);
+    expect(result.current.openRow).toBe("box-11");
+
+    goTo("personal", 3);
+    expect(result.current.openRow).toBeNull();
+  });
+
+  it.each([
+    { name: "segment", change: { segment: "awake" } },
+    { name: "filter", change: { nothingRunning: true } },
+    { name: "search", change: { search: "box" } },
+  ] as const)(
+    "closes the open row for a new $name, not for the one already picked",
+    ({ change }) => {
+      const { result } = renderList(list(idsOf(5), []));
+      toggle("personal", "box-01");
+
+      act(() =>
+        filterSandboxesList("personal", { ...SANDBOX_ROW_FILTER_NONE }),
+      );
+      expect(result.current.openRow).toBe("box-01");
+
+      act(() =>
+        filterSandboxesList("personal", {
+          ...SANDBOX_ROW_FILTER_NONE,
+          ...change,
+        }),
+      );
+      expect(result.current.openRow).toBeNull();
+    },
+  );
+
+  it("leaves the row open when the list shrinks to fewer pages", () => {
+    const { result, rerender } = renderList(list(idsOf(25), []));
+    goTo("personal", 3);
+    toggle("personal", "box-22");
+
+    rerender(list([...idsOf(11), "box-22"], ["box-22"]));
+
+    expect([result.current.page, result.current.openRow]).toEqual([
+      2,
+      "box-22",
+    ]);
+  });
+
+  it("keeps each configuration's own page, search and open row", () => {
     const personal = renderList(list(idsOf(25), []));
     search("personal", "box");
     goTo("personal", 2);
+    toggle("personal", "box-11");
 
     const team = renderList({
       ...list(idsOf(25), []),
@@ -243,25 +299,32 @@ describe("the sandboxes list's pages", () => {
       "",
     ]);
 
+    expect(team.result.current.openRow).toBeNull();
     goTo("team:acme", 3);
+    toggle("team:acme", "box-21");
     expect([
       personal.result.current.page,
       personal.result.current.search,
-    ]).toEqual([2, "box"]);
+      personal.result.current.openRow,
+    ]).toEqual([2, "box", "box-11"]);
   });
 
-  it("opens a linked row's page with the search cleared, and lets the person move on", () => {
+  it("opens a linked row on its page with the search cleared, and lets the person move on", () => {
     const ids = idsOf(25);
     const { result, rerender } = renderList(list(ids, []));
     search("personal", "box-2");
 
     // Tenth row, after the one item drawn ahead of them: page 2.
-    act(() =>
+    act(() => {
       useSettingsSearchStore
         .getState()
-        .requestReveal("sandboxes", sandboxSettingsRowAnchor("box-10")),
-    );
-    expect([result.current.page, result.current.search]).toEqual([2, ""]);
+        .requestReveal("sandboxes", sandboxSettingsRowAnchor("box-10"));
+    });
+    expect([
+      result.current.page,
+      result.current.search,
+      result.current.openRow,
+    ]).toEqual([2, "", "box-10"]);
 
     goTo("personal", 1);
     rerender(list([...ids], []));
@@ -273,11 +336,11 @@ describe("the sandboxes list's pages", () => {
     search("personal", "box-2");
     search("personal", "");
 
-    act(() =>
+    act(() => {
       useSettingsSearchStore
         .getState()
-        .requestReveal("sandboxes", sandboxSettingsRowAnchor("box-20")),
-    );
+        .requestReveal("sandboxes", sandboxSettingsRowAnchor("box-20"));
+    });
 
     expect(result.current.page).toBe(3);
   });

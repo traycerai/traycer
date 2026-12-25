@@ -215,9 +215,7 @@ function SettledShell(props: {
   readonly find: CardFind | null;
 }): ReactNode {
   const { find, settled } = props;
-  const [open, setOpen] = useState(false);
-  // A match opens the card as a press would, so it stays open after find.
-  if (find?.forcedOpen === true && !open) setOpen(true);
+  const [open, setOpen] = useOpenedByFind(find, useState(false));
   const bodyId = useId();
   const Icon = settled.icon;
   return (
@@ -243,10 +241,7 @@ function SettledShell(props: {
           data-settled-toggle=""
           aria-expanded={open}
           aria-controls={bodyId}
-          onClick={() => {
-            if (open) find?.release();
-            setOpen(!open);
-          }}
+          onClick={() => setOpen(!open)}
           // The hit area is the whole row; the answer link sits above it.
           className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none after:absolute after:inset-0 after:content-['']"
         >
@@ -483,13 +478,18 @@ export function OutcomeLine(props: {
    * true later opens the line; turning false leaves it as the reader has it.
    */
   readonly initiallyOpen: boolean;
+  /** How find opens the line, `null` for one whose details it does not read. */
+  readonly find: CardFind | null;
   /**
    * The row's find unit, for a line whose subject find indexes;
    * `null` keeps the whole line out of find.
    */
   readonly findUnitId: string | null;
 }): ReactNode {
-  const [open, setOpen] = useLineOpen(props.initiallyOpen);
+  const [open, setOpen] = useOpenedByFind(
+    props.find,
+    useLineOpen(props.initiallyOpen),
+  );
   // In an activity group's bounded live window the line does not open where
   // it stands: the click opens the group with this line opened in it.
   const promote = useLiveActivityPromote();
@@ -588,6 +588,24 @@ export function OutcomeLine(props: {
       ) : null}
     </div>
   );
+}
+
+/**
+ * A card's open state, which a match inside opens as a press would: it stays
+ * open after find. Closing it lets go of the match, so the next one opens it.
+ */
+function useOpenedByFind(
+  find: CardFind | null,
+  [open, setOpen]: readonly [boolean, (open: boolean) => void],
+): readonly [boolean, (open: boolean) => void] {
+  if (find?.forcedOpen === true && !open) setOpen(true);
+  return [
+    open,
+    (next) => {
+      if (!next) find?.release();
+      setOpen(next);
+    },
+  ];
 }
 
 function useLineOpen(initiallyOpen: boolean) {

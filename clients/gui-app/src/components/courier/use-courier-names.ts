@@ -8,14 +8,13 @@ import {
   type CourierDocumentChange,
 } from "@/components/courier/courier-documents";
 import { courierPeerNameIn } from "@/components/courier/courier-peer-name";
+import { threadChipWords } from "@/components/courier/courier-thread-chip-words";
 import { courierDocumentTitleIn } from "@/components/courier/use-courier-document-display";
 import { mentionNamesFromOpenTasks } from "@/hooks/composer/use-mention-names-in-text";
 import {
   threadPreviewLine,
-  threadPreviewTitle,
   viewerThreadsAt,
 } from "@/lib/bots-in-tasks/start-thread";
-import { displayTitle } from "@/lib/display-title";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { readCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
@@ -73,16 +72,11 @@ function threadWordsAt(
         hostId: thread.hostId,
         chatId: thread.id,
       });
-      return {
-        threadId: thread.id,
-        title: displayTitle(thread.title, "thread"),
-        newest: threadPreviewTitle(
-          mentionNamesFromOpenTasks(
-            threadPreviewLine(summary?.newest?.text ?? ""),
-            "dropped",
-          ),
-        ),
-      };
+      const newestLine = mentionNamesFromOpenTasks(
+        threadPreviewLine(summary?.newest?.text ?? ""),
+        "dropped",
+      );
+      return { threadId: thread.id, ...threadChipWords(thread, newestLine) };
     },
   );
 }

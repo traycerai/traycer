@@ -181,7 +181,10 @@ import {
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
+import type {
+  ChatBoxSandbox,
+  ChatSandboxState,
+} from "@/lib/sandboxes/chat-sandbox-state";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
@@ -238,7 +241,7 @@ export const deadTileBannerContainerProps: DeadTileBannerContainerProps[] = [];
 interface ChatTileSessionViewProps {
   readonly cloudChat: CloudChatSummary | undefined;
   readonly readOnlyNotice: string | null;
-  readonly restingSandbox?: ChatSandboxState;
+  readonly restingSandbox?: ChatBoxSandbox;
   readonly handle: ChatSessionStoreHandle;
 }
 
@@ -702,9 +705,13 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
   const { ChatStateLineContext } = await vi.importActual<
     typeof import("@/components/epic-canvas/renderers/chat-state-line")
   >("@/components/epic-canvas/renderers/chat-state-line");
+  const { ChatSandboxFooter } = await vi.importActual<
+    typeof import("@/components/chat/chat-sandbox-footer")
+  >("@/components/chat/chat-sandbox-footer");
   return {
     // The composer slot as the real one fills it: a sandbox state line with
-    // its actions when the tile hands one, else the read-only notice.
+    // its actions when the tile hands one, else the read-only notice. Under it,
+    // the sandbox's footer line.
     ChatTileSessionView: (
       props: ComponentProps<typeof actual.ChatTileSessionView>,
     ) => {
@@ -728,21 +735,26 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
               {stateLine.actions}
             </>
           )}
+          <ChatSandboxFooter line={props.sandboxLine} />
         </div>
       );
     },
     // The real actions run the clone offer, like the container below; their
     // own buttons are pinned by `dead-tile-banner-container.test.tsx`.
     SandboxEndActions: (props: {
-      readonly sourceHostId: string;
-      readonly sourceOwnerUserId: string;
-      readonly publishedSourceListing: CloudChatSummary | null;
+      readonly chat: {
+        readonly sourceHostId: string;
+        readonly sourceOwnerUserId: string;
+        readonly publishedSourceListing: CloudChatSummary | null;
+      };
     }) => (
       <span
         data-testid="sandbox-end-actions"
-        data-source-host={props.sourceHostId}
-        data-source-owner={props.sourceOwnerUserId}
-        data-source-harness={props.publishedSourceListing?.runSettingsSummary}
+        data-source-host={props.chat.sourceHostId}
+        data-source-owner={props.chat.sourceOwnerUserId}
+        data-source-harness={
+          props.chat.publishedSourceListing?.runSettingsSummary
+        }
       />
     ),
     // Stubbed at the container boundary - the real container runs the clone
@@ -776,7 +788,6 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
           environmentOwned={ownership.environmentOwned}
           showsPublishedCopy={props.showsPublishedCopy}
           onAction={() => undefined}
-          continueTargetLabel={null}
           actionPending={false}
           extraActions={
             props.renderExtraActions

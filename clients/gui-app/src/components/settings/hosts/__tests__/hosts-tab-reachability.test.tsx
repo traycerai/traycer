@@ -173,6 +173,7 @@ describe("Host overview tabs and header", () => {
           doctorDegrade={null}
           restartPending={false}
           anyPending={false}
+          canEdit
           onResetName={null}
           resetNameDegrade={null}
           onRestart={() => undefined}

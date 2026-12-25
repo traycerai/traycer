@@ -502,6 +502,17 @@ export function useHostReadinessController(): HostReadinessController {
   return use(HostReadinessControllerContext);
 }
 
+/**
+ * Whether a control drawn both on the Start page and in every chat waits with
+ * the Start page. Only one on the Start page reads the controller, which
+ * changes with every computer that connects.
+ */
+export function useAwaitsHostOnStartPage(onStartPage: boolean): boolean {
+  return (
+    onStartPage && use(HostReadinessControllerContext).startPageAwaitingHost
+  );
+}
+
 export function useSurfaceReadiness(
   scope: HostReadinessScope,
   tabHostId: string | null,

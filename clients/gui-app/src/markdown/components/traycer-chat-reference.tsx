@@ -6,11 +6,10 @@ import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicChatTitleQuery } from "@/hooks/chats/use-epic-chat-title-query";
 import { useRegisteredEpicLiveAgents } from "@/lib/epic-selectors";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
-import { titleOrUntitled, UNNAMED_AGENT_LABEL } from "./agent-chip-label";
+import { chatChipLabel, UNNAMED_AGENT_LABEL } from "./agent-chip-label";
 import { extractText } from "./extract-react-node-text";
 import { TraycerReferenceChip } from "./traycer-reference-chip";
 import { useTraycerReferenceOpenHandler } from "./use-traycer-reference-open";
-import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 interface TraycerChatReferenceProps {
   "data-epic-id"?: string;
@@ -93,8 +92,7 @@ function ChatReferenceLabel(props: {
   const queryClient = useContext(QueryClientContext);
   const hostClient = useOptionalHostClient();
   if (live !== null) {
-    // Named as the task's panel names it, the task being mounted here.
-    return titleOrUntitled(live.title, chatTitleKindForTask(taskId, chatId));
+    return chatChipLabel({ taskId, chatId, live, lookedUp: null });
   }
   // Markdown also renders with no host or query client behind it (the layout
   // editor's sample transcript).
@@ -119,14 +117,11 @@ function LookedUpChatReferenceLabel(props: {
   readonly hostClient: HostClient<HostRpcRegistry>;
   readonly children: ReactNode;
 }): ReactNode {
-  const lookup = useEpicChatTitleQuery({
-    client: props.hostClient,
-    taskId: props.taskId,
-    chatId: props.chatId,
-  });
-  const chat = lookup.data?.chat;
-  if (chat === undefined || chat === null) {
-    return labelAsWritten(props.children);
-  }
-  return titleOrUntitled(chat.title, "chat");
+  const { taskId, chatId, hostClient } = props;
+  const lookup = useEpicChatTitleQuery({ client: hostClient, taskId, chatId });
+  const lookedUp = lookup.data?.chat;
+  return (
+    chatChipLabel({ taskId, chatId, live: null, lookedUp }) ??
+    labelAsWritten(props.children)
+  );
 }

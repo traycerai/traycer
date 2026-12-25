@@ -7,9 +7,8 @@ import {
   type CourierDocumentDisplayInput,
 } from "@/components/courier/courier-documents";
 import {
-  courierDocumentsListOrder,
   courierDocumentTag,
-  documentsNamedInLine,
+  type CourierDocumentsLayout,
 } from "@/components/courier/courier-documents-rows";
 import { courierDocumentsListFindUnitId } from "@/components/courier/courier-find-units";
 import {
@@ -36,9 +35,8 @@ import { useCourierDisclosure } from "@/components/courier/use-courier-disclosur
 export function CourierDocumentsList(props: {
   readonly id: string;
   readonly lineId: string;
-  readonly documents: ReadonlyArray<CourierDocumentChange>;
+  readonly list: CourierDocumentsLayout["list"];
 }): ReactNode {
-  const namedInLine = documentsNamedInLine(props.documents);
   return (
     <ul
       id={props.id}
@@ -46,12 +44,12 @@ export function CourierDocumentsList(props: {
       aria-label="Documents"
       className="m-0 mt-1.5 flex w-full max-w-108 list-none flex-col rounded-2xl border border-input bg-card p-1 text-left"
     >
-      {courierDocumentsListOrder(props.documents).map((document) => (
+      {props.list.map(({ document, namedInLine }) => (
         <DocumentListRow
           key={document.artifactId}
           lineId={props.lineId}
           document={document}
-          namedInLine={namedInLine.includes(document)}
+          namedInLine={namedInLine}
         />
       ))}
     </ul>

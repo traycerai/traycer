@@ -1,8 +1,15 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode, type ReactNode } from "react";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
+import { sideChatSlashCommands } from "@/lib/chats/side-chat-command";
 import type { WorkspaceEntry } from "@/lib/composer/types";
 import { createAppQueryClient } from "@/lib/query-client";
 import type { MentionFlowStep } from "@/lib/composer/mentions";
@@ -22,6 +29,7 @@ import {
   useMentionItems,
   type UseMentionItemsParams,
 } from "../use-mention-items";
+import { ComposerPickerItems } from "../composer-picker-items";
 
 interface WorkspaceResult {
   readonly data: ReadonlyArray<WorkspaceEntry>;
@@ -729,5 +737,48 @@ describe("useMentionItems mounted publication", () => {
         ]);
       });
     });
+  });
+});
+
+describe("ComposerPickerItems", () => {
+  it("lists items for @ and for /", async () => {
+    const localCommands = sideChatSlashCommands("claude", "chat");
+    const pickerStore = createComposerPickerStore();
+    const ids = () => pickerStore.getState().items.map((item) => item.id);
+    render(
+      <ComposerPickerItems
+        pickerStore={pickerStore}
+        hostClient={null}
+        settingsPending={false}
+        harnessId="claude"
+        profileId={null}
+        mentionRoots={["/repo"]}
+        currentEpicId={null}
+        currentChatId={null}
+        isActive
+        localSlashCommands={localCommands}
+      />,
+      { wrapper: StrictWrapper },
+    );
+
+    act(() => openMention(pickerStore, 1, ""));
+    await waitFor(() => expect(ids()).toContain("provider:files"));
+
+    act(() => pickerStore.getState().closeSession(1));
+    act(() =>
+      pickerStore.getState().openPicker({
+        sessionId: 2,
+        kind: "slash",
+        slashScope: "all",
+        slashTrigger: "/",
+        range: { from: 0, to: 1 },
+        query: "",
+        commit: vi.fn(),
+        dismiss: null,
+        focusEditor: null,
+        clientRect: null,
+      }),
+    );
+    await waitFor(() => expect(ids()).toEqual(["slash:btw", "slash:side"]));
   });
 });

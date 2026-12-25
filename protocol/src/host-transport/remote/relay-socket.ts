@@ -273,6 +273,12 @@ export class RelaySocket {
   /** When the current unanswered-send run began; the fast deadline's origin. */
   private awaitingSince = 0;
   private lastPingSentAt = 0;
+  /** When the keepalive last had its scheduled turn; see {@link discountClockJumps}. */
+  private lastTickAt = 0;
+  /** Set by {@link surviveSleeps}; until then a long sleep ends this leg. */
+  private onSleptThrough: (() => void) | null = null;
+  /** A sleep that would have ended this leg did not, and the host has not answered since. */
+  private sleptThrough = false;
   /**
    * This socket's own path estimator (ticket 24, A8) - deliberately not
    * shared with any other leg or subscription. Feeds the two liveness
@@ -715,16 +721,80 @@ export class RelaySocket {
     // Any inbound frame is the liveness proof a wake-time probe is waiting
     // for - a pong carries no more evidence than a data frame does.
     this.clearProbe();
+    if (this.sleptThrough) {
+      this.sleptThrough = false;
+      this.onSleptThrough?.();
+    }
+  }
+
+  /**
+   * From now on a sleep of the computer does not end this leg. Only for a host
+   * on this computer that said it reads its open tasks again by itself after a
+   * sleep: any other host does that only for a client that connects again.
+   *
+   * `onSleptThrough` runs with the host's first frame after a sleep that would
+   * have ended the leg. Whoever waits for a reconnect to ask again hears of
+   * the wake through it.
+   */
+  surviveSleeps(onSleptThrough: () => void): void {
+    this.onSleptThrough = onSleptThrough;
+  }
+
+  /**
+   * Whether the host has been silent too long, by `tooLong`. A sleep of the
+   * computer is no part of that silence on a leg that survives it.
+   */
+  private missedDeadline(now: number, tooLong: () => boolean): boolean {
+    const byTheClock = tooLong();
+    this.discountClockJumps(now);
+    if (!byTheClock || tooLong()) {
+      return byTheClock;
+    }
+    this.sleptThrough = true;
+    return false;
+  }
+
+  /**
+   * Takes out of the host's silence what the wall clock did by itself.
+   *
+   * In a sleep of the computer the host and this app stood still together, so
+   * that time says nothing about the host. It shows as a keepalive that missed
+   * a whole turn. A turn that is only a little late, as in a hidden window,
+   * changes nothing.
+   *
+   * A silence gets back the part of the missing time that lies inside it. One
+   * that began before the last turn holds all of it. One that began later, as
+   * with a frame that came right after the sleep, keeps at least a turn: awake,
+   * the next turn would have come within that. So every turn adds to the
+   * silence of a hung host, however many sleeps follow each other.
+   *
+   * A clock that was set back leaves times ahead of it. They count from now:
+   * until the clock had caught up, no ping would go out and no silence would
+   * be seen.
+   */
+  private discountClockJumps(now: number): void {
+    if (this.onSleptThrough === null) {
+      return;
+    }
+    this.lastInboundAt = Math.min(this.lastInboundAt, now);
+    this.awaitingSince = Math.min(this.awaitingSince, now);
+    this.lastPingSentAt = Math.min(this.lastPingSentAt, now);
+    const lateMs = now - this.lastTickAt - RELAY_PING_TICK_MS;
+    if (lateMs < RELAY_PING_TICK_MS) {
+      return;
+    }
+    const awake = (origin: number): number =>
+      Math.max(origin, Math.min(origin + lateMs, now - RELAY_PING_TICK_MS));
+    this.lastInboundAt = awake(this.lastInboundAt);
+    this.awaitingSince = awake(this.awaitingSince);
   }
 
   private startKeepalive(): void {
     this.clearKeepalive();
+    this.lastTickAt = Date.now();
     this.pingTimer = setInterval(() => {
       const now = Date.now();
       const awaiting = this.isAwaitingResponse();
-      const silentSince = awaiting
-        ? Math.max(this.lastInboundAt, this.awaitingSince)
-        : this.lastInboundAt;
       // Both deadlines FLOOR on their constant and are lengthened - never
       // shortened - by what this socket has measured of its own path (ticket
       // 24, A8): a jittery relayed link is what F11's false-positive
@@ -744,7 +814,14 @@ export class RelaySocket {
       const timeoutMs = awaiting
         ? Math.min(derivedMs, RELAY_AWAITING_DEADLINE_CAP_MULTIPLE * floorMs)
         : derivedMs;
-      if (now - silentSince >= timeoutMs) {
+      const missed = this.missedDeadline(now, () => {
+        const silentSince = awaiting
+          ? Math.max(this.lastInboundAt, this.awaitingSince)
+          : this.lastInboundAt;
+        return now - silentSince >= timeoutMs;
+      });
+      this.lastTickAt = now;
+      if (missed) {
         this.fail(4004, RELAY_MISSED_PONGS_CLOSE_REASON);
         return;
       }
@@ -785,10 +862,13 @@ export class RelaySocket {
     if (this.closed || !this.opened) {
       return;
     }
-    if (
-      Date.now() - this.lastInboundAt >=
-      this.path.deadlineMs(RELAY_PONG_TIMEOUT_MS)
-    ) {
+    const now = Date.now();
+    const missed = this.missedDeadline(
+      now,
+      () =>
+        now - this.lastInboundAt >= this.path.deadlineMs(RELAY_PONG_TIMEOUT_MS),
+    );
+    if (missed) {
       this.fail(4004, RELAY_MISSED_PONGS_CLOSE_REASON);
       return;
     }

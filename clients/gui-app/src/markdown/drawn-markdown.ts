@@ -9,11 +9,11 @@ import remarkRehype from "remark-rehype";
 import { unified } from "unified";
 import {
   AGENT_REFERENCE_REHYPE_PLUGINS,
-  PRODUCT_REHYPE_PLUGINS,
+  markdownRehypePlugins,
 } from "./plugins/product-rehype-plugins";
 import { TRAYCER_AGENT_TAG } from "./plugins/const";
 import { extractTextContent } from "./plugins/hast-utils";
-import { extendAssistantImageSanitizeSchema } from "./plugins/rehype-sanitize-schema";
+import { markdownSanitizeSchema } from "./plugins/rehype-sanitize-schema";
 import { isUuidReferenceCandidate } from "./plugins/rehype-traycer-agent-references";
 
 /**
@@ -34,9 +34,8 @@ const BLOCK_PROCESSOR = unified()
   .use(remarkDisableIndentedCode)
   .use(remarkRehype, { allowDangerousHtml: true })
   .use(rehypeRaw)
-  .use(PRODUCT_REHYPE_PLUGINS)
-  .use(AGENT_REFERENCE_REHYPE_PLUGINS)
-  .use(rehypeSanitize, extendAssistantImageSanitizeSchema(defaultSchema))
+  .use(markdownRehypePlugins(AGENT_REFERENCE_REHYPE_PLUGINS))
+  .use(rehypeSanitize, markdownSanitizeSchema("assistant")(defaultSchema))
   .freeze();
 
 /**
