@@ -44,6 +44,10 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
+  activateTile,
+  leaveEveryTile,
+} from "@/stores/tile-find/test-support/activate-tile";
+import {
   composerEditorAt,
   typeIntoEditor,
 } from "@/components/comments/__tests__/comment-submit-test-support";
@@ -480,6 +484,63 @@ describe("<PptxPreview />", () => {
     });
     expect(scroll).toHaveBeenCalled();
   });
+
+  it.each(["tile", "tile-second"])(
+    "scrolls only the pane a pin was pressed in, of two that show the deck: %s",
+    async (pressed) => {
+      stubFetchWith(buildPptx(DECK));
+      const previousThreads = useCommentThreadsStore.getState();
+      const previousPanels = useLeftPanelStore.getState();
+      // A pin press brings the task's comments panel forward.
+      const session = openStoreForTest({
+        epicId: comments.scope.epicId,
+        userId: "viewer",
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      onTestFinished(() => {
+        cleanup();
+        session.dispose();
+        useCommentThreadsStore.setState(previousThreads);
+        useLeftPanelStore.setState(previousPanels);
+        leaveEveryTile();
+      });
+      const openDeckIn = async (tileId: string) => {
+        const view = within(
+          render(
+            <QueryClientProvider client={new QueryClient()}>
+              <EpicSessionContext value={session}>
+                <FileCommentContext value={{ ...comments.scope, tileId }}>
+                  <PptxPreview {...baseProps({})} />
+                </FileCommentContext>
+              </EpicSessionContext>
+            </QueryClientProvider>,
+          ).container,
+        );
+        fireEvent.click(
+          await view.findByRole("button", { name: "Comments, 1 open" }),
+        );
+        const pin = view
+          .getByTestId("pptx-preview-host")
+          .shadowRoot?.querySelector<HTMLElement>(".pptx-el > button");
+        const node = pin?.parentElement;
+        if (!pin || !node) throw new Error("Expected a comment pin");
+        const scroll = vi.fn();
+        node.scrollIntoView = scroll;
+        return { tileId, pin, scroll };
+      };
+      const panes = await Promise.all(["tile", "tile-second"].map(openDeckIn));
+      // The press makes its pane the active one, as it does in the app.
+      act(() => activateTile(pressed, comments.scope.artifactId));
+
+      for (const { tileId, pin } of panes)
+        if (tileId === pressed) fireEvent.click(pin);
+
+      expect(panes.map(({ scroll }) => scroll.mock.calls.length > 0)).toEqual(
+        panes.map(({ tileId }) => tileId === pressed),
+      );
+    },
+  );
 
   it("opens an external hyperlink through the markdown link policy", async () => {
     await renderDeck(DECK, {});
