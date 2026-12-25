@@ -10,7 +10,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
@@ -45,23 +44,29 @@ import {
 } from "./connector-return-runtime-test-support";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import {
-  REFUSED_LINE,
+  LIST_CHANGED_LINE,
   SLACK_INSTALL_KEY,
   SLACK_OWNERSHIP_GENERATION,
   catalogueEntryById,
   connectedOAuthAuthnServer,
-  headingOver,
   mountEnvPage,
   press,
-  requireSingleItem,
-  rowActions,
   serverDeclaration,
   settled,
   slackServiceRow,
   startedOAuthAuthnServer,
 } from "./environment-connectors-plain-row-support";
+import {
+  choose,
+  connectorNamed,
+  isTile,
+  offeredBy,
+  waitForOffer,
+} from "./connector-list-test-support";
 
 const PARTLY_ACTIONS = ["Reconnect", "Disconnect"];
+/** A service whose tools are signed in has their switches to read too. */
+const TOOLS_PARTLY_ACTIONS = ["Reconnect", "Tools", "Disconnect"];
 const INSTALL = {
   installKey: SLACK_INSTALL_KEY,
   ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
@@ -213,11 +218,14 @@ async function mountService(
   return { harness, name: entry.name, ...returns };
 }
 
-async function partlyRow(name: string): Promise<HTMLElement> {
-  await waitFor(() =>
-    expect(rowActions(requireSingleItem(name))).toEqual(PARTLY_ACTIONS),
+async function partlyRow(
+  name: string,
+  actions: readonly string[],
+): Promise<HTMLElement> {
+  await waitForOffer(() =>
+    expect(offeredBy(connectorNamed(name))).toEqual(actions),
   );
-  return requireSingleItem(name);
+  return connectorNamed(name);
 }
 
 /** Where the next request of each kind will land. */
@@ -251,16 +259,16 @@ describe("Reconnect on a partly connected service", () => {
       "signed_in",
       {},
     );
-    await partlyRow(name);
+    await partlyRow(name, TOOLS_PARTLY_ACTIONS);
     const start = sentSoFar(harness);
 
     await press(name, "Reconnect");
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     await press(name, "Cancel");
 
-    const row = await partlyRow(name);
+    const row = await partlyRow(name, TOOLS_PARTLY_ACTIONS);
     await settled(harness);
-    expect(headingOver(row)).toMatch(/^Connected/u);
+    expect(isTile(row)).toBe(false);
     expect(sentSince(harness, start)).toEqual({
       cloud: [
         `${RETURNS}/gitlab/prepare`,
@@ -277,7 +285,7 @@ describe("Reconnect on a partly connected service", () => {
       "signed_out",
       {},
     );
-    const before = await partlyRow(name);
+    const before = await partlyRow(name, TOOLS_PARTLY_ACTIONS);
     await within(before).findByRole("button", { name: "1 bot" });
     const start = sentSoFar(harness);
 
@@ -288,10 +296,9 @@ describe("Reconnect on a partly connected service", () => {
     });
     await press(name, "Cancel");
 
-    const row = await partlyRow(name);
+    const row = await partlyRow(name, TOOLS_PARTLY_ACTIONS);
     await settled(harness);
-    expect(headingOver(row)).toMatch(/^Connected/u);
-    expect(within(row).getByText("Acme account")).toBeTruthy();
+    expect(isTile(row)).toBe(false);
     expect(within(row).getByRole("button", { name: "1 bot" })).toBeTruthy();
     expect(sentSince(harness, start)).toEqual({
       cloud: [
@@ -309,7 +316,7 @@ describe("Reconnect on a partly connected service", () => {
       "absent",
       {},
     );
-    const before = await partlyRow(name);
+    const before = await partlyRow(name, PARTLY_ACTIONS);
     await within(before).findByRole("button", { name: "1 bot" });
     await settled(harness);
     const start = sentSoFar(harness);
@@ -320,10 +327,9 @@ describe("Reconnect on a partly connected service", () => {
     await settled(harness);
     await press(name, "Cancel");
 
-    const row = await partlyRow(name);
+    const row = await partlyRow(name, TOOLS_PARTLY_ACTIONS);
     await settled(harness);
-    expect(headingOver(row)).toMatch(/^Connected/u);
-    expect(within(row).getByText("Acme account")).toBeTruthy();
+    expect(isTile(row)).toBe(false);
     expect(within(row).getByRole("button", { name: "1 bot" })).toBeTruthy();
     expect(sentSince(harness, start)).toEqual({
       cloud: [
@@ -336,7 +342,7 @@ describe("Reconnect on a partly connected service", () => {
     });
   });
 
-  it("adds the failure line beside the account, the bot and both buttons, until the next press", async () => {
+  it("shows a failed Reconnect as its line, Try again and Dismiss, and the whole row again after Dismiss", async () => {
     let refuse = true;
     const { harness, name, runtime } = await mountService(
       LINEAR_BOTS_ONLY,
@@ -349,25 +355,29 @@ describe("Reconnect on a partly connected service", () => {
         },
       },
     );
-    await partlyRow(name);
-    await within(requireSingleItem(name)).findByRole("button", {
+    await partlyRow(name, TOOLS_PARTLY_ACTIONS);
+    await within(connectorNamed(name)).findByRole("button", {
       name: "1 bot",
     });
 
     await press(name, "Reconnect");
 
-    expect(await screen.findByText(REFUSED_LINE)).toBeTruthy();
+    expect(await screen.findByText(LIST_CHANGED_LINE)).toBeTruthy();
     await settled(harness);
-    const row = requireSingleItem(name);
-    expect(headingOver(row)).toMatch(/^Connected/u);
-    expect(within(row).getByText("Acme account")).toBeTruthy();
+    const failed = connectorNamed(name);
+    expect(isTile(failed)).toBe(false);
+    expect(offeredBy(failed)).toEqual(["Try again", "Dismiss"]);
+    expect(within(failed).queryByRole("button", { name: "1 bot" })).toBeNull();
+
+    await press(name, "Dismiss");
+
+    const row = await partlyRow(name, TOOLS_PARTLY_ACTIONS);
     expect(within(row).getByRole("button", { name: "1 bot" })).toBeTruthy();
-    expect(rowActions(row)).toEqual(PARTLY_ACTIONS);
+    expect(screen.queryByText(LIST_CHANGED_LINE)).toBeNull();
 
     await press(name, "Reconnect");
 
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
-    expect(screen.queryByText(REFUSED_LINE)).toBeNull();
   });
 
   it("sends one prepare for two quick presses", async () => {
@@ -376,7 +386,7 @@ describe("Reconnect on a partly connected service", () => {
       "signed_in",
       {},
     );
-    const row = await partlyRow(name);
+    const row = await partlyRow(name, TOOLS_PARTLY_ACTIONS);
     await settled(harness);
     const reconnect = within(row).getByRole("button", { name: "Reconnect" });
     expect(reconnect).toHaveProperty("disabled", false);
@@ -400,8 +410,8 @@ describe("Reconnect on a partly connected service", () => {
       "signed_in",
       {},
     );
-    const row = await partlyRow(name);
-    expect(headingOver(row)).toMatch(/^Connected/u);
+    const row = await partlyRow(name, TOOLS_PARTLY_ACTIONS);
+    expect(isTile(row)).toBe(false);
 
     await press(name, "Reconnect");
 
@@ -439,15 +449,13 @@ describe("a partly connected row's buttons", () => {
       </ConfigurationSourceContext.Provider>,
       { wrapper: harness.Wrapper },
     );
-    await waitFor(() => requireSingleItem("Teams"));
+    await waitFor(() => connectorNamed("Microsoft Teams"));
     await settled(harness);
 
     expect(
-      ["Slack", "Teams"].map((name) => ({
-        actions: rowActions(requireSingleItem(name)),
-        notConnected: within(requireSingleItem(name)).queryByText(
-          "Not connected",
-        ),
+      ["Slack", "Microsoft Teams"].map((name) => ({
+        actions: offeredBy(connectorNamed(name)),
+        notConnected: within(connectorNamed(name)).queryByText("Not connected"),
       })),
     ).toEqual([
       { actions: [], notConnected: null },
@@ -486,22 +494,18 @@ describe("a partly connected row's buttons", () => {
       },
     );
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    const row = await partlyRow("Slack");
+    await partlyRow("Slack", PARTLY_ACTIONS);
     await settled(harness);
 
-    await userEvent.click(
-      within(row).getByRole("button", { name: "Disconnect" }),
-    );
+    choose(connectorNamed("Slack"), "Disconnect");
     confirmDisconnect();
 
-    await waitFor(() =>
-      expect(rowActions(requireSingleItem("Slack"))).toEqual(["Connect"]),
+    await waitForOffer(() =>
+      expect(offeredBy(connectorNamed("Slack"))).toEqual(["Connect"]),
     );
     await waitFor(() =>
       expect(document.activeElement).toBe(
-        within(requireSingleItem("Slack")).getByRole("button", {
-          name: "Connect",
-        }),
+        within(connectorNamed("Slack")).getByRole("button"),
       ),
     );
   });

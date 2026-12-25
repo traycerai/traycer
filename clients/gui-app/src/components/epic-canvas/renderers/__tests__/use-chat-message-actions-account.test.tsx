@@ -235,8 +235,8 @@ describe("inline edit Save across an account change", () => {
           dispatchUi,
           activeInlineEdit: edit,
           canModifyMessages: true,
-          agentInstalling: false,
-          agentInstallRefusal: () => null,
+          sendWaits: false,
+          sendWaitsRefusal: () => null,
           canAct: true,
           messageDelivery: null,
           setupCardShown: false,
@@ -266,6 +266,7 @@ describe("inline edit Save across an account change", () => {
           revertOnEditRevertArtifacts: true,
           messageInput: true,
           queuedCount: 0,
+          supplyFiles: supplyWithNoComputer,
           getDraftBlobBridgeSupported: () => true,
         }),
       {
@@ -313,3 +314,4 @@ describe("inline edit Save across an account change", () => {
   });
 });
 import type { ReactNode } from "react";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";

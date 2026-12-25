@@ -1,12 +1,33 @@
-/**
- * The real Settings › Sandboxes panel with a long list: only the control
- * plane, the host directory's rows and the host messenger are faked, so every
- * per-row hook runs for real.
- */
-import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
-import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
-import { notifyManager, type Query } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+/** What a long list's rows do on the real Settings › Sandboxes panel. */
+import {
+  PAGE_ROWS,
+  rowRenders,
+  toastSuccess,
+  installLongListPage,
+  rowId,
+  hostOf,
+  type World,
+  ONE_TERMINAL,
+  longListWorld,
+  advanceUntil,
+  mountPanel,
+  goToPage,
+  drawnRows,
+  queryRow,
+  rowOf,
+  readsOf,
+  stateOf,
+  openMenu,
+  click,
+  pressRow,
+  listRowWith,
+  listRowAs,
+  readList,
+  isHostStatus,
+  everyRowRead,
+} from "./sandboxes-long-list-fixture";
+import { notifyManager } from "@tanstack/react-query";
+import { describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -16,47 +37,17 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import {
-  mountTeamPage,
-  poolSource,
-  requireTeamEnvironmentAuthnBinding,
-  requireTeamHostClient,
-  teamHostBoundary,
-  type TeamPageHarness,
-} from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import {
-  createFakeSandboxBinding,
-  refusal,
-  type FakeSandboxBinding,
-} from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import {
   agentSessionFixture,
-  sandboxCostFixture,
-  sandboxHostEntryFixture,
-  sandboxSummaryFixture,
   terminalSessionFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import {
-  teamSubscription,
-  userSubscription,
-  userWith,
-} from "@/lib/sandboxes/__tests__/auth-user-fixture";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import type {
-  SandboxSummary,
-  UserSandboxCost,
-} from "@traycer/protocol/host/sandbox-control";
-import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
-import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  requestPrimaryFocus,
-  resetPrimaryFocusCoordinatorForTests,
-} from "@/lib/focus/primary-focus-coordinator";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { requestPrimaryFocus } from "@/lib/focus/primary-focus-coordinator";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { menuLines } from "./sandbox-row-menu-fixture";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import {
-  resetSandboxesPage,
   sandboxSettingsRowAnchor,
   useSandboxesPageStore,
 } from "@/stores/sandboxes/sandboxes-page-store";
@@ -64,379 +55,17 @@ import { useSettingsSearchStore } from "@/stores/settings/settings-search-store"
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
-import { clearSandboxPageRequest } from "@/stores/sandboxes/sandbox-page-request-store";
-import { sandboxQueryKeys } from "@/lib/query-keys";
 import { SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT } from "@traycer/protocol/host/sandbox-control";
-import {
-  recordNegotiatedHostMethods,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 
-const mocks = vi.hoisted(() => ({
-  binding: null as FakeSandboxBinding | null,
-  merged: null as {
-    authn: object;
-    sandbox: object;
-    value: object;
-  } | null,
-  rowRenders: new Map<string, number>(),
-  toastSuccess: vi.fn(),
-}));
-
-vi.mock("sonner", async (importOriginal) => {
-  const original = await importOriginal<typeof import("sonner")>();
-  const toast = Object.assign(
-    (...args: Parameters<typeof original.toast>) => original.toast(...args),
-    original.toast,
-    { success: mocks.toastSuccess },
-  );
-  return { ...original, toast };
-});
-
-// Runs once per row render: counts them.
-vi.mock(
-  "@/hooks/sandboxes/use-sandbox-row-unreachable",
-  async (importOriginal) => {
-    const original =
-      await importOriginal<
-        typeof import("@/hooks/sandboxes/use-sandbox-row-unreachable")
-      >();
-    return {
-      ...original,
-      useSandboxRowUnreachable: (
-        ...args: Parameters<typeof original.useSandboxRowUnreachable>
-      ) => {
-        const id = args[0].id;
-        mocks.rowRenders.set(id, (mocks.rowRenders.get(id) ?? 0) + 1);
-        return original.useSandboxRowUnreachable(...args);
-      },
-    };
-  },
-);
-
-vi.mock("@/lib/host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostClient: () => requireTeamHostClient(),
-  // One merged binding per pair, as the provider's binding is one object.
-  useHostBinding: () => {
-    const authnBinding = requireTeamEnvironmentAuthnBinding();
-    const sandboxBinding = mocks.binding;
-    if (sandboxBinding === null) return authnBinding;
-    const cached = mocks.merged;
-    if (
-      cached !== null &&
-      cached.authn === authnBinding &&
-      cached.sandbox === sandboxBinding
-    ) {
-      return cached.value;
-    }
-    const auth = Object.assign(sandboxBinding.auth, authnBinding.auth);
-    Object.setPrototypeOf(
-      auth,
-      Object.getPrototypeOf(authnBinding.auth) as object | null,
-    );
-    const value = {
-      ...authnBinding,
-      ...sandboxBinding,
-      directory: authnBinding.directory,
-      auth,
-    };
-    mocks.merged = { authn: authnBinding, sandbox: sandboxBinding, value };
-    return value;
-  },
-}));
-vi.mock("@/lib/host/runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
-  useHostClient: () => requireTeamHostClient(),
-}));
-vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/chats/use-cloud-chat-queries")
-  >()),
-  useCloudChatViewerId: () => "u1",
-}));
-vi.mock("@tanstack/react-router", () => ({
-  useRouter: () => null,
-  useNavigate: () => () => new Promise<void>(() => undefined),
-}));
-vi.mock(
-  "@/hooks/sandbox-setup/use-sandbox-setup-reads",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/hooks/sandbox-setup/use-sandbox-setup-reads")
-    >()),
-    useSandboxSetupData: () => ({ kind: "idle" }),
-    useSandboxSetupDecline: () => ({
-      isError: false,
-      data: { setup: { enabled: true, turnOnCount: 4 }, declined: false },
-    }),
-  }),
-);
-vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
-  useComposerSurfaceHostKey: () => "landing:window-test",
-}));
-vi.mock("@/hooks/host/use-effective-host-id", () => ({
-  useEffectiveHostId: () => "laptop",
-  useDerivedEffectiveHostId: () => "laptop",
-}));
-vi.mock("@/providers/use-runner-host", () => ({
-  // The page-request host also reads this machine's own host: there is none.
-  useRunnerHost: () => ({
-    signInUrl: "https://platform.example.dev/sign-in",
-    onLocalHostChange: () => ({ dispose: () => undefined }),
-    hostManagement: null,
-  }),
-  useRunnerHostOrNull: () => ({
-    signInUrl: "https://platform.example.dev/sign-in",
-  }),
-}));
-vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
-vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
-  useSystemTabModalActions: () => ({ close: vi.fn(), openSettings: vi.fn() }),
-}));
-vi.mock("@/lib/host/fleet-refresh", () => ({ requestFleetRefresh: vi.fn() }));
-vi.mock("@/lib/auth-error-toast", () => ({ toastFromAuthError: vi.fn() }));
-
+import { HOST_REREAD_AFTER_MS } from "@/lib/sandboxes/host-read-turns";
 import { SandboxPageRequestHost } from "@/components/hosts/sandbox-page-request-host";
 import { SandboxesSettingsPanel } from "@/components/settings/panels/sandboxes-settings-panel";
 
-const TEAM_ENV = "env-acme";
 const ROWS = 30;
-const PAGE_ROWS = 10;
 const LAST_PAGE = ROWS / PAGE_ROWS;
 
-function rowId(index: number): string {
-  return `sbx_${String(index).padStart(4, "0")}`;
-}
-
-function hostOf(index: number): string {
-  return `host-${rowId(index)}`;
-}
-
-/** The first `pods` rows are the team's pods. */
-function rowsOf(pods: number): SandboxSummary[] {
-  const now = Date.now();
-  return Array.from({ length: ROWS }, (_, index) =>
-    sandboxSummaryFixture({
-      id: rowId(index),
-      hostId: hostOf(index),
-      ...(index < pods
-        ? { kind: "automation", displayName: "Automations" }
-        : { displayName: `box-${index}` }),
-      state: "awake",
-      environmentId: TEAM_ENV,
-      createdBy: { userId: "u1", displayName: "Ada" },
-      guestConfigured: true,
-      lastTransitionAt: now - index * 60_000,
-      createdAt: now - 86_400_000,
-      lastActivityAt: now - index * 30_000,
-      idleMinutes: 30,
-    }),
-  );
-}
-
-function costsOf(rows: readonly SandboxSummary[]): UserSandboxCost {
-  return {
-    sandboxes: rows.map((row) =>
-      sandboxCostFixture({
-        sandboxId: row.id,
-        state: "awake",
-        frozen: false,
-        currentRateMillicreditsPerHour: 120,
-        todayMillicredits: 50,
-      }),
-    ),
-    awakeBurnMillicreditsPerHour: 1000,
-    todayYoursMillicredits: 100,
-    todayByEnvironment: [],
-  };
-}
-
-function descriptor(
-  environmentId: string,
-  ownerKind: "user" | "organization",
-  ownerId: string,
-  effectiveRole: "owner" | "admin",
-): EnvironmentDescriptorV11 {
-  return {
-    environmentId,
-    ownerKind,
-    ownerId,
-    roomId: `room-${environmentId}`,
-    label: ownerId,
-    effectiveRole,
-    kind: ownerKind === "user" ? "personal" : "team",
-    hostCount: 0,
-    providerHandle: `handle-${environmentId}`,
-  };
-}
-
-interface WorldState {
-  rows: SandboxSummary[];
-  /** What `host.status` answers; a promise holds the answer. */
-  hostStatus: () => unknown;
-}
-
-interface World {
-  readonly harness: TeamPageHarness;
-  readonly binding: FakeSandboxBinding;
-  readonly state: WorldState;
-  /** Lists a sandbox's host in the directory, with what it answers. */
-  readonly addHost: (hostId: string) => void;
-  /** Takes it out of the directory, so the app can't connect to it. */
-  readonly removeHost: (hostId: string) => void;
-}
-
-const ONE_TERMINAL = {
-  busy: true,
-  busySessionCount: 1,
-  sessions: {
-    agents: [],
-    terminals: [{ sessionId: "t1", name: "build-shell" }],
-  },
-};
-
 function world(pods: number): World {
-  const binding = createFakeSandboxBinding();
-  mocks.binding = binding;
-  resetNegotiatedManifests();
-  const entries = new Map<string, HostDirectoryEntry>();
-  const rows = rowsOf(pods);
-  const addHost = (hostId: string): void => {
-    entries.set(hostId, sandboxHostEntryFixture(hostId, "awake", false));
-    recordNegotiatedHostMethods(hostId, ["environment.status", "host.status"]);
-  };
-  for (const row of rows) addHost(row.hostId);
-  useAuthStore.setState({
-    status: "signed-in",
-    contextMetadata: { userId: "u1", username: "ada" },
-  });
-  const state: WorldState = {
-    rows,
-    hostStatus: () => ({
-      busy: false,
-      busySessionCount: 0,
-      sessions: { agents: [], terminals: [] },
-    }),
-  };
-  // Every read answers with new objects, as a real response does.
-  binding.auth.listSandboxes.mockImplementation(() =>
-    Promise.resolve({
-      kind: "ok",
-      response: { sandboxes: structuredClone(state.rows) },
-    }),
-  );
-  // The team's pods, in slots 1..pods; every read answers new objects.
-  binding.auth.getSandboxAutomation.mockImplementation(() =>
-    Promise.resolve({
-      kind: "ok",
-      automation: {
-        // With no pods, no Automations row is listed ahead of the sandboxes.
-        available: pods > 0,
-        sandbox: null,
-        pods: structuredClone(state.rows.slice(0, pods)).map(
-          (sandbox, ordinal) => ({
-            sandbox,
-            ordinal,
-            liveShells: 0,
-            headroom: 4,
-          }),
-        ),
-      },
-    }),
-  );
-  binding.auth.getTeamEnvironment.mockResolvedValue({
-    kind: "ok",
-    environmentId: TEAM_ENV,
-  });
-  Object.assign(binding.auth, {
-    getSandboxCatalogue: () =>
-      Promise.resolve({ kind: "ok", catalogue: { providers: [] } }),
-    getSandboxCosts: () =>
-      Promise.resolve({ kind: "ok", costs: costsOf(state.rows) }),
-  });
-  const harness = mountTeamPage(poolSource("owner"), {
-    // Where a sandbox's page is: every sandbox runs the team's settings.
-    "environment.host.read": ({ hostId }) => ({
-      hostId,
-      environment: {
-        environmentId: TEAM_ENV,
-        ownerKind: "organization" as const,
-        ownerId: "team-1",
-        roomId: `room-${TEAM_ENV}`,
-        label: "team-1",
-      },
-      explicit: true,
-      enrolledByUserId: "u1",
-      canUnbind: false,
-      sharingGeneration: 1,
-    }),
-    "environment.host.list": () => ({
-      hosts: state.rows.map((row) => ({
-        ...reachableHost,
-        hostLabel: row.hostId,
-        hostId: row.hostId,
-        kind: "sandbox" as const,
-      })),
-    }),
-    "host.status": () => state.hostStatus() as never,
-    "environment.status": () =>
-      environmentStatusFixture({
-        principal: { kind: "team", teamName: "Acme" },
-      }),
-    "environment.list": () => ({
-      environments: [
-        descriptor("env-personal", "user", "u1", "owner"),
-        descriptor(TEAM_ENV, "organization", "team-1", "admin"),
-      ],
-    }),
-    "environment.configuration.items": () => ({ items: [] }),
-  });
-  const directory = teamHostBoundary.directory;
-  if (directory === null) throw new Error("no directory");
-  const findById = directory.findById.bind(directory);
-  directory.findById = (hostId: string) =>
-    entries.get(hostId) ?? findById(hostId);
-  vi.spyOn(harness.auth, "fetchAuthenticatedUser").mockResolvedValue(
-    userWith(
-      userSubscription({
-        totalPlanCredits: 100,
-        consumedFromPlan: 0,
-        bonusCredits: 0,
-        consumedFromBonus: 0,
-        bundleRemaining: 0,
-      }),
-      [teamSubscription(100)],
-    ),
-  );
-  useSettingsEnvironmentPickStore.setState({
-    pick: { kind: "team", environmentId: TEAM_ENV },
-    defaultPick: PERSONAL_PICK,
-  });
-  const removeHost = (hostId: string): void => {
-    entries.delete(hostId);
-  };
-  return { harness, binding, state, addHost, removeHost };
-}
-
-/** Drive host and React notifications until the observed state arrives. */
-async function advanceUntil(ready: () => boolean): Promise<void> {
-  const deadline = Date.now() + 1_000;
-  while (!ready() && Date.now() < deadline) {
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10);
-    });
-  }
-  expect(ready()).toBe(true);
-}
-
-async function mountPanel(w: World): Promise<void> {
-  act(() => {
-    render(<SandboxesSettingsPanel />, { wrapper: w.harness.Wrapper });
-  });
-  await advanceUntil(
-    () => screen.queryAllByTestId("sandboxes-row").length === PAGE_ROWS,
-  );
+  return longListWorld(ROWS, pods);
 }
 
 /**
@@ -450,63 +79,6 @@ function mountPageRequestHost(w: World) {
     render(<SandboxPageRequestHost />, { wrapper: w.harness.Wrapper });
   });
   return openSettings;
-}
-
-function goToPage(page: number): void {
-  act(() => {
-    fireEvent.click(screen.getByRole("button", { name: `Page ${page}` }));
-  });
-}
-
-/** The ids of the rows drawn, top to bottom. */
-function drawnRows(): (string | null)[] {
-  return screen
-    .queryAllByTestId("sandboxes-row")
-    .map((row) => row.getAttribute("data-sandbox-row"));
-}
-
-function queryRow(index: number): HTMLElement | null {
-  return document.querySelector<HTMLElement>(
-    `[data-sandbox-row="${rowId(index)}"]`,
-  );
-}
-
-function statusReaders(w: World, method: string): Set<string> {
-  return new Set(
-    w.harness.messenger.calls
-      .filter((call) => call.method === method)
-      .map((call) => call.authority.endpoint.hostId),
-  );
-}
-
-function rowOf(index: number): HTMLElement {
-  const row = queryRow(index);
-  if (row === null) throw new Error(`no row ${index}`);
-  return row;
-}
-
-/** How many times a host was asked for `method`, however long ago. */
-function readsOf(w: World, method: string, hostId: string): number {
-  return w.harness.messenger.calls.filter(
-    (call) =>
-      call.method === method && call.authority.endpoint.hostId === hostId,
-  ).length;
-}
-
-function stateOf(index: number): string {
-  return within(rowOf(index)).getByTestId("sandboxes-row-state").textContent;
-}
-
-/** Opens the row's "⋯" from the keyboard, which needs no timer. */
-function openMenu(index: number): HTMLElement {
-  const trigger = within(rowOf(index)).getByRole("button", {
-    name: `Actions for box-${index}`,
-  });
-  act(() => trigger.focus());
-  act(() => {
-    fireEvent.keyDown(trigger, { key: "Enter" });
-  });
-  return screen.getByRole("menu");
 }
 
 function nameOf(index: number): HTMLElement {
@@ -568,19 +140,6 @@ function moreInHostsOf(index: number): HTMLElement {
 function pressButton(button: HTMLElement): void {
   act(() => button.focus());
   click(button);
-}
-
-/** Presses the row on what it says, away from its name and its "⋯". */
-function pressRow(index: number): void {
-  act(() => {
-    fireEvent.click(within(rowOf(index)).getByTestId("sandboxes-row-state"));
-  });
-}
-
-function click(element: HTMLElement): void {
-  act(() => {
-    fireEvent.click(element);
-  });
 }
 
 function textsOfList(container: HTMLElement): (string | null)[] {
@@ -678,24 +237,6 @@ function listAllAs(w: World, state: SandboxSummary["state"]): void {
   w.state.rows = w.state.rows.map((row) => ({ ...row, state }));
 }
 
-function listRowWith(
-  w: World,
-  index: number,
-  change: Partial<SandboxSummary>,
-): void {
-  w.state.rows = w.state.rows.map((row) =>
-    row.id === rowId(index) ? { ...row, ...change } : row,
-  );
-}
-
-function listRowAs(
-  w: World,
-  index: number,
-  state: SandboxSummary["state"],
-): void {
-  listRowWith(w, index, { state });
-}
-
 /** Has the row's Suspend refused as busy, which offers "Suspend anyway". */
 async function refuseSuspendAsBusy(w: World, index: number): Promise<void> {
   w.binding.auth.runSandboxVerb.mockResolvedValue({
@@ -734,25 +275,6 @@ async function closeWithEscape(dialog: HTMLElement): Promise<void> {
   await focusReturned();
 }
 
-/** Wait for the list's queued observer notifications before counting renders. */
-async function readList(w: World): Promise<void> {
-  let delivered = false;
-  await act(async () => {
-    await w.harness.queryClient.refetchQueries({
-      queryKey: sandboxQueryKeys.list(w.binding.auth, "u1"),
-      exact: true,
-    });
-    notifyManager.schedule(() => {
-      delivered = true;
-    });
-  });
-  await advanceUntil(() => delivered);
-}
-
-function isHostStatus(query: Query): boolean {
-  return query.queryKey.includes("host.status");
-}
-
 /** Has the list start with an Automations row that has not started. */
 function listUnstartedAutomations(w: World): void {
   w.binding.auth.getSandboxAutomation.mockResolvedValue({
@@ -782,54 +304,28 @@ function listFiveSessions(w: World): void {
   });
 }
 
-/** Every row has asked its host for its settings: the page has settled. */
-async function everyRowRead(w: World): Promise<void> {
-  await advanceUntil(() => {
-    const readers = statusReaders(w, "environment.status");
-    return w.state.rows.every((row) => readers.has(row.hostId));
-  });
-}
-
 describe("Settings › Sandboxes with a long list", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    resetSandboxesPage();
-  });
-
-  afterEach(() => {
-    cleanup();
-    vi.restoreAllMocks();
-    mocks.binding = null;
-    mocks.rowRenders.clear();
-    mocks.toastSuccess.mockClear();
-    useSettingsSearchStore.setState({ pendingReveal: null });
-    clearSandboxPageRequest();
-    setSystemTabModalApi(null);
-    useHostsPageStore.getState().reset();
-    resetPrimaryFocusCoordinatorForTests();
-    resetSandboxesPage();
-    vi.useRealTimers();
-  });
+  installLongListPage();
 
   it("re-renders no row for a list read of the same rows, and only the row that changed", async () => {
     const w = world(0);
     await mountPanel(w);
     await everyRowRead(w);
 
-    mocks.rowRenders.clear();
+    rowRenders.clear();
     await readList(w);
-    expect([...mocks.rowRenders.keys()]).toEqual([]);
+    expect([...rowRenders.keys()]).toEqual([]);
 
     w.state.rows = [...w.state.rows].reverse();
     await readList(w);
-    expect([...mocks.rowRenders.keys()]).toEqual([]);
+    expect([...rowRenders.keys()]).toEqual([]);
 
     w.state.rows = w.state.rows.map((row) =>
       row.id === rowId(5) ? { ...row, displayName: "renamed" } : row,
     );
     await readList(w);
     expect(screen.getByText("renamed")).toBeTruthy();
-    expect([...mocks.rowRenders.keys()]).toEqual([rowId(5)]);
+    expect([...rowRenders.keys()]).toEqual([rowId(5)]);
   });
 
   it("re-renders no team pod row for a list read of the same rows", async () => {
@@ -842,9 +338,9 @@ describe("Settings › Sandboxes with a long list", () => {
         "Automations (Pod 2)",
     );
 
-    mocks.rowRenders.clear();
+    rowRenders.clear();
     await readList(w);
-    expect([...mocks.rowRenders.keys()]).toEqual([]);
+    expect([...rowRenders.keys()]).toEqual([]);
   });
 
   it("re-renders no row that still matches after a keystroke in search", async () => {
@@ -852,7 +348,7 @@ describe("Settings › Sandboxes with a long list", () => {
     await mountPanel(w);
     await everyRowRead(w);
 
-    mocks.rowRenders.clear();
+    rowRenders.clear();
     act(() => {
       fireEvent.change(screen.getByTestId("sandboxes-search"), {
         target: { value: "box" },
@@ -863,56 +359,7 @@ describe("Settings › Sandboxes with a long list", () => {
       screen.getByRole("navigation", { name: "Pages" }).parentElement
         ?.textContent,
     ).toContain(`of ${ROWS} sandboxes`);
-    expect([...mocks.rowRenders.keys()]).toEqual([]);
-  });
-
-  it("keeps polling the host of a row on another page and shows its latest answer there", async () => {
-    const w = world(0);
-    const far = ROWS - 1;
-    w.state.hostStatus = () => ONE_TERMINAL;
-    await mountPanel(w);
-    goToPage(LAST_PAGE);
-    await advanceUntil(() => stateOf(far) === "1 session running");
-
-    goToPage(1);
-    expect(queryRow(far)).toBeNull();
-    const before = readsOf(w, "host.status", hostOf(far));
-    w.state.hostStatus = () => ({
-      busy: false,
-      busySessionCount: 0,
-      sessions: { agents: [], terminals: [] },
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
-    });
-    await advanceUntil(() => readsOf(w, "host.status", hostOf(far)) > before);
-
-    goToPage(LAST_PAGE);
-    await advanceUntil(() => stateOf(far) === "Nothing running");
-  });
-
-  it("keeps polling the host of a row the search hides", async () => {
-    const w = world(0);
-    const hidden = ROWS - 1;
-    await mountPanel(w);
-    await everyRowRead(w);
-    act(() => {
-      fireEvent.change(screen.getByTestId("sandboxes-search"), {
-        target: { value: "box-1" },
-      });
-    });
-    expect(
-      document.querySelector(`[data-sandbox-row="${rowId(hidden)}"]`),
-    ).toBeNull();
-
-    await advanceUntil(() => statusReaders(w, "host.status").size === ROWS);
-    const before = readsOf(w, "host.status", hostOf(hidden));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
-    });
-    await advanceUntil(
-      () => readsOf(w, "host.status", hostOf(hidden)) > before,
-    );
+    expect([...rowRenders.keys()]).toEqual([]);
   });
 
   it("says a Suspend settled while its row is on another page", async () => {
@@ -925,8 +372,8 @@ describe("Settings › Sandboxes with a long list", () => {
     goToPage(2);
     expect(queryRow(0)).toBeNull();
     await settle();
-    await advanceUntil(() => mocks.toastSuccess.mock.calls.length > 0);
-    expect(mocks.toastSuccess.mock.calls).toEqual([["Suspended box-0"]]);
+    await advanceUntil(() => toastSuccess.mock.calls.length > 0);
+    expect(toastSuccess.mock.calls).toEqual([["Suspended box-0"]]);
   });
 
   it("keeps a failed Suspend's lines and its Retry on the row after six minutes on another page", async () => {
@@ -2332,19 +1779,21 @@ describe("Settings › Sandboxes with a long list", () => {
         await leaveAndReturnUnanswered(w, answer.promise, () => undefined);
         expect(queryRow(0)).toBeNull();
         await act(async () => {
-          answer.resolve(terminals === 0 ? idle() : ONE_TERMINAL);
+          answer.resolve(terminals === 0 ? idle(hostOf(0)) : ONE_TERMINAL);
           await answer.promise;
         });
 
         if (!kept) {
-          // Its host goes quiet later: the row is listed again.
+          // Its host goes quiet later, on its next turn: the row is listed again.
           await advanceUntil(() =>
             [...useSandboxesPageStore.getState().views.values()].every(
               (view) => view.openRow === null,
             ),
           );
           w.state.hostStatus = idle;
-          await readHosts(w);
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(HOST_REREAD_AFTER_MS);
+          });
         }
         await advanceUntil(() => queryRow(0) !== null);
         expect(foldOutOf(0) !== null).toBe(kept);
@@ -2374,7 +1823,7 @@ describe("Settings › Sandboxes with a long list", () => {
       w.state.rows = rows;
       await readList(w);
       await act(async () => {
-        answer.resolve(idle());
+        answer.resolve(idle(hostOf(0)));
         await answer.promise;
       });
 

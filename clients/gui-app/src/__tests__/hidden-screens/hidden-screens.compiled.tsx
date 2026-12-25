@@ -23,13 +23,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { LazyMotion, domAnimation } from "motion/react";
 import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -49,8 +43,8 @@ import {
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import { DEFAULT_FACTORY_DASHBOARD_WIDGETS } from "@traycer/protocol/host/factory-dashboard";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { defaultFactoryDashboard } from "@/lib/factory-dashboard/dashboard-tabs";
 import { CompilerHarnessProbe } from "@/__tests__/react-compiler-harness-probe";
 import {
   advanceLegendListTime,
@@ -139,15 +133,15 @@ const TASKS = ["a", "b", "c", "d"].map((letter) => ({
 const KEPT_TASKS = TASKS.slice(0, -1);
 /** Each shows its dashboard, in front of a chat its lists never name. */
 const DASHBOARD_TASKS = [
-  { report: "Work", figure: "factory-stat-value" },
-  { report: "Usage", figure: "usage-cost-figure" },
-].map(({ report, figure }) => ({
+  { report: "Work", widget: "factory-widget-headlineDeliveries" },
+  { report: "Usage", widget: "factory-widget-modelCost" },
+].map(({ report, widget }) => ({
   epicId: `epic-${report}`,
   tabId: `tab-${report}`,
   chatId: `unlisted-${report}`,
   instanceId: `unlisted-${report}-instance`,
   report,
-  figure,
+  widget,
 }));
 /** The picture a chat's tab was saved with. */
 const SAVED_LOOK: ChatAppearance = {
@@ -236,15 +230,7 @@ const HANDLERS: MockHandlerMap<HostRpcRegistry> = {
   }),
   "epic.getTaskContexts": () => ({ tasks: {} }),
   "terminal.list": () => ({ sessions: [], homeCwd: "/home/fixture" }),
-  "host.factory.dashboard.get": ({ epicId }) => ({
-    epicId,
-    kind: "task",
-    version: 0,
-    inherited: [...DEFAULT_FACTORY_DASHBOARD_WIDGETS],
-    overrides: { widgets: {} },
-    effective: [...DEFAULT_FACTORY_DASHBOARD_WIDGETS],
-    overriddenWidgetIds: [],
-  }),
+  "host.factory.dashboard.get": ({ epicId }) => defaultFactoryDashboard(epicId),
   "host.factory.metrics": ({ epicId, queries }) => ({
     epicId,
     window: usageSummary({ servedBy: "local", hostBuckets: [] }).summary.window,
@@ -254,7 +240,11 @@ const HANDLERS: MockHandlerMap<HostRpcRegistry> = {
       queryId,
     })),
   }),
-  "host.work.items.list": () => ({ items: [], nextCursor: null }),
+  "host.work.items.list": () => ({
+    items: [],
+    nextCursor: null,
+    counts: { all: 0, revised: 0, openDefects: 0, fixedDefects: 0 },
+  }),
   "host.usage.summary": () =>
     usageSummary({
       servedBy: "local",
@@ -528,23 +518,37 @@ const ACCEPTED: readonly AcceptedWork[] = [
   // The row can show an age. One short line a minute.
   { step: null, component: "TaskBotRowLine", reader: "useSampledNow" },
   // The list of computers carries a clock. Once a minute.
-  { step: null, component: "InEpicSurface", reader: "useNowMs" },
-  { step: null, component: "ActiveHostWorkspaceControls", reader: "useNowMs" },
-  { step: null, component: "ComputerLandingComposer", reader: "useNowMs" },
+  ...[
+    "InEpicSurface",
+    "ActiveHostWorkspaceControls",
+    "ComputerLandingComposer",
+    "HomeHero",
+    "HomeSurface",
+    "LandingComposer",
+  ].map((component) => ({ step: null, component, reader: "useNowMs" })),
+  // The dashboard checks whether the calendar day rolled over once a minute.
+  { step: null, component: "OpenDashboard", reader: "useNowMs" },
+  // The dashboard's tabs and widgets: not measured.
+  { step: null, component: "TabTrigger", reader: "useSortable" },
+  ...[
+    "DashboardUsageWidget",
+    "UsageWidgetState",
+    "UsageWidgetFigure",
+    "DashboardAgentsWidget",
+    "AgentsState",
+  ].map((component) => ({
+    step: null,
+    component,
+    reader: "useDashboardTabScope",
+  })),
+  ...["FactoryWidgetFrame", "PickChart", "ChartControls"].map((component) => ({
+    step: null,
+    component,
+    reader: "context",
+  })),
 
   // Dropped sources: measured with 12 kept screens (18 pairs), no gain shown.
 
-  // Keyboard focus owner: measured, no gain shown (-37 ms, 90% CI -272 to +199).
-  ...[
-    "open another task",
-    "return",
-    "open a start page",
-    "leave the start page",
-  ].map((step) => ({
-    step,
-    component: "ChatLowerInteractionSurfacesBody",
-    reader: "useKeyboardFocusLayoutWithin",
-  })),
   // Tab host activity and hidden placement objects: measured, no gain shown
   // (act -155 ms, 90% CI -441 to +132, leaned to a gain, not shown;
   // pos -45 ms, 90% CI -280 to +189).
@@ -553,14 +557,13 @@ const ACCEPTED: readonly AcceptedWork[] = [
     component: "TabSurfaceActivityProvider",
     allowedProps: ["activity", "children"],
   })),
-  // Active task route match: measured, no gain shown (+16 ms, 90% CI -220 to +252).
-  ...[...TAB_SWITCH_STEPS, "open Settings over it", "close Settings"].map(
-    (step) => ({
-      step,
-      component: "EpicSurface",
-      reader: "useMatch",
-    }),
-  ),
+  // Active task route match moving to or from a draft (#7689 narrowed task-to-task):
+  // measured, no gain shown (+16 ms, 90% CI -220 to +252).
+  ...["open a start page", "leave the start page"].map((step) => ({
+    step,
+    component: "EpicSurfaceRoute",
+    reader: "useMatch",
+  })),
   // Settings/History overlay flag: measured, no gain shown (cannot show in task opens).
   ...["open Settings over it", "close Settings"].flatMap((step) => [
     { step, component: "LandingDraftSurface", reader: "useRouterState" },
@@ -654,16 +657,17 @@ async function idleWork(name: string, step: () => unknown): Promise<string[]> {
   const accepted = ACCEPTED.filter(
     (entry) => entry.step === null || entry.step === name,
   );
-  return [...work].flatMap(([testId, renders]) => {
-    const screen = before.get(testId);
-    if (screen === undefined || after.get(testId) !== screen) return [];
-    const labels = renders
+  return [...before].flatMap(([testId, screen]) => {
+    const current = after.get(testId);
+    if (current === undefined) return [];
+    const labels = (work.get(testId) ?? [])
       .filter(
         (render) =>
           hasItsOwnReason(render) &&
           !accepted.some((entry) => isAccepted(render, entry)),
       )
       .map((render) => render.label);
+    if (current !== screen) labels.unshift("replaced screen element");
     if (labels.length === 0) return [];
     return [`${name} | ${testId} | ${labels.join("; ")}`];
   });
@@ -786,10 +790,15 @@ describe("hidden task screens", () => {
     });
     for (const task of [...KEPT_TASKS, ...DASHBOARD_TASKS]) addTab(task);
     const [first, second, third, late] = TASKS;
-    for (const { epicId, tabId } of DASHBOARD_TASKS) {
-      useEpicCanvasStore
-        .getState()
-        .openTileInTab(tabId, makeDashboardTileRef(epicId, LOCAL_HOST));
+    for (const { epicId, tabId, report } of DASHBOARD_TASKS) {
+      useEpicCanvasStore.getState().openTileInTab(
+        tabId,
+        makeDashboardTileRef({
+          epicId,
+          hostId: LOCAL_HOST,
+          dashboardTabId: report.toLowerCase(),
+        }),
+      );
     }
 
     // The app loads these ahead of the first open too.
@@ -815,11 +824,10 @@ describe("hidden task screens", () => {
     for (const task of DASHBOARD_TASKS) {
       await openTask(app, task);
       await settle();
-      act(() => {
-        fireEvent.mouseDown(screen.getByRole("tab", { name: task.report }));
-      });
-      await settle();
-      find(document, `[data-testid="${task.figure}"]`);
+      find(
+        document,
+        `[data-testid="${task.widget}"] [data-testid="factory-stat-value"]`,
+      );
     }
     for (const task of KEPT_TASKS) {
       await openTask(app, task);

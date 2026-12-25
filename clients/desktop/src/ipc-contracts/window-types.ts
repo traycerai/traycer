@@ -134,6 +134,13 @@ export interface PerWindowLandingDraft {
    * Present only while the draft has one.
    */
   readonly namedHostId?: string;
+  /**
+   * The host the renderer's order for a new bot placed the draft on while no
+   * computer served the app; present only while set.
+   */
+  readonly ruleHostId?: string;
+  /** The computer's folders, kept while the draft is on a sandbox. */
+  readonly keptWorkspace?: JsonValue;
   /** Host that owns or is adopting the mirrored row. */
   readonly mirrorHostId?: string;
   /** Closed on this device only, never sent to a host; present only while set. */
@@ -193,8 +200,6 @@ export interface PerWindowSnapshot {
   readonly landingDraftLineageOnly?: boolean;
   readonly landingAccountChanged?: boolean;
   readonly landingAdmissionId?: number;
-  /** The account's saved tabs are left out while main cannot read its index. */
-  readonly landingTabsHeld?: boolean;
   readonly landingRoutePending?: boolean;
   readonly landingDraftOwnershipChange?: string;
   readonly landingDraftMove?: MarkedDraftMove;

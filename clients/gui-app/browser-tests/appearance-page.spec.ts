@@ -131,7 +131,7 @@ async function changeEveryLayoutSection(page: Page): Promise<void> {
   await page.evaluate(`(async () => {
     const { useLayoutStore } = await import("/src/stores/layout/layout-store.ts");
     const { arrangement, setArrangement, setRegionValues } = useLayoutStore.getState();
-    setArrangement({ ...arrangement, tabStripPlacement: "top", sidebarSide: "right", readingWidth: "wide" });
+    setArrangement({ ...arrangement, tabStripPlacement: "top", sidebarSide: "left", readingWidth: "wide" });
     setRegionValues("mic", { shown: "hidden" });
     setRegionValues("usageLimits", { shown: "hidden" });
   })()`);
@@ -156,6 +156,7 @@ const SECTION_LABELS = {
   topBar: "Task tabs",
   sidebar: "Sidebar",
   chat: "Conversation",
+  agent: "Agent",
   composer: "Composer",
   statusBar: "Usage and resources",
   startPage: "Start page",
@@ -614,7 +615,7 @@ test.describe("on a phone", () => {
     const select = page.getByRole("combobox", { name: "Layout section" });
     await select.click();
     const options = page.getByRole("option");
-    await expect(options).toHaveCount(6);
+    await expect(options).toHaveCount(7);
     // The list grows as it opens, and every box below is read on its own.
     await settled(page.getByRole("listbox"));
     const presets = options.filter({ hasText: "Layout presets" });
@@ -1640,7 +1641,7 @@ test.describe("the Layout tab's names and the page's tabs", () => {
     await page.evaluate(`(async () => {
       const { useLayoutStore } = await import("/src/stores/layout/layout-store.ts");
       const { arrangement, setArrangement, setRegionValues } = useLayoutStore.getState();
-      setArrangement({ ...arrangement, sidebarSide: "right", sidebarStartCollapsed: true });
+      setArrangement({ ...arrangement, sidebarSide: "left", sidebarStartCollapsed: true });
       setRegionValues("resourceMonitor", { shown: "hidden" });
     })()`);
 

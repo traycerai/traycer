@@ -121,8 +121,8 @@ function shape(value: unknown): string {
 }
 
 function cause(hooks: string[], fallback: string, value: unknown): RenderCause {
-  const name = hooks.length > 0 ? hooks.join(" < ") : fallback;
-  return { hooks, label: `${name} ${shape(value)}` };
+  const names = hooks.length > 0 ? hooks : [fallback];
+  return { hooks: names, label: `${names.join(" < ")} ${shape(value)}` };
 }
 
 function causesOf(fiber: Fiber, previous: Fiber): RenderCause[] {

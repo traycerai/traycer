@@ -1,4 +1,7 @@
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
 import type {
   HostListItem,
   HostRegistryKind,
@@ -777,6 +780,12 @@ export function unavailableHostOption(
     kind: null,
     sandbox: null,
   };
+}
+
+/** What a composer shows as its host while no computer can take its work. */
+export function noComputerOption(): HostScopeOption {
+  const none = unavailableHostOption(POOL_HOST_ID, "No computer");
+  return { ...none, health: { ...none.health, state: "unknown", label: "" } };
 }
 
 /** Keep a selected host visible while its fleet or directory row is pending. */

@@ -6,6 +6,7 @@ import type {
 // Load the shared boundary mocks before importing the components under test.
 import {
   toastSpies,
+  chatSettingsWrite,
   sessionBridge,
   handoffHold,
   SANDBOX_HOST,
@@ -41,6 +42,7 @@ import {
   RUNNER_HOST,
   mount,
   mountDroppableStrip,
+  mountWithoutTask,
   mountInChat,
   waitForCreateChats,
   createChatCalls,
@@ -59,7 +61,18 @@ import {
   userSignedIn,
   deliveryLines,
   expectDeliveredLine,
+  readListAnsweringAfter,
 } from "./pending-sandbox-send-fixture";
+import {
+  deviceFile,
+  docOfDeviceFiles,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 // After the fixture, whose `sonner` mock this reads.
 import { toast, type ExternalToast } from "sonner";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
@@ -74,11 +87,22 @@ import { providerProfile } from "@/components/chat/fallback/__tests__/fallback-f
 
 import {
   createMessageSessionHarness,
+  type MessageSessionChatView,
+  EMPTY_CHAT_RECORD,
   type MessageSessionHarness,
 } from "./message-session-harness";
+import {
+  agentOf,
+  type KeptPick,
+  readKeptPicks,
+  useKeptPicksStore,
+} from "@/stores/composer/kept-picks-store";
 
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  CHAT_NOT_CHECKED_CODE,
+  type ChatQueuedPromptItem,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
 import {
   chatProjection,
@@ -262,6 +286,8 @@ import {
   BASE_COMPUTER_METHODS,
   manifestOf,
 } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 describe("the empty task canvas while its first sandbox send waits", () => {
   beforeEach(() => {
@@ -1683,6 +1709,7 @@ describe("a sandbox setup Fix file", () => {
         expect(mocks.filePuts).toEqual([expectedPut]);
         expect(mocks.wire).toEqual([
           `drafts.putBlob:${hash}`,
+          "drafts.findFiles",
           "epic.createChat",
         ]);
       }
@@ -1877,7 +1904,7 @@ describe("a send that survives a reload", () => {
         initialMessage: {
           messageId: "saved-message-id",
           clientActionId: "saved-action-id",
-          content: MESSAGE_CONTENT,
+          content: sendable(MESSAGE_CONTENT),
           sender: { type: "user", userId: "user-1" },
           settings: PICKED_SETTINGS,
           accountContext: { type: "PERSONAL" },
@@ -2180,6 +2207,7 @@ describe("the delivery timing line of a held message", () => {
 
   it("logs one delivered line with each step in order and no account, host or message text", async () => {
     const { lines } = deliveryLines();
+    readListAnsweringAfter(50);
     seedTimed("send-timing-delivered");
     mount();
 
@@ -2516,6 +2544,15 @@ describe("a send whose sandbox cannot take it", () => {
       });
       expect(createChatCalls()).toEqual([]);
 
+      // The New bot box is already open, and empty.
+      useNewConversationModalOpenStore.getState().open({
+        epicId: "epic-1",
+        tabId: "tab-1",
+        placement: null,
+        parentId: null,
+        hostId: null,
+        box: "already-open",
+      });
       fireEvent.click(
         within(screen.getByTestId("sandbox-refusal-line")).getByRole("button", {
           name: "Use Task host",
@@ -2533,6 +2570,10 @@ describe("a send whose sandbox cannot take it", () => {
       expect(useNewConversationModalOpenStore.getState().request).toMatchObject(
         { epicId: "epic-1", tabId: "tab-1", placement: PANE },
       );
+      // An open box reads its draft only as it mounts: a new `box` mounts it.
+      const box = useNewConversationModalOpenStore.getState().request?.box;
+      expect(box).toEqual(expect.any(String));
+      expect(box).not.toBe("already-open");
     } finally {
       restoreLocks();
     }
@@ -3742,7 +3783,11 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
         failureCode: "capacity-wait-cancelled",
       }),
     );
-    expect(await screen.findByText("Wake cancelled")).toBeTruthy();
+    expect(
+      within(await screen.findByTestId("sandbox-setup-line-toggle")).getByText(
+        "Wake cancelled",
+      ),
+    ).toBeTruthy();
     expect(screen.getByTestId("sandbox-setup-retry")).toBeTruthy();
     expect(screen.getByTestId("pending-sandbox-message").textContent).toBe(
       "fix the login bug",
@@ -3820,9 +3865,7 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
       },
     });
     const line = await screen.findByTestId("sandbox-stopped-line");
-    expect(line.textContent).toContain(
-      "build-box is suspended · your next message resumes it",
-    );
+    expect(line.textContent).toContain("build-box is suspended");
   });
 
   it("cancels a terminal request from a legacy handoff whose sandbox rests, waking nothing", async () => {
@@ -3986,6 +4029,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     answerHost(SANDBOX_HOST, CODEX_READY);
 
     const message: ChatComposerSubmitInput = {
+      files: NO_FILES,
       content: MESSAGE_CONTENT,
       contentText: "continue the review",
       attachments: [],
@@ -4024,6 +4068,43 @@ describe("a message for an existing chat whose sandbox rests", () => {
     expect(createChatCalls()).toEqual([]);
   });
 
+  it("does not ask about a held message's files before its computer is there", async () => {
+    const file = await deviceFile("a.csv");
+    const content = docOfDeviceFiles([file]);
+    const target: RestingChatSandbox = {
+      kind: "resting",
+      sandbox: { ...rowIn("suspended"), guestConfigured: true },
+      configuration: { kind: "personal" },
+    };
+    mocks.sandboxCatalogue = { providers: [] };
+    answerSandboxRows([rowIn("suspended")], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const message: ChatComposerSubmitInput = {
+      files: NO_FILES,
+      content,
+      contentText: "",
+      attachments: [],
+      settings: PICKED_SETTINGS,
+      deliveryPolicy: "auto",
+      restartConfirmed: false,
+      restore: { content, browserAnnotations: [] },
+    };
+    const { result } = renderHook(() =>
+      useBoundSandboxSend({
+        epicId: "epic-1",
+        chatId: "existing-chat",
+        target,
+      }),
+    );
+    expect(result.current(message)).toBe(true);
+
+    mountInChat();
+    await waitFor(() => expect(mocks.wake).toHaveBeenCalledTimes(1));
+    await settleAsyncWork();
+
+    expect(mocks.wire).not.toContain("drafts.findFiles");
+  });
+
   it("holds an unclaimed message on 'Wake cancelled' when its capacity wait is cancelled, keeps it in the thread, and wakes again only on Retry", async () => {
     const target: RestingChatSandbox = {
       kind: "resting",
@@ -4038,6 +4119,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       detail: "capacity-wait-cancelled",
     });
     const message: ChatComposerSubmitInput = {
+      files: NO_FILES,
       content: MESSAGE_CONTENT,
       contentText: "continue the review",
       attachments: [],
@@ -4068,7 +4150,11 @@ describe("a message for an existing chat whose sandbox rests", () => {
         failureCode: "capacity-wait-cancelled",
       }),
     );
-    expect(await screen.findByText("Wake cancelled")).toBeTruthy();
+    expect(
+      within(await screen.findByTestId("sandbox-setup-line-toggle")).getByText(
+        "Wake cancelled",
+      ),
+    ).toBeTruthy();
     expect(screen.getByTestId("pending-sandbox-message").textContent).toBe(
       message.contentText,
     );
@@ -4221,6 +4307,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     );
     expect(
       result.current({
+        files: NO_FILES,
         content: submittedContent,
         contentText: "fix the login bug",
         attachments: [],
@@ -5671,11 +5758,52 @@ describe("a message for an existing chat whose sandbox rests", () => {
       ).toBeDefined();
     });
 
+    it("keeps a message whose file a team's computer cannot be given unsent, and asks again on Retry", async () => {
+      installHostDirectoryRows([
+        {
+          ...sandboxHostEntry(SANDBOX_HOST, { id: "team-1", name: "Team" }),
+          version: MINIMUM_HOST_VERSION,
+        },
+      ]);
+      onTestFinished(() => resetHostDirectoryRows());
+      const file = await deviceFile("a.csv");
+      const content = docOfDeviceFiles([file]);
+      mocks.lackedFiles = [file.hash];
+      seed({
+        ...SEEDED,
+        target: RESUME_TARGET,
+        send: { id: SEND_ID, request: MESSAGE_REQUEST, content },
+        phase: "handoff",
+        created: true,
+      });
+      mocks.wake.mockResolvedValue({ kind: "awake" });
+      answerSandboxRows([rowIn("awake")], FRESH);
+      mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      session.openAsOwner();
+      mountInChat();
+
+      const retry = await screen.findByTestId("sandbox-refusal-send-again");
+      expect(readStagedSandbox(SURFACE)?.failure).toEqual({ kind: "not-sent" });
+      const kept = usePendingSandboxSendStore.getState().sends[SEND_ID];
+      expect(kept.id).toBe(SEND_ID);
+      expect(kept.dispatch ?? null).toBeNull();
+      expect(sendFrames()).toEqual([]);
+      const asked = ["drafts.findFiles", `drafts.readFile:${file.hash}`];
+      expect(mocks.wire).toEqual(asked);
+
+      mocks.lackedFiles = [];
+      fireEvent.click(retry);
+
+      await waitFor(() => expect(sendFrames()).toHaveLength(1));
+      expect(mocks.wire).toEqual([...asked, "drafts.findFiles"]);
+    });
+
     it("keeps its own rejection when an ordinary send already holds the restoration slot: one Not sent, no retry, the first send's restoration untouched, no duplicate recovery copy", async () => {
       seedAwakeMessage(SEND_ID);
       session.openAsOwner();
       const ordinary = session.handle.store.getState().sendMessage({
-        content: MESSAGE_CONTENT,
+        content: sendable(MESSAGE_CONTENT),
         sender: { type: "user", userId: "user-1" },
         settings: PICKED_SETTINGS,
         attachments: [],
@@ -5781,6 +5909,239 @@ describe("a message for an existing chat whose sandbox rests", () => {
       });
       expect(readStagedSandbox(SURFACE)?.failure).toBeNull();
       expect(createChatCalls()).toEqual([]);
+    });
+
+    describe("with Auto picked after the press", () => {
+      const ON_FULL_ACCESS = {
+        ...PICKED_SETTINGS,
+        permissionMode: "full_access",
+      } as const;
+      const ON_AUTO = { ...PICKED_SETTINGS, permissionMode: "auto" } as const;
+      const CHAT = {
+        userId: "user-1",
+        epicId: "epic-1",
+        chatId: "existing-chat",
+        hostId: SANDBOX_HOST,
+      };
+
+      afterEach(() => {
+        useKeptPicksStore.setState({ byChat: {} });
+      });
+
+      function running(
+        settings: MessageSessionChatView["settings"],
+        queue: MessageSessionChatView["queue"],
+      ): MessageSessionChatView {
+        return {
+          settings,
+          queue,
+          runStatus: "running",
+          activeTurn: {
+            agentMode: "regular",
+            sameTurnSteeringSupported: false,
+            turnId: "turn-running",
+            status: "running",
+            harnessId: "codex",
+            model: PICKED_SETTINGS.model,
+            profileId: null,
+            userMessageId: "message-running",
+            startedAt: 2,
+            updatedAt: 2,
+            reasoningEffort: null,
+            serviceTier: null,
+          },
+          turnInProgress: true,
+          pendingApprovals: [],
+          ...EMPTY_CHAT_RECORD,
+        };
+      }
+
+      const AUTO_PICK = { agent: null, permissionMode: "auto" } as const;
+      const EVERY_MODE = ["supervised", "full_access", "auto"] as const;
+
+      /**
+       * Presses on Full access, picks, and lets the host take the message.
+       * `modes` are those the host lists for the chat's provider.
+       */
+      async function sendThenAccept(
+        pick: KeptPick,
+        modes: ReadonlyArray<"supervised" | "full_access" | "auto">,
+      ): Promise<string> {
+        session = createMessageSessionHarness({
+          ...CHAT,
+          settings: ON_FULL_ACCESS,
+        });
+        sessionBridge.handle = session.handle;
+        seed({
+          ...SEEDED,
+          target: RESUME_TARGET,
+          send: { request: MESSAGE_REQUEST, settings: ON_FULL_ACCESS },
+          phase: "handoff",
+          created: true,
+        });
+        useKeptPicksStore.getState().keep(CHAT, pick, ON_FULL_ACCESS, null);
+        mocks.wake.mockResolvedValue({ kind: "awake" });
+        answerSandboxRows([rowIn("awake")], FRESH);
+        mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
+        answerHost(SANDBOX_HOST, {
+          ...CODEX_READY,
+          harnesses: [
+            harnessRow("codex", { supportedPermissionModes: [...modes] }),
+          ],
+        });
+        session.openAsOwner();
+        mountWithoutTask();
+        await waitFor(() => {
+          expect(sendFrames()).toHaveLength(1);
+        });
+        const [frame] = sendFrames();
+        expect(frame.settings.permissionMode).toBe("full_access");
+        act(() => session.acknowledgeSend(onlyPendingActionId()));
+        return frame.messageId;
+      }
+
+      function turnModes() {
+        return session.sent.flatMap((frame) =>
+          frame.kind === "activePermissionModeUpdate"
+            ? [frame.permissionMode]
+            : [],
+        );
+      }
+
+      function acceptTurnMode(): void {
+        const frame = session.sent.find(
+          (sentFrame) => sentFrame.kind === "activePermissionModeUpdate",
+        );
+        if (frame === undefined) throw new Error("the turn was told nothing");
+        act(() =>
+          session.answerAction(
+            frame.clientActionId,
+            "activePermissionModeUpdate",
+            "accepted",
+          ),
+        );
+      }
+
+      /** Until the chat itself was asked to go on Auto. */
+      async function chatIsPutOnAuto(): Promise<void> {
+        await waitFor(() =>
+          expect(chatSettingsWrite.mutateAsync.mock.calls).toEqual([
+            [
+              {
+                epicId: CHAT.epicId,
+                chatId: CHAT.chatId,
+                settings: ON_AUTO,
+              },
+            ],
+          ]),
+        );
+      }
+
+      it("sends the message on Full access, then puts its turn on Auto with no tile open", async () => {
+        const messageId = await sendThenAccept(AUTO_PICK, EVERY_MODE);
+        await chatIsPutOnAuto();
+
+        act(() =>
+          session.showChat(running(ON_AUTO, { status: "idle", items: [] })),
+        );
+        await waitFor(() => expect(turnModes()).toEqual(["auto"]));
+        acceptTurnMode();
+        act(() => session.startDelivery(messageId));
+
+        await waitFor(() => expect(readKeptPicks(CHAT)).toBeNull());
+        expect(turnModes()).toEqual(["auto"]);
+      });
+
+      it("puts the message queued behind a running turn, and that turn, on Auto", async () => {
+        const messageId = await sendThenAccept(AUTO_PICK, EVERY_MODE);
+        await chatIsPutOnAuto();
+        const queued: ChatQueuedPromptItem = {
+          kind: "prompt",
+          queueItemId: "queued",
+          messageId,
+          message: {
+            kind: "user",
+            content: MESSAGE_CONTENT,
+            browserAnnotations: [],
+          },
+          sender: { type: "user", userId: "user-1" },
+          settings: ON_FULL_ACCESS,
+          accountContext: { type: "PERSONAL" },
+          sentFromHostId: null,
+          delivery: "next_turn",
+          status: "pending",
+          targetTurnId: null,
+          steerRequest: null,
+          fallbackReason: null,
+          createdAt: 1,
+          updatedAt: 1,
+        };
+
+        act(() =>
+          session.showChat(
+            running(ON_AUTO, { status: "idle", items: [queued] }),
+          ),
+        );
+        await waitFor(() => expect(turnModes()).toEqual(["auto"]));
+        expect(
+          session.sent.flatMap((frame) =>
+            frame.kind === "queueSettingsUpdate"
+              ? [[frame.queueItemId, frame.settings]]
+              : [],
+          ),
+        ).toEqual([["queued", ON_AUTO]]);
+        acceptTurnMode();
+        act(() =>
+          session.showChat(
+            running(ON_AUTO, {
+              status: "idle",
+              items: [{ ...queued, settings: ON_AUTO, updatedAt: 2 }],
+            }),
+          ),
+        );
+
+        await waitFor(() => expect(readKeptPicks(CHAT)).toBeNull());
+      });
+
+      it("holds no session for the chat once its sandbox is asleep again", async () => {
+        await sendThenAccept(AUTO_PICK, EVERY_MODE);
+        await waitFor(() => expect(sessionBridge.holds).toBe(1));
+
+        act(() => answerSandboxRows([rowIn("suspended")], FRESH + 1));
+
+        await waitFor(() => expect(sessionBridge.holds).toBe(0));
+        expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
+      });
+
+      it("gives the session back once it shows the chat's agent has no Auto, and keeps Auto", async () => {
+        await sendThenAccept(AUTO_PICK, ["supervised", "full_access"]);
+        await waitFor(() => expect(sessionBridge.holds).toBe(1));
+
+        act(() =>
+          session.showChat(
+            running(ON_FULL_ACCESS, { status: "idle", items: [] }),
+          ),
+        );
+
+        await waitFor(() => expect(sessionBridge.holds).toBe(0));
+        expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
+        expect(chatSettingsWrite.mutateAsync.mock.calls).toEqual([]);
+      });
+
+      it("gives the session back once the message is sent when only a model is kept", async () => {
+        const messageId = await sendThenAccept(
+          {
+            agent: { ...agentOf(ON_FULL_ACCESS), model: "another-model" },
+            permissionMode: null,
+          },
+          EVERY_MODE,
+        );
+
+        await waitFor(() =>
+          expect(readKeptPicks(CHAT)?.sentMessage?.messageId).toBe(messageId),
+        );
+        await waitFor(() => expect(sessionBridge.holds).toBe(0));
+      });
     });
 
     it("keeps the same message and action ids when the driver mounts again before any acknowledgement", async () => {
@@ -5921,7 +6282,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
             initialMessage: {
               messageId: "message-1",
               clientActionId: "action-1",
-              content: imageContent,
+              content: sendable(imageContent),
               sender: { type: "user", userId: "user-1" },
               settings: PICKED_SETTINGS,
               accountContext: { type: "PERSONAL" },
@@ -6586,6 +6947,55 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
           useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
             ?.content,
         ).toEqual(OCCUPIED_NEW_CHAT_CONTENT);
+    },
+  );
+
+  it.each([
+    { sent: { accountFollowsDefault: true as const }, followsDefault: true },
+    { sent: {}, followsDefault: false },
+  ])(
+    "gives a stopped capture's draft the default-account rule: $followsDefault",
+    async ({ sent, followsDefault }) => {
+      onTestFinished(installImmediateExclusiveLocks());
+      const capture = await capturedMessage("png");
+      seed({
+        ...SEEDED,
+        send: {
+          ...sent,
+          request: {
+            kind: "chat",
+            parentId: null,
+            placement: null,
+            browserAnnotations: [capture],
+          },
+        },
+      });
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "epic.createChat": { major: 1, minor: 5 },
+      });
+      answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+      // Newer text in the box, so the message goes to Drafts.
+      useNewConversationModalStore
+        .getState()
+        .setContent("epic-1", OCCUPIED_NEW_CHAT_CONTENT);
+      mount();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+
+      await untilLanded(
+        () =>
+          !Object.hasOwn(usePendingSandboxSendStore.getState().sends, SEND_ID),
+      );
+      const recovered = useLandingDraftStore
+        .getState()
+        .drafts.find(
+          (draft) => draft.id === pendingSandboxRecoveryDraftId(SEND_ID),
+        );
+      if (recovered === undefined) throw new Error("Missing recovered draft");
+      expect(
+        imageNodes(recovered.content).map((node) => node.attrs?.hash),
+      ).toEqual([capture.imageHash]);
+      expect(recovered.accountFollowsDefault).toBe(followsDefault);
     },
   );
 

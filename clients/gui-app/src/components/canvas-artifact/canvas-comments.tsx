@@ -5,12 +5,15 @@ import {
 import type { AnchoredDraftOwner } from "@/stores/comments/anchored-draft-store";
 import { FrameCommentsToolbar } from "@/components/comments/frame-comments";
 import {
+  use,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
 } from "react";
 import {
   queryOptions,
@@ -18,14 +21,24 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { MessageSquarePlus } from "lucide-react";
+import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import { useActivateCommentThread } from "@/hooks/comments/use-activate-comment-thread";
 import { useFrameCommentThreads } from "@/hooks/comments/use-frame-comment-threads";
 import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-enabled";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import {
+  getActiveTileOwner,
+  useIsActiveTileOwner,
+} from "@/stores/active-tile-owner";
 import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import { deriveFrameCommentPositions } from "@/lib/comments/frame-comment-positions";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
+import {
+  PIN_STACK_STEP_REM,
+  stackPinsOnOneSpot,
+} from "@/lib/comments/stack-comment-pins";
 import {
   canvasQueryKeys,
   canvasSourceAuthority,
@@ -44,15 +57,23 @@ import {
 } from "@/stores/comments/pending-comment-store";
 import { cn } from "@/lib/utils";
 import { CANVAS_UNSTRETCH_CLASS } from "./canvas-wheel";
-import { useOrderedFrameThreads } from "@/components/comments/use-ordered-frame-threads";
+import {
+  orderFrameThreads,
+  useOrderedFrameThreads,
+  type OrderedFrameThread,
+} from "@/components/comments/use-ordered-frame-threads";
 import { ToolbarActionButton } from "@/editor-core/toolbar/toolbar-action-button";
 import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
+import { CanvasCommentedSpotContext } from "./canvas-commented-spot-context";
 import {
   adoptedFrameText,
   boardPinsShown,
   type CanvasFrameRegistry,
 } from "./canvas-frame-registry";
+import { notePinSpot } from "./canvas-geometry";
+import { useTitleWidthVersion } from "./canvas-title-fit";
+import type { CanvasPoint, PlacedNote } from "./canvas-model";
 import { useCanvasBoardDocument } from "./use-canvas-board-document";
 import { readCanvasBoardDocument } from "./canvas-board-document";
 import {
@@ -219,6 +240,7 @@ export function CanvasCommentPins(props: {
   const { bridge, page } = entry;
   const served = entry.sha256 !== null;
   const { registry, boardPath } = props;
+  const tileInstanceId = useContext(TileFindContext)?.tileInstanceId ?? null;
   const source = useMemo(
     () => (text === null ? null : registry.parsedText(boardPath, text)),
     [registry, boardPath, text],
@@ -248,6 +270,13 @@ export function CanvasCommentPins(props: {
   // so the opened pin's ring marks the spot instead.
   useEffect(() => {
     if (!shown || targetId === undefined || bridge === null || !served) return;
+    // Opened in another pane that shows this artifact, it moves that one only.
+    const tile = getActiveTileOwner();
+    if (
+      tile?.contentId === props.scope.artifactId &&
+      tile.tileInstanceId !== tileInstanceId
+    )
+      return;
     if (
       commenting &&
       useCanvasSelectionStore.getState().selection?.artifactId ===
@@ -297,6 +326,7 @@ export function CanvasCommentPins(props: {
     page,
     registry,
     boardPath,
+    tileInstanceId,
     props.scope.artifactId,
   ]);
   if (!shown) return null;
@@ -318,6 +348,52 @@ export function CanvasCommentPins(props: {
 }
 
 /**
+ * Where a thread's pin goes on the canvas page being shown, if it has one
+ * there. A comment on a drawn item is wherever the item is now, and has no pin
+ * once the item is deleted.
+ */
+function canvasPinSpot(
+  { data }: CommentThreadWire,
+  page: string,
+  notes: ReadonlyMap<string, PlacedNote>,
+): CanvasPoint | null {
+  if (data.anchorKind !== "canvas-point") return null;
+  if (data.noteId !== undefined) {
+    const placed = notes.get(data.noteId);
+    return placed === undefined ? null : notePinSpot(placed);
+  }
+  return data.page === page && data.x !== undefined && data.y !== undefined
+    ? { x: data.x, y: data.y }
+    : null;
+}
+
+/**
+ * The pins of a canvas page outside its boards, each where it is drawn. A
+ * resolved thread has one only while it is the open one.
+ */
+function canvasPins(
+  ordered: readonly OrderedFrameThread[],
+  openThreadId: string | null,
+  page: string,
+  notes: ReadonlyMap<string, PlacedNote>,
+) {
+  return stackPinsOnOneSpot(
+    ordered.flatMap(({ thread, number }) => {
+      const { threadId, resolved, data } = thread;
+      if (resolved && threadId !== openThreadId) return [];
+      const spot = canvasPinSpot(thread, page, notes);
+      if (spot === null) return [];
+      // A pin hangs left from its spot, over what it is on. Over a Text that
+      // would hide the last letters, so there it stands after them.
+      const after =
+        data.noteId !== undefined &&
+        notes.get(data.noteId)?.note.type === "title";
+      return [{ threadId, number, box: spot, after }];
+    }),
+  );
+}
+
+/**
  * The canvas-space pins outside every board, on the page being shown, in
  * either mode. Full screen shows none of them (`canvas-artifact-editor.tsx`).
  */
@@ -329,13 +405,10 @@ export function CanvasCommentPointPins(props: {
     readonly y: number;
     readonly zoom: number;
   };
+  /** The page's drawn items, by id. */
+  readonly notes: ReadonlyMap<string, PlacedNote>;
 }) {
-  const { scope, page, viewport } = props;
-  const threads = useFrameCommentThreads(
-    scope.epicId,
-    scope.artifactId,
-    "canvas",
-  );
+  const { scope, page, viewport, notes } = props;
   const ordered = useOrderedFrameThreads(
     scope.epicId,
     scope.artifactId,
@@ -350,15 +423,13 @@ export function CanvasCommentPointPins(props: {
     scope.epicId,
     scope.artifactId,
   );
-  const pins =
-    threads?.filter(
-      (thread) =>
-        thread.data.anchorKind === "canvas-point" &&
-        thread.data.page === page &&
-        thread.data.x !== undefined &&
-        thread.data.y !== undefined &&
-        (!thread.resolved || thread.threadId === activeThreadId),
-    ) ?? [];
+  const commented = use(CanvasCommentedSpotContext)?.anchor;
+  const titleWidthVersion = useTitleWidthVersion();
+  const pins = useMemo(() => {
+    // A Text's pin goes by the width of its words, which is not in `notes`.
+    void titleWidthVersion;
+    return canvasPins(ordered ?? [], activeThreadId, page, notes);
+  }, [ordered, activeThreadId, page, notes, titleWidthVersion]);
   return (
     <div
       // The stage clips the pins. Clipping here too would cut off a pin by
@@ -367,48 +438,74 @@ export function CanvasCommentPointPins(props: {
       className="pointer-events-none absolute inset-0 z-30 overflow-hidden supports-[overflow:clip]:overflow-visible"
       data-slot="canvas-point-pins"
     >
-      {pins.map((thread) => {
-        const entry = ordered?.find(
-          (candidate) => candidate.thread.threadId === thread.threadId,
-        );
-        if (
-          entry === undefined ||
-          thread.data.x === undefined ||
-          thread.data.y === undefined
-        )
-          return null;
-        const status = pendingStatuses.get(thread.threadId);
+      {/* A comment being written on a blank spot, where its box is not beside
+          the spot to show it. Every other target has an outline. */}
+      {commented?.kind === "canvas-point" &&
+      commented.noteId === undefined &&
+      commented.page === page ? (
+        <span
+          aria-hidden="true"
+          data-canvas-commented-spot=""
+          className={cn(
+            CANVAS_UNSTRETCH_CLASS,
+            "absolute size-6 origin-top-right -translate-x-full scale-(--canvas-unstretch) rounded-full border border-primary bg-primary ring-2 ring-ring ring-offset-2",
+          )}
+          style={{
+            left: commented.x * viewport.zoom + viewport.x,
+            top: commented.y * viewport.zoom + viewport.y,
+          }}
+        />
+      ) : null}
+      {pins.map(({ threadId, number, box, after, stacked }) => {
+        const status = pendingStatuses.get(threadId);
         return (
           <button
-            key={thread.threadId}
+            key={threadId}
             type="button"
-            data-comment-pin={thread.threadId}
+            data-comment-pin={threadId}
             aria-label={commentPinLabel(
-              `Open comment ${entry.number}`,
+              `Open comment ${number}`,
               pendingCommentText(status),
             )}
             className={cn(
               // Keeps its size through a zoom gesture, which stretches the
               // layer it is in.
               CANVAS_UNSTRETCH_CLASS,
-              "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 origin-top-right -translate-x-full scale-(--canvas-unstretch) items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
-              activeThreadId === thread.threadId &&
-                "ring-2 ring-ring ring-offset-2",
+              // A pin stacked under others drops below their shared spot, and is
+              // unstretched about that spot, so the drop keeps its size too.
+              "mt-(--canvas-pin-drop) origin-(--canvas-pin-spot)",
+              "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 scale-(--canvas-unstretch) items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
+              // Easier to hit with a finger than it looks, and no taller than
+              // the gap to a pin stacked under it.
+              "pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-1",
+              !after && "-translate-x-full",
+              // Above its neighbours, so its ring is not cut off by a pin
+              // stacked on the same spot.
+              activeThreadId === threadId &&
+                "z-10 ring-2 ring-ring ring-offset-2",
               status?.state === "failed" &&
                 "border-destructive bg-destructive text-destructive-foreground",
             )}
-            style={{
-              left: thread.data.x * viewport.zoom + viewport.x,
-              top: thread.data.y * viewport.zoom + viewport.y,
-            }}
+            style={
+              {
+                left: box.x * viewport.zoom + viewport.x,
+                top: box.y * viewport.zoom + viewport.y,
+                "--canvas-pin-drop": `${stacked * PIN_STACK_STEP_REM}rem`,
+                "--canvas-pin-spot": `${after ? 0 : 100}% ${stacked * -PIN_STACK_STEP_REM}rem`,
+              } as CSSProperties
+            }
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
               event.stopPropagation();
-              activate(thread.threadId);
+              activate(threadId);
             }}
           >
-            {entry.number}
-            <PendingPinChip threadId={thread.threadId} status={status} />
+            {number}
+            <PendingPinChip
+              threadId={threadId}
+              status={status}
+              side={after ? "right" : "left"}
+            />
           </button>
         );
       })}
@@ -435,6 +532,9 @@ export function CanvasCommentIndex(props: {
     scope.artifactType,
   );
   const focused = usePaneFocused();
+  const inActiveTile = useIsActiveTileOwner(
+    useContext(TileFindContext)?.tileInstanceId ?? null,
+  );
   const paths = view?.order ?? [];
   const sources = paths.map((path) => view?.sourceForBoard(path) ?? null);
   // Every board of a view is read through one reader.
@@ -483,6 +583,7 @@ export function CanvasCommentIndex(props: {
         source: text === null ? null : registry.parsedText(path, text),
       };
     }),
+    view?.notePages ?? new Map<string, string>(),
   );
   // A surface with no view yet, or showing a page comments do not anchor to
   // (an older version), indexes nothing: what it would publish is the
@@ -500,23 +601,29 @@ export function CanvasCommentIndex(props: {
       artifactId: scope.artifactId,
       tileId: editorId,
       draftOwner,
-      isActive: focused,
+      // An opened thread moves the view it was opened in, of the several that
+      // the panes of a split task can show.
+      isActive: focused && inActiveTile,
       reveal: (threadId) => {
         if (!focused) return false;
         const thread = threads?.find(
           (candidate) => candidate.threadId === threadId,
         );
-        if (thread === undefined) return false;
+        if (threads === null || thread === undefined) return false;
         if (thread.data.anchorKind === "canvas-point") {
-          return thread.data.page !== undefined &&
-            thread.data.x !== undefined &&
-            thread.data.y !== undefined
-            ? view.revealCanvasPoint(
-                thread.data.page,
-                thread.data.x,
-                thread.data.y,
-              )
-            : false;
+          const { noteId } = thread.data;
+          const page =
+            noteId === undefined
+              ? thread.data.page
+              : view.notePages.get(noteId);
+          if (page === undefined) return false;
+          const pin = canvasPins(
+            orderFrameThreads(threads),
+            threadId,
+            page,
+            view.placedNotesOn(page),
+          ).find((candidate) => candidate.threadId === threadId);
+          return pin !== undefined && view.revealCanvasPin(page, pin);
         }
         if (thread.data.artboard === undefined) {
           if (
@@ -545,6 +652,7 @@ export function CanvasCommentIndex(props: {
     editorId,
     draftOwner,
     focused,
+    inActiveTile,
     threads,
     view,
   ]);

@@ -1,5 +1,5 @@
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import {
   hostSandboxStateWord,
   type HostSandboxState,
@@ -52,6 +52,7 @@ import { useTileDoorCover } from "@/hooks/host/use-tile-door-cover";
 import { useHoldNobodySignedInSession } from "@/hooks/host/use-hold-nobody-signed-in-session";
 import type { DoorStateCoverVariant } from "@/lib/host/window-narration";
 import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
+import { coverBrowserGuestTiles } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 
 /**
  * Wraps a tile's body and carries its team-host disclosure. On a sandbox host
@@ -119,12 +120,21 @@ function SandboxTileStateFrameInRuntime(props: {
   const doorCover = useTileDoorCover(hostId);
   useHoldNobodySignedInSession(hostId);
   const hidden = overlay !== null || doorCover !== null;
+  const bodyRef = useRef<HTMLDivElement>(null);
+  // A page drawn natively is outside the tile, above the whole app: it is
+  // hidden with the body, so the overlay shows and takes the pointer.
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!hidden || body === null) return;
+    return coverBrowserGuestTiles(body);
+  }, [hidden]);
   return (
     <div
       className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col"
       data-sandbox-tile-state={overlay === null ? "live" : overlay.kind}
     >
       <div
+        ref={bodyRef}
         className={cn("contents", hidden && "invisible")}
         inert={hidden}
         aria-hidden={hidden ? true : undefined}
@@ -284,6 +294,7 @@ function SandboxTileOverlayLayer(props: {
                 summary={summary}
                 verb={overlay.verb}
                 label={overlay.label}
+                variant="default"
               />
             ) : (
               <SandboxTileRowMissing />
@@ -338,10 +349,11 @@ function SandboxTileListRetry({
   );
 }
 
-function SandboxTileWakeButton(props: {
+export function SandboxTileWakeButton(props: {
   readonly summary: SandboxSummary;
   readonly verb: SandboxLifecycleVerb;
   readonly label: string;
+  readonly variant: "default" | "ghost";
 }): ReactNode {
   const verb = useSandboxVerb(props.summary);
   const operation = useSandboxOperation(props.summary.id);
@@ -360,6 +372,7 @@ function SandboxTileWakeButton(props: {
       <Button
         type="button"
         size="sm"
+        variant={props.variant}
         disabled={pending}
         data-testid="sandbox-tile-overlay-wake"
         onClick={() => verb.mutate(props.verb)}

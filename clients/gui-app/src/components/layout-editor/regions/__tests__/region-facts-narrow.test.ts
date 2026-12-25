@@ -55,6 +55,7 @@ function contextFor(shell: Shell): LayoutFormContext {
       soundtrackRecordingOffered: false,
       soundtrackSetPiecesOffered: false,
       soundtrackOn: false,
+      tracyOn: false,
       ...shell,
     },
     facts: { voiceInputEnabled: true },

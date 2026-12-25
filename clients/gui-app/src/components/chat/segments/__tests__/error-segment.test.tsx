@@ -329,16 +329,16 @@ describe("<ErrorSegment />", () => {
     );
   });
 
-  // This row is durable transcript, so it mounts on chat-open - BEFORE
-  // `SupportContextRegistryBridge`'s effects publish the chat/harness it
-  // belongs to. Building the draft at render froze the previously-open chat
-  // into the private diagnostics, and (because the harness id is the
-  // fingerprint's `causalProvider`) clustered the report under the wrong
-  // provider too. The draft must be built from the click.
+  // The support registry describes the focused chat, and this row is durable
+  // transcript: in a split it can be drawn while the other pane has the focus.
+  // Building the draft at render would freeze that pane's chat into the
+  // private diagnostics, and (because the harness id is the fingerprint's
+  // `causalProvider`) cluster the report under the wrong provider too. The
+  // draft must be built from the click.
   it("captures support context at report time, not at row mount", () => {
     useDesktopDialogStore.setState({ reportIssueAvailable: true });
-    // What the bridge had published when the row mounted: the chat the user
-    // was looking at a moment ago.
+    // What the registry holds when the row mounts: the chat in the pane that
+    // has the focus.
     setSupportContextSnapshot({
       chatId: knownField("chat-previously-open"),
       harnessId: knownField("codex"),
@@ -362,7 +362,7 @@ describe("<ErrorSegment />", () => {
       </TooltipProvider>,
     );
 
-    // The bridge's effects land after that commit and name this row's chat.
+    // A press focuses this row's pane, and the registry names its chat.
     setSupportContextSnapshot({
       chatId: knownField("chat-this-row-belongs-to"),
       harnessId: knownField("claude"),

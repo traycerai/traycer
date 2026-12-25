@@ -1,3 +1,4 @@
+import { createContext } from "react";
 import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
 import type {
   WorktreeBinding,
@@ -6,6 +7,12 @@ import type {
   WorktreePrState,
   WorktreeWorkspaceSummaryV14,
 } from "@traycer/protocol/host/worktree-schemas";
+
+/**
+ * -1 for the pull request pills of a list that is one Tab stop and moves
+ * between its controls by arrow key; the pills' own Tab stops elsewhere.
+ */
+export const PrPillTabIndexContext = createContext<-1 | undefined>(undefined);
 
 export type WorktreeDisplayedPrState = "open" | "closed" | "merged";
 

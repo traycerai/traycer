@@ -42,6 +42,7 @@ import {
   continueSubagentResponseSchema,
   createCommentThreadRequestSchema,
   createCommentThreadRequestSchemaPreCanvasPoint,
+  createCommentThreadRequestSchemaPreNoteId,
   createCommentThreadRequestSchemaPreAnchor,
   createCommentThreadRequestSchemaPreHtml,
   createCommentThreadRequestSchemaPreIds,
@@ -85,6 +86,7 @@ import {
   listCommentThreadsResponseSchema,
   listCommentThreadsResponseSchemaPreAnchor,
   listCommentThreadsResponseSchemaPreCanvasPoint,
+  listCommentThreadsResponseSchemaPreNoteId,
   listEpicCollaboratorsRequestSchema,
   listEpicCollaboratorsResponseSchema,
   listEpicCollaboratorsResponseSchemaPre11,
@@ -278,14 +280,6 @@ import {
   artifactVersionSettingsClearHistoryRequestSchema,
   artifactVersionSettingsCommandResponseSchema,
 } from "@traycer/protocol/host/epic/artifact-versions";
-import {
-  keptFileRequestSchema,
-  keptFilesListRequestSchema,
-  keptFilesListResponseSchema,
-  keptFilesReadResponseSchema,
-  keptFilesRemoveResponseSchema,
-  keptFilesRestoreResponseSchema,
-} from "@traycer/protocol/host/epic/kept-files";
 import {
   refusedChangesDismissRequestSchema,
   refusedChangesDismissResponseSchema,
@@ -1299,7 +1293,7 @@ export const epicCreateCommentThreadUpgradeV12ToV13 = defineUpgradePath<
 export const epicCreateCommentThreadV14 = defineRpcContract({
   method: "epic.createCommentThread",
   schemaVersion: { major: 1, minor: 4 } as const,
-  requestSchema: createCommentThreadRequestSchema,
+  requestSchema: createCommentThreadRequestSchemaPreNoteId,
   responseSchema: createCommentThreadResponseSchema,
 });
 export const epicCreateCommentThreadUpgradeV13ToV14 = defineUpgradePath<
@@ -1311,6 +1305,23 @@ export const epicCreateCommentThreadUpgradeV13ToV14 = defineUpgradePath<
   upgradeRequest: (request) => request,
   // Empty equals no id a caller sent, so it never confirms one.
   upgradeResponse: (response) => ({ ...response, commentId: "" }),
+});
+
+/** 1.5 adds the drawn item a canvas-point anchor is on; 1.4 stays frozen. */
+export const epicCreateCommentThreadV15 = defineRpcContract({
+  method: "epic.createCommentThread",
+  schemaVersion: { major: 1, minor: 5 } as const,
+  requestSchema: createCommentThreadRequestSchema,
+  responseSchema: createCommentThreadResponseSchema,
+});
+export const epicCreateCommentThreadUpgradeV14ToV15 = defineUpgradePath<
+  typeof epicCreateCommentThreadV14,
+  typeof epicCreateCommentThreadV15
+>({
+  from: epicCreateCommentThreadV14.schemaVersion,
+  to: epicCreateCommentThreadV15.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const epicReplyToCommentThreadV10 = defineRpcContract({
@@ -1483,7 +1494,7 @@ export const epicListCommentThreadsV13 = defineRpcContract({
   method: "epic.listCommentThreads",
   schemaVersion: { major: 1, minor: 3 } as const,
   requestSchema: listCommentThreadsRequestSchema,
-  responseSchema: listCommentThreadsResponseSchema,
+  responseSchema: listCommentThreadsResponseSchemaPreNoteId,
 });
 export const epicListCommentThreadsUpgradeV12ToV13 = defineUpgradePath<
   typeof epicListCommentThreadsV12,
@@ -1491,6 +1502,23 @@ export const epicListCommentThreadsUpgradeV12ToV13 = defineUpgradePath<
 >({
   from: epicListCommentThreadsV12.schemaVersion,
   to: epicListCommentThreadsV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
+export const epicListCommentThreadsV14 = defineRpcContract({
+  method: "epic.listCommentThreads",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  requestSchema: listCommentThreadsRequestSchema,
+  responseSchema: listCommentThreadsResponseSchema,
+});
+export const epicListCommentThreadsUpgradeV13ToV14 = defineUpgradePath<
+  typeof epicListCommentThreadsV13,
+  typeof epicListCommentThreadsV14
+>({
+  from: epicListCommentThreadsV13.schemaVersion,
+  to: epicListCommentThreadsV14.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -2267,34 +2295,6 @@ export const epicDeletedArtifactsReviveUpgradeV10ToV20 = defineUpgradePath<
   to: epicDeletedArtifactsReviveV20.schemaVersion,
   upgradeRequest: (request) => ({ ...request, deleteId: null }),
   upgradeResponse: (response) => ({ ...response, source: "legacy" }),
-});
-
-export const epicKeptFilesListV10 = defineRpcContract({
-  method: "epic.keptFiles.list",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: keptFilesListRequestSchema,
-  responseSchema: keptFilesListResponseSchema,
-});
-
-export const epicKeptFilesReadV10 = defineRpcContract({
-  method: "epic.keptFiles.read",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: keptFileRequestSchema,
-  responseSchema: keptFilesReadResponseSchema,
-});
-
-export const epicKeptFilesRestoreV10 = defineRpcContract({
-  method: "epic.keptFiles.restore",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: keptFileRequestSchema,
-  responseSchema: keptFilesRestoreResponseSchema,
-});
-
-export const epicKeptFilesRemoveV10 = defineRpcContract({
-  method: "epic.keptFiles.remove",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: keptFileRequestSchema,
-  responseSchema: keptFilesRemoveResponseSchema,
 });
 
 export const epicRefusedChangesDismissV10 = defineRpcContract({

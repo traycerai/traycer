@@ -372,7 +372,12 @@ describe("GitHub managed server reads and writes", () => {
         revision: 7,
         from: null,
       }),
-    ).resolves.toEqual({ outcome: "saved", revision: 8, refusedAt: null });
+    ).resolves.toEqual({
+      outcome: "saved",
+      revision: 8,
+      refusedAt: null,
+      movedTo: null,
+    });
     expect(requests).toHaveLength(1);
     expect(requests[0]?.method).toBe("PUT");
     expect(requests[0]?.url).toBe(
@@ -598,6 +603,80 @@ function fencedTransport(
   return { transport, requests };
 }
 
+describe("setConfigurationMcpServerEnabled switching on", () => {
+  function authnNaming(heldKey: string | null) {
+    const writes: EnvironmentTransportRequest[] = [];
+    const transport: EnvironmentTransport = async (request) => {
+      const path = new URL(request.url).pathname;
+      if (request.method !== "GET") {
+        writes.push(request);
+        return { status: 200, text: JSON.stringify({}) };
+      }
+      if (path === SERVERS_PATH) {
+        return {
+          status: 200,
+          text: JSON.stringify({
+            servers: [{ ...MCP_SERVER_BODY.server, name: "Acme mcp" }],
+          }),
+        };
+      }
+      const other = {
+        ...mcpServerRow(3),
+        key: heldKey,
+        value: { mcpServerId: "server-2", toolToggles: {}, offFor: [] },
+      };
+      return {
+        status: 200,
+        text: JSON.stringify({ items: heldKey === null ? [] : [other] }),
+      };
+    };
+    const switchOn = () =>
+      setConfigurationMcpServerEnabled(
+        { ...createEnvironmentCloud("bearer"), transport },
+        {
+          environmentId: ENVIRONMENT_ID,
+          serverId: SERVER_ID,
+          enabled: true,
+        },
+        null,
+      );
+    return { switchOn, writes };
+  }
+
+  it("keys the item of a name with a space by its key", async () => {
+    const { switchOn, writes } = authnNaming(null);
+    await expect(switchOn()).resolves.toMatchObject({ outcome: "saved" });
+    expect(writes.map(({ method, body }) => ({ method, body }))).toEqual([
+      {
+        method: "PUT",
+        body: {
+          key: "Acme-mcp",
+          os: null,
+          value: {
+            mcpServerId: SERVER_ID,
+            toolToggles: MCP_SERVER_BODY.server.toolToggles,
+          },
+          revision: null,
+          upload: null,
+        },
+      },
+    ]);
+  });
+
+  it.each(["Acme mcp", "Acme-mcp"])(
+    "refuses while another connector's item is keyed %s",
+    async (heldKey) => {
+      const { switchOn, writes } = authnNaming(heldKey);
+      await expect(switchOn()).resolves.toEqual({
+        outcome: "refused",
+        reason: "name_taken",
+        itemWritten: null,
+      });
+      expect(writes).toEqual([]);
+    },
+  );
+});
+
 describe("setConfigurationMcpServerEnabled switching off", () => {
   it("removes the item when the PATCH marked it at a later revision", async () => {
     const { transport, rows } = authnHolding(
@@ -611,6 +690,7 @@ describe("setConfigurationMcpServerEnabled switching off", () => {
     expect(await switchOff(transport, null)).toEqual({
       outcome: "saved",
       reason: null,
+      itemWritten: { method: "DELETE", revision: 4 },
     });
     expect(rows.size).toBe(0);
   });
@@ -628,6 +708,7 @@ describe("setConfigurationMcpServerEnabled switching off", () => {
     expect(await switchOff(transport, null)).toEqual({
       outcome: "refused",
       reason: "revision_conflict",
+      itemWritten: null,
     });
     expect(rows.get(ITEM_KEY)?.revision).toBe(4);
   });
@@ -642,6 +723,7 @@ describe("setConfigurationMcpServerEnabled switching off", () => {
     expect(await switchOff(transport, null)).toEqual({
       outcome: "saved",
       reason: null,
+      itemWritten: { method: "DELETE", revision: 3 },
     });
     expect(rows.size).toBe(0);
   });
@@ -656,8 +738,76 @@ describe("setConfigurationMcpServerEnabled switching off", () => {
     expect(await switchOff(transport, null)).toEqual({
       outcome: "saved",
       reason: null,
+      itemWritten: { method: "DELETE", revision: 3 },
     });
     expect(rows.size).toBe(0);
+  });
+});
+
+/** authn holding `items`, answering the switch's item PUT with `put`. */
+function switchOnTransport(
+  items: readonly ItemRow[],
+  put: { readonly status: number; readonly body: unknown },
+): EnvironmentTransport {
+  return async (request) => {
+    const path = new URL(request.url).pathname;
+    if (request.method === "PUT") {
+      return { status: put.status, text: JSON.stringify(put.body) };
+    }
+    if (path === ITEMS_PATH) {
+      return { status: 200, text: JSON.stringify({ items }) };
+    }
+    return {
+      status: 200,
+      text: JSON.stringify({ servers: [MCP_SERVER_BODY.server] }),
+    };
+  };
+}
+
+describe("setConfigurationMcpServerEnabled switching on", () => {
+  const STORED = {
+    status: 200,
+    body: { item: mcpServerRow(9), replayed: false, revision: 9 },
+  };
+
+  function switchTo(enabled: boolean, transport: EnvironmentTransport) {
+    return setConfigurationMcpServerEnabled(
+      { ...createEnvironmentCloud("bearer"), transport },
+      { environmentId: ENVIRONMENT_ID, serverId: SERVER_ID, enabled },
+      null,
+    );
+  }
+
+  it("says which revision the item it added moved the environment to", async () => {
+    expect(await switchTo(true, switchOnTransport([], STORED))).toEqual({
+      outcome: "saved",
+      reason: null,
+      itemWritten: { method: "PUT", movedTo: 9 },
+    });
+  });
+
+  it.each([
+    { label: "on already", enabled: true, items: [mcpServerRow(3)] },
+    { label: "off already", enabled: false, items: [] },
+  ])("writes no item for a server $label", async ({ enabled, items }) => {
+    expect(await switchTo(enabled, switchOnTransport(items, STORED))).toEqual({
+      outcome: "saved",
+      reason: null,
+      itemWritten: null,
+    });
+  });
+
+  it("writes no item when another row took the name first", async () => {
+    const taken = {
+      status: 409,
+      body: { code: "revision_conflict", current: mcpServerRow(3) },
+    };
+
+    expect(await switchTo(true, switchOnTransport([], taken))).toEqual({
+      outcome: "refused",
+      reason: "name_taken",
+      itemWritten: null,
+    });
   });
 });
 
@@ -675,7 +825,11 @@ describe("setConfigurationMcpServerEnabled switching off with a fence", () => {
 
     const result = await switchOff(transport, FENCE);
 
-    expect(result).toEqual({ outcome: "saved", reason: null });
+    expect(result).toEqual({
+      outcome: "saved",
+      reason: null,
+      itemWritten: { method: "DELETE", revision: 3 },
+    });
     const patch = requests.find((row) => row.method === "PATCH");
     expect(patch?.body).toEqual({
       toolToggles: { claude: { search: true } },
@@ -693,7 +847,11 @@ describe("setConfigurationMcpServerEnabled switching off with a fence", () => {
 
     const result = await switchOff(transport, FENCE);
 
-    expect(result).toEqual({ outcome: "refused", reason: "revision_conflict" });
+    expect(result).toEqual({
+      outcome: "refused",
+      reason: "revision_conflict",
+      itemWritten: null,
+    });
     expect(requests.some((row) => row.method === "DELETE")).toBe(false);
   });
 

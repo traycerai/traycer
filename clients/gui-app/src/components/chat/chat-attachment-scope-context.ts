@@ -1,9 +1,9 @@
 import { createContext, use } from "react";
 
+import type { HostRequestDispatchOptions } from "@traycer-clients/shared/host-client/host-client";
 import type {
   RequestOfMethod,
   ResponseOfMethod,
-  RequiredHostMethodVersion,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
 import type {
@@ -11,35 +11,28 @@ import type {
   ReadChatAttachmentResponse,
 } from "@traycer/protocol/host/epic/chat-attachment";
 
-type ChatAttachmentReadMethod =
-  | "epic.readArtifactObject"
-  | "epic.readChatAttachment";
-
 /**
- * The signal-bound dispatches for chat attachments and inline artifact objects. Narrower than `HostClient` on purpose - the provider
+ * The dispatches for chat attachments and inline artifact objects. Narrower than `HostClient` on purpose - the provider
  * hands its real client straight in (the generic methods instantiate to these),
  * and a test can supply these instead of faking a whole client class
  * through an `as unknown` cast.
  *
- * BOTH are required, and the second is not optional convenience. A read that
- * SELECTS the local-only plane must carry a version floor to the wire, because
- * `plane` is an optional field an older peer strips - so a client that could
- * only offer the plain dispatch would silently restore the cloud fallback the
- * selector exists to refuse. Declaring one and calling the other is how that
- * became a type error rather than a runtime surprise; found by the test agent
- * for this change, because vitest does not type-check.
+ * An attachment read takes every option on each call: how long it waits, and
+ * the version floor that a read SELECTING the local-only plane must carry to
+ * the wire, because `plane` is an optional field an older peer strips - without
+ * the floor it would silently restore the cloud fallback the selector exists
+ * to refuse.
  */
 export interface ChatAttachmentReadClient {
-  requestWithSignal<Method extends ChatAttachmentReadMethod>(
-    method: Method,
-    params: RequestOfMethod<HostRpcRegistry, Method>,
+  requestWithSignal(
+    method: "epic.readArtifactObject",
+    params: RequestOfMethod<HostRpcRegistry, "epic.readArtifactObject">,
     signal: AbortSignal | undefined,
-  ): Promise<ResponseOfMethod<HostRpcRegistry, Method>>;
-  requestWithSignalRequiringHostMethodVersion(
+  ): Promise<ResponseOfMethod<HostRpcRegistry, "epic.readArtifactObject">>;
+  requestWithOptions(
     method: "epic.readChatAttachment",
     params: ReadChatAttachmentRequest,
-    signal: AbortSignal | undefined,
-    requiredHostMethodVersion: RequiredHostMethodVersion,
+    options: HostRequestDispatchOptions,
   ): Promise<ReadChatAttachmentResponse>;
 }
 
@@ -95,6 +88,8 @@ export interface ChatAttachmentScopeValue {
    * Never true while reachability is still being established.
    */
   readonly computerOutOfReach: boolean;
+  /** What an image says while the chat's computer is offline, else null. */
+  readonly imageWaitsFor: string | null;
   /**
    * The serving peer's BUILD, from its directory entry; `null` while the
    * directory has not resolved one.

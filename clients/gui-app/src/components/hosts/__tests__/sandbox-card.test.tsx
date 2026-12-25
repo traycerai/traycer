@@ -59,10 +59,7 @@ import {
 } from "@/components/hosts/__tests__/sandbox-growing-card-test-support";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  ConfigurationSourceContext,
-  type ConfigurationRole,
-} from "@/components/settings/environment/configuration-source";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
 import {
@@ -603,6 +600,47 @@ describe("per state", () => {
     );
   });
 
+  it.each([
+    [
+      "resume:firecracker-node-slot-unavailable",
+      true,
+      "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.",
+    ],
+    [
+      "resume:firecracker-node-unanswered",
+      false,
+      "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.",
+    ],
+  ] as const)(
+    "shows the suspended row's new wake notice for %s (saving: %s)",
+    (failureCode, filesStillSaving, expected) => {
+      renderCard(
+        sandboxOf("suspended", false, {
+          failureCode,
+          ...(filesStillSaving
+            ? {
+                operation: {
+                  at: 1_791_000_020_000,
+                  fromState: "resuming",
+                  state: "suspended",
+                  cause: "wake",
+                  outcomeCause: "failure",
+                  outcomeDetail: failureCode,
+                  filesStillSaving: true,
+                  actor: null,
+                  gesture: null,
+                },
+              }
+            : {}),
+        }),
+      );
+
+      expect(screen.getByTestId("sandbox-card-state-line").textContent).toBe(
+        expected,
+      );
+    },
+  );
+
   it("keeps the suspended card's usual status without a last-attempt line", () => {
     renderCard(
       sandboxOf("suspended", false, {
@@ -786,6 +824,10 @@ describe("per state", () => {
     [
       "disk-full",
       "This sandbox's disk is full. Agents can't start here until you free up space.",
+    ],
+    [
+      "outside-service",
+      "The host runs outside its service. Restart it with `traycer host restart`.",
     ],
     [
       "<b>broker</b> unreachable",
@@ -1892,7 +1934,7 @@ describe("Automations row", () => {
 });
 
 it.each(["suspend", "destroy"] as const)(
-  "keeps the failed %s details visible but allows Retry only with edit access",
+  "keeps the failed %s details visible and lets a team viewer Retry, a Destroy asking again first",
   async (action) => {
     // Settings can open, so only the header itself keeps Details off.
     setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
@@ -1902,50 +1944,56 @@ it.each(["suspend", "destroy"] as const)(
         : mocks.binding?.auth.runSandboxVerb;
     request?.mockResolvedValueOnce(refusal(502, "provider_failed"));
     const sandbox = sandboxOf("awake", false, {});
+    const onDestroyed = vi.fn<() => void>();
     const queryClient = new QueryClient({
       defaultOptions: {
         mutations: { retry: false },
         queries: { retry: false },
       },
     });
-    const tree = (role: ConfigurationRole) => (
+    render(
       <QueryClientProvider client={queryClient}>
-        <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+        <ConfigurationSourceContext.Provider value={teamConfigSource("viewer")}>
           <SandboxHeaderActions
             hostName="Host name"
             sandbox={sandbox}
-            onDestroyed={null}
+            onDestroyed={onDestroyed}
             renderActions={renderSandboxHeaderActions}
           />
         </ConfigurationSourceContext.Provider>
-      </QueryClientProvider>
+      </QueryClientProvider>,
     );
-    const view = render(tree("editor"));
-    fireEvent.click(screen.getByTestId(`sandbox-card-${action}`));
-    if (action === "destroy") {
+    const confirmDestroy = async (): Promise<void> => {
       fireEvent.change(
         await screen.findByTestId("sandbox-confirm-destroy-typed"),
-        {
-          target: { value: NAME },
-        },
+        { target: { value: NAME } },
       );
       fireEvent.click(screen.getByTestId("confirm-action"));
-    }
+    };
+    fireEvent.click(screen.getByTestId(`sandbox-card-${action}`));
+    if (action === "destroy") await confirmDestroy();
     await screen.findByRole("alert");
 
-    view.rerender(tree("viewer"));
     const failure = within(screen.getByRole("alert"));
     // The header is on the sandbox's own page, so there is nowhere to go.
     expect(failure.queryByRole("button", { name: "Details" })).toBeNull();
     const retry = failure.getByRole<HTMLButtonElement>("button", {
       name: "Retry",
     });
-    expect(retry.disabled).toBe(true);
+    expect(retry.disabled).toBe(false);
     fireEvent.click(retry);
-    expect(request).toHaveBeenCalledTimes(1);
-
-    view.rerender(tree("editor"));
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    if (action === "destroy") {
+      await screen.findByTestId("confirm-destructive-dialog");
+      expect(request).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByTestId("confirm-cancel"));
+      await waitFor(() =>
+        expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull(),
+      );
+      expect(request).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await confirmDestroy();
+      await waitFor(() => expect(onDestroyed).toHaveBeenCalledTimes(1));
+    }
     await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
   },
 );

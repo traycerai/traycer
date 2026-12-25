@@ -22,7 +22,6 @@ import type { SecretAccessFields } from "@/hooks/environment/team/use-environmen
 import { useSecretsListNow } from "@/hooks/environment/team/use-secrets-query";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { mayHaveLanded } from "@/lib/environment/environment-cloud-calls";
 import { askSecretsList } from "@/lib/environment/secrets-list-asks";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
@@ -101,9 +100,9 @@ export function useSecretsRemove(): (removal: SecretsRemoval) => void {
     cloud: EnvironmentCloud,
     environmentId: string,
   ): Promise<void> => {
-    void handOver(environmentId).catch(ignoreError);
+    handOver(environmentId);
     const list = await listNow.readNow(environmentId, () =>
-      askSecretsList(cloud, environmentId),
+      askSecretsList(cloud, environmentId, null),
     );
     // The page's own read then reads it, or says that it can't be read.
     if (list === null) {

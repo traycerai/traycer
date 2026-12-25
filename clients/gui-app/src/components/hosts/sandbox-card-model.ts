@@ -5,7 +5,9 @@ import {
 } from "@traycer/protocol/host/host-status";
 import {
   parseSandboxHeartbeatPhase,
+  sandboxFilesStillSavingMessage,
   sandboxSupportReference,
+  sandboxWakeUnansweredMessage,
   type SandboxKind,
   type SandboxLifecycleVerb,
   type SandboxSummary,
@@ -240,10 +242,13 @@ export function sandboxCardShowsCostView(teamOwned: boolean): boolean {
 const CHAT_STORE_NEWER_CODE = "chat-store-newer";
 
 /** Why a stopped sandbox's last start did not complete, in the person's terms. */
-function stoppedFailureLine(failureCode: string): string {
+function stoppedFailureLine(
+  failureCode: string,
+  filesStillSaving: boolean,
+): string {
   const refusal =
     sandboxImageVerificationStoppedMessage(failureCode) ??
-    sandboxWakeRefusalMessage(failureCode);
+    sandboxWakeRefusalMessage(failureCode, filesStillSaving);
   if (refusal !== null) return refusal;
   if (failureCode === CHAT_STORE_NEWER_CODE) {
     return "This sandbox's data was saved by a newer version of Traycer, so it can't start yet. Start it again after the next Traycer update.";
@@ -482,6 +487,8 @@ export function sandboxGuestConfigFailureReason(reason: string | null): string {
       return "Sandbox setup isn't available right now.";
     case "disk-full":
       return "This sandbox's disk is full. Agents can't start here until you free up space.";
+    case "outside-service":
+      return "The host runs outside its service. Restart it with `traycer host restart`.";
     default:
       return "Settings did not apply. Agents can't start here until they do.";
   }
@@ -641,7 +648,24 @@ export function sandboxHeaderFailureLine(sandbox: {
     summary.failureCode !== null &&
     !sandboxWakeCancelled(summary)
   )
-    return stoppedFailureLine(summary.failureCode);
+    return stoppedFailureLine(
+      summary.failureCode,
+      summary.operation?.filesStillSaving === true,
+    );
+  // A rolled-back resume lands back at suspended; show only the new N7 lines so
+  // a server without them keeps the suspended card's existing behaviour.
+  if (
+    sandbox.state === "suspended" &&
+    summary !== null &&
+    summary.failureCode !== null &&
+    !sandboxWakeCancelled(summary)
+  )
+    return (
+      sandboxFilesStillSavingMessage(
+        summary.failureCode,
+        summary.operation?.filesStillSaving === true,
+      ) ?? sandboxWakeUnansweredMessage(summary.failureCode)
+    );
   return null;
 }
 
@@ -710,6 +734,21 @@ const awakeSessionNotices: ReadonlyMap<string, string> = new Map([
   ],
 ]);
 
+const CONVERTING_SESSION_NOTICE =
+  "Your paused session has expired. Your sandbox is being stopped.";
+
+function wakingSessionNotice(
+  state: "starting" | "resuming",
+  detail: string,
+): string | null {
+  if (detail === "wake-retry") return "Restarting your sandbox";
+  if (state === "resuming" && detail === "starting-from-saved-disk")
+    return "Your sandbox is starting from its saved files. Running programs couldn't be kept.";
+  return detail === "suspended-session-expiry"
+    ? CONVERTING_SESSION_NOTICE
+    : null;
+}
+
 export function sandboxSessionNotice(
   summary: SandboxSummary,
   state: HostSandboxState | null,
@@ -717,15 +756,14 @@ export function sandboxSessionNotice(
   filesOutcomeStated: boolean,
 ): string | null {
   const detail = summary.operation?.outcomeDetail ?? "";
-  const converting =
-    "Your paused session has expired. Your sandbox is being stopped.";
   switch (state) {
     case "starting":
     case "resuming":
-      if (detail === "wake-retry") return "Restarting your sandbox";
-      return detail === "suspended-session-expiry" ? converting : null;
+      return wakingSessionNotice(state, detail);
     case "stopping":
-      return detail === "suspended-session-lost" ? converting : null;
+      return detail === "suspended-session-lost"
+        ? CONVERTING_SESSION_NOTICE
+        : null;
     case "awake":
       return awakeSessionNotices.get(detail) ?? null;
     case "stopped":

@@ -686,6 +686,7 @@ function secretRowStatusLabel(row: PreMoveSecretRow): string {
 
 /** Read-only `Integrations & secrets` breakdown inside the move dialog. */
 export function TaskMoveSetupDetailsView(props: {
+  readonly taskId: string;
   readonly breadcrumbLabel: string;
   readonly destinationLabel: string;
   readonly setup: TaskMoveSetupModel;
@@ -753,6 +754,7 @@ export function TaskMoveSetupDetailsView(props: {
                         : `${row.providerLabel} · ${row.scopeLabel}`}
                     </p>
                     <BotAttributionLine
+                      taskId={props.taskId}
                       bots={[row.bot]}
                       suffix={slackImpactSuffix(row)}
                     />
@@ -794,7 +796,11 @@ export function TaskMoveSetupDetailsView(props: {
                     <p className="truncate font-mono text-ui-sm font-medium">
                       {row.key}
                     </p>
-                    <BotAttributionLine bots={row.bots} suffix={null} />
+                    <BotAttributionLine
+                      taskId={props.taskId}
+                      bots={row.bots}
+                      suffix={null}
+                    />
                   </div>
                 </div>
                 <span
@@ -824,7 +830,11 @@ export function TaskMoveSetupDetailsView(props: {
                   />
                   <div className="min-w-0">
                     <p className="truncate font-medium">{row.name}</p>
-                    <BotAttributionLine bots={row.bots} suffix="MCP tools" />
+                    <BotAttributionLine
+                      taskId={props.taskId}
+                      bots={row.bots}
+                      suffix="MCP tools"
+                    />
                   </div>
                 </div>
                 <span
@@ -861,6 +871,7 @@ export function TaskMoveSetupDetailsView(props: {
                         : `${row.providerLabel} · ${row.scopeLabel}`}
                     </p>
                     <BotAttributionLine
+                      taskId={props.taskId}
                       bots={[row.bot]}
                       suffix={otherImpactSuffix(row)}
                     />
@@ -874,8 +885,9 @@ export function TaskMoveSetupDetailsView(props: {
           </ul>
         ) : (
           <p className="text-muted-foreground">
-            Everything moving bots use is configured in {props.destinationLabel}
-            .
+            {setup.checking
+              ? `Checking the setup in ${props.destinationLabel}…`
+              : `Everything moving bots use is configured in ${props.destinationLabel}.`}
           </p>
         )}
 
@@ -997,6 +1009,7 @@ export function SetupMarkBox(props: {
 }
 
 function BotAttributionLine(props: {
+  readonly taskId: string;
   readonly bots: ReadonlyArray<SetupBotRef>;
   readonly suffix: string | null;
 }): ReactNode {
@@ -1016,6 +1029,7 @@ function BotAttributionLine(props: {
           key={bot.chatId}
           chatId={bot.chatId}
           appearance={bot.appearance}
+          taskId={props.taskId}
           size="xs"
         />
       ))}

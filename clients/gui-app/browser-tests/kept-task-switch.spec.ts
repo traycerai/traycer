@@ -14,6 +14,11 @@ import {
   recordTileCrashes,
   wheelsDelivered,
 } from "./support/fixtures.ts";
+import {
+  NOTHING_IN_CHATS,
+  RESTYLED_IN_CHATS,
+  restyledDuring,
+} from "./support/restyled-elements.ts";
 
 /**
  * Two open tasks, each with its bot's chat, and the shortcut that switches
@@ -32,8 +37,20 @@ import {
 const RECORD = '[data-testid^="stable-tile-surface-record-"]';
 const BOX = '[data-chat-composer] [contenteditable="true"]';
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
+const CAPSULE = '[data-testid="courier-bubble-line"]';
+/** The window's first pixel, which no chat reaches. */
+const OFF_THE_CHAT: readonly [number, number] = [0, 0];
 /** Subpixel layout only: two layouts of one box can round a top differently. */
 const HELD_PX = 1;
+/**
+ * The caret leaves one task's message box for the other's, which restyles both
+ * boxes however a task is hidden.
+ */
+const RESTYLED_BY_THE_CARET = 60;
+/** What the pointer's own row draws for it: the capsule, its keys, the outline. */
+const RESTYLED_BY_THE_POINTER = 60;
+/** Reduced motion leaves the colours of an outline fading. */
+const NO_FADES = "*, *::before, *::after { transition: none !important; }";
 
 interface Task {
   /** The number the task's tab answers to. */
@@ -56,7 +73,7 @@ let tileCrashes: readonly string[] = [];
 function reply(name: string): string {
   return Array.from(
     { length: 60 },
-    (_unused, i) => `${name} paragraph ${String(i + 1)} of the answer.`,
+    (_unused, i) => `${name} paragraph ${String(i + 1)} *of* the **answer**.`,
   ).join("\n\n");
 }
 
@@ -165,13 +182,50 @@ async function expectFocusIn(task: Task): Promise<void> {
   await expect(task.box).toBeFocused();
 }
 
-/** Whether focus is anywhere inside a hidden task: its chat or its frame. */
-function focusIsHidden(): Promise<boolean> {
-  return page.evaluate(() => {
-    const hidden =
-      '[data-testid^="stable-tile-surface-record-"][aria-hidden="true"], [data-surface-ref][data-visible="false"]';
-    return document.activeElement?.matches(`:is(${hidden}) *`) === true;
-  });
+/** More presses than it takes from a task's message box past the other task. */
+const PRESSES = 15;
+
+/**
+ * Presses `key` again and again, and says where the page saw each press lead,
+ * as far as the first place that isn't between the two tasks. Tab reaches the
+ * page's end there, and the browser puts the focus back on the first control by
+ * itself: at once, or after the next press.
+ */
+async function walk(key: "Tab" | "Shift+Tab"): Promise<readonly string[]> {
+  await page.evaluate(
+    ({ presses, tasks }) => {
+      const inHidden =
+        ':is([data-testid^="stable-tile-surface-record-"][aria-hidden="true"], [data-surface-ref][data-visible="false"]) *';
+      const records = Array.from(document.querySelectorAll(tasks));
+      const isBeyondBoth = (at: Element): boolean =>
+        at === document.body ||
+        [
+          Node.DOCUMENT_POSITION_PRECEDING,
+          Node.DOCUMENT_POSITION_FOLLOWING,
+        ].some((side) =>
+          records.every((each) => each.compareDocumentPosition(at) === side),
+        );
+      const led: string[] = [];
+      Reflect.set(window, "__led", led);
+      let last = document.activeElement;
+      const note = (event: KeyboardEvent): void => {
+        if (event.key !== "Tab") return;
+        const at = document.activeElement;
+        // A hidden task that only hands the focus back leaves the person stuck
+        // beside it.
+        if (at === last || at === null) led.push("nowhere");
+        else if (at.matches(inHidden)) led.push("hidden task");
+        else led.push(isBeyondBoth(at) ? "beyond both" : "on");
+        last = at;
+        if (led.length === presses || led.at(-1) === "beyond both")
+          window.removeEventListener("keyup", note);
+      };
+      window.addEventListener("keyup", note);
+    },
+    { presses: PRESSES, tasks: RECORD },
+  );
+  for (let i = 0; i < PRESSES; i += 1) await page.keyboard.press(key);
+  return page.evaluate<readonly string[]>("window.__led");
 }
 
 interface PaintedFrame {
@@ -292,6 +346,11 @@ test("keys pressed right behind a switch land in the arriving task's message box
   await expect(second.box).toHaveText("abc");
   await expectFocusIn(second);
   await expect(first.box).toHaveText("kept");
+  // The box these keys reach is the one the record holds beside its chat, as
+  // it does for a restored draft.
+  await expect(
+    second.record.locator("[data-restored-chat-dock-pane]").locator(BOX),
+  ).toBeFocused();
 
   await switchAndTypeAtOnce(first, "xyz");
   await expect(first.box).toHaveText("keptxyz");
@@ -449,37 +508,48 @@ test("a click and a wheel reach the shown task and nothing of the hidden one", a
 });
 
 test("Tab, Shift+Tab and code never move focus into the hidden task", async () => {
-  for (const [shown, hidden] of [
-    [first, second],
-    [second, first],
+  // The second task comes after the first in the page.
+  for (const { shown, hidden, key } of [
+    { shown: second, hidden: first, key: "Shift+Tab" },
+    { shown: first, hidden: second, key: "Tab" },
   ] as const) {
     await show(shown);
-    for (const key of ["Tab", "Shift+Tab"]) {
-      await shown.box.focus();
-      for (let i = 0; i < 25; i += 1) {
-        await page.keyboard.press(key);
-        expect(await focusIsHidden(), `${key} ${String(i + 1)}`).toBe(false);
-      }
-      expect(await shown.box.evaluate((box) => box.matches(":focus"))).toBe(
-        false,
-      );
-    }
+    await shown.box.focus();
+    const led = await walk(key);
+    expect(led.length, key).toBeGreaterThan(3);
+    expect(led, key).toEqual([
+      ...Array.from({ length: led.length - 1 }, () => "on"),
+      "beyond both",
+    ]);
     const took = await hidden.record.evaluate((record) => {
+      const heard: string[] = [];
+      const hear = (event: Event): void => {
+        if (event.target instanceof Node && record.contains(event.target))
+          heard.push(event.type);
+      };
+      for (const type of ["focus", "focusin"])
+        document.addEventListener(type, hear, true);
       const candidates = Array.from(
         record.querySelectorAll<HTMLElement>(
           'button, a[href], [contenteditable="true"], [tabindex]',
         ),
       );
-      return {
-        candidates: candidates.length,
-        focused: candidates.filter((each) => {
-          each.focus();
-          return document.activeElement === each;
-        }).length,
-      };
+      const focused = candidates.filter((each) => {
+        each.focus();
+        return document.activeElement === each;
+      }).length;
+      for (const type of ["focus", "focusin"])
+        document.removeEventListener(type, hear, true);
+      return { candidates: candidates.length, focused, heard };
     });
     expect(took.candidates).toBeGreaterThan(3);
     expect(took.focused).toBe(0);
+    // Nobody in the app hears of it either, or the hidden task's pane becomes
+    // the active one and the app goes back to that task.
+    expect(took.heard).toEqual([]);
+    await nextFrames(page, 20);
+    await expect(shown.record).toHaveAttribute("aria-hidden", "false");
+    await expect(hidden.record).toHaveAttribute("aria-hidden", "true");
   }
 });
 
@@ -538,4 +608,137 @@ test("a task whose message box gained a queued message while hidden comes back a
   expect(frames[0].fromEnd).toBeLessThanOrEqual(HELD_PX);
   await expect(second.record.getByTestId("queued-message-row")).toHaveCount(1);
   expect(frames[0].dockTop).toBeLessThan(before.y - 10);
+  // The cases below look at bubbles, which the Detailed view has none of.
+  await second.record.getByTestId("courier-detailed-view-toggle").click();
+  await expect(second.record.locator("[data-courier-bubble]")).not.toHaveCount(
+    0,
+  );
 });
+
+test("a switch between two tasks made on the Start Page restyles next to nothing in their chats", async () => {
+  await movePointer(...OFF_THE_CHAT);
+  const [inSecond, inFirst] = await restyledInChats();
+  expect(inSecond).toBeLessThan(RESTYLED_IN_CHATS + RESTYLED_BY_THE_CARET);
+  expect(inFirst).toBeLessThan(RESTYLED_IN_CHATS + RESTYLED_BY_THE_CARET);
+});
+
+test("the pointer coming onto a long answer or leaving it, and a switch under it, restyle next to nothing in the chats", async () => {
+  const onBubble = await placeOnBubble();
+  // A fade, or the bar of a message on its way, restyles its elements again in
+  // every frame, and the count would say how many the machine painted.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const noFades = await page.addStyleTag({ content: NO_FADES });
+  for (const task of [second, first]) {
+    await show(task);
+    await movePointer(...OFF_THE_CHAT);
+    const enters = await restyledDuring(keys, () => movePointer(...onBubble));
+    await expect(
+      task.record.locator("[data-courier-row-box]:hover").locator(CAPSULE),
+    ).toHaveCSS("opacity", "1");
+    const leaves = await restyledDuring(keys, () =>
+      movePointer(...OFF_THE_CHAT),
+    );
+    expect(enters).toBeLessThan(RESTYLED_BY_THE_POINTER);
+    expect(leaves).toBeLessThan(RESTYLED_BY_THE_POINTER);
+  }
+  await movePointer(...onBubble);
+  const most =
+    RESTYLED_IN_CHATS + RESTYLED_BY_THE_CARET + 2 * RESTYLED_BY_THE_POINTER;
+  const [toSecond, toFirst] = await restyledInChats();
+  expect(toSecond).toBeLessThan(most);
+  expect(toFirst).toBeLessThan(most);
+  await noFades.evaluate((style) => style.parentNode?.removeChild(style));
+  await page.emulateMedia({ reducedMotion: null });
+});
+
+test("a task shown again has a bubble's actions ready where the pointer is, and no others, in every painted frame", async () => {
+  const onBubble = await placeOnBubble();
+  for (const [left, back] of [
+    [onBubble, OFF_THE_CHAT],
+    [onBubble, onBubble],
+    [OFF_THE_CHAT, onBubble],
+  ] as const) {
+    await show(first);
+    await movePointer(...left);
+    await show(second);
+    await movePointer(...back);
+    await recordReadyActions(first);
+    await show(first);
+    await nextFrames(page, 20);
+    const frames = await page.evaluate<readonly ReadyActions[]>(
+      "window.__readyActions",
+    );
+    expect(frames.length).toBeGreaterThan(5);
+    for (const frame of frames) expect(frame.ready).toEqual(frame.pointedAt);
+    expect(frames.at(-1)?.ready).toHaveLength(back === onBubble ? 1 : 0);
+  }
+});
+
+/** A place on the long answer, the same in both tasks. */
+async function placeOnBubble(): Promise<readonly [number, number]> {
+  await show(first);
+  const { x, y, width, height } = await boxOf(first.scroller);
+  return [x + width / 3, y + height / 2];
+}
+
+interface ReadyActions {
+  /** The rows whose actions a click would reach. */
+  readonly ready: readonly string[];
+  /** The rows the browser has the pointer on. */
+  readonly pointedAt: readonly string[];
+}
+
+/** Reads the task's rows in every frame that paints it, from now on. */
+async function recordReadyActions(task: Task): Promise<void> {
+  await task.record.evaluate((record, capsule) => {
+    const frames: ReadyActions[] = [];
+    Reflect.set(window, "__readyActions", frames);
+    const rowsWhere = (holds: (row: HTMLElement) => boolean): string[] =>
+      Array.from(
+        record.querySelectorAll<HTMLElement>("[data-courier-row-box]"),
+      ).flatMap((row) => (holds(row) ? [row.textContent.slice(0, 40)] : []));
+    const read = (): void => {
+      if (record.getAttribute("aria-hidden") === "true") return;
+      frames.push({
+        ready: rowsWhere((row) => {
+          const key = row.querySelector(`${capsule} button`);
+          return key !== null && getComputedStyle(key).pointerEvents === "auto";
+        }),
+        pointedAt: rowsWhere(
+          (row) => row.matches(":hover") && row.querySelector(capsule) !== null,
+        ),
+      });
+    };
+    const tick = (): void => {
+      if (Reflect.get(window, "__readyActions") !== frames) return;
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        read();
+      });
+      observer.observe(document.documentElement);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }, CAPSULE);
+}
+
+/** Moves the pointer there and waits until what it changed has been painted. */
+async function movePointer(x: number, y: number): Promise<void> {
+  await page.mouse.move(x, y);
+  await nextFrames(page, 30);
+}
+
+/** What a switch to the second task and one back restyle inside the two chats. */
+async function restyledInChats(): Promise<readonly [number, number]> {
+  const roundTrip = async (): Promise<readonly [number, number]> => {
+    await show(second);
+    await show(first);
+    const there = await restyledDuring(keys, () => show(second));
+    return [there, await restyledDuring(keys, () => show(first))];
+  };
+  const whole = await roundTrip();
+  const empty = await page.addStyleTag({ content: NOTHING_IN_CHATS });
+  const around = await roundTrip();
+  await empty.evaluate((style) => style.parentNode?.removeChild(style));
+  return [whole[0] - around[0], whole[1] - around[1]];
+}

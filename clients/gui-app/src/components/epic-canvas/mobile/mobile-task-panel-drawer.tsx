@@ -4,6 +4,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   type ReactNode,
 } from "react";
 import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip";
@@ -21,9 +22,11 @@ import {
 } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { SidebarProvider } from "@/components/ui/sidebar";
+import { TooltipsOnVisibleFocusContext } from "@/components/ui/tooltip-wrapper";
 import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import { useKeyboardFocusLayoutWithin } from "@/hooks/ui/use-keyboard-focus-layout";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
@@ -119,7 +122,9 @@ function PresentedTaskPanelDrawer(
   const presentation = use(EpicSessionPresentationContext);
   const readOnly =
     presentation?.kind === "establishing" || presentation?.kind === "failed";
-  const contentRef = useRef<HTMLDivElement | null>(null);
+  const [content, setContent] = useState<HTMLDivElement | null>(null);
+  // On a phone's side the keyboard leaves room for the list alone.
+  const typing = useKeyboardFocusLayoutWithin(content);
   return (
     <Sheet
       open={open}
@@ -130,11 +135,12 @@ function PresentedTaskPanelDrawer(
       <SheetContent
         side="right"
         showCloseButton={false}
-        className="gap-0 pb-safe-bottom data-[side=right]:w-[87%]"
+        className="group/task-drawer gap-0 data-[side=right]:w-[87%]"
+        data-typing={typing}
         data-testid="mobile-task-panel-drawer"
         inert={readOnly}
         data-mobile-shell-touch-scope=""
-        ref={contentRef}
+        ref={setContent}
         // Escape in a text field with text in it is the field's: it clears
         // the field, and the drawer stays. Radix hears the key on the document
         // before the field does, so the field cannot stop it on its own.
@@ -144,7 +150,6 @@ function PresentedTaskPanelDrawer(
         // The drawer itself takes the focus: the first control in it is the
         // panel's menu, whose tooltip would open with the drawer.
         onOpenAutoFocus={(event) => {
-          const content = contentRef.current;
           if (content === null) return;
           event.preventDefault();
           content.focus({ preventScroll: true });
@@ -164,27 +169,33 @@ function PresentedTaskPanelDrawer(
               )
             }
           >
-            {/* Not a column: its menus open under their buttons. */}
-            <ColumnEdgeContext.Provider value={null}>
-              <SidebarProvider
-                defaultOpen
-                className="h-full min-h-0 w-full flex-col"
-              >
-                <MobileTileOpenTargetContext value={pickTarget}>
-                  <TaskPanelDrawerCloseThenContext value={closeThen}>
-                    {sessionReady || handoff !== null ? (
-                      <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
-                    ) : (
-                      <TaskPanelLoading
-                        key={epicId}
-                        epicId={epicId}
-                        tabId={tabId}
-                      />
-                    )}
-                  </TaskPanelDrawerCloseThenContext>
-                </MobileTileOpenTargetContext>
-              </SidebarProvider>
-            </ColumnEdgeContext.Provider>
+            {/* A tap that closes a menu hands the focus back to its button,
+                whose label would open with it and stay up over the list. */}
+            <TooltipsOnVisibleFocusContext value>
+              {/* Not a column: its menus open under their buttons. */}
+              <ColumnEdgeContext.Provider value={null}>
+                <SidebarProvider
+                  defaultOpen
+                  // The keyboard covers the home indicator, whose room is then
+                  // the list's.
+                  className="h-full min-h-0 w-full flex-col mb-[max(0px,calc(var(--spacing-safe-bottom)-var(--keyboard-inset)))]"
+                >
+                  <MobileTileOpenTargetContext value={pickTarget}>
+                    <TaskPanelDrawerCloseThenContext value={closeThen}>
+                      {sessionReady || handoff !== null ? (
+                        <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
+                      ) : (
+                        <TaskPanelLoading
+                          key={epicId}
+                          epicId={epicId}
+                          tabId={tabId}
+                        />
+                      )}
+                    </TaskPanelDrawerCloseThenContext>
+                  </MobileTileOpenTargetContext>
+                </SidebarProvider>
+              </ColumnEdgeContext.Provider>
+            </TooltipsOnVisibleFocusContext>
           </TaskPanelDrawerFrontItemsContext>
         </TaskPanelDrawerContext>
       </SheetContent>

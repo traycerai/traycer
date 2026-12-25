@@ -18,7 +18,6 @@ import {
   NO_SERVING_PEER_DECISION,
   RETAINED_SKILL_CONFIGURATION_METHODS,
   ROUTES_THE_POOL_NEVER_SERVES,
-  chatServingHostId,
   isMachineHostDirectoryEntry,
   createHostRpcTierPlan,
   decideHostRpcDispatch,
@@ -26,7 +25,6 @@ import {
   accountWideAnswerer,
   hostRpcRouteOf,
   hostRpcServingTierHostId,
-  type ChatServingKey,
   type HostRpcRoute,
 } from "../host-rpc-routing";
 import {
@@ -320,7 +318,7 @@ describe("host RPC routing table", () => {
     expect(hostRpcRouteOf("not.a.method")).toBeNull();
   });
 
-  it("routes the four pool-only streams and the team guide to the pool", () => {
+  it("routes the five pool-only streams, the team guide, a computer's drafts and cloud drafts' files to the pool", () => {
     const poolOnly = [
       ...Object.entries(HOST_UNARY_RPC_ROUTES),
       ...Object.entries(HOST_STREAM_RPC_ROUTES),
@@ -330,6 +328,11 @@ describe("host RPC routing table", () => {
       .sort();
     expect(poolOnly).toEqual([
       "chat.serving.subscribe",
+      "drafts.deleteForHost",
+      "drafts.listForHost",
+      "drafts.readFile",
+      "drafts.saveForHost",
+      "drafts.subscribeChanges",
       "environment.chats.subscribe",
       "environment.communicationGraph.subscribe",
       "environment.configuration.guide.get",
@@ -342,7 +345,7 @@ describe("host RPC routing table", () => {
         ...Object.entries(HOST_UNARY_RPC_ROUTES),
         ...Object.entries(HOST_STREAM_RPC_ROUTES),
       ].filter(([, route]) => route === "account-wide"),
-    ).toHaveLength(47);
+    ).toHaveLength(49);
   });
 
   it("reads the local History contribution from the host that holds it", () => {
@@ -386,7 +389,7 @@ describe("decideHostRpcDispatch", () => {
     } = accountWideManifestFixtures();
     const fixtures = [released151, released154, current];
     expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 18]);
-    expect(accountWideMethods).toHaveLength(47);
+    expect(accountWideMethods).toHaveLength(49);
     expect(
       fixtures.map(
         (fixture) =>
@@ -731,6 +734,13 @@ describe("decideHostRpcDispatch", () => {
       "epic.updateArtifactStatus",
       "epic.updateTitle",
       "host.communicationGraph.readPairPage",
+      "host.factory.dashboard.edit",
+      "host.factory.dashboard.get",
+      "host.factory.dashboard.request",
+      "host.factory.dashboard.reset",
+      "host.factory.dashboard.undo",
+      "host.factory.metrics",
+      "host.factory.metrics.custom",
       "host.notifications.cloudFeed.clear",
       "host.notifications.cloudFeed.clearAll",
       "host.notifications.cloudFeed.markAllRead",
@@ -740,6 +750,9 @@ describe("decideHostRpcDispatch", () => {
       "host.usage.sandboxResources",
       "host.usage.sandboxSummary",
       "host.usage.summary",
+      "host.work.agents",
+      "host.work.items.list",
+      "host.work.items.read",
       "simulator.catalog.read",
     ]);
   });
@@ -923,6 +936,78 @@ describe("decideHostRpcDispatch", () => {
           ),
         ).toEqual({ kind: "dispatch", entry });
       }
+    },
+  );
+
+  const DASHBOARD_METHODS = [
+    "host.factory.dashboard.edit",
+    "host.factory.dashboard.get",
+    "host.factory.dashboard.request",
+    "host.factory.dashboard.reset",
+    "host.factory.dashboard.undo",
+    "host.factory.metrics",
+    "host.factory.metrics.custom",
+    "host.work.agents",
+    "host.work.items.list",
+    "host.work.items.read",
+  ] as const;
+
+  /** `method` asked of `target` while the pool serves the app and has it. */
+  function askWhilePoolServes(
+    method: (typeof DASHBOARD_METHODS)[number],
+    target: HostDirectoryEntry | null,
+    targetMethods: ReadonlySet<string>,
+  ) {
+    return decideHostRpcDispatch(
+      method,
+      HOST_UNARY_RPC_ROUTES[method],
+      target,
+      targetMethods,
+      POOL_PLAN,
+      personalRemoteEntry,
+      {
+        servingPeer: poolEntry,
+        servingPeerMethods: new Set<string>(DASHBOARD_METHODS),
+        servingPeerEnvironmentId: null,
+      },
+      null,
+    );
+  }
+
+  it.each(DASHBOARD_METHODS)(
+    "sends %s to the pool for a task the pool serves, once it has the method",
+    (method) => {
+      expect(askWhilePoolServes(method, poolEntry, new Set([method]))).toEqual({
+        kind: "dispatch",
+        entry: poolEntry,
+      });
+      expect(askWhilePoolServes(method, poolEntry, new Set())).toMatchObject({
+        kind: "refuse",
+        code: "E_HOST_UNSUPPORTED",
+      });
+    },
+  );
+
+  it.each(DASHBOARD_METHODS)(
+    "never sends %s to the pool for a task a computer holds, even one without the method",
+    (method) => {
+      for (const entry of [
+        localEntry,
+        personalRemoteEntry,
+        personalSandboxEntry,
+        teamSandboxEntry,
+      ]) {
+        for (const methods of [new Set([method]), new Set<string>()]) {
+          expect(askWhilePoolServes(method, entry, methods)).toEqual({
+            kind: "dispatch",
+            entry,
+          });
+        }
+      }
+      // A task whose session names no host yet.
+      expect(askWhilePoolServes(method, null, new Set())).toMatchObject({
+        kind: "refuse",
+      });
     },
   );
 
@@ -1227,6 +1312,26 @@ describe("hostRpcServingTierHostId", () => {
     }
   });
 
+  it("names the pool for a person's drafts for a computer and their files, also when the caller's computer is another one", () => {
+    for (const method of [
+      "drafts.listForHost",
+      "drafts.saveForHost",
+      "drafts.deleteForHost",
+      "drafts.readFile",
+    ]) {
+      expect(
+        hostRpcServingTierHostId(
+          method,
+          teamSandboxEntry.hostId,
+          POOL_PLAN,
+          null,
+          NO_SERVING_PEER_DECISION,
+          null,
+        ),
+      ).toBe(POOL_HOST_ID);
+    }
+  });
+
   it("names the caller's host for a pool-only method when the build has no pool", () => {
     expect(
       hostRpcServingTierHostId(
@@ -1295,47 +1400,6 @@ describe("settleProcessHostRpcTierPlan", () => {
     const first = routing.settleProcessHostRpcTierPlan(poolEntry);
     expect(first.pool?.hostId).toBe(POOL_HOST_ID);
     expect(routing.settleProcessHostRpcTierPlan(null)).toBe(first);
-  });
-});
-
-describe("chatServingHostId", () => {
-  const chat: ChatServingKey = {
-    hostId: "chat-host",
-    epicId: "epic-1",
-    chatId: "chat-1",
-  };
-
-  it("keeps the chat on its own host when the witness is not asked", () => {
-    expect(chatServingHostId(chat, null, POOL_PLAN)).toBe("chat-host");
-  });
-
-  it("keeps the chat on its own host when the build has no pool", () => {
-    expect(chatServingHostId(chat, "at-rest", NO_POOL_HOST_RPC_TIER_PLAN)).toBe(
-      "chat-host",
-    );
-    expect(
-      chatServingHostId(
-        Object.assign({}, chat, { offlineOwner: true }),
-        null,
-        NO_POOL_HOST_RPC_TIER_PLAN,
-      ),
-    ).toBe("chat-host");
-  });
-
-  it("routes an offline owner through the pool even before its serving witness answers", () => {
-    expect(
-      chatServingHostId(
-        Object.assign({}, chat, { offlineOwner: true }),
-        null,
-        POOL_PLAN,
-      ),
-    ).toBe(POOL_HOST_ID);
-  });
-
-  it("serves the chat from its host while live and from the pool at rest or unknown", () => {
-    expect(chatServingHostId(chat, "live", POOL_PLAN)).toBe("chat-host");
-    expect(chatServingHostId(chat, "at-rest", POOL_PLAN)).toBe(POOL_HOST_ID);
-    expect(chatServingHostId(chat, "unknown", POOL_PLAN)).toBe(POOL_HOST_ID);
   });
 });
 

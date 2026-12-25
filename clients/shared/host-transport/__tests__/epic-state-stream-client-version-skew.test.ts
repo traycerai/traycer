@@ -59,6 +59,25 @@ const DELTA_V11 = {
   hasBinaryPayload: false,
 };
 
+/** A comment thread on a drawn item, and the spot an older minor keeps. */
+const SPOT_DATA = {
+  createdByUserId: "user-1",
+  anchorKind: "canvas-point",
+  page: "page-1",
+  x: 10,
+  y: -4,
+  label: "rectangle",
+};
+const THREAD_ON_ITEM = {
+  threadId: "thread-1",
+  resolved: false,
+  createdAt: 1,
+  comments: [],
+  data: { ...SPOT_DATA, noteId: "note-7" },
+  artifactId: "canvas-1",
+  revision: 1,
+};
+
 function open(): {
   readonly emit: (frame: StreamFrameEnvelope) => void;
   readonly snapshots: EpicStateSnapshotFrame[];
@@ -273,6 +292,60 @@ describe("the epic state stream client across host minors", () => {
     );
   });
 
+  it("keeps the drawn item a @1.8 host sends on a comment thread", () => {
+    const client = open();
+    client.setVersion({ major: 1, minor: 8 });
+
+    client.emit({ ...SNAPSHOT_V11, commentThreads: [THREAD_ON_ITEM] });
+    client.emit({ ...DELTA_V11, commentThreadUpserts: [THREAD_ON_ITEM] });
+
+    expect(client.snapshots[0]?.commentThreads[0]?.data).toEqual(
+      THREAD_ON_ITEM.data,
+    );
+    expect(client.deltas[0]?.commentThreadUpserts[0]?.data).toEqual(
+      THREAD_ON_ITEM.data,
+    );
+  });
+
+  // A task-bound stream picks its parser by the minor, so each needs its own.
+  it("keeps the drawn item on a task-bound @1.8 stream, and the spot alone at @1.7", () => {
+    const transport = new FakeStreamClient(true);
+    const snapshots: EpicStateSnapshotFrame[] = [];
+    const deltas: EpicStateDeltaFrame[] = [];
+    new EpicStateStreamClient({
+      wsStreamClient: transport,
+      epicId: "epic-1",
+      resumeProvider: () => null,
+      taskSelection: { pair: "state1", authorityEpoch: "epoch-1" },
+      callbacks: {
+        onSnapshot: (frame) => snapshots.push(frame),
+        onResumed: () => {},
+        onDelta: (frame) => deltas.push(frame),
+        onTrustChanged: () => {},
+        onConnectionStatus: () => {},
+      },
+    });
+    const session = transport.sessions[0];
+    if (session === undefined) throw new Error("nothing subscribed");
+
+    for (const minor of [8, 7]) {
+      session.negotiatedSchemaVersion = { major: 1, minor };
+      session.emit({ ...SNAPSHOT_V11, commentThreads: [THREAD_ON_ITEM] }, null);
+      session.emit(
+        { ...DELTA_V11, commentThreadUpserts: [THREAD_ON_ITEM] },
+        null,
+      );
+    }
+
+    const onItemThenSpot = [THREAD_ON_ITEM.data, SPOT_DATA];
+    expect(snapshots.map((frame) => frame.commentThreads[0]?.data)).toEqual(
+      onItemThenSpot,
+    );
+    expect(deltas.map((frame) => frame.commentThreadUpserts[0]?.data)).toEqual(
+      onItemThenSpot,
+    );
+  });
+
   it("preserves @1.6 markdown metadata in snapshots and deltas", () => {
     const client = open();
     const objectHead = {
@@ -344,7 +417,6 @@ describe("the epic state stream client across host minors", () => {
       updatedAt: 1,
       createdManually: false,
       parentId: null,
-      assignee: "",
       status: 3,
       revision: 1,
     };
@@ -354,7 +426,6 @@ describe("the epic state stream client across host minors", () => {
       title: "A deleted ticket",
       artifactRoomId: null,
       deletedAt: "2026-10-18T00:00:00.000Z",
-      assignee: "",
       status: 3,
       revision: 2,
     };
@@ -397,7 +468,7 @@ describe("the epic state stream client across host minors", () => {
     });
     const session = transport.sessions[0];
     if (session === undefined) throw new Error("nothing subscribed");
-    const cancelledTicket = {
+    const olderCancelledTicket = {
       kind: "ticket",
       id: "ticket-1",
       folderName: "ticket-1",
@@ -410,7 +481,10 @@ describe("the epic state stream client across host minors", () => {
       status: 3,
       revision: 1,
     };
-    const cancelled = { ...SNAPSHOT_V11, artifactRecords: [cancelledTicket] };
+    const cancelled = {
+      ...SNAPSHOT_V11,
+      artifactRecords: [olderCancelledTicket],
+    };
 
     session.negotiatedSchemaVersion = { major: 1, minor: 3 };
     session.emit(cancelled, null);
@@ -422,5 +496,63 @@ describe("the epic state stream client across host minors", () => {
     session.emit(cancelled, null);
     expect(snapshots).toHaveLength(2);
     expect(snapshots[1]).toMatchObject({ artifactRecords: [{ status: 3 }] });
+  });
+
+  it("keeps removedBy and takenOverByArtifactId on a task-bound @1.9 stream and drops them at @1.8", () => {
+    const transport = new FakeStreamClient(true);
+    const snapshots: EpicStateSnapshotFrame[] = [];
+    const deltas: EpicStateDeltaFrame[] = [];
+    new EpicStateStreamClient({
+      wsStreamClient: transport,
+      epicId: "epic-1",
+      resumeProvider: () => null,
+      taskSelection: { pair: "state1", authorityEpoch: "epoch-1" },
+      callbacks: {
+        onSnapshot: (frame) => snapshots.push(frame),
+        onResumed: () => {},
+        onDelta: (frame) => deltas.push(frame),
+        onTrustChanged: () => {},
+        onConnectionStatus: () => {},
+      },
+    });
+    const session = transport.sessions[0];
+    if (session === undefined) throw new Error("nothing subscribed");
+
+    const tombstone = {
+      kind: "file",
+      id: "file-1",
+      title: "look.css",
+      deletedAt: "2026-12-24T12:00:00.000Z",
+      revision: 3,
+      removedBy: { kind: "person", userId: "user-alice" },
+      takenOverByArtifactId: "page-1",
+    };
+
+    for (const minor of [9, 8]) {
+      session.negotiatedSchemaVersion = { major: 1, minor };
+      session.emit({ ...SNAPSHOT_V11, deletedArtifacts: [tombstone] }, null);
+      session.emit({ ...DELTA_V11, artifactTombstones: [tombstone] }, null);
+    }
+
+    expect(snapshots).toHaveLength(2);
+    expect(deltas).toHaveLength(2);
+    expect(snapshots[0]?.deletedArtifacts[0]).toMatchObject({
+      removedBy: { kind: "person", userId: "user-alice" },
+      takenOverByArtifactId: "page-1",
+    });
+    expect(deltas[0]?.artifactTombstones[0]).toMatchObject({
+      removedBy: { kind: "person", userId: "user-alice" },
+      takenOverByArtifactId: "page-1",
+    });
+    expect("removedBy" in (snapshots[1]?.deletedArtifacts[0] ?? {})).toBe(
+      false,
+    );
+    expect(
+      "takenOverByArtifactId" in (snapshots[1]?.deletedArtifacts[0] ?? {}),
+    ).toBe(false);
+    expect("removedBy" in (deltas[1]?.artifactTombstones[0] ?? {})).toBe(false);
+    expect(
+      "takenOverByArtifactId" in (deltas[1]?.artifactTombstones[0] ?? {}),
+    ).toBe(false);
   });
 });

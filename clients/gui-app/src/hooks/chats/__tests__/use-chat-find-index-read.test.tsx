@@ -33,8 +33,7 @@ const host = vi.hoisted<{
   queries: CapturedHostQuery[];
 }>(() => ({ answer: undefined, isError: false, queries: [] }));
 
-// No directory entry and no witness: the chat stays on its own host, which
-// is what `useChatServingHostId` answers in production today.
+// No directory entry and no witness: the chat is read from its own host.
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: () => null,
 }));
@@ -52,6 +51,7 @@ vi.mock("@/hooks/host/use-host-query", () => ({
 }));
 
 const EPOCH = 4;
+const BASELINE_EPOCH = 2;
 const USER_ROW_ID = "user-message-1";
 const HELD_ROW_ID = "assistant:turn-9:slice:2";
 const COLD_ASSISTANT_ID = "assistant-record-7";
@@ -77,6 +77,10 @@ function windowAt(epoch: number): TranscriptWindow {
   return { ...emptyTranscriptWindow(), epoch, rowCount: 10, skeleton };
 }
 
+function focusedWindowAt(epoch: number): TranscriptWindow {
+  return { ...windowAt(epoch), focused: { ruleVersion: 1 } };
+}
+
 interface Props {
   readonly read: ChatFindIndexRead | null;
   readonly transcriptWindow: TranscriptWindow;
@@ -91,6 +95,9 @@ function mountRead(initial: Props) {
   const onReadFailed = vi.fn((messageId: string): void => {
     log.push(`failed:${messageId}`);
   });
+  const onReadHidden = vi.fn((messageId: string): void => {
+    log.push(`hidden:${messageId}`);
+  });
   const rendered = renderHook(
     (props: Props) =>
       useChatFindIndexRead({
@@ -98,13 +105,21 @@ function mountRead(initial: Props) {
         epicId: "epic-find-read",
         chatId: "chat-find-read",
         transcriptWindow: props.transcriptWindow,
+        baselineEpoch: BASELINE_EPOCH,
         read: props.read,
         requestFindReadOrdinal,
         onReadFailed,
+        onReadHidden,
       }),
     { initialProps: initial },
   );
-  return { ...rendered, log, requestFindReadOrdinal, onReadFailed };
+  return {
+    ...rendered,
+    log,
+    requestFindReadOrdinal,
+    onReadFailed,
+    onReadHidden,
+  };
 }
 
 /** The locate queries the hook actually enabled - i.e. sent to the host. */
@@ -264,6 +279,51 @@ describe("useChatFindIndexRead (F14-9)", () => {
 
     // 8 is replaced by 6 directly - never released in between.
     expect(log).toEqual(["ordinal:8", "ordinal:6"]);
+  });
+
+  function hiddenAnswer(
+    lastListedOrdinal: number | null,
+  ): ChatLocateRowResponse {
+    return {
+      found: false,
+      hiddenInFocused: {
+        epoch: EPOCH,
+        rowId: "assistant:turn-7",
+        blockId: null,
+        lastListedOrdinal,
+      },
+    };
+  }
+
+  it("reports a record Focused lists no row of as hidden, once, and never fails it", () => {
+    vi.useFakeTimers();
+    host.answer = hiddenAnswer(null);
+    const read = {
+      messageId: COLD_ASSISTANT_ID,
+      target: COLD_ASSISTANT_ID,
+    };
+    const transcript = focusedWindowAt(EPOCH);
+    const { onReadFailed, onReadHidden, requestFindReadOrdinal, rerender } =
+      mountRead({ read, transcriptWindow: transcript });
+
+    rerender({ read: { ...read }, transcriptWindow: transcript });
+    vi.advanceTimersByTime(TRANSCRIPT_JUMP_TTL_MS + 1);
+
+    expect(onReadHidden).toHaveBeenCalledTimes(1);
+    expect(onReadHidden).toHaveBeenCalledWith(COLD_ASSISTANT_ID);
+    expect(requestFindReadOrdinal).not.toHaveBeenCalled();
+    expect(onReadFailed).not.toHaveBeenCalled();
+  });
+
+  it("reads a record with a hidden last row through its last listed one", () => {
+    host.answer = hiddenAnswer(8);
+    const { onReadHidden, requestFindReadOrdinal } = mountRead({
+      read: { messageId: COLD_ASSISTANT_ID, target: COLD_ASSISTANT_ID },
+      transcriptWindow: focusedWindowAt(EPOCH),
+    });
+
+    expect(requestFindReadOrdinal).toHaveBeenLastCalledWith(8);
+    expect(onReadHidden).not.toHaveBeenCalled();
   });
 
   it("releases the ordinal on unmount", () => {

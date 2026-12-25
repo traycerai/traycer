@@ -136,6 +136,38 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "method-on-non-schema FACTORY_BUILT_IN_TAB_IDS.some (protocol/src/host/factory-dashboard/default-tabs.ts)",
+    {
+      count: 1,
+      reason:
+        "a readonly `as const` tuple; `.some` only reads it, in isFactoryBuiltInTabId, which the tab and edit schemas call from refine callbacks, at parse time",
+    },
+  ],
+  [
+    "method-on-non-schema FACTORY_BUILT_IN_TAB_IDS.join (protocol/src/host/factory-dashboard/default-tabs.ts)",
+    {
+      count: 1,
+      reason:
+        "a readonly `as const` tuple; `.join` only reads it, for the message of the tab schema's superRefine callback, at parse time",
+    },
+  ],
+  [
+    "method-on-non-schema KNOWN_SOURCES.has (protocol/src/host/factory-dashboard/widgets-v2.ts)",
+    {
+      count: 2,
+      reason:
+        "a module-level ReadonlySet that nothing writes to; `.has` only reads it, in the unknown-source refine and in isKnownFactoryWidgetV2, which the readers of widgets and of a preview's edits call from transform callbacks, at parse time",
+    },
+  ],
+  [
+    "method-on-non-schema uniqueColumns.max (protocol/src/host/factory-dashboard/widgets-v2.ts)",
+    {
+      count: 1,
+      reason:
+        "uniqueColumns returns a z.array it builds on each call, and `.max` clones it",
+    },
+  ],
+  [
     "method-on-unknown-provenance names.includes (protocol/src/environment/connector-installs.ts)",
     {
       count: 3,
@@ -312,17 +344,17 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
   [
     "method-on-non-schema PROVIDER_AUTH_STATUS_SCHEMA.catch (protocol/src/host/provider-schemas.ts)",
     {
-      count: 5,
+      count: 6,
       reason:
-        "an alias of PROVIDER_AUTH_STATUS_SCHEMA_V20; `.catch` clones (the third site is the listHarnesses@9.1 freeze copy, the fourth the listHarnesses@9.2 freeze copy, the fifth the listHarnesses@10.0 freeze copy)",
+        "an alias of PROVIDER_AUTH_STATUS_SCHEMA_V20; `.catch` clones (the third site is the listHarnesses@9.1 freeze copy, the fourth the listHarnesses@9.2 freeze copy, the fifth the listHarnesses@10.0 freeze copy, the sixth the listHarnesses@10.1 freeze copy)",
     },
   ],
   [
     "method-on-non-schema PROVIDER_AUTH_STATUS_SCHEMA.optional (protocol/src/host/provider-schemas.ts)",
     {
-      count: 5,
+      count: 6,
       reason:
-        "an alias of PROVIDER_AUTH_STATUS_SCHEMA_V20; `.optional` clones (the third site is the listHarnesses@9.1 freeze copy, the fourth the listHarnesses@9.2 freeze copy, the fifth the listHarnesses@10.0 freeze copy)",
+        "an alias of PROVIDER_AUTH_STATUS_SCHEMA_V20; `.optional` clones (the third site is the listHarnesses@9.1 freeze copy, the fourth the listHarnesses@9.2 freeze copy, the fifth the listHarnesses@10.0 freeze copy, the sixth the listHarnesses@10.1 freeze copy)",
     },
   ],
   [
@@ -408,6 +440,22 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     {
       count: 1,
       reason: "an alias of an earlier schema; `.extend` clones",
+    },
+  ],
+  [
+    "method-on-non-schema SPRITE_SHEET_FILE_NAME_PATTERN.exec (protocol/src/host/environment/sprite-sheets.ts)",
+    {
+      count: 1,
+      reason:
+        "the regex is a module-scope literal with only the i flag, so `.exec` keeps no lastIndex between calls; the call sits in spriteSheetGridOf, which the file-name schema's refine callback calls at parse time, not at build",
+    },
+  ],
+  [
+    "method-on-unknown-provenance match.toLowerCase (protocol/src/host/environment/sprite-sheets.ts)",
+    {
+      count: 1,
+      reason:
+        "`match[4]` is the extension the regex captured, a string, and `.toLowerCase()` returns a new string",
     },
   ],
 ]);
@@ -1440,6 +1488,10 @@ const REGEX_PREMISES: readonly {
     file: "protocol/src/host/workspace/unary-schemas.ts",
     name: "ABSOLUTE_HOST_PATH",
   },
+  {
+    file: "protocol/src/host/environment/sprite-sheets.ts",
+    name: "SPRITE_SHEET_FILE_NAME_PATTERN",
+  },
 ];
 const CALLBACK_METHODS = [
   "refine",
@@ -1456,7 +1508,7 @@ const CALLBACK_METHODS = [
 ];
 
 describe("allow-list premises", () => {
-  it("each module-scope regex the allow-list calls `.test` on is a literal with neither a g nor a y flag", () => {
+  it("each module-scope regex the allow-list calls `.test` or `.exec` on is a literal with neither a g nor a y flag", () => {
     for (const { file, name } of REGEX_PREMISES) {
       const initializer = topLevelInitializer(file, name);
       expect(ts.isRegularExpressionLiteral(initializer), name).toBe(true);

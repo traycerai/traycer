@@ -5,11 +5,12 @@ import {
   computeStableTranscriptListRows,
   EMPTY_STABLE_TRANSCRIPT_LIST_ROWS_STATE,
 } from "@/components/chat/chat-stable-rows";
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { courierDocumentsOf } from "@/components/courier/courier-documents";
 import { courierDocumentsRows } from "@/components/courier/courier-documents-rows";
 import { courierDocumentChange } from "./courier-document-test-support";
 import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
-import { courierSkillChangeOf } from "@/components/courier/courier-skills";
+import { courierSkillChangesOf } from "@/components/courier/courier-skills";
 import {
   courierRowsAdjacent,
   joinCourierLinesAcrossRows,
@@ -202,7 +203,11 @@ describe("Focused document line projection", () => {
         bodyDigest: "neutral",
       })),
     };
-    const adjacent = courierRowsAdjacent([first, second], window);
+    const adjacent = courierRowsAdjacent(
+      [first, second],
+      window,
+      NO_EXCHANGE_PEERS,
+    );
     expect(adjacent(first, second)).toBe(false);
     expect(joinCourierLinesAcrossRows([first, second], adjacent)).toHaveLength(
       2,
@@ -243,7 +248,11 @@ describe("Focused document line projection", () => {
       })),
     };
     const skeletonRows = [createA, createB, deleteB, deleteA];
-    const adjacent = courierRowsAdjacent(skeletonRows, window);
+    const adjacent = courierRowsAdjacent(
+      skeletonRows,
+      window,
+      NO_EXCHANGE_PEERS,
+    );
     const unloaded = joinCourierLinesAcrossRows(skeletonRows, adjacent);
     expect(unloaded).not.toHaveLength(0);
     expect(unloaded.some((row) => row.id === createA.id)).toBe(true);
@@ -255,7 +264,11 @@ describe("Focused document line projection", () => {
         .map((document) => document.change),
     ).toEqual(["created", "deleted"]);
     const hydratedRows = [createA, bubbleRow, createB, deleteB, deleteA];
-    const hydratedAdjacent = courierRowsAdjacent(hydratedRows, window);
+    const hydratedAdjacent = courierRowsAdjacent(
+      hydratedRows,
+      window,
+      NO_EXCHANGE_PEERS,
+    );
     const hydrated = joinCourierLinesAcrossRows(hydratedRows, hydratedAdjacent);
     expect(hydrated).not.toHaveLength(0);
     expect(hydrated.some((row) => row.id === createA.id)).toBe(true);
@@ -546,7 +559,100 @@ describe("Focused skill change line projection", () => {
     return { ...hiddenRead(id), skillChange: change };
   }
 
-  it("projects a skill card, top-level or lifted from a subagent, as a marked copy and leaves the source card unmarked", () => {
+  const notes = skillCard("notes-updated", skillChange("notes"));
+  const drafts = skillCard("drafts-updated", skillChange("drafts"));
+  const created = skillCard("guide-created", {
+    ...skillChange("guide"),
+    operation: "create",
+  });
+  const removed = skillCard("guide-removed", {
+    ...skillChange("guide"),
+    operation: "delete",
+  });
+  const MIDNIGHT = new Date(2026, 11, 17).getTime();
+
+  /** What is drawn of `rows`: the skills a line holds changes of, and `null` for anything else. */
+  function drawn(rows: ReadonlyArray<ChatMessage>) {
+    return joinCourierLinesAcrossRows(project(rows), () => true)
+      .flatMap((row) => row.segments)
+      .map(
+        (segment) =>
+          courierSkillChangesOf(segment)?.map(({ skillId }) => skillId) ?? null,
+      );
+  }
+
+  it.each<
+    readonly [
+      string,
+      ReadonlyArray<MessageSegment>,
+      ReadonlyArray<ReadonlyArray<string> | null>,
+    ]
+  >([
+    [
+      "one line of changes with only hidden work between them",
+      [notes, hiddenRead("between"), drafts, notes],
+      [["notes", "drafts", "notes"]],
+    ],
+    [
+      "two lines around a message",
+      [notes, bubble(), drafts],
+      [["notes"], null, ["drafts"]],
+    ],
+    [
+      "two lines around a documents change",
+      [notes, operation("spec", "update", "spec", BASE + 1), drafts],
+      [["notes"], null, ["drafts"]],
+    ],
+    [
+      "a line for each local day",
+      [
+        { ...notes, startedAt: MIDNIGHT - 1 },
+        { ...drafts, startedAt: MIDNIGHT },
+      ],
+      [["notes"], ["drafts"]],
+    ],
+    [
+      "a line for each environment",
+      [
+        notes,
+        skillCard("elsewhere", {
+          ...skillChange("theirs"),
+          environmentId: "env-2",
+        }),
+        drafts,
+      ],
+      [["notes"], ["theirs"], ["drafts"]],
+    ],
+    [
+      "nothing of a skill made and removed again with nobody asked",
+      [created, removed],
+      [],
+    ],
+    [
+      "one line around a skill made and removed again",
+      [notes, created, removed, drafts],
+      [["notes", "drafts"]],
+    ],
+    [
+      "a skill made and removed again when an admin was asked",
+      [
+        skillCard("guide-proposed", {
+          ...skillChange("guide"),
+          operation: "create",
+          waiting: true,
+        }),
+        removed,
+      ],
+      [["guide", "guide"]],
+    ],
+  ])("draws %s, in one turn and across turns", (_name, segments, lines) => {
+    expect(drawn([turn(1, [...segments])])).toEqual(lines);
+    expect(
+      drawn(segments.map((segment, index) => turn(index + 1, [segment]))),
+    ).toEqual(lines);
+  });
+
+  it("projects skill cards one after another, top-level or lifted from a subagent, as one marked copy of the first and leaves the source cards unmarked", () => {
     const top = skillCard("skill-top", skillChange("notes"));
     const nested = skillCard("skill-nested", skillChange("drafts"));
     const card: SubagentSegment = {
@@ -573,18 +679,16 @@ describe("Focused skill change line projection", () => {
       throw new Error("expected projected assistant turn");
     }
 
-    expect(result.segments.map((segment) => segment.id)).toEqual([
-      "skill-top",
-      "skill-nested",
+    expect(result.segments.map((segment) => segment.id)).toEqual(["skill-top"]);
+    expect(courierSkillChangesOf(result.segments[0])).toMatchObject([
+      { ...top.skillChange, blockId: top.id },
+      { ...nested.skillChange, blockId: nested.id },
     ]);
-    expect(
-      result.segments.map((segment) => courierSkillChangeOf(segment)),
-    ).toEqual([top.skillChange, nested.skillChange]);
     expect(result.segments.every((segment) => isCourierLine(segment))).toBe(
       true,
     );
-    expect(courierSkillChangeOf(top)).toBeNull();
-    expect(courierSkillChangeOf(nested)).toBeNull();
+    expect(courierSkillChangesOf(top)).toBeNull();
+    expect(courierSkillChangesOf(nested)).toBeNull();
     expect(isCourierLine(top)).toBe(false);
   });
 });

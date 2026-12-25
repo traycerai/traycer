@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import {
   matchQuery,
   queryOptions,
+  useQueries,
   useQuery,
   useQueryClient,
   type QueryClient,
@@ -70,35 +71,54 @@ export function useSkillStoreViewer(): SkillStoreViewer {
  */
 type SkillStoreFreshness = "changing" | "opened" | "fixed";
 
-/**
- * One read of the store as the person signed in. `read` is null while there
- * is nothing to read. `failedAnswer` is an answer stored as data that is
- * still a failure, so a sign-in move asks again; null when every failure throws.
- */
+/** One read of the store. */
+interface SkillStoreRead<T> {
+  readonly keyFor: (userId: string | null) => QueryKey;
+  /** Null while there is nothing to read. */
+  readonly read: ((auth: SkillStoreAuth, userId: string) => Promise<T>) | null;
+  readonly freshness: SkillStoreFreshness;
+  /**
+   * An answer stored as data that is still a failure, so a sign-in move asks
+   * again; null when every failure throws.
+   */
+  readonly failedAnswer: ((answer: T) => boolean) | null;
+}
+
+function skillStoreReadOptions<T>(
+  { auth, userId }: SkillStoreViewer,
+  { keyFor, read, freshness, failedAnswer }: SkillStoreRead<T>,
+) {
+  // `auth` only sends as the person the key already names, and `read` reads
+  // what the rest of the key names. The user id goes with the call so a
+  // retry of this query cannot leave as whoever is signed in now.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return queryOptions({
+    queryKey: keyFor(userId),
+    meta: signInReadMeta(userId, failedAnswer),
+    queryFn: () => {
+      if (auth === null || userId === null || read === null) throw new Error();
+      return read(auth, userId);
+    },
+    enabled: auth !== null && userId !== null && read !== null,
+    staleTime: freshness === "changing" ? 0 : Number.POSITIVE_INFINITY,
+    refetchOnMount: freshness === "opened" ? "always" : true,
+    refetchOnWindowFocus: freshness === "changing",
+  });
+}
+
+/** A {@link SkillStoreRead} as the person signed in. */
 function useSkillStoreRead<T>(
-  keyFor: (userId: string | null) => QueryKey,
-  read: ((auth: SkillStoreAuth, userId: string) => Promise<T>) | null,
+  keyFor: SkillStoreRead<T>["keyFor"],
+  read: SkillStoreRead<T>["read"],
   freshness: SkillStoreFreshness,
-  failedAnswer: ((answer: T) => boolean) | null,
+  failedAnswer: SkillStoreRead<T>["failedAnswer"],
 ): UseQueryResult<T> {
-  const { auth, userId } = useSkillStoreViewer();
   return useQuery(
-    // `auth` only sends as the person the key already names, and `read` reads
-    // what the rest of the key names. The user id goes with the call so a
-    // retry of this query cannot leave as whoever is signed in now.
-    // eslint-disable-next-line @tanstack/query/exhaustive-deps
-    queryOptions({
-      queryKey: keyFor(userId),
-      meta: signInReadMeta(userId, failedAnswer),
-      queryFn: () => {
-        if (auth === null || userId === null || read === null)
-          throw new Error();
-        return read(auth, userId);
-      },
-      enabled: auth !== null && userId !== null && read !== null,
-      staleTime: freshness === "changing" ? 0 : Number.POSITIVE_INFINITY,
-      refetchOnMount: freshness === "opened" ? "always" : true,
-      refetchOnWindowFocus: freshness === "changing",
+    skillStoreReadOptions(useSkillStoreViewer(), {
+      keyFor,
+      read,
+      freshness,
+      failedAnswer,
     }),
   );
 }
@@ -501,9 +521,57 @@ export function useSkillHistoryQuery(
   environmentId: string,
   skillId: string,
 ): UseQueryResult<SkillHistory | null> {
-  return useSkillStoreRead(
-    (userId) => skillStoreQueryKeys.history(userId, environmentId, skillId),
-    async (auth, userId) => {
+  return useQuery(
+    skillHistoryQueryOptions(useSkillStoreViewer(), environmentId, skillId),
+  );
+}
+
+/**
+ * Several skills' versions, by skill id, each read and kept as
+ * {@link useSkillHistoryQuery} does one's, until `isEnough` of what is held: a
+ * line can stand for many skills, and would read each again at every focus. A
+ * null `environmentId` reads nothing.
+ */
+export function useSkillHistoriesQuery(
+  environmentId: string | null,
+  skillIds: readonly string[],
+  isEnough: (skillId: string, history: SkillHistory) => boolean,
+): ReadonlyMap<string, UseQueryResult<SkillHistory | null>> {
+  const viewer = useSkillStoreViewer();
+  const histories = useQueries({
+    queries:
+      environmentId === null
+        ? []
+        : skillIds.map((skillId) => {
+            const read = skillHistoryQueryOptions(
+              viewer,
+              environmentId,
+              skillId,
+            );
+            return queryOptions({
+              ...read,
+              enabled: ({ state }) => {
+                const held = state.data ?? null;
+                return (
+                  read.enabled === true &&
+                  (held === null || !isEnough(skillId, held))
+                );
+              },
+            });
+          }),
+  });
+  return new Map(histories.map((history, index) => [skillIds[index], history]));
+}
+
+function skillHistoryQueryOptions(
+  viewer: SkillStoreViewer,
+  environmentId: string,
+  skillId: string,
+) {
+  return skillStoreReadOptions<SkillHistory | null>(viewer, {
+    keyFor: (userId) =>
+      skillStoreQueryKeys.history(userId, environmentId, skillId),
+    read: async (auth, userId) => {
       try {
         return await readSkillStore(
           { auth, environmentId, userId },
@@ -516,9 +584,9 @@ export function useSkillHistoryQuery(
         return null;
       }
     },
-    "changing",
-    (answer) => answer === null,
-  );
+    freshness: "changing",
+    failedAnswer: (answer) => answer === null,
+  });
 }
 
 /** One version's state and its file list; a null `version` reads nothing (a new skill's empty Now). */
@@ -527,21 +595,38 @@ export function useSkillVersionQuery(
   skillId: string,
   version: string | null,
 ): UseQueryResult<SkillVersion> {
-  return useSkillStoreRead(
-    (userId) =>
-      skillStoreQueryKeys.version(userId, environmentId, skillId, version),
-    version === null
-      ? null
-      : (auth, userId) =>
-          readSkillStore(
-            { auth, environmentId, userId },
-            "version",
-            { skillId, version },
-            skillVersionSchema,
-          ),
-    "opened",
-    null,
+  return useQuery(
+    skillVersionQueryOptions(
+      useSkillStoreViewer(),
+      environmentId,
+      skillId,
+      version,
+    ),
   );
+}
+
+export function skillVersionQueryOptions(
+  viewer: SkillStoreViewer,
+  environmentId: string,
+  skillId: string,
+  version: string | null,
+) {
+  return skillStoreReadOptions<SkillVersion>(viewer, {
+    keyFor: (userId) =>
+      skillStoreQueryKeys.version(userId, environmentId, skillId, version),
+    read:
+      version === null
+        ? null
+        : (auth, userId) =>
+            readSkillStore(
+              { auth, environmentId, userId },
+              "version",
+              { skillId, version },
+              skillVersionSchema,
+            ),
+    freshness: "opened",
+    failedAnswer: null,
+  });
 }
 
 /** A file as a version lists it: the store reads its bytes for that version. */
@@ -560,22 +645,40 @@ export function useSkillFileTextQuery(
   skillId: string,
   file: SkillFileRef | null,
 ): UseQueryResult<string | null> {
-  return useSkillStoreRead(
-    (userId) => skillStoreQueryKeys.fileText(userId, file?.sha256 ?? null),
-    file === null
-      ? null
-      : async (auth, userId) => {
-          const answer = await readSkillStore(
-            { auth, environmentId, userId },
-            "files",
-            { skillId, version: file.version, sha256: [file.sha256] },
-            skillFilesSchema,
-          );
-          return textIn(answer, file.sha256);
-        },
-    "fixed",
-    null,
+  return useQuery(
+    skillFileTextQueryOptions(
+      useSkillStoreViewer(),
+      environmentId,
+      skillId,
+      file,
+    ),
   );
+}
+
+export function skillFileTextQueryOptions(
+  viewer: SkillStoreViewer,
+  environmentId: string,
+  skillId: string,
+  file: SkillFileRef | null,
+) {
+  return skillStoreReadOptions<string | null>(viewer, {
+    keyFor: (userId) =>
+      skillStoreQueryKeys.fileText(userId, file?.sha256 ?? null),
+    read:
+      file === null
+        ? null
+        : async (auth, userId) => {
+            const answer = await readSkillStore(
+              { auth, environmentId, userId },
+              "files",
+              { skillId, version: file.version, sha256: [file.sha256] },
+              skillFilesSchema,
+            );
+            return textIn(answer, file.sha256);
+          },
+    freshness: "fixed",
+    failedAnswer: null,
+  });
 }
 
 /** One file's text of one of Traycer's skills, as {@link useSkillFileTextQuery} reads a store skill's. */

@@ -346,6 +346,8 @@ function ChipControl(
   return (
     <button
       type="button"
+      // A chip's name is a word of the message it stands in.
+      data-find-include="true"
       {...rest}
       ref={buttonRef}
       className={cn(

@@ -55,6 +55,15 @@ import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
  * open there.
  */
 
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === OPEN_TASK,
+}));
+
 const OPEN_TASK = "task-hover-open";
 const CLOSED_TASK = "task-hover-closed";
 /** The computer an open task's session runs on in these fixtures. */
@@ -137,6 +146,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  assistant.task = false;
   cleanup();
   coolAllEpics();
   resetNegotiatedManifests();
@@ -173,6 +183,7 @@ function setHostIndicatorAnswer(
               unreadFailure: false,
               unreadDone: unreadIds.has(chatId),
               unreadCount: 0,
+              unreadWorthReading: unreadIds.has(chatId),
             },
           ]),
         ),
@@ -434,6 +445,19 @@ describe("the hover card's links to the task's column panels", () => {
     ).not.toBeNull();
   });
 
+  it("offers no Add a bot in the assistant task, and keeps the other links", () => {
+    assistant.task = true;
+    openTaskWithMoreBotsAndAThread();
+    renderCard(OPEN_TASK);
+
+    expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Open the full panel" }),
+    ).not.toBeNull();
+    expect(screen.getByText("1 more bot")).not.toBeNull();
+    expect(screen.getByText("Threads")).not.toBeNull();
+  });
+
   it("keeps every link when a stored layout hides Bots, which the rail always draws", () => {
     openTaskWithMoreBotsAndAThread();
     switchOff("railBots");
@@ -581,6 +605,7 @@ describe("the hover card's unread threads", () => {
         unreadFailure: false,
         unreadDone,
         unreadCount: 0,
+        unreadWorthReading: unreadDone,
       });
       indicators.setState({
         epics: {},

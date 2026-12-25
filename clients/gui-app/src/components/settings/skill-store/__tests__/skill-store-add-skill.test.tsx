@@ -462,7 +462,7 @@ describe("Add skill dialog", () => {
     expect(shell.writes()).toMatchObject([{ kind: "create", mode: "frozen" }]);
   });
 
-  it("disables Replace and Cancel while Add is on its way", async () => {
+  it("turns Replace, Cancel and Applies to off while Add is on its way", async () => {
     const shell = new SkillStoreShell();
     const releaseWrite = shell.hold("write");
     mountSkillsPage(shell, "team", "admin");
@@ -491,6 +491,12 @@ describe("Add skill dialog", () => {
         .getByRole("button", { name: "Cancel" })
         .hasAttribute("disabled"),
     ).toBe(true);
+    const appliesTo = within(dialog).getByRole("button", {
+      name: "Applies to All of Acme",
+    });
+    expect(appliesTo.getAttribute("aria-disabled")).toBe("true");
+    await user.click(appliesTo);
+    expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
 
     releaseWrite();
     await waitFor(() => {

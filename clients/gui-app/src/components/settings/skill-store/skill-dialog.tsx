@@ -272,7 +272,7 @@ function CopyAppliesTo(props: {
     name: ownerEnvironmentName(skill.owner),
     personal: skill.owner.kind === "user",
   };
-  const apply = useSkillAppliesTo(environment, {
+  const apply = useSkillAppliesTo(props.pageEnvironmentId, environment, {
     skillId: skill.skillId,
     name: skill.inUse.name,
   });
@@ -976,7 +976,7 @@ function TakeUpdateButton(props: {
 function SkillPullRequestLine(props: {
   readonly pullRequest: SkillPullRequest;
 }): ReactNode {
-  const { by, number, url } = props.pullRequest;
+  const { number, url } = props.pullRequest;
   const openLink = useOpenLink();
   return (
     <SkillDialogStrip
@@ -995,7 +995,7 @@ function SkillPullRequestLine(props: {
         </Button>
       }
     >
-      {pullRequestLine(authorName(by), number)}
+      {pullRequestLine(props.pullRequest)}
     </SkillDialogStrip>
   );
 }

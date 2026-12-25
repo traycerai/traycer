@@ -5,6 +5,7 @@ import { useChatSendOffReason } from "@/components/chat/chat-send-off-reason-con
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import type { ComposerFileAttachmentAttrs } from "@/lib/composer/file-attachments";
 import type { TraycerNextStepOption } from "@/markdown/traycer-next-steps";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
@@ -12,15 +13,20 @@ import { SPOKEN_CONTROL_ATTR } from "@/lib/speech/spoken-reply-dom";
 import { cn } from "@/lib/utils";
 
 export interface NextStepSend extends TraycerNextStepOption {
-  /** Sent after the prompt; the chat's host already holds it. */
-  readonly file?: ComposerFileAttachmentAttrs | undefined;
+  /** Sent after the prompt. */
+  readonly file?:
+    | {
+        readonly attrs: ComposerFileAttachmentAttrs;
+        readonly bytes: ImageBytes;
+      }
+    | undefined;
 }
 
 export interface NextStepActionHandler {
   readonly canSend: boolean;
   /**
-   * Whether it was sent. A promise where the chat first asks the person, which
-   * settles with their answer.
+   * Whether it was sent. A promise where the chat first sees to the file or asks
+   * the person, which settles with the answer.
    */
   readonly onSend: (step: NextStepSend) => boolean | Promise<boolean>;
 }
@@ -37,6 +43,8 @@ interface NextStepsActionGroupProps {
    * (a bot's bubble); `null` keeps the button's own.
    */
   readonly rowCorner: string | null;
+  /** The find unit the steps are, `null` for steps inside a message's own. */
+  readonly findUnitId: string | null;
 }
 
 const COPIED_RESET_MS = 1600;
@@ -60,6 +68,7 @@ export function NextStepsActionGroup(props: NextStepsActionGroupProps) {
     <div
       className="not-prose mt-2 flex flex-col items-stretch gap-2"
       data-testid="traycer-next-steps"
+      data-chat-find-unit={props.findUnitId ?? undefined}
       data-next-steps-complete={props.complete ? "true" : "false"}
       data-quote-exclude=""
     >
@@ -124,6 +133,7 @@ function NextStepAction(props: NextStepActionProps) {
           props.corner,
         )}
         disabled={props.disabled}
+        data-find-include="true"
         offReason={props.offReason}
         // Read aloud with the reply: the label is the step's prose.
         {...{ [SPOKEN_CONTROL_ATTR]: "" }}

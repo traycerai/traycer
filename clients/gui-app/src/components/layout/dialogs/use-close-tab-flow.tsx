@@ -1,5 +1,8 @@
 import { finishCanvasTyping } from "@/components/canvas-artifact/finish-canvas-typing";
 import { fixedSystemTabItemId } from "@/stores/tabs/fixed-system-tabs";
+import { assistantTabsOf } from "@/stores/tabs/assistant-tabs";
+import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
+import { mayCloseTaskTab } from "@/lib/canvas/may-close-tiles";
 import { batchHeaderTabRecovery } from "@/lib/tab-recovery/history";
 import { useCallback, useMemo } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
@@ -49,7 +52,7 @@ export function useCloseTabFlow(): CloseTabFlow {
         return;
       }
       finishCanvasTyping(document);
-      if (isTabCloseLocked(tab)) return;
+      if (isTabCloseLocked(tab) || !mayCloseHeaderTab(tab)) return;
       const captured = picker.capture(tab);
       closeTab(tab);
       if (tab.kind === "epic") {
@@ -158,7 +161,7 @@ function pendingDraftRefs(layout: PersistedTabStripLayout): readonly TabRef[] {
  * them: the Activity view's sections when the side strip draws those, the
  * strip's own order otherwise. A split's other half belongs to the target's
  * item and stays. A tab that cannot close is left out, so the menu item is disabled when nothing
- * after the target can close; the pinned Tracy entry is one of those.
+ * after the target can close.
  */
 export function tabsDrawnAfter(
   target: TabRef,
@@ -167,12 +170,15 @@ export function tabsDrawnAfter(
   const targetItem = findStripItemForRef(layout, target);
   if (targetItem === null) return [];
   const ownItem = new Set(flattenStripItemRefs(targetItem).map(tabRefKey));
-  // The fixed Settings and History rows are drawn above every task, never
-  // below one.
-  const drawn = inVisualOrder(getHeaderTabs()).filter(
+  // The fixed Tracy, Settings and History rows are drawn above every task,
+  // never below one.
+  const tabs = inVisualOrder(getHeaderTabs());
+  const tracy = assistantTabsOf(layout.items, tabs, readAssistantTaskId()).tabs;
+  const drawn = tabs.filter(
     (tab) =>
-      (tab.kind !== "settings" && tab.kind !== "history") ||
-      fixedSystemTabItemId(layout, tab.kind) === null,
+      !tracy.includes(tab) &&
+      ((tab.kind !== "settings" && tab.kind !== "history") ||
+        fixedSystemTabItemId(layout, tab.kind) === null),
   );
   const lastOwnIndex = drawn.findLastIndex((tab) =>
     ownItem.has(tabRefKey(tab)),
@@ -196,6 +202,7 @@ function useCloseTabsInBulk(): (
     (candidates, pending, layout, afterClose) => {
       finishCanvasTyping(document);
       const closing = candidates.filter((tab) => !isTabCloseLocked(tab));
+      if (!closing.every(mayCloseHeaderTab)) return;
       batchHeaderTabRecovery(() => {
         for (const other of closing) {
           closeTab(other);
@@ -212,6 +219,10 @@ function useCloseTabsInBulk(): (
     },
     [closeTab],
   );
+}
+
+function mayCloseHeaderTab(tab: HeaderTab): boolean {
+  return tab.kind !== "epic" || mayCloseTaskTab(tab.id);
 }
 
 function isOnlyBlankStartPage(tab: HeaderTab): boolean {

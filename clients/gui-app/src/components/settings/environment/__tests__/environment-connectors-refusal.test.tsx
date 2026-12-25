@@ -2,6 +2,7 @@ import {
   CHANGED_LINE,
   MOVED_SELECTION_VERSION,
   RECEIPT,
+  accountItem,
   answerEnvironmentB,
   environmentARead,
   json,
@@ -36,7 +37,7 @@ import {
   CUSTOM_NAME,
   FIRST_AT,
   MOVED_AT,
-  REFUSED_LINE,
+  LIST_CHANGED_LINE,
   SERVICES_READ,
   answerWith,
   holdNext,
@@ -44,7 +45,6 @@ import {
   openSettings,
   prepareRoute,
   press,
-  requireSingleItem,
   rereadServices,
   settled,
   slackRow,
@@ -58,6 +58,11 @@ import {
   wireRefusal,
 } from "./connector-return-runtime-test-support";
 import type { TeamPageHarness } from "./team-configuration-test-support";
+import {
+  choose,
+  chooseTrouble,
+  connectorNamed,
+} from "./connector-list-test-support";
 
 const SERVERS_READ = `GET ${MCP_SERVERS_PATH}`;
 const SAVED_ATTEMPT_ID = "66666666-6666-4666-8666-666666666666";
@@ -98,12 +103,6 @@ describe("Connect on one service while another one's change is reread", () => {
       row: "GitHub",
       button: "Connect another account",
     },
-    {
-      target: "a GitHub person link",
-      provider: "github",
-      row: "GitHub",
-      button: "Link my account",
-    },
   ])("$target", ({ provider, row, button }) => {
     it.each([
       { moment: "before the press, not yet rendered", route: null },
@@ -126,7 +125,7 @@ describe("Connect on one service while another one's change is reread", () => {
         });
         openSettings(harness);
         await press("Slack", "Connect");
-        await press("Slack", "Copy link");
+        await chooseTrouble("Slack", "Copy link");
         const reread = holdNext(harness, SERVICES_READ);
         await press("Slack", "Cancel");
         await reread.asked();
@@ -167,7 +166,7 @@ describe("Connect on one service while another one's change is reread", () => {
   it("starts Discord after a background reread failed with a 500 while the rows still show", async () => {
     const { harness, wire, runtime } = await mountSettings({});
     openSettings(harness);
-    await waitFor(() => requireSingleItem("Discord"));
+    await waitFor(() => connectorNamed("Discord"));
     const restore = answerWith(harness, SERVICES_READ, json(500, {}));
     await rereadServices(harness);
     expect(environmentARead(harness).state.status).toBe("error");
@@ -177,7 +176,7 @@ describe("Connect on one service while another one's change is reread", () => {
 
     await waitFor(() => expect(runtime.opened).toHaveLength(1));
     expect(wire.starts()).toHaveLength(1);
-    expect(screen.queryByText(REFUSED_LINE)).toBeNull();
+    expect(screen.queryByText(LIST_CHANGED_LINE)).toBeNull();
   });
 });
 
@@ -190,7 +189,7 @@ describe("a Connect that fails after Settings closed", () => {
     const settings = await mountSettings({});
     const { harness } = settings;
     const page = openSettings(harness);
-    await waitFor(() => requireSingleItem("Slack"));
+    await waitFor(() => connectorNamed("Slack"));
     const sent = holdNext(harness, route);
     await press("Slack", "Connect");
     await sent.asked();
@@ -229,7 +228,7 @@ describe("a Connect that fails after Settings closed", () => {
       expect(screen.queryByText("Discord")).toBeNull();
 
       reread.release(null);
-      expect(await waitFor(() => requireSingleItem("Discord"))).toBeTruthy();
+      expect(await waitFor(() => connectorNamed("Discord"))).toBeTruthy();
     },
   );
 });
@@ -246,7 +245,7 @@ describe("the reread before a changed connector's line", () => {
     const settings = await mountSettings({});
     const { harness, world } = settings;
     const page = openSettings(harness);
-    await waitFor(() => requireSingleItem(row));
+    await waitFor(() => connectorNamed(row));
     const prepare = holdNext(harness, prepareRoute(provider));
     await press(row, "Connect");
     await prepare.asked();
@@ -261,7 +260,7 @@ describe("the reread before a changed connector's line", () => {
 
   /** The row waits: a spinner, no line, and nothing left to press but its own details. */
   function expectRereading(name: string): void {
-    const item = requireSingleItem(name);
+    const item = connectorNamed(name);
     expect(spinners(item)).toHaveLength(1);
     expect(within(item).queryByRole("alert")).toBeNull();
     expect(
@@ -294,18 +293,18 @@ describe("the reread before a changed connector's line", () => {
 
       late.release(null);
       expect(
-        await within(requireSingleItem(row)).findByText(REFUSED_LINE),
+        await within(connectorNamed(row)).findByText(LIST_CHANGED_LINE),
       ).toBeTruthy();
-      expect(spinners(requireSingleItem(row))).toEqual([]);
+      expect(spinners(connectorNamed(row))).toEqual([]);
       expect(wire.attemptCalls()).toEqual([]);
 
-      await press(row, "Connect");
+      await press(row, "Try again");
       await waitFor(() => expect(runtime.opened).toHaveLength(1));
       expect(wire.prepares().map((call) => call.body.selection)).toMatchObject([
         { actionSnapshot: { tools: { updatedAt: FIRST_AT } } },
         { actionSnapshot: { tools: { updatedAt: MOVED_AT } } },
       ]);
-      expect(screen.queryByText(REFUSED_LINE)).toBeNull();
+      expect(screen.queryByText(LIST_CHANGED_LINE)).toBeNull();
     },
   );
 
@@ -327,9 +326,9 @@ describe("the reread before a changed connector's line", () => {
 
       newer.release(null);
       expect(
-        await within(requireSingleItem(row)).findByText(REFUSED_LINE),
+        await within(connectorNamed(row)).findByText(LIST_CHANGED_LINE),
       ).toBeTruthy();
-      await press(row, "Connect");
+      await press(row, "Try again");
       await waitFor(() => expect(runtime.opened).toHaveLength(2));
       expect(
         wire
@@ -349,12 +348,30 @@ describe("the reread before a changed connector's line", () => {
       services.release(decides === SERVICES_READ ? failed : null);
       servers.release(decides === SERVERS_READ ? failed : null);
 
-      expect(await screen.findByText(REFUSED_LINE)).toBeTruthy();
+      expect(await screen.findByText(LIST_CHANGED_LINE)).toBeTruthy();
       await settled(harness);
-      expect(screen.getAllByText(REFUSED_LINE)).toHaveLength(1);
+      // With its list unread, the refusal is the page's own line.
+      expect(screen.getAllByText(LIST_CHANGED_LINE)).toHaveLength(1);
       expect(spinners(document.body)).toEqual([]);
     },
   );
+
+  it("keeps the hand-added row's refusal when services answer first and the server list then fails", async () => {
+    const { harness, services, servers } = await refuseOnce(CUSTOM_NAME, "mcp");
+    const failed = json(500, {});
+    answerWith(harness, SERVERS_READ, failed);
+
+    // Services settles while the server list read is still in flight; the gate
+    // must not clear the refusal before the server list finishes.
+    services.release(null);
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(1));
+
+    servers.release(failed);
+    expect(await screen.findByText(LIST_CHANGED_LINE)).toBeTruthy();
+    await settled(harness);
+    expect(screen.getAllByText(LIST_CHANGED_LINE)).toHaveLength(1);
+    expect(spinners(document.body)).toEqual([]);
+  });
 
   it.each(rows)(
     "lets $row start again after the page closed during the reread",
@@ -370,8 +387,8 @@ describe("the reread before a changed connector's line", () => {
 
       page.reopen();
 
-      expect(await screen.findByText(REFUSED_LINE)).toBeTruthy();
-      await press(row, "Connect");
+      expect(await screen.findByText(LIST_CHANGED_LINE)).toBeTruthy();
+      await press(row, "Try again");
       await waitFor(() => expect(runtime.opened).toHaveLength(1));
     },
   );
@@ -387,7 +404,7 @@ describe("the reread before a changed connector's line", () => {
       await settled(harness);
 
       expect(await screen.findByText(ACCESS_LINE)).toBeTruthy();
-      expect(screen.queryByText(REFUSED_LINE)).toBeNull();
+      expect(screen.queryByText(LIST_CHANGED_LINE)).toBeNull();
       expect(screen.queryByText(row)).toBeNull();
     },
   );
@@ -415,7 +432,7 @@ describe("the reread before a changed connector's line", () => {
       copies: 0,
     });
     openSettings(harness);
-    await waitFor(() => requireSingleItem("Slack"));
+    await waitFor(() => connectorNamed("Slack"));
     const status = holdNext(
       harness,
       `POST ${GITHUB_RETURN_PATHS.status(SAVED_ATTEMPT_ID)}`,
@@ -424,7 +441,7 @@ describe("the reread before a changed connector's line", () => {
     act(() => useAuthStore.setState({ status: "unverified" }));
     act(() => useAuthStore.setState({ status: "signed-in" }));
     await status.asked();
-    await waitFor(() => requireSingleItem("Slack"));
+    await waitFor(() => connectorNamed("Slack"));
     const releaseServers = holdAll(harness, SERVERS_READ);
     status.release(null);
     await waitFor(() => expectRereading("Slack"));
@@ -444,7 +461,7 @@ describe("the reread before a changed connector's line", () => {
 
     releaseServers();
     expect(
-      await within(requireSingleItem("Slack")).findByText(REFUSED_LINE),
+      await within(connectorNamed("Slack")).findByText(LIST_CHANGED_LINE),
     ).toBeTruthy();
   });
 });
@@ -461,7 +478,7 @@ describe("a Disconnect cancelled while another Connect is in the browser", () =>
       }),
     );
     openSettings(harness);
-    await waitFor(() => requireSingleItem(CUSTOM_NAME));
+    await waitFor(() => connectorNamed(CUSTOM_NAME));
     const prepare = holdNext(harness, prepareRoute("mcp"));
     await press(CUSTOM_NAME, "Connect");
     await prepare.asked();
@@ -485,14 +502,13 @@ describe("a Disconnect cancelled while another Connect is in the browser", () =>
 
 describe("a GitHub removal on a list that was replaced", () => {
   it("refuses Disconnect without sending it", async () => {
-    const button = "Disconnect octo-1";
     const path = GITHUB_PATHS.disconnect(githubAccount(1, {}).linkId);
     const world = newWorld([githubAccount(1, {})]);
     const harness = mountGithub(world, "editor", [], []);
     answerEnvironmentB(harness, world);
     openSettings(harness);
-    await waitFor(() => requireSingleItem("GitHub"));
-    const scope = requireSingleItem("GitHub");
+    await waitFor(() => connectorNamed("GitHub"));
+    const scope = connectorNamed("GitHub");
     const reread = holdNext(harness, SERVICES_READ);
     void rereadServices(harness);
     await reread.asked();
@@ -500,7 +516,7 @@ describe("a GitHub removal on a list that was replaced", () => {
 
     await withHeldConnectorNotifications(async () => {
       await landReread(harness, reread);
-      fireEvent.click(within(scope).getByRole("button", { name: button }));
+      choose(accountItem(scope, "octo-1"), "Disconnect");
       confirmDisconnect();
     });
 

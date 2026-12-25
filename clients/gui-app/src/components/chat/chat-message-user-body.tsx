@@ -126,14 +126,21 @@ import {
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
 import { SlackMark } from "@/components/icons/slack-mark";
-import { externalSenderName } from "@/components/chat/external-sender-label";
+import {
+  externalSenderName,
+  omittedSlackFileNames,
+  slackSenderName,
+} from "@/components/chat/external-sender-label";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { moveChatTimelineScroller } from "@/components/chat/chat-timeline-follow-latch";
 import {
   chatFindA2AReceivedBodyUnitId,
+  chatFindAnnotationsUnitId,
   chatFindMessageContentUnitId,
+  chatFindMessageSenderUnitId,
+  chatFindOmittedFilesUnitId,
   chatFindReplyQuoteUnitId,
 } from "@/components/chat/chat-find";
 import type {
@@ -145,8 +152,10 @@ import {
   useSetA2AReceivedOpen,
 } from "@/stores/chats/a2a-open-store-context";
 import {
+  useCardFind,
   useChatCollapsibleTileInstanceId,
   useChatFindForcedOpen,
+  useOpenedByFind,
   useSetChatFindForcedOpen,
 } from "@/stores/chats/chat-find-force-store-context";
 import type {
@@ -163,7 +172,9 @@ import {
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
   type HeldSend,
+  type UnsentSend,
   useHeldSend,
+  useUnsentSend,
   useWaitingSend,
   type WaitingSendOffer,
 } from "./waiting-send-context";
@@ -194,6 +205,7 @@ import {
 import { SegmentCard } from "./segments/segment-card";
 import { TraycerNotices } from "./segments/traycer-notices";
 import { outcomeLook } from "./segments/request-look";
+import { denialNote } from "./segments/request-card-text";
 import {
   requestIdOfAnswerMessage,
   useRecordedRequest,
@@ -366,7 +378,10 @@ function ExternalMessageDisplayView(props: {
     <div className="flex min-w-0 w-full flex-col gap-1.5">
       <div className="flex min-w-0 items-center gap-1.5 text-ui-sm">
         <ExternalProviderMark provider={external.sender.provider} />
-        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+        <span
+          data-chat-find-unit={chatFindMessageSenderUnitId(message.id)}
+          className="min-w-0 flex-1 truncate font-medium text-foreground"
+        >
           {externalSenderName(external.sender)}
         </span>
         {courierSkin ? null : (
@@ -472,7 +487,13 @@ function RequestAnswerContent(props: {
               <ArrowUp className="size-3 shrink-0" aria-hidden />
               {`${ANSWER_KIND_LABEL[recorded.kind]} from ${requestDayWord(recorded.askedAt, now)}`}
             </button>
-            <RequestAnswerWords recorded={recorded} />
+            <div
+              data-chat-find-unit={chatFindMessageContentUnitId(
+                props.messageId,
+              )}
+            >
+              <RequestAnswerWords recorded={recorded} />
+            </div>
           </>
         )}
       </UserMessageStamp>
@@ -631,6 +652,7 @@ function RequestAnswerWords(props: {
   const { recorded } = props;
   const { settlement } = recorded;
   const verdict = outcomeLook(settlement.outcome).verdict;
+  const note = denialNote(settlement);
   switch (recorded.kind) {
     case "question": {
       if (settlement.outcome !== "answered") {
@@ -658,19 +680,23 @@ function RequestAnswerWords(props: {
     case "permission":
       return (
         <div className="flex min-w-0 flex-col gap-1">
-          <p className="m-0">{verdict}</p>
+          <p data-find-skip="" className="m-0">
+            {verdict}
+          </p>
           <p className="m-0">
             <AnswerChip>{recorded.subject}</AnswerChip>
           </p>
-          {settlement.outcome === "denied" && settlement.note !== null ? (
-            <p className="m-0 whitespace-pre-wrap">{settlement.note}</p>
-          ) : null}
+          {note === null ? null : (
+            <p className="m-0 whitespace-pre-wrap">{note}</p>
+          )}
         </div>
       );
     case "secret":
       return (
         <p className="m-0">
-          {settlement.outcome === "provided" ? "Saved" : "Skipped"}{" "}
+          <span data-find-skip="">
+            {settlement.outcome === "provided" ? "Saved" : "Skipped"}{" "}
+          </span>
           <AnswerChip>{recorded.name}</AnswerChip>
         </p>
       );
@@ -822,15 +848,16 @@ function SlackMessageDisplayView({
   slackMessage: NonNullable<ChatMessageModel["slackMessage"]>;
   sentAt: number;
 }): ReactNode {
-  const displayName = slackMessage.author.displayName?.trim() ?? "";
-  const name = displayName.length > 0 ? displayName : "Slack user";
   return (
     <div className="flex w-full flex-col gap-1.5 rounded-lg border border-border/40 px-4 py-3">
       <div className="flex min-w-0 items-center gap-1.5 text-ui-sm">
         <SlackMark className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="sr-only">Slack message from</span>
-        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-          {name}
+        <span
+          data-chat-find-unit={chatFindMessageSenderUnitId(messageId)}
+          className="min-w-0 flex-1 truncate font-medium text-foreground"
+        >
+          {slackSenderName(slackMessage)}
         </span>
         <ChatMessageTimestamp
           timestamp={sentAt}
@@ -849,7 +876,9 @@ function SlackMessageDisplayView({
       {slackMessage.omitted.length > 0 ? (
         <p className="m-0 text-ui-sm text-muted-foreground">
           Not carried:{" "}
-          {slackMessage.omitted.map((file) => file.fileName).join(", ")}
+          <span data-chat-find-unit={chatFindOmittedFilesUnitId(messageId)}>
+            {omittedSlackFileNames(slackMessage)}
+          </span>
         </p>
       ) : null}
     </div>
@@ -1057,7 +1086,11 @@ function UserMessageDisplayView({
   // in the commit that mounts it, and one first drawn at its full height moves
   // the reader by that height.
   const [isOverflowing, setIsOverflowing] = useState<boolean | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const findUnitId = chatFindMessageContentUnitId(message.id);
+  const [expanded, setExpanded] = useOpenedByFind(
+    useCardFind(findUnitId),
+    useState(false),
+  );
   const courierSkin = useCourierSkin();
   const pointerBubbles = useCourierPointerBubbles();
   const touch = useCourierTouchLine();
@@ -1072,7 +1105,8 @@ function UserMessageDisplayView({
   // on the bubble's edge, fainter until the host has it, and "Waiting" in
   // place of its time from then until the bot takes it.
   const held = useHeldSend(message.id);
-  const status = bubbleStatus(message, actions, held);
+  const unsent = useUnsentSend(message.id);
+  const status = bubbleStatus(message, actions, held, unsent);
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (el === null) return;
@@ -1085,10 +1119,6 @@ function UserMessageDisplayView({
     check();
     return () => observer.disconnect();
   }, [timesShown]);
-
-  const toggleExpanded = useCallback(() => {
-    setExpanded((prev) => !prev);
-  }, []);
 
   const displayContent = useMemo(
     () => userMessageDisplayContent(message),
@@ -1109,7 +1139,6 @@ function UserMessageDisplayView({
   // keeps measuring the (now uncapped) content, so the toggle stays visible.
   const clamped = isOverflowing === true && !expanded;
   const capped = isOverflowing !== false && !expanded;
-  const findUnitId = chatFindMessageContentUnitId(message.id);
   // From the content as displayed, so each image is named by the label its
   // chip shows.
   const copyText = useMemo(
@@ -1180,6 +1209,7 @@ function UserMessageDisplayView({
               align="start"
             />
             <BrowserReferenceChips
+              findUnitId={chatFindAnnotationsUnitId(message.id)}
               annotations={message.browserAnnotations ?? []}
             />
             <UserMessageReplyQuote quote={replyQuote} message={message} />
@@ -1214,7 +1244,10 @@ function UserMessageDisplayView({
               </SentImageBytesContext.Provider>
             </div>
             {isOverflowing === true ? (
-              <ShowMoreToggle expanded={expanded} onToggle={toggleExpanded} />
+              <ShowMoreToggle
+                expanded={expanded}
+                onToggle={() => setExpanded(!expanded)}
+              />
             ) : null}
           </UserMessageStamp>
         </UserMessageBubble>
@@ -1234,6 +1267,7 @@ function UserMessageDisplayView({
         <UserMessageCourierLine place="edge" {...courierLine} />
       </div>
       <HeldSendActions held={held} />
+      <UnsentSendActions unsent={unsent} />
       <CourierPersonMessageReaction messageId={message.id} />
       <UserMessageCourierLine place="below" {...courierLine} />
       <UserMessageTombstonedProfileSlot sessionAnchor={message.sessionAnchor} />
@@ -1245,8 +1279,9 @@ function bubbleStatus(
   message: ChatMessageModel,
   actions: ChatMessageUserActions | null,
   held: HeldSend | undefined,
+  unsent: UnsentSend | undefined,
 ): UserRowStatus | null {
-  return held ? null : userRowStatus(message, actions);
+  return held || unsent ? null : userRowStatus(message, actions);
 }
 
 function HeldSendActions({
@@ -1269,6 +1304,59 @@ function HeldSendActions({
           Cancel
         </Button>
       ) : null}
+    </div>
+  );
+}
+
+function UnsentSendActions({
+  unsent,
+}: {
+  readonly unsent: UnsentSend | undefined;
+}): ReactNode {
+  if (!unsent) return null;
+  return (
+    <div className="flex max-w-full flex-wrap items-center justify-end gap-1 text-xs">
+      <span
+        aria-hidden={unsent.reason === null}
+        className="min-w-0 text-destructive [overflow-wrap:anywhere]"
+      >
+        {unsent.reason === null ? "Not sent" : `Not sent: ${unsent.reason}`}
+      </span>
+      <Button
+        type="button"
+        variant="muted"
+        size="xs"
+        aria-label="Retry unsent message"
+        disabled={unsent.retry === null || unsent.retrying}
+        onClick={unsent.retry ?? undefined}
+      >
+        {unsent.retrying ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId="unsent-retry-spinner"
+            variant={undefined}
+          />
+        ) : null}
+        Retry
+      </Button>
+      <Button
+        type="button"
+        variant="muted"
+        size="xs"
+        aria-label="Edit unsent message"
+        onClick={unsent.edit}
+      >
+        Edit
+      </Button>
+      <Button
+        type="button"
+        variant="muted"
+        size="xs"
+        aria-label="Delete unsent message"
+        onClick={unsent.remove}
+      >
+        Delete
+      </Button>
     </div>
   );
 }
@@ -1322,7 +1410,10 @@ function userMessageColumnClass(
   );
 }
 
-/** A reply's quote in the person's bubble in a bot's conversation. */
+/**
+ * A quote in the person's bubble in a bot's conversation, cut after its second
+ * block (`COURIER_QUOTE_BLOCKS_SHOWN`, which find reads).
+ */
 const USER_BUBBLE_QUOTE =
   "[&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-0 [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden";
 
@@ -1569,6 +1660,7 @@ function userMessageCourierLineActions(
               sentByStartedAgent: false,
               turn: null,
               openInDetailedView: null,
+              detailedRowId: null,
             }}
           />
         ) : null

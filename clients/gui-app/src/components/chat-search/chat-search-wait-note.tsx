@@ -10,6 +10,8 @@ const HINT_AFTER_MS = 10_000;
 export function ChatSearchWaitNote(props: {
   /** The host keeps failing the request, which is still being sent again. */
   readonly failing: boolean;
+  /** What it says until then, or null for nothing beside the dots. */
+  readonly brief: string | null;
 }): ReactNode {
   const [waited, setWaited] = useState<"briefly" | "a while" | "long">(
     "briefly",
@@ -22,10 +24,14 @@ export function ChatSearchWaitNote(props: {
       window.clearTimeout(hint);
     };
   }, []);
-  if (waited === "briefly") return null;
+  const text =
+    waited === "briefly"
+      ? props.brief
+      : waitText(props.failing, waited === "long");
+  if (text === null) return null;
   return (
     <span role="status" className="text-ui-xs text-muted-foreground">
-      {waitText(props.failing, waited === "long")}
+      {text}
     </span>
   );
 }

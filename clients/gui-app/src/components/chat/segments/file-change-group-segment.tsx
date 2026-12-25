@@ -27,7 +27,6 @@ interface FileChangeGroupSegmentProps {
   artifacts: ReadonlyArray<ArtifactChangeEntry>;
   checkpointManifest: TurnCheckpointManifest | null;
   hasLaterOverlappingChanges: boolean;
-  findUnitId: string | null;
 }
 
 function changeCountLabel(fileCount: number, artifactCount: number): string {
@@ -166,7 +165,7 @@ export function FileChangeGroupSegment(props: FileChangeGroupSegmentProps) {
         headerPosition="normal"
         bodyOverflow="visible"
         expandable
-        headerFindUnitId={props.findUnitId ?? null}
+        headerFindUnitId={null}
         bodyFindUnitId={null}
         className={undefined}
       />
@@ -175,7 +174,9 @@ export function FileChangeGroupSegment(props: FileChangeGroupSegmentProps) {
           open={restoreDialogOpen}
           onOpenChange={setRestoreDialogOpen}
           manifest={checkpointManifest}
-          hasLaterOverlappingChanges={hasLaterOverlappingChanges}
+          hasLaterOverlappingChanges={
+            hasLaterOverlappingChanges || restore?.laterChangesUnknown === true
+          }
         />
       )}
     </>

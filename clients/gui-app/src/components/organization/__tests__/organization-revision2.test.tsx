@@ -20,9 +20,7 @@ import type {
   TaskLabel,
 } from "@traycer/protocol/host/organization/schemas";
 import {
-  HistoryOrganizationDropdown,
   HistoryTaskOrganizationMenu,
-  TaskOrganizationDropdown,
   TaskOrganizationMenu,
 } from "@/components/organization/task-organization-menu";
 import {
@@ -38,6 +36,11 @@ import {
   type OrganizationDialog,
 } from "@/components/organization/organization-dialogs";
 import { OrganizationSyncNote } from "@/components/organization/organization-metadata";
+import {
+  OrganizationContext,
+  type OrganizationContextValue,
+} from "@/hooks/organization/organization-context";
+import { organizationContextOf } from "@/__tests__/organization-label-fixtures";
 
 const state = vi.hoisted(() => {
   const view: OrganizationView = {
@@ -53,37 +56,17 @@ const state = vi.hoisted(() => {
   const command = vi.fn<(action: OrganizationAction) => Promise<void>>(() =>
     Promise.resolve(),
   );
-  const organization = {
-    supported: true,
-    hostSupport: true as boolean | null,
-    userId: "user-1",
-    readView: (): OrganizationView | undefined => view,
-    subscribeView: () => () => undefined,
-    register: vi.fn(
-      (_key: string, _taskIds: readonly string[]) => () => undefined,
-    ),
-    openDialog: vi.fn(),
-    command,
-    refresh: () => Promise.resolve(),
-  };
-  const collaboratorRows: Array<{
-    readonly userId: string;
-    readonly displayName: string;
-  }> = [];
-  // A whole context standing in for `organization`, for the connection
-  // states the shared fixture cannot express (no view yet, no support).
+  // What a case changes of the published context, for the connection states
+  // the account's ready context cannot express (no view yet, no support).
   const override: {
-    current:
-      | (Omit<typeof organization, "supported" | "hostSupport"> & {
-          readonly supported: boolean;
-          readonly hostSupport: boolean | null;
-        })
-      | null;
+    current: {
+      readonly supported: boolean;
+      readonly hostSupport: boolean | null;
+      readonly readView: () => OrganizationView | undefined;
+    } | null;
   } = { current: null };
   return {
     command,
-    collaboratorRows,
-    organization,
     override,
     moveMenuVisible: false,
     forceNoOrganization: false,
@@ -95,32 +78,29 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
 
-function withQueryClient(ui: ReactNode): ReactNode {
-  return <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>;
+function organizationValue(): OrganizationContextValue | null {
+  if (state.forceNoOrganization) return null;
+  return {
+    ...organizationContextOf(undefined),
+    readView: () => state.view,
+    command: state.command,
+    ...state.override.current,
+  };
+}
+
+function withProviders(ui: ReactNode): ReactNode {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <OrganizationContext value={organizationValue()}>
+        {ui}
+      </OrganizationContext>
+    </QueryClientProvider>
+  );
 }
 
 function render(ui: ReactNode) {
-  return renderUi(withQueryClient(ui));
+  return renderUi(withProviders(ui));
 }
-
-vi.mock("@/hooks/organization/organization-context", async (load) => {
-  const actual =
-    await load<typeof import("@/hooks/organization/organization-context")>();
-  const { organizationViewHookOverrides } =
-    await import("@/__tests__/organization-view-source");
-  return {
-    ...actual,
-    useOrganization: () =>
-      state.forceNoOrganization
-        ? null
-        : (state.override.current ?? state.organization),
-    useOrganizationTasks: () => state.override.current ?? state.organization,
-    ...organizationViewHookOverrides(
-      () => (state.override.current ?? state.organization).readView(),
-      actual.taskOrganization,
-    ),
-  };
-});
 
 // The task menu's "Move to…" has its own tests; these are about Labels.
 vi.mock("@/components/task-move/task-move-submenu", () => ({
@@ -130,12 +110,6 @@ vi.mock("@/components/task-move/task-move-submenu", () => ({
 
 vi.mock("@/lib/host", () => ({
   useHostClient: () => ({}),
-}));
-
-vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
-  useEpicCollaboratorsQuery: () => ({
-    data: { flatRows: state.collaboratorRows },
-  }),
 }));
 
 vi.mock("@/components/layout/tabs/tab-appearance-menu", () => ({
@@ -156,6 +130,9 @@ vi.mock("@/components/layout/tabs/tab-appearance-menu", () => ({
 
 vi.mock("@/components/task-bots/task-type-menu", () => ({
   TaskTypeMenu: () => null,
+}));
+vi.mock("@/components/task-bots/task-avatar-sheet-menu", () => ({
+  TaskAvatarSheetMenu: () => null,
 }));
 
 function label(input: {
@@ -201,7 +178,6 @@ function resetOrganization(): void {
   };
   state.view.pending = [];
   state.view.authenticationRequired = false;
-  state.collaboratorRows.length = 0;
 }
 
 afterEach(() => {
@@ -270,7 +246,7 @@ describe("organization Revision 2", () => {
       },
     };
     rendered.rerender(
-      withQueryClient(
+      withProviders(
         <OrganizationDialogHost dialog={dialog} onClose={vi.fn()} />,
       ),
     );
@@ -350,25 +326,15 @@ describe("organization Revision 2", () => {
       labelId: "second",
       name: "Second",
     });
-    const foreign = label({
-      ownerId: "owner-2",
-      labelId: "foreign",
-      name: "Shared",
-    });
     state.view.catalog = [owned, second];
     state.view.taskLabels = {
-      "task-1": {
-        labels: [appliedLabel(owned), appliedLabel(foreign)],
-        removed: [],
-      },
+      "task-1": { labels: [appliedLabel(owned)], removed: [] },
     };
     renderDialog({ kind: "labels", taskId: "task-1", canEdit: true });
 
     expect(screen.getByRole("searchbox", { name: /labels/i })).toBeTruthy();
     expect(screen.getByRole("checkbox", { name: "Owned" })).toBeTruthy();
     expect(screen.getByRole("checkbox", { name: "Second" })).toBeTruthy();
-    expect(screen.getAllByText("Shared")).toHaveLength(1);
-    expect(screen.getByLabelText("Labels").textContent).toContain("Shared");
     expect(screen.queryByText("Applied labels")).toBeNull();
     expect(screen.queryByText("Your labels")).toBeNull();
     expect(screen.queryByRole("button", { name: "Manage Labels" })).toBeNull();
@@ -397,31 +363,6 @@ describe("organization Revision 2", () => {
       taskId: "task-1",
       operations: [{ operation: "attach", labelId: "second" }],
     });
-  });
-
-  it("omits self attribution for own-only labels and includes You for mixed owners", () => {
-    const own = label({ ownerId: "user-1", labelId: "own", name: "Mine" });
-    state.view.taskLabels = {
-      "task-1": { labels: [appliedLabel(own)], removed: [] },
-    };
-    renderDialog({ kind: "labels", taskId: "task-1", canEdit: false });
-    expect(screen.getByLabelText("Labels").textContent).toContain("Mine");
-    expect(screen.getByLabelText("Labels").textContent).not.toContain("You");
-
-    cleanup();
-    const foreign = label({
-      ownerId: "owner-2",
-      labelId: "foreign",
-      name: "Shared",
-    });
-    state.view.taskLabels = {
-      "task-1": {
-        labels: [appliedLabel(own), appliedLabel(foreign)],
-        removed: [],
-      },
-    };
-    renderDialog({ kind: "labels", taskId: "task-1", canEdit: false });
-    expect(screen.getByLabelText("Labels").textContent).toContain("You");
   });
 
   it("keeps the owned catalog while child label dialogs open and restores it on cancel", async () => {
@@ -526,7 +467,6 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
     readonly hostSupport: boolean | null;
   }): void {
     state.override.current = {
-      ...state.organization,
       supported: input.supported,
       hostSupport: input.hostSupport,
       readView: () => input.view,
@@ -623,10 +563,10 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
 });
 
 describe("a task's Labels submenu", () => {
-  function ownAndOthers(): void {
+  function ownTeamAndSystem(): void {
     state.view.catalog = [
       label({ ownerId: "user-1", labelId: "mine", name: "Mine" }),
-      label({ ownerId: "user-2", labelId: "theirs", name: "Theirs" }),
+      label({ ownerId: "team-1", labelId: "teams", name: "Teams" }),
       label({
         ownerId: "user-1",
         labelId: "imported",
@@ -665,8 +605,8 @@ describe("a task's Labels submenu", () => {
     );
   }
 
-  it("lists the person's own labels and not other people's or system labels", () => {
-    ownAndOthers();
+  it("lists the task's catalog, not a team's on a personal task, nor system labels", () => {
+    ownTeamAndSystem();
     renderMenu(true);
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
@@ -684,7 +624,7 @@ describe("a task's Labels submenu", () => {
   });
 
   it("attaches an unticked label with its id, and keeps the menu open", async () => {
-    ownAndOthers();
+    ownTeamAndSystem();
     renderMenu(true);
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
     const mine = screen.getByRole("menuitemcheckbox", { name: "Mine" });
@@ -702,7 +642,7 @@ describe("a task's Labels submenu", () => {
   });
 
   it("removes a ticked label by its owner and id", async () => {
-    ownAndOthers();
+    ownTeamAndSystem();
     state.view.taskLabels = {
       "task-1": {
         labels: [appliedLabel(state.view.catalog[0])],
@@ -725,7 +665,7 @@ describe("a task's Labels submenu", () => {
   });
 
   it("disables the labels for a task the person may not edit, and sends nothing", () => {
-    ownAndOthers();
+    ownTeamAndSystem();
     renderMenu(false);
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
     const mine = screen.getByRole("menuitemcheckbox", { name: "Mine" });
@@ -736,7 +676,7 @@ describe("a task's Labels submenu", () => {
   });
 
   it("disables the labels until the task's own labels have loaded", () => {
-    ownAndOthers();
+    ownTeamAndSystem();
     state.view.taskLabels = {};
     renderMenu(true);
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
@@ -749,7 +689,7 @@ describe("a task's Labels submenu", () => {
   });
 
   it("stands a disabled 'Labels · This task is moving' in place of the submenu while the task moves", () => {
-    ownAndOthers();
+    ownTeamAndSystem();
     useTaskMoveDialogStore.getState().setFrozenTask("task-1", {
       moveId: "move-1",
       toName: "Acme",
@@ -765,25 +705,6 @@ describe("a task's Labels submenu", () => {
     } finally {
       useTaskMoveDialogStore.getState().setFrozenTask("task-1", null);
     }
-  });
-
-  it("draws the same panel in the dropdown", async () => {
-    ownAndOthers();
-    render(
-      <TaskOrganizationDropdown
-        taskId="task-1"
-        canEdit
-        title="Task"
-        moveSource={{ teamId: null, permissionRole: "owner" }}
-      />,
-    );
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: "Organize Task" }));
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
-
-    expect(submenuItems()).toEqual(["Mine"]);
   });
 });
 
@@ -815,14 +736,6 @@ describe("a History row's organize menus and their last row", () => {
     return screen.getByRole("menu");
   }
 
-  async function openDropdown(): Promise<HTMLElement> {
-    render(<HistoryOrganizationDropdown item={item} canEdit />);
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: "Organize Task" }));
-    return openMenu();
-  }
-
   function renderRightClick(): HTMLElement {
     render(
       <ContextMenu>
@@ -839,43 +752,15 @@ describe("a History row's organize menus and their last row", () => {
     return openMenu();
   }
 
-  it.each([
-    ["the ⋯ dropdown", openDropdown],
-    ["the right-click menu", () => Promise.resolve(renderRightClick())],
-  ] as const)(
-    "opens the Labels panel, with no Manage labels…, from %s",
-    async (_title, open) => {
-      await open();
+  it("opens the Labels panel, with no Manage labels…, from the right-click menu", () => {
+    renderRightClick();
 
-      fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
-      expect(
-        screen.getByRole("textbox", { name: "Search labels" }),
-      ).toBeTruthy();
-      expect(
-        screen.queryByRole("menuitem", { name: "Manage labels…" }),
-      ).toBeNull();
-    },
-  );
-
-  it("ends the phone's ⋯ dropdown on an item, not a divider", async () => {
-    const menu = await openDropdown();
-
-    expect(menu.lastElementChild?.getAttribute("role")).toBe("menuitem");
-  });
-
-  it("ends the phone's ⋯ dropdown on an item when the host must be updated first", async () => {
-    state.override.current = {
-      ...state.organization,
-      hostSupport: false,
-      readView: () => undefined,
-    };
-
-    const menu = await openDropdown();
-
-    expect(menu.lastElementChild?.textContent).toBe(
-      "Update this device to organize tasks",
-    );
+    expect(screen.getByRole("textbox", { name: "Search labels" })).toBeTruthy();
+    expect(
+      screen.queryByRole("menuitem", { name: "Manage labels…" }),
+    ).toBeNull();
   });
 
   it("keeps a divider between the right-click menu's organize items and the items History puts below them", () => {
@@ -886,25 +771,5 @@ describe("a History row's organize menus and their last row", () => {
     expect(last?.previousElementSibling?.getAttribute("role")).toBe(
       "separator",
     );
-  });
-});
-
-describe("task dropdown without organization data", () => {
-  it("still offers Move to… when organization data is unavailable", async () => {
-    state.override.current = null;
-    state.forceNoOrganization = true;
-    state.moveMenuVisible = true;
-    render(
-      <TaskOrganizationDropdown
-        taskId="task-1"
-        canEdit={false}
-        title="Task"
-        moveSource={{ teamId: null, permissionRole: "owner" }}
-      />,
-    );
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: "Organize Task" }));
-    expect(screen.getByRole("menuitem", { name: "Move to…" })).toBeTruthy();
   });
 });

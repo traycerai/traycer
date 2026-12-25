@@ -133,6 +133,14 @@ See `protocol/README.md`.
    Task-record tiles (artifacts and Deleted artifacts) follow the server that
    holds the task, a computer or Traycer cloud.
 
+**No rollout switches** — a feature merges finished and on. Never add an
+environment variable, build flag or code constant that hides a feature or keeps
+a way to turn it off, and never offer "land it switched off" as an option.
+Unfinished work stays on its integration branch. What a host or server can't do
+yet is read from its negotiated protocol version or its answer, never from a
+flag in the client. A person's own preference is not a switch. Do not copy an
+existing switch: they are being removed.
+
 **Shared code** — transport/auth in `clients/shared/`; wire contract in
 `protocol/`. Don't duplicate. One exception: the remote session core
 (`RemoteSession`, the relay socket, streams, the scheduler, Noise and mux

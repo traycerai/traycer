@@ -225,9 +225,11 @@ const INPUTS: MoveInputs = {
   activeTurnChatIds: new Set(),
   runningShellChatIds: new Set(),
   destinationAccess: { canEdit: true, transportReadOnly: false },
+  secretsReachComputers: false,
   destinationSecrets: {
     status: "ok",
     names: new Set(["STRIPE_WEBHOOK_SECRET"]),
+    computerNames: new Set(),
   },
   destinationConnectors: {
     services: {
@@ -590,8 +592,13 @@ function MovingFixture(): ReactElement {
         transportReadOnly: false,
         targetHostLabel: "api-dev-sandbox",
         targetIsSandbox: true,
+        secretsReachComputers: false,
       },
-      destinationSecrets: { status: "ok", names: new Set() },
+      destinationSecrets: {
+        status: "ok",
+        names: new Set(),
+        computerNames: new Set(),
+      },
       destinationConnectors: {
         services: { status: "ok", services: [] },
         servers: { status: "ok", servers: [] },
@@ -622,6 +629,7 @@ function MovingFixture(): ReactElement {
     <SampleTask top={null} composer={MOVING_COMPOSER}>
       <TaskMoveSurfaceLayer>
         <TaskMoveMovingView
+          taskId="task-1"
           model={model}
           slowLines={taskMoveSlowLines(move, SURROUNDINGS, {
             waitingChatIds:
@@ -708,6 +716,7 @@ function WalkFixture(): ReactElement {
       ) : (
         <TaskMoveSurfaceLayer>
           <TaskMoveMovingView
+            taskId="task-1"
             model={buildTaskMoveMovingModel(move, surroundings)}
             slowLines={[]}
             cancelling={false}
@@ -799,6 +808,7 @@ function RequestFixture(): ReactElement {
     dialogContent =
       acceptScreen === "details" ? (
         <TaskMoveSetupDetailsView
+          taskId="task-1"
           breadcrumbLabel="Move to Personal"
           destinationLabel="Personal"
           setup={acceptOverview.setup}
@@ -882,6 +892,7 @@ function OverviewFixture(): ReactElement {
         >
           {screen === "details" ? (
             <TaskMoveSetupDetailsView
+              taskId="task-1"
               breadcrumbLabel={`Move to ${inputs.teamName}`}
               destinationLabel={inputs.teamName}
               setup={overview.setup}

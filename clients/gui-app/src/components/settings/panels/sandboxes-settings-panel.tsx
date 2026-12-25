@@ -118,15 +118,18 @@ import {
 } from "@/stores/sandboxes/sandbox-row-facts-store";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { scrollPaneUpTo } from "@/components/settings/use-settings-anchor-reveal";
-import { useRoleMayDestroySandboxes } from "@/hooks/sandboxes/use-sandbox-batch-confirmation";
 import { useRefreshSandboxCosts } from "@/hooks/sandboxes/use-refresh-sandbox-costs";
-import { useSandboxRowSessionReport } from "@/hooks/sandboxes/use-sandbox-session-report";
+import {
+  useHostReadTurns,
+  useSandboxRowHostRead,
+} from "@/hooks/sandboxes/use-sandbox-row-host-read";
 import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings-status";
 import {
   sandboxSettingsFailed,
   sandboxSettingsEvidence,
 } from "@traycer/protocol/host/sandbox-settings";
 import { useSandboxRowUnreachable } from "@/hooks/sandboxes/use-sandbox-row-unreachable";
+import type { HostReadTurns } from "@/lib/sandboxes/host-read-turns";
 import { useOpenLink } from "@/lib/links/open-link";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
@@ -151,7 +154,6 @@ import {
   sandboxRowPurpose,
   sandboxRowStatus,
   type SandboxPublicState,
-  type SandboxSessionReport,
   type SandboxRowStatusInput,
   type SandboxRowPod,
   sandboxTeamUsageUrl,
@@ -230,6 +232,7 @@ export function SandboxesSettingsPanel(): ReactNode {
             configuration={configuration}
             configurations={sandboxConfigurations}
             listed={listed}
+            tabSelected={tab === "list"}
           />
         }
         setupEnvironmentId={
@@ -627,7 +630,7 @@ function idsWhere(
 
 /** What the page takes from the facts its rows publish. */
 function usePublishedRowIds(store: SandboxRowFactsStore): {
-  /** The awake rows whose host reports, live, that nothing runs on it. */
+  /** The awake rows whose host last reported that nothing runs on it. */
   readonly nothingRunningIds: ReadonlySet<string>;
   /** The rows known to be among those or not. */
   readonly answeredIds: ReadonlySet<string>;
@@ -681,6 +684,8 @@ interface SandboxListSectionProps {
   readonly configuration: SandboxPageConfiguration;
   readonly configurations: SandboxConfigurations;
   readonly listed: ConfigurationSandboxes;
+  /** The list's own tab is the one the page shows. */
+  readonly tabSelected: boolean;
 }
 
 /**
@@ -722,6 +727,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const [facts] = useState(createSandboxRowFactsStore);
   const { nothingRunningIds, answeredIds, heldIds } = usePublishedRowIds(facts);
+  const turns = useHostReadTurns(props.tabSelected);
   const [destroying, setDestroying] = useState<
     readonly SandboxSummary[] | null
   >(null);
@@ -791,7 +797,6 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   });
   const selection = useSandboxesSelection({
     configurationKey,
-    canEdit: useRoleMayDestroySandboxes(),
     rows,
     shownIds,
     undecidedIds,
@@ -885,15 +890,22 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
               {placedRows.map(({ row, pod }) => {
                 const account = rowFacts(row);
                 const place = placeOf.get(row.id);
+                const shown =
+                  place !== undefined && listPage.onPage(leading + place);
+                const open = row.id === openRow;
                 return (
                   <SandboxListRow
                     key={row.id}
                     summary={row}
-                    shown={
-                      place !== undefined && listPage.onPage(leading + place)
+                    shown={shown}
+                    open={open}
+                    inUse={
+                      (shown && props.tabSelected) ||
+                      open ||
+                      heldIds.has(row.id)
                     }
-                    open={row.id === openRow}
                     facts={facts}
+                    turns={turns}
                     podName={pod?.name ?? null}
                     podLifecycle={pod?.lifecycle ?? false}
                     listFailed={list.isError}
@@ -1399,13 +1411,19 @@ interface SandboxListRowProps {
   readonly summary: SandboxSummary;
   /**
    * False where the filter or the page leaves the row out. It draws nothing
-   * and keeps the rest: its host's report, which the strip counts, the result
-   * of what was sent from it, and a dialog that is open.
+   * and keeps the rest: what its host last said, which the strip counts, the
+   * result of what was sent from it, and a dialog that is open.
    */
   readonly shown: boolean;
   /** Folded out. */
   readonly open: boolean;
+  /**
+   * Drawn on the tab the page shows, or the person is acting on it: its host
+   * is read live. The host of any other row takes `turns`.
+   */
+  readonly inUse: boolean;
   readonly facts: SandboxRowFactsStore;
+  readonly turns: HostReadTurns;
   /**
    * A team pod's label and whether the viewer may stop, start and destroy
    * it; `null` on every other row. Plain values, so an unchanged row keeps
@@ -1430,7 +1448,7 @@ interface SandboxListRowProps {
 function useSandboxRowSetup(props: SandboxListRowProps) {
   const { summary, setup } = useSetupSummary(props.summary, props.listFailed);
   // Keep polling an awake host even when its setup evidence is withheld.
-  const settings = useSandboxSettingsStatus(props.summary);
+  const settings = useSandboxSettingsStatus(props.summary, props.inUse);
   const items = setup ? (settings.data?.items ?? []) : [];
   const settingsFailed = sandboxSettingsFailed(items);
   const evidence = sandboxSettingsEvidence(items, summary.guestConfigured);
@@ -1450,15 +1468,6 @@ function useSandboxRowSetup(props: SandboxListRowProps) {
   };
 }
 
-/** `SandboxRowFacts["nothingRunning"]`. */
-function nothingRunningOn(
-  summary: SandboxSummary,
-  sessions: { readonly report: SandboxSessionReport; readonly failed: boolean },
-): boolean | null {
-  if (sessions.report.kind === "live") return sessions.report.count === 0;
-  return sandboxRowAwake(summary) && !sessions.failed ? null : false;
-}
-
 /** Memoised: a list read, a keystroke or another row's change leaves it be. */
 const SandboxListRow = memo(function SandboxListRow(
   props: SandboxListRowProps,
@@ -1469,10 +1478,14 @@ const SandboxListRow = memo(function SandboxListRow(
     props.podName === null
       ? null
       : { name: props.podName, lifecycle: props.podLifecycle };
-  const sessions = useSandboxRowSessionReport(summary);
+  const { sessions, nothingRunning } = useSandboxRowHostRead(
+    summary,
+    props.inUse,
+    props.turns,
+  );
   usePublishSandboxRowReads(props.facts, summary.id, {
     awake: sandboxRowAwake(summary),
-    nothingRunning: nothingRunningOn(summary, sessions),
+    nothingRunning,
   });
   const unreachable = useSandboxRowUnreachable(
     summary,

@@ -247,6 +247,7 @@ describe("the canvas pins", () => {
             }}
             page="p1"
             viewport={{ x: 0, y: 0, zoom: 1 }}
+            notes={new Map()}
           />,
         );
         expect(
@@ -256,6 +257,54 @@ describe("the canvas pins", () => {
     );
 
     expect(properties).toMatchObject({ press_to_pin_ms: 100 });
+  });
+
+  // The pin must not wait at the clicked spot and jump once the save answers.
+  it("pins a comment being saved on its drawn item, and sends the item with it", async () => {
+    const { thread } = await pressComment({
+      anchor: {
+        kind: "canvas-point",
+        page: "p1",
+        x: 1,
+        y: 2,
+        label: "rectangle",
+        noteId: "note-7",
+      },
+    });
+    renderInTask(
+      <CanvasCommentPointPins
+        scope={{
+          epicId: EPIC_ID,
+          artifactId: ARTIFACT_ID,
+          artifactTitle: "Canvas",
+          artifactType: "canvas",
+          hostId: "host-1",
+          viewTabId: "tab-1",
+        }}
+        page="p1"
+        viewport={{ x: 0, y: 0, zoom: 1 }}
+        notes={
+          new Map([
+            [
+              "note-7",
+              {
+                note: { type: "rect" },
+                frame: { x: 100, y: 200, w: 50, h: 40 },
+              },
+            ],
+          ])
+        }
+      />,
+    );
+    await advance(0);
+
+    const pin = document.querySelector<HTMLElement>(
+      `[data-comment-pin="${thread.threadId}"]`,
+    );
+    expect([pin?.style.left, pin?.style.top]).toEqual(["150px", "200px"]);
+    expect(session.sends[0]?.request.anchor).toMatchObject({
+      noteId: "note-7",
+    });
   });
 
   it("times the pin drawn on a page's element", async () => {
@@ -797,6 +846,7 @@ describe("a comment that is listed before its save is answered", () => {
           }}
           page="p1"
           viewport={{ x: 0, y: 0, zoom: 1 }}
+          notes={new Map()}
         />
       </Profiler>,
     );

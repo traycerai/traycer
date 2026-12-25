@@ -45,12 +45,18 @@ export type EdgeSide = "left" | "right";
 /**
  * Where the header task tabs draw: horizontal at the top, or a vertical strip
  * at either edge. A new install starts with the strip at the left edge and
- * the task panel docked beside it, between the strip and the canvas.
+ * the task panel at the right, with the canvas between them.
  */
 export type TabStripPlacement = "top" | EdgeSide;
 
 /** How the task tabs fit when there are more than the strip holds. */
 export type TaskTabLayout = "scroll" | "shrink";
+
+/**
+ * Which unread messages make a task, a bot and the bot's tab stand out: every
+ * one, or only those the bot did not mark as skippable.
+ */
+export type HighlightUnread = "all" | "worth-reading";
 
 /**
  * The measure the transcript, the composer and an artifact's body share:
@@ -248,7 +254,7 @@ export interface LayoutArrangement {
   readonly tabStripPlacement: TabStripPlacement;
   /**
    * Which side of the epic canvas the per-epic sidebar draws on, independent
-   * of the tab strip's own placement. Shipped on the left. Every record names
+   * of the tab strip's own placement. Shipped on the right. Every record names
    * it, so a side a stored record holds is kept whatever the default says.
    */
   readonly sidebarSide: EdgeSide;
@@ -268,6 +274,12 @@ export interface LayoutArrangement {
   readonly taskTitleActions: ReadonlyArray<TaskTitleActionId>;
   /** Tab overflow: scroll the tabs, or shrink them to fit. */
   readonly taskTabLayout: TaskTabLayout;
+  /**
+   * Which unread messages stand out. Arrangement rather than a value: it says
+   * which messages matter to the person, not how much a region says, so a
+   * preset leaves it alone.
+   */
+  readonly highlightUnread: HighlightUnread;
   /**
    * How wide chat and artifacts read. Arrangement rather than a value: a
    * preset is density, how much a region says, and this is how much of the
@@ -398,10 +410,11 @@ export const DEFAULT_ARRANGEMENT: LayoutArrangement = {
   mobileFooter: false,
   dividerSeq: DEFAULT_RAIL_DIVIDER_SEQ,
   tabStripPlacement: "left",
-  sidebarSide: "left",
+  sidebarSide: "right",
   sidebarStartCollapsed: false,
   taskTitleActions: [],
   taskTabLayout: "scroll",
+  highlightUnread: "all",
   readingWidth: "comfortable",
   wideReadingWidthPx: WIDE_READING_WIDTH_MIN_PX,
 };

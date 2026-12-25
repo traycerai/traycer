@@ -6,6 +6,7 @@ import {
 } from "./return-pause-lifecycle";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
+import { usePendingThreadChangeStore } from "@/stores/comments/pending-thread-change-store";
 import { clearCommentIds } from "@/lib/comments/board-file-order";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 /**
@@ -142,7 +143,7 @@ import type {
   OpenEpicStoreHandle,
   PendingChatCreationsRead,
 } from "@/stores/epics/open-epic/store";
-import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/task-state-selection";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -221,6 +222,7 @@ import {
   subscribeEpicParking,
 } from "@/lib/epics/epic-parking";
 import { servesOnlyTheRoom } from "@/stores/epics/open-epic/runtime/judge-successor-body";
+import { showsTask } from "@/stores/epics/open-epic/task-reload";
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 import {
   createSessionRebuildBackoff,
@@ -357,6 +359,7 @@ interface MountedSessionState {
   readonly handle: OpenEpicStoreHandle;
   readonly hostId: string;
   readonly ownerIdentityKey: string | null;
+  readonly hostOwner: string | null;
 }
 
 /**
@@ -399,23 +402,57 @@ type IdentityDiscardCause =
  *    completion the stored side stays `null` for ever, "absent is not a
  *    rotation" holds for ever, and the rotation boundary silently dies.
  */
+interface OwnerIdentityReading {
+  readonly ownerIdentityKey: string | null;
+  readonly ownerIdentityKeyHostId: string | null;
+  readonly hostOwner: string | null;
+  readonly ownerFloorAdmitted: boolean;
+}
+
 function readOwnerIdentityVerdict(
   current: MountedSessionState | null,
-  ownerIdentityKey: string | null,
-  ownerIdentityKeyHostId: string | null,
-  ownerFloorAdmitted: boolean,
+  reading: OwnerIdentityReading,
 ): OwnerIdentityVerdict {
   if (current === null) return OWNER_IDENTITY_STABLE;
+  const {
+    ownerIdentityKey,
+    ownerIdentityKeyHostId,
+    hostOwner,
+    ownerFloorAdmitted,
+  } = reading;
   if (ownerIdentityKeyHostId !== current.hostId) return OWNER_IDENTITY_STABLE;
   // An older host cannot own the session: below the version floor releases it
   // like a rotation does.
   if (!ownerFloorAdmitted) return { kind: "rotated" };
-  if (ownerIdentityKey === null) return OWNER_IDENTITY_STABLE;
+  const completedHostOwner =
+    current.hostOwner === null && hostOwner !== null
+      ? hostOwner
+      : current.hostOwner;
+  if (ownerIdentityKey === null) {
+    return completedHostOwner !== current.hostOwner
+      ? {
+          kind: "completed",
+          session: { ...current, hostOwner: completedHostOwner },
+        }
+      : OWNER_IDENTITY_STABLE;
+  }
   if (current.ownerIdentityKey === null) {
-    return { kind: "completed", session: { ...current, ownerIdentityKey } };
+    return {
+      kind: "completed",
+      session: {
+        ...current,
+        ownerIdentityKey,
+        hostOwner: completedHostOwner,
+      },
+    };
   }
   if (current.ownerIdentityKey === ownerIdentityKey) {
-    return OWNER_IDENTITY_STABLE;
+    return completedHostOwner !== current.hostOwner
+      ? {
+          kind: "completed",
+          session: { ...current, hostOwner: completedHostOwner },
+        }
+      : OWNER_IDENTITY_STABLE;
   }
   return { kind: "rotated" };
 }
@@ -439,6 +476,14 @@ function ownerIdentityKeyForHost(
   ownerIdentityKeyHostId: string | null,
 ): string | null {
   return ownerIdentityKeyHostId === hostId ? ownerIdentityKey : null;
+}
+
+function hostOwnerForHost(
+  hostId: string,
+  hostOwner: string | null,
+  ownerIdentityKeyHostId: string | null,
+): string | null {
+  return ownerIdentityKeyHostId === hostId ? hostOwner : null;
 }
 
 /**
@@ -499,6 +544,7 @@ interface ReconcileInputs {
   readonly mounted: boolean;
   readonly ownerIdentityKey: string | null;
   readonly ownerIdentityKeyHostId: string | null;
+  readonly hostOwner: string | null;
   readonly ownerFloorAdmitted: boolean;
   readonly awaitsHostListing: boolean;
 }
@@ -509,6 +555,7 @@ interface RunInputs {
   readonly targetHostId: string;
   readonly ownerIdentityKey: string | null;
   readonly ownerIdentityKeyHostId: string | null;
+  readonly hostOwner: string | null;
   readonly ownerFloorAdmitted: boolean;
   readonly mounted: boolean;
 }
@@ -763,6 +810,13 @@ function readOwnerIdentityKey(
     client?.getActiveHost() ?? null,
     client?.getRequestContextUserId() ?? null,
   );
+}
+
+function readHostOwner(
+  client: HostClient<HostRpcRegistry> | null,
+): string | null {
+  const owner = client?.getActiveHost()?.owner ?? null;
+  return owner === null ? null : `${owner.kind}:${owner.id}`;
 }
 
 function readOwnerFloorAdmitted(
@@ -1743,6 +1797,7 @@ function createEpicSessionController(): EpicSessionController {
     useCommentThreadsStore.setState({ draftByEpicId: {} });
     useAnchoredDraftStore.getState().clearDrafts();
     usePendingCommentStore.getState().clear();
+    usePendingThreadChangeStore.getState().clear();
     clearCommentIds();
     for (const entry of Array.from(entries.values())) {
       cancelRun(entry);
@@ -2311,6 +2366,7 @@ function createEpicSessionController(): EpicSessionController {
       // with the host the reading DESCRIBES, so the two cannot drift.
       ownerIdentityKey: readOwnerIdentityKey(entry.sessionHostClient),
       ownerIdentityKeyHostId: sessionOrTargetHostId,
+      hostOwner: readHostOwner(entry.sessionHostClient),
       ownerFloorAdmitted: readOwnerFloorAdmitted(entry.sessionHostClient),
       awaitsHostListing:
         entry.session === null && awaitsHostListing(targetHostId),
@@ -2499,6 +2555,7 @@ function createEpicSessionController(): EpicSessionController {
             targetHostId: inputs.targetHostId,
             ownerIdentityKey: inputs.ownerIdentityKey,
             ownerIdentityKeyHostId: inputs.ownerIdentityKeyHostId,
+            hostOwner: inputs.hostOwner,
             ownerFloorAdmitted: inputs.ownerFloorAdmitted,
             mounted: inputs.mounted,
           });
@@ -2509,6 +2566,12 @@ function createEpicSessionController(): EpicSessionController {
           entry.session?.handle.refreshDisplayedWriterAuthority?.();
         }
       }
+    } else {
+      const verdict = readOwnerIdentityVerdict(entry.session, inputs);
+      // Filled in on the same object: a move that is running knows the session
+      // it leaves by reference, and would throw its successor away.
+      if (verdict.kind === "completed" && entry.session !== null)
+        Object.assign(entry.session, verdict.session);
     }
     settleDemand(entry);
     restampHostClient(entry);
@@ -2750,6 +2813,7 @@ function createEpicSessionController(): EpicSessionController {
     entry: ControllerEntry,
     current: MountedSessionState,
     cause: IdentityDiscardCause,
+    nextHostOwner: string | null,
   ): void {
     appLogger.info("[epic-session] session discarded for an identity change", {
       epicId: entry.epicId,
@@ -2760,9 +2824,11 @@ function createEpicSessionController(): EpicSessionController {
       registry.releaseForSignOut(entry.epicId, "discard", null);
       return;
     }
+    const sameHostOwner = current.hostOwner === nextHostOwner;
     registry.releaseForRetryRebuild(entry.epicId, "keep", {
       hostStamp: current.hostId,
       ownerIdentityKey: current.ownerIdentityKey,
+      ...(sameHostOwner ? { keepsBodyCarrySource: true as const } : {}),
     });
   }
 
@@ -2840,6 +2906,11 @@ function createEpicSessionController(): EpicSessionController {
         inputs.ownerIdentityKey,
         inputs.ownerIdentityKeyHostId,
       ),
+      hostOwner: hostOwnerForHost(
+        stampedHostId,
+        inputs.hostOwner,
+        inputs.ownerIdentityKeyHostId,
+      ),
     };
     setMountedSession(entry, nextSession);
     watchSessionReplacement(entry, nextSession);
@@ -2900,12 +2971,7 @@ function createEpicSessionController(): EpicSessionController {
     entry: ControllerEntry,
     inputs: RunInputs,
   ): MountedSessionState | null {
-    const verdict = readOwnerIdentityVerdict(
-      entry.session,
-      inputs.ownerIdentityKey,
-      inputs.ownerIdentityKeyHostId,
-      inputs.ownerFloorAdmitted,
-    );
+    const verdict = readOwnerIdentityVerdict(entry.session, inputs);
     if (verdict.kind === "completed") {
       // A write, not a terminal arm: control continues to the host
       // comparison in this same run. Honest by construction - the verdict is
@@ -2925,7 +2991,12 @@ function createEpicSessionController(): EpicSessionController {
     } else if (!inputs.ownerFloorAdmitted) {
       cause = "below-version-floor";
     }
-    discardForIdentityChange(entry, current, cause);
+    const nextHostOwner = hostOwnerForHost(
+      current.hostId,
+      inputs.hostOwner,
+      inputs.ownerIdentityKeyHostId,
+    );
+    discardForIdentityChange(entry, current, cause, nextHostOwner);
     return null;
   }
 
@@ -3084,7 +3155,7 @@ function createEpicSessionController(): EpicSessionController {
       migration.status !== "idle" &&
       poolTaskStatus === null &&
       !isEpicSessionHandleDead(candidate) &&
-      outgoing?.handle.store.getState().snapshotLoaded !== true
+      (outgoing === null || !showsTask(outgoing.handle.store.getState()))
     );
   }
 
@@ -3251,7 +3322,12 @@ function createEpicSessionController(): EpicSessionController {
   ): void {
     const { entry, run, current, inputs } = args;
     const { epicId } = entry;
-    const { targetHostId, ownerIdentityKey, ownerIdentityKeyHostId } = inputs;
+    const {
+      targetHostId,
+      ownerIdentityKey,
+      ownerIdentityKeyHostId,
+      hostOwner,
+    } = inputs;
     const restartingComputer =
       args.replacingHost !== null && args.replacingHost !== POOL_HOST_ID;
     const poolRetry = targetHostId === POOL_HOST_ID ? entry.poolRetry : null;
@@ -3660,6 +3736,11 @@ function createEpicSessionController(): EpicSessionController {
           ownerIdentityKey,
           ownerIdentityKeyHostId,
         ),
+        hostOwner: hostOwnerForHost(
+          stampedHostId,
+          hostOwner,
+          ownerIdentityKeyHostId,
+        ),
       };
       setMountedSession(entry, nextSession);
       entry.published = winner;
@@ -4043,6 +4124,7 @@ function createEpicSessionController(): EpicSessionController {
           ownerIdentityKey,
           ownerIdentityKeyHostId,
         ),
+        hostOwner: hostOwnerForHost(hostId, hostOwner, ownerIdentityKeyHostId),
       };
       setMountedSession(entry, nextSession);
       entry.published = nextHandle;

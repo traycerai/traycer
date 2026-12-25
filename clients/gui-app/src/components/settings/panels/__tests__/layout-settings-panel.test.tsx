@@ -45,6 +45,7 @@ import {
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { searchSettings } from "@/lib/settings-search/settings-search";
 
 const navigateMock = vi.hoisted(() => vi.fn());
@@ -76,6 +77,7 @@ function host(node: ReactNode): ReactNode {
 }
 
 beforeEach(() => {
+  useSettingsStore.setState({ tracyEnabled: true });
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -150,6 +152,7 @@ const LAYOUT_SECTION_LABELS = new Set([
   "Task tabs",
   "Sidebar",
   "Conversation",
+  "Agent",
   "Composer",
   "Usage and resources",
 ]);
@@ -1068,10 +1071,10 @@ describe("Settings - Layout", () => {
       await user.click(
         within(
           within(sidebar).getByRole("radiogroup", { name: "Sidebar side" }),
-        ).getByRole("radio", { name: "Right" }),
+        ).getByRole("radio", { name: "Left" }),
       );
 
-      expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("right");
+      expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
     });
 
     it("withholds the desktop-only rows and the editor door in the installed mobile app", async () => {
@@ -1149,6 +1152,7 @@ describe("Settings - Layout", () => {
           soundtrackRecordingOffered: false,
           soundtrackSetPiecesOffered: false,
           soundtrackOn: false,
+          tracyOn: false,
         }).map((result) => result.entry.anchor);
 
         expect(anchors).toContain("layout-tab-strip-placement");
@@ -1233,6 +1237,7 @@ describe("Settings - Layout", () => {
         "Task tabs",
         "Sidebar",
         "Conversation",
+        "Agent",
         "Composer",
         "Usage and resources",
       ]);
@@ -1280,7 +1285,7 @@ describe("Settings - Layout", () => {
         useLayoutStore.getState().setArrangement({
           ...DEFAULT_ARRANGEMENT,
           minimapSide: "left", // chat
-          sidebarSide: "right", // sidebar
+          sidebarSide: "left", // sidebar
         });
       });
       renderPanel();
@@ -1473,6 +1478,7 @@ describe("Settings - Layout", () => {
         "Task tabsWhere tabs\u00a0sit, Home tab",
         "SidebarSide, panels, their order",
         "Conversation, changedWidth, minimap, message details",
+        "AgentWhen a bot’s message stands out",
         "ComposerToolbar, chips above the box",
         "Usage and resourcesLimits and monitor readings",
       ]);

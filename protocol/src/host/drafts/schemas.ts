@@ -707,12 +707,55 @@ export type DraftsFindFilesRequest = z.infer<
  */
 export const draftsFindFilesResponseSchema = lazySchema(() =>
   z.object({
-    missing: z.array(draftBlobSha256Schema),
-    unread: z.array(draftBlobSha256Schema),
+    missing: z
+      .array(draftBlobSha256Schema)
+      .max(MAX_FILE_ATTACHMENTS_PER_MESSAGE),
+    unread: z
+      .array(draftBlobSha256Schema)
+      .max(MAX_FILE_ATTACHMENTS_PER_MESSAGE),
   }),
 );
 export type DraftsFindFilesResponse = z.infer<
   typeof draftsFindFilesResponseSchema
+>;
+
+/**
+ * The largest attached file Traycer cloud's pool carries, up
+ * (`drafts.putBlob`) or down (`drafts.readFile`). A larger one reaches a
+ * computer only from a device that holds it.
+ */
+export const POOL_FILE_MAX_BYTES = 16 * 1024 * 1024;
+const POOL_FILE_MAX_BASE64_LENGTH = Math.ceil(POOL_FILE_MAX_BYTES / 3) * 4;
+
+/**
+ * One file the caller attached to a draft of theirs, from their cloud drafts.
+ * The pool alone serves it: a team's computer cannot read a person's drafts, so
+ * the app carries the file there.
+ */
+export const draftsReadFileRequestSchema = lazySchema(() =>
+  z.object({ sha256: draftBlobSha256Schema }),
+);
+export type DraftsReadFileRequest = z.infer<typeof draftsReadFileRequestSchema>;
+
+/**
+ * `missing` is a definite answer, and covers a file larger than the pool
+ * carries. A read that failed is an RPC error.
+ */
+export const draftsReadFileResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("ok", [
+    z.object({
+      ok: z.literal(true),
+      /** Base64 of the RAW bytes, which `sha256` is over. */
+      bytesBase64: z.string().max(POOL_FILE_MAX_BASE64_LENGTH),
+    }),
+    z.object({
+      ok: z.literal(false),
+      reason: z.literal("missing"),
+    }),
+  ]),
+);
+export type DraftsReadFileResponse = z.infer<
+  typeof draftsReadFileResponseSchema
 >;
 
 const textFrameFields = {

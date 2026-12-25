@@ -93,7 +93,7 @@ import {
 import { isRenderableSubAgentBlock } from "@/lib/chat/subagent-blocks";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { isSkillChangeToolName } from "@/lib/chat/skill-change-tools";
-import { traycerToolName } from "@/lib/chat/traycer-tool-name";
+import { traycerToolName } from "@traycer/protocol/host/agent/gui/traycer-tool-name";
 import { skillCallDisplayInput } from "@/lib/chat/skill-tool-call";
 import { groupArtifactFolderChanges } from "@/lib/chat/artifact-folder-bundles";
 import {
@@ -6363,6 +6363,20 @@ function planContentIdentity(
     return String(planRevision);
   }
   return String(block.timestamp);
+}
+
+/**
+ * What a block draws in the row its turn's plan puts it in, or `null` when that
+ * is nothing or depends on more than the block: a child is drawn in its card's
+ * row, and an error that is a retry can be hidden.
+ */
+export function segmentInOwnRow(
+  block: OpenContentBlock,
+): MessageSegment | null {
+  if (block.type === "error") return null;
+  if (nestsUnderCard(block) && (block.parentBlockId ?? null) !== null)
+    return null;
+  return blockToSegment(block);
 }
 
 function blockToSegment(block: OpenContentBlock): MessageSegment | null {

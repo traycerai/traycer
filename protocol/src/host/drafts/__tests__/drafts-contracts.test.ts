@@ -19,10 +19,14 @@ import {
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   DRAFTS_LIST_NAMED_IDS_MAX,
+  POOL_FILE_MAX_BYTES,
   draftDialectKindOf,
   draftDocumentSchema,
   draftsDeleteCheckedV10,
+  draftsDeleteForHostV10,
   draftsDeleteV10,
+  draftsListForHostRequestSchema,
+  draftsListForHostV10,
   draftsListRequestSchema,
   draftsListRequestSchemaV21,
   draftsListResponseSchema,
@@ -39,6 +43,8 @@ import {
   draftsRetractRequestSchema,
   draftsRetractResponseSchema,
   draftsRetractV10,
+  draftsSaveForHostV10,
+  draftsSubscribeChangesV10,
   draftsSubscribeClientFrameSchemaV10,
   draftsSubscribeOpenRequestSchemaV10,
   draftsSubscribeServerFrameSchemaV10,
@@ -60,6 +66,10 @@ const UNARY_METHODS = [
   "drafts.putBlob",
   "drafts.readBlob",
   "drafts.findFiles",
+  "drafts.readFile",
+  "drafts.listForHost",
+  "drafts.saveForHost",
+  "drafts.deleteForHost",
 ] as const;
 
 const STREAM_METHOD = "drafts.subscribe";
@@ -198,6 +208,18 @@ describe("drafts unary contracts", () => {
     expect(hostRpcRegistry["drafts.readBlob"][1].versions[0].contract).toBe(
       draftsReadBlobV10,
     );
+    expect(draftsListForHostV10.method).toBe("drafts.listForHost");
+    expect(draftsSaveForHostV10.method).toBe("drafts.saveForHost");
+    expect(draftsDeleteForHostV10.method).toBe("drafts.deleteForHost");
+    expect(hostRpcRegistry["drafts.listForHost"][1].versions[0].contract).toBe(
+      draftsListForHostV10,
+    );
+    expect(hostRpcRegistry["drafts.saveForHost"][1].versions[0].contract).toBe(
+      draftsSaveForHostV10,
+    );
+    expect(
+      hostRpcRegistry["drafts.deleteForHost"][1].versions[0].contract,
+    ).toBe(draftsDeleteForHostV10);
     for (const method of UNARY_METHODS) {
       expect(
         hostRpcRegistry[method][1].versions[0].contract.schemaVersion,
@@ -272,6 +294,63 @@ describe("drafts unary contracts", () => {
     }
   });
 
+  it("answers about no more files than can be asked about", () => {
+    const { responseSchema } =
+      hostRpcRegistry["drafts.findFiles"][1].versions[0].contract;
+    const digests = (count: number) => Array(count).fill("ab".repeat(32));
+    const full = { missing: digests(20), unread: digests(20) };
+
+    expect(responseSchema.parse(full)).toEqual(full);
+    for (const answer of [
+      { ...full, missing: digests(21) },
+      { ...full, unread: digests(21) },
+    ]) {
+      expect(responseSchema.safeParse(answer).success).toBe(false);
+    }
+  });
+
+  it("reads a file of up to 16 MiB, or answers that it is missing", () => {
+    const { requestSchema, responseSchema } =
+      hostRpcRegistry["drafts.readFile"][1].versions[0].contract;
+    const largest = Buffer.alloc(POOL_FILE_MAX_BYTES).toString("base64");
+
+    expect(requestSchema.safeParse({ sha256: "ab".repeat(32) }).success).toBe(
+      true,
+    );
+    expect(requestSchema.safeParse({ sha256: "AB".repeat(32) }).success).toBe(
+      false,
+    );
+    for (const answer of [
+      { ok: true, bytesBase64: "" },
+      { ok: true, bytesBase64: largest },
+      { ok: false, reason: "missing" },
+    ]) {
+      expect(responseSchema.safeParse(answer).success).toBe(true);
+    }
+    for (const answer of [
+      { ok: true, bytesBase64: `${largest}AAAA` },
+      { ok: true },
+      { ok: false, reason: "unread" },
+    ]) {
+      expect(responseSchema.safeParse(answer).success).toBe(false);
+    }
+  });
+
+  it("refuses more held drafts for a computer than a list may name", () => {
+    const held = Array.from(
+      { length: DRAFTS_LIST_NAMED_IDS_MAX + 1 },
+      (_, index) => ({ draftId: `draft-${index}`, revision: 1 }),
+    );
+    const parse = (count: number) =>
+      draftsListForHostRequestSchema.safeParse({
+        hostId: "host-1",
+        held: held.slice(0, count),
+      }).success;
+
+    expect(parse(DRAFTS_LIST_NAMED_IDS_MAX)).toBe(true);
+    expect(parse(DRAFTS_LIST_NAMED_IDS_MAX + 1)).toBe(false);
+  });
+
   it("keeps every additive method optional and unsupported on older hosts", () => {
     const split = splitConnectionManifest(
       hostRpcRegistry,
@@ -298,6 +377,10 @@ describe("drafts unary contracts", () => {
       "drafts.putBlob": { major: 1, minor: 2 },
       "drafts.readBlob": { major: 1, minor: 1 },
       "drafts.findFiles": { major: 1, minor: 0 },
+      "drafts.readFile": { major: 1, minor: 0 },
+      "drafts.listForHost": { major: 1, minor: 0 },
+      "drafts.saveForHost": { major: 1, minor: 0 },
+      "drafts.deleteForHost": { major: 1, minor: 0 },
     };
     for (const method of UNARY_METHODS) {
       expect(hostRpcRegistry[method].degrade).toEqual({ kind: "unsupported" });
@@ -630,6 +713,39 @@ describe("drafts.subscribe@1.0 contract", () => {
       STREAM_METHOD,
     );
     expect(result.ok).toBe(true);
+  });
+});
+
+describe("drafts.subscribeChanges@1.0 contract", () => {
+  const CHANGES_METHOD = "drafts.subscribeChanges";
+  const manifest = buildStreamManifest(
+    hostStreamRpcRegistry,
+    SERVES_EVERY_INSTALLED_MAJOR,
+  );
+
+  it("registers one stream at 1.0, off the released floor", () => {
+    expect(draftsSubscribeChangesV10.method).toBe(CHANGES_METHOD);
+    expect(manifest[CHANGES_METHOD]).toEqual({ major: 1, minor: 0 });
+    expect(hostStreamRpcRegistry[CHANGES_METHOD][1].versions[0].contract).toBe(
+      draftsSubscribeChangesV10,
+    );
+    expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(CHANGES_METHOD);
+  });
+
+  it("is refused alone by a peer that lacks it, whose other draft stream still works", () => {
+    const { [CHANGES_METHOD]: _absent, ...older } = manifest;
+    const compatible = (peer: typeof older, method: string): boolean =>
+      checkStreamMethodCompatibility(
+        hostStreamRpcRegistry,
+        manifest,
+        peer,
+        "host",
+        method,
+      ).ok;
+
+    expect(compatible(manifest, CHANGES_METHOD)).toBe(true);
+    expect(compatible(older, CHANGES_METHOD)).toBe(false);
+    expect(compatible(older, STREAM_METHOD)).toBe(true);
   });
 });
 

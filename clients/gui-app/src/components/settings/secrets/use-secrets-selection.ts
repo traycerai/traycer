@@ -17,7 +17,14 @@ import {
 /** By secret: the line its last Remove left under the row, or null. */
 type SelectedSecrets = ReadonlyMap<string, string | null>;
 
+/** What the page itself holds; what a Remove left is the window's. */
+interface Selecting {
+  readonly selecting: boolean;
+  readonly ticked: ReadonlySet<string>;
+}
+
 const NONE_TICKED: ReadonlySet<string> = new Set();
+const NOT_SELECTING: Selecting = { selecting: false, ticked: NONE_TICKED };
 
 /** `ticked` itself when `keep` keeps all of it, so nothing is drawn again. */
 function keepTicked(
@@ -28,9 +35,32 @@ function keepTicked(
   return kept.length === ticked.size ? ticked : new Set(kept);
 }
 
+/**
+ * What the list leaves of `held`, or `held` itself when that is all of it.
+ * `listed` is null until a list was read.
+ */
+function selectingAfter(
+  held: Selecting,
+  offered: boolean,
+  listed: ReadonlySet<string> | null,
+  left: SelectedSecrets,
+): Selecting {
+  if (!offered) return NOT_SELECTING;
+  if (listed === null) return held;
+  if (listed.size === 0) return NOT_SELECTING;
+  const ticked = keepTicked(held.ticked, (secretId) => listed.has(secretId));
+  const selecting =
+    held.selecting || [...left.keys()].some((id) => listed.has(id));
+  return ticked === held.ticked && selecting === held.selecting
+    ? held
+    : { selecting, ticked };
+}
+
 export interface SecretsSelection {
-  /** The page draws boxes: it offers a selection and has rows to select. */
+  /** The page offers a selection and has rows to select. */
   readonly offered: boolean;
+  /** The list is being selected from: every row shows its box. */
+  readonly selecting: boolean;
   readonly selected: SelectedSecrets;
   /** The secrets a Remove would take now: selected, and removable. */
   readonly selectedCount: number;
@@ -38,10 +68,14 @@ export interface SecretsSelection {
   /** The secrets being removed, from the confirmation until it settles. */
   readonly removing: ReadonlySet<string>;
   readonly confirming: SecretsRemoval | null;
+  /** Starts selecting. */
+  readonly start: () => void;
+  /** Ticks or unticks one secret, which starts selecting too. */
   readonly toggle: (secretId: string) => void;
   /** Selects every removable secret, or none once all of them are. */
   readonly toggleAll: () => void;
-  readonly clear: () => void;
+  /** Ends selecting, with nothing selected. */
+  readonly end: () => void;
   /** Drops the line under a row, which stays selected. */
   readonly dismissLine: (secretId: string) => void;
   /** A row's own word on whether it can be removed now, null when it can't. */
@@ -63,6 +97,12 @@ export interface SecretsSelection {
  * Without it, or without the right to change keys, the selection and an open
  * confirmation end.
  *
+ * Selecting starts with Select, with a tick on any row, or with secrets a
+ * Remove left. It is its own state, so unticking the last secret stays in it:
+ * it ends with Cancel, the bar's Clear, an emptied list, the selection itself,
+ * or a confirmed Remove that took every selected secret. One it did not take,
+ * as while that secret's own write is in flight, stays selected.
+ *
  * Every row drawn from the list says itself whether it can be removed and at
  * which version, since only it knows its own writes. So only a secret this
  * list has named can be confirmed, and one that leaves the selection because
@@ -80,7 +120,8 @@ export function useSecretsSelection(props: {
   const { removing, left } = useSecretsRemoveRunsStore((state) =>
     secretsRemoveRunOf(state, signIn, environmentId),
   );
-  const [ticked, setTicked] = useState(NONE_TICKED);
+  const [held, setHeld] = useState(NOT_SELECTING);
+  const { selecting, ticked } = held;
   const [removable, setRemovable] = useState<
     ReadonlyMap<string, SecretToRemove>
   >(() => new Map());
@@ -91,13 +132,9 @@ export function useSecretsSelection(props: {
       secrets === null ? null : new Set(secrets.map((each) => each.secretId)),
     [secrets],
   );
-  if (!offered) {
-    if (ticked.size > 0) setTicked(NONE_TICKED);
-    if (confirming !== null) setConfirming(null);
-  } else if (listed !== null) {
-    const kept = keepTicked(ticked, (secretId) => listed.has(secretId));
-    if (kept !== ticked) setTicked(kept);
-  }
+  const after = selectingAfter(held, offered, listed, left);
+  if (after !== held) setHeld(after);
+  if (!offered && confirming !== null) setConfirming(null);
   // Keeps only the left secrets `keep` keeps, and says whether it dropped any.
   const keepLeft = useCallback(
     (keep: (secretId: string) => boolean): boolean => {
@@ -133,18 +170,27 @@ export function useSecretsSelection(props: {
     return target !== undefined && selected.has(secretId) ? [target] : [];
   });
 
-  const clear = useCallback((): void => {
-    setTicked(NONE_TICKED);
+  const start = useCallback(
+    (): void => setHeld((prior) => ({ ...prior, selecting: true })),
+    [],
+  );
+  const end = useCallback((): void => {
     keepLeft(() => false);
+    setHeld(NOT_SELECTING);
   }, [keepLeft]);
   const toggle = useCallback(
     (secretId: string): void => {
-      if (keepLeft((id) => id !== secretId)) return;
-      setTicked((prior) =>
-        prior.has(secretId)
-          ? keepTicked(prior, (id) => id !== secretId)
-          : new Set(prior).add(secretId),
-      );
+      const wasLeft = keepLeft((id) => id !== secretId);
+      setHeld((prior) => {
+        const kept = keepTicked(prior.ticked, (id) => id !== secretId);
+        return {
+          selecting: true,
+          ticked:
+            wasLeft || kept !== prior.ticked
+              ? kept
+              : new Set(kept).add(secretId),
+        };
+      });
     },
     [keepLeft],
   );
@@ -152,13 +198,22 @@ export function useSecretsSelection(props: {
     const missing = [...removable.keys()].filter(
       (id) => !ticked.has(id) && !left.has(id),
     );
-    if (missing.length === 0) clear();
-    else setTicked((prior) => new Set([...prior, ...missing]));
-  }, [removable, ticked, left, clear]);
+    if (missing.length === 0) keepLeft(() => false);
+    setHeld((prior) => ({
+      selecting: true,
+      ticked:
+        missing.length === 0
+          ? NONE_TICKED
+          : new Set([...prior.ticked, ...missing]),
+    }));
+  }, [removable, ticked, left, keepLeft]);
   const dismissLine = useCallback(
     (secretId: string): void => {
       if (!keepLeft((id) => id !== secretId)) return;
-      setTicked((prior) => new Set(prior).add(secretId));
+      setHeld((prior) => ({
+        ...prior,
+        ticked: new Set(prior.ticked).add(secretId),
+      }));
     },
     [keepLeft],
   );
@@ -177,21 +232,27 @@ export function useSecretsSelection(props: {
   const confirm = (): void => {
     if (confirming === null) return;
     remove(confirming);
-    const ids = new Set(confirming.secrets.map(({ secretId }) => secretId));
+    const sent = new Set(confirming.secrets.map(({ secretId }) => secretId));
     setConfirming(null);
-    setTicked((prior) => keepTicked(prior, (id) => !ids.has(id)));
+    setHeld((prior) => {
+      const kept = keepTicked(prior.ticked, (id) => !sent.has(id));
+      return { selecting: kept.size > 0, ticked: kept };
+    });
   };
 
+  const hasRows = offered && secrets !== null && secrets.length > 0;
   return {
-    offered: offered && secrets !== null && secrets.length > 0,
+    offered: hasRows,
+    selecting: hasRows && selecting,
     selected,
     selectedCount: chosen.length,
     selectableCount: removable.size,
     removing,
     confirming,
+    start,
     toggle,
     toggleAll,
-    clear,
+    end,
     dismissLine,
     onRemovableChange,
     ask: () => {

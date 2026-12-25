@@ -1,5 +1,5 @@
 import { Info } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import type { CloudChatVisibility } from "@traycer/protocol/host/epic/cloud-chat";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -58,6 +58,8 @@ function MyAgentsSharingSectionBody(props: {
   });
   const setSharingDefault = useEpicSetChatSharingDefault();
   const sharingInFlight = useChatSharingInFlight(props.epicId);
+  const [hintOpen, setHintOpen] = useState(false);
+  const hintPressedByMouse = useRef(true);
   const [pendingDirection, setPendingDirection] =
     useState<PendingDirection | null>(null);
 
@@ -120,6 +122,8 @@ function MyAgentsSharingSectionBody(props: {
             side="top"
             sideOffset={undefined}
             align={undefined}
+            open={hintOpen}
+            onOpenChange={setHintOpen}
           >
             {/* The hint moved off the panel into this tooltip; the icon is the
                 only discoverable trace of it, so it must be focusable. */}
@@ -129,6 +133,16 @@ function MyAgentsSharingSectionBody(props: {
               aria-label="About sharing my agents"
               className="shrink-0 cursor-default text-muted-foreground/70 outline-none focus-visible:text-foreground"
               data-testid="epic-sharing-my-agents-hint"
+              // A finger has no hover to open the tooltip with, and a tap ends
+              // in the click that closes it.
+              onPointerDown={(event) => {
+                hintPressedByMouse.current = event.pointerType === "mouse";
+              }}
+              onClick={(event) => {
+                if (hintPressedByMouse.current) return;
+                event.preventDefault();
+                setHintOpen(true);
+              }}
             >
               <Info className="size-3.5" />
             </button>

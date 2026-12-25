@@ -7,6 +7,7 @@ import type {
   CanvasElementLocator,
 } from "@/lib/sandbox/canvas-bridge";
 import { frameCommentStatus } from "@/lib/comments/frame-comment-positions";
+import { stackPinsOnOneSpot } from "@/lib/comments/stack-comment-pins";
 import {
   useCommentThreadsStore,
   useActiveThreadId,
@@ -121,30 +122,6 @@ function unplacedThreads(
   return threads.flatMap(({ threadId }) =>
     placed.has(threadId) ? [] : [threadId],
   );
-}
-
-/**
- * Comments on one element measure the same box, so their pins would land on
- * one spot and hide each other. Each later pin there steps down, lowest number
- * on top, so a new comment leaves the earlier pins where they were.
- */
-function stackPinsOnOneSpot(
-  pins: readonly { threadId: string; box: CanvasBox; number: number }[],
-): readonly {
-  threadId: string;
-  box: CanvasBox;
-  number: number;
-  stacked: number;
-}[] {
-  const taken = new Map<string, number>();
-  return [...pins]
-    .sort((a, b) => a.number - b.number)
-    .map((pin) => {
-      const spot = `${Math.round(pin.box.x)}:${Math.round(pin.box.y)}`;
-      const stacked = taken.get(spot) ?? 0;
-      taken.set(spot, stacked + 1);
-      return { ...pin, stacked };
-    });
 }
 
 function samePins(
@@ -295,6 +272,9 @@ export function FrameCommentPins(props: {
               )}
               className={cn(
                 "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 -translate-x-full items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
+                // Easier to hit with a finger than it looks, and no taller than
+                // the gap to a pin stacked under it.
+                "pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-1",
                 // Above its neighbours, so its ring is not cut off by a pin
                 // stacked on the same spot.
                 (flash?.threadId === pin.threadId ||
@@ -320,6 +300,7 @@ export function FrameCommentPins(props: {
               <PendingPinChip
                 threadId={pin.threadId}
                 status={pendingStatuses.get(pin.threadId)}
+                side="left"
               />
             </button>
           ))}

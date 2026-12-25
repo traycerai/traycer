@@ -7,7 +7,16 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   EMPTY_CHAT_MIGRATION_SLICE,
@@ -19,6 +28,7 @@ import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
 import {
   SURFACE_SYNC_RANK,
@@ -27,10 +37,11 @@ import {
 } from "@/stores/sync/surface-sync-store";
 import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { tileIntent, type TileOpenIntent } from "@/lib/canvas/tile-open/intent";
-import { setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useKeyboardFocusOwner } from "@/hooks/ui/use-keyboard-focus-layout";
 import {
   commitWithoutNavigation,
@@ -55,6 +66,7 @@ import {
   lowerNativeKeyboard,
   raiseNativeKeyboard,
   restoreKeyboardEnvironment,
+  setLayoutViewportHeight,
 } from "../../../../__tests__/short-keyboard-viewport-harness";
 import type { ReactNode } from "react";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -103,6 +115,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicLiveArtifactTitleGenerating: () => false,
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => epicSession.value.snapshotLoaded,
+  useEpicShown: () => epicSession.value.snapshotLoaded,
   useEpicHostTransportStatus: () => epicSession.value.transportStatus,
 }));
 
@@ -652,6 +665,40 @@ describe("<MobileEpicTileView />", () => {
     });
   });
 
+  it("leaves an opening chat's body in reach while the task's session is establishing", () => {
+    const opening: EpicCanvasTileRef = {
+      type: "chat-opening",
+      id: "opening-1",
+      instanceId: "inst-opening-1",
+      name: "New chat",
+      hostId: UNKNOWN_HOST_PLACEHOLDER,
+    };
+    seed({
+      root: makePane("pane-A", [opening], opening.instanceId),
+      activePaneId: "pane-A",
+      tilesByInstanceId: { [opening.instanceId]: opening },
+      sizesByGroupId: {},
+    });
+
+    render(
+      <EpicSessionPresentationContext
+        value={{
+          kind: "establishing",
+          targetHostId: null,
+          originalHostId: null,
+          retry: () => undefined,
+          openOnOriginalHost: () => undefined,
+        }}
+      >
+        <MobileEpicTileView epicId="epic-1" tabId={VIEW_TAB_ID} />
+      </EpicSessionPresentationContext>,
+    );
+
+    expect(
+      screen.getByTestId(`tile-${opening.id}`).closest("[inert]"),
+    ).toBeNull();
+  });
+
   it("renders exactly one tile - the active pane's active tile", () => {
     seed(twoPaneCanvas("pane-A"));
     renderView();
@@ -921,6 +968,85 @@ describe("<MobileEpicTileView />", () => {
       expect(slot()).toEqual({ instanceId: "inst-6", transient: true });
       expect(canvasOf().tilesByInstanceId["inst-3"]).toBeDefined();
     });
+
+    // A tile nobody asked to keep leaves the task's list as it leaves the
+    // second slot, unless a comment in it is not sent yet.
+    it("takes a transient second tile off the canvas when its side is closed", () => {
+      seed(twoPaneCanvas("pane-A"));
+      renderView();
+      open("open-from-spec-1", spec(4));
+      fireEvent.click(screen.getByTestId("mobile-secondary-tile-close"));
+      expect(canvasOf().tilesByInstanceId["inst-4"]).toBeUndefined();
+    });
+
+    const closeSide = () =>
+      fireEvent.click(screen.getByTestId("mobile-secondary-tile-close"));
+
+    it.each([
+      {
+        unsent: "half written",
+        way: "its side is closed",
+        submitting: false,
+        leave: closeSide,
+        slotAfter: undefined,
+      },
+      {
+        unsent: "half written",
+        way: "another preview takes the slot",
+        submitting: false,
+        leave: () => open("open-from-spec-1", spec(5)),
+        slotAfter: { instanceId: "inst-5", transient: true },
+      },
+      {
+        unsent: "being saved",
+        way: "its side is closed",
+        submitting: true,
+        leave: closeSide,
+        slotAfter: undefined,
+      },
+    ])(
+      "keeps a transient second tile and the comment $unsent in it, unasked, when $way",
+      ({ submitting, leave, slotAfter }) => {
+        const words = {
+          type: "doc",
+          content: [{ type: "text", text: "half" }],
+        };
+        seed(twoPaneCanvas("pane-A"));
+        renderView();
+        open("open-from-spec-1", spec(4));
+        expect(slot()).toEqual({ instanceId: "inst-4", transient: true });
+        onTestFinished(() => useAnchoredDraftStore.getState().clearDrafts());
+        act(() =>
+          useAnchoredDraftStore.getState().setDraft("epic-1", {
+            draftId: "draft-1",
+            tileId: "inst-4",
+            artifactId: "spec-4",
+            artifactType: "file",
+            anchor: { kind: "artifact" },
+            quotedText: "",
+            rect: { x: 10, y: 10, width: 100, height: 20 },
+            selection: null,
+            retargeted: false,
+            content: words,
+            submitting,
+          }),
+        );
+        const confirm = vi.spyOn(window, "confirm");
+        onTestFinished(() => confirm.mockRestore());
+
+        leave();
+
+        expect(slot()).toEqual(slotAfter);
+        expect(confirm).not.toHaveBeenCalled();
+        expect(
+          collectPanes(canvasOf().root).flatMap((pane) => pane.tabInstanceIds),
+        ).toContain("inst-4");
+        expect(canvasOf().tilesByInstanceId["inst-4"]).toBeDefined();
+        expect(
+          useAnchoredDraftStore.getState().byEpicId["epic-1"]?.content,
+        ).toEqual(words);
+      },
+    );
 
     it("goes back to one tile, with the Split offered again, when the second is closed", () => {
       seed(twoPaneCanvas("pane-A"));
@@ -1203,6 +1329,38 @@ describe("<MobileEpicTileView />", () => {
       expect(screen.queryByTestId("tile-spec-1")).toBeNull();
       expect(renderedTileCount()).toBe(1);
     });
+
+    it("lifts what a tile's dock holds over a browser's keyboard, and pads nothing while the dock is empty", async () => {
+      // A keyboard over the lower 300px of the page.
+      setLayoutViewportHeight(800);
+      Object.defineProperty(window, "visualViewport", {
+        configurable: true,
+        value: Object.assign(new EventTarget(), {
+          height: 500,
+          offsetTop: 0,
+          scale: 1,
+        }),
+      });
+      onTestFinished(() => {
+        Reflect.deleteProperty(window, "visualViewport");
+        restoreKeyboardEnvironment();
+      });
+      seed(twoPaneCanvas("pane-A"));
+      renderView();
+      const tile = screen.getByTestId("mobile-epic-tile-view");
+      expect(tile.style.paddingBottom).toBe("");
+
+      // A tile's body fills the dock through a portal, so as a child of it.
+      const dock = tile.querySelector(
+        ":scope > [data-mobile-shell-touch-scope]",
+      );
+      await act(async () => {
+        dock?.append(document.createElement("div"));
+        await Promise.resolve();
+      });
+
+      expect(tile.style.paddingBottom).toBe("300px");
+    });
   });
 });
 
@@ -1443,6 +1601,10 @@ describe("<MobileEpicTileView /> with two tiles and chats painted by the stable 
     });
 
     it("engages the second chat when two tiles return with focus held in its retained input", () => {
+      // The installed app, which alone shows two chats beside each other. A hidden
+      // chat elsewhere hands the focus back.
+      setMobileApp(true);
+      onTestFinished(() => setMobileApp(false));
       mountTwoChats();
       shell.set({ width: SHELL_WIDTH_COLUMN_256, portrait: false });
       act(() => screen.getByTestId("input-chat-2").focus());

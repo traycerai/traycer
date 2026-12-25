@@ -1,15 +1,18 @@
 import { useMemo } from "react";
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { TranscriptRowLocator } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import type {
+  ChatLocateRowResponse,
+  TranscriptRowLocator,
+} from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
+import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import { useHostQuery } from "@/hooks/host/use-host-query";
-import { useChatServingHostId } from "@/lib/chats/chat-serving-witness";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
 /**
- * The ordinal a cross-tile jump target sits at, when only the host can say.
+ * Where a cross-tile jump target sits, when only the host can say.
  *
  * The client resolves some jump targets itself and reads the ordinal off the
  * skeleton it already holds. Five kinds it cannot. A `block` anchor, a
@@ -40,6 +43,14 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
  * rather than re-serving. It is the same rule a `loadRange` response is subject
  * to, deliberately: one coordinate, one notion of when it is usable.
  *
+ * ## The Focused index
+ *
+ * A window that counts in the Focused index asks for a position in it. The
+ * host finds the row among ALL the chat's rows, as for the other index, and
+ * then says where Focused lists it - or that Focused does not (`hidden`). Both
+ * answers name the row and the block the target resolved to, because a reduced
+ * turn can have left that block out of the records the client holds.
+ *
  * ## Not retried, and not an error surface
  *
  * `retry: false` and no `onError` toast. `found: false` is an ordinary answer -
@@ -48,11 +59,67 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
  * degrade rather than a fault: that host serves the whole transcript, so the
  * row is never cold and the jump resolves on its own. Both cases land on the
  * same behavior the jump already has for a target that never arrives, which is
- * to time out quietly.
+ * to time out quietly. `waiting` and `missing` stay apart for the caller that
+ * must give up on a target the moment the host does (chat find's index read).
  */
-export function useChatLocateRow(args: ChatLocateRowArgs): number | null {
-  const answer = useChatLocateRowAnswer(args);
-  return answer.status === "found" ? answer.ordinal : null;
+export function useChatLocateRowAnswer(
+  args: ChatLocateRowArgs,
+): ChatLocateRowAnswer {
+  const { chatId, epicId, epoch, focused, target, poolStream } = args;
+  const client = useChatLocateRequester(args);
+  const fence = poolLocateQueryFence(poolStream);
+  const query = useHostQuery<HostRpcRegistry, "chat.locateRow">({
+    client,
+    method: "chat.locateRow",
+    // The disabled shape still needs well-typed params. A `block` locator with
+    // an empty id is never dispatched - `enabled` is false in exactly that
+    // case - and it keeps the key stable while no jump is outstanding.
+    params: {
+      epicId,
+      chatId,
+      target: target ?? { kind: "block", blockId: "" },
+      ...(focused === null
+        ? {}
+        : { focused: { ruleVersion: focused.ruleVersion } }),
+    },
+    cacheKeyIdentity: [
+      epoch,
+      ...fence.identity,
+      ...(focused === null ? [] : [focused.stream]),
+    ],
+    ...fence.dispatchGuard,
+    options: {
+      enabled: target !== null && fence.open,
+      // A row's ordinal is not immutable - an earlier row appearing shifts it -
+      // but the answer is consumed within the same jump, and a jump re-issued
+      // later advances `requestId` and asks again. Caching across the tile's
+      // life would hand a stale position to a much later jump.
+      staleTime: 0,
+      gcTime: 0,
+      retry: false,
+    },
+  });
+  const { data, error, isError, isFetching } = query;
+  const located = useMemo(() => {
+    if (data === undefined) return null;
+    return focused === null
+      ? locatedInEveryRow(data, epoch)
+      : locatedInFocused(data, epoch, focused);
+  }, [data, epoch, focused]);
+  if (target === null) return WAITING;
+  if (!fence.open) return ABSENT;
+  if (located === null) {
+    if (!isError) return WAITING;
+    return error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED"
+      ? UNSUPPORTED
+      : FAILED;
+  }
+  // "No row to land on" stands only once no new ask is in flight: a reader
+  // mounted to ask again finds the earlier answer still cached while its own
+  // request runs, and the row may have come into the view since. (A rejection
+  // needs no such guard: asking again puts the query back to pending, out of
+  // its error.)
+  return located.status !== "found" && isFetching ? WAITING : located;
 }
 
 export interface ChatLocateRowArgs {
@@ -65,6 +132,8 @@ export interface ChatLocateRowArgs {
    * other one is discarded.
    */
   readonly epoch: number;
+  /** The Focused index the caller's window counts in, or `null`. */
+  readonly focused: FocusedLocate | null;
   readonly servingHostId?: string;
   /** The tile's checked pool subscription, re-read at dispatch and consumption. */
   readonly poolStream?: {
@@ -74,12 +143,45 @@ export interface ChatLocateRowArgs {
   };
 }
 
+/** What a position in the Focused index is asked for and checked against. */
+export interface FocusedLocate {
+  readonly ruleVersion: number;
+  /** The subscription the window came from: two can share an epoch. */
+  readonly stream: number;
+  readonly skeleton: TranscriptWindow["skeleton"];
+}
+
+export function useFocusedLocate(
+  transcriptWindow: TranscriptWindow | null,
+  stream: number,
+): FocusedLocate | null {
+  const ruleVersion = transcriptWindow?.focused?.ruleVersion ?? null;
+  const skeleton = transcriptWindow?.skeleton ?? null;
+  return useMemo(
+    () =>
+      ruleVersion === null || skeleton === null
+        ? null
+        : { ruleVersion, stream, skeleton },
+    [ruleVersion, skeleton, stream],
+  );
+}
+
+/** The row a target is in, and the block it resolved to, by the host's word. */
+export interface LocatedRow {
+  readonly rowId: string;
+  readonly blockId: string | null;
+}
+
 /**
  * What the host has said about the row so far.
  *
  * - `waiting`: nothing usable yet - disabled, in flight, or answered in an
  *   epoch this window has left (the key change re-asks).
- * - `found`: the ordinal, in this window's epoch.
+ * - `found`: the ordinal, in this window's epoch. `row` is set for a window of
+ *   the Focused index only.
+ * - `hidden`: the row exists and Focused does not list it. `lastListedOrdinal`
+ *   is the last row Focused does list of the same record, if any. Like
+ *   `missing`, it reads `waiting` while the row is asked for again.
  * - `missing`: settled without a row. Final for this target and epoch until
  *   it is asked again: while a new ask is in flight the earlier miss is not
  *   its answer, and it reads `waiting`. `cause` says how it settled: the
@@ -89,7 +191,16 @@ export interface ChatLocateRowArgs {
  */
 export type ChatLocateRowAnswer =
   | { readonly status: "waiting" }
-  | { readonly status: "found"; readonly ordinal: number }
+  | {
+      readonly status: "found";
+      readonly ordinal: number;
+      readonly row: LocatedRow | null;
+    }
+  | {
+      readonly status: "hidden";
+      readonly row: LocatedRow;
+      readonly lastListedOrdinal: number | null;
+    }
   | {
       readonly status: "missing";
       readonly cause: "absent" | "unsupported" | "failed";
@@ -103,88 +214,72 @@ const UNSUPPORTED: ChatLocateRowAnswer = {
 };
 const FAILED: ChatLocateRowAnswer = { status: "missing", cause: "failed" };
 
-/**
- * {@link useChatLocateRow}, keeping the difference between "not answered yet"
- * and "answered: no row". A jump does not need it - both time out quietly - but
- * a caller that must give up on a target the moment the host does (chat find's
- * index read) does.
- */
-export function useChatLocateRowAnswer(
-  args: ChatLocateRowArgs,
+// The epoch check is load-bearing rather than belt-and-braces: the cache key
+// stops a SUPERSEDED answer being re-served, and this stops an in-flight one
+// landing after the re-base that voided it. Falling back to `waiting` puts the
+// jump exactly where an unanswered one already is - waiting, and re-asked under
+// the new epoch by the key change.
+function locatedInEveryRow(
+  data: ChatLocateRowResponse,
+  epoch: number,
 ): ChatLocateRowAnswer {
-  const { chatId, epicId, epoch, target, poolStream } = args;
-  const client = useChatLocateRequester(args);
-  const fence = poolLocateQueryFence(poolStream);
-  const query = useHostQuery<HostRpcRegistry, "chat.locateRow">({
-    client,
-    method: "chat.locateRow",
-    // The disabled shape still needs well-typed params. A `block` locator with
-    // an empty id is never dispatched - `enabled` is false in exactly that
-    // case - and it keeps the key stable while no jump is outstanding.
-    params: {
-      epicId,
-      chatId,
-      target: target ?? { kind: "block", blockId: "" },
-    },
-    cacheKeyIdentity: [epoch, ...fence.identity],
-    ...fence.dispatchGuard,
-    options: {
-      enabled: target !== null && fence.open,
-      // A row's ordinal is not immutable - an earlier row appearing shifts it -
-      // but the answer is consumed within the same jump, and a jump re-issued
-      // later advances `requestId` and asks again. Caching across the tile's
-      // life would hand a stale position to a much later jump.
-      staleTime: 0,
-      gcTime: 0,
-      retry: false,
-    },
-  });
-  if (target === null) return WAITING;
-  if (!fence.open) return ABSENT;
-  const data = query.data;
-  if (data === undefined) {
-    if (!query.isError) return WAITING;
-    return query.error instanceof HostRpcError &&
-      query.error.code === "E_HOST_UNSUPPORTED"
-      ? UNSUPPORTED
-      : FAILED;
-  }
-  // A miss stands only once no new ask is in flight: a reader mounted to ask
-  // again finds the earlier miss still cached while its own request runs. (A
-  // rejection needs no such guard: asking again puts the query back to
-  // pending, out of its error.)
-  if (!data.found) return query.isFetching ? WAITING : ABSENT;
-  // The epoch check, and it is load-bearing rather than belt-and-braces: the
-  // cache key above stops a SUPERSEDED answer being re-served, and this stops an
-  // in-flight one landing after the re-base that voided it. Falling back to
-  // `waiting` puts the jump exactly where an unanswered one already is -
-  // waiting, and re-asked under the new epoch by the key change.
+  if (!data.found) return ABSENT;
   if (data.epoch !== epoch) return WAITING;
-  return { status: "found", ordinal: data.ordinal };
+  return { status: "found", ordinal: data.ordinal, row: null };
+}
+
+function locatedInFocused(
+  data: ChatLocateRowResponse,
+  epoch: number,
+  focused: FocusedLocate,
+): ChatLocateRowAnswer {
+  // A row can leave the view after the host answered. It keeps its ordinal, and
+  // there is nothing to load at it.
+  const leftOut = (ordinal: number): boolean =>
+    focused.skeleton.at(ordinal)?.focusedClass === "none";
+  if (!data.found) {
+    const hidden = data.hiddenInFocused;
+    if (hidden === undefined) return ABSENT;
+    if (hidden.epoch !== epoch) return WAITING;
+    const { rowId, blockId, lastListedOrdinal: last } = hidden;
+    return {
+      status: "hidden",
+      row: { rowId, blockId },
+      lastListedOrdinal: last === null || leftOut(last) ? null : last,
+    };
+  }
+  // Without a row id the ordinal counts every row, not the Focused ones.
+  if (data.rowId === undefined) return ABSENT;
+  const held = focused.skeleton.at(data.ordinal);
+  if (
+    data.epoch !== epoch ||
+    (held !== undefined && held.rowId !== data.rowId)
+  ) {
+    return WAITING;
+  }
+  const row = { rowId: data.rowId, blockId: data.blockId ?? null };
+  return leftOut(data.ordinal)
+    ? { status: "hidden", row, lastListedOrdinal: null }
+    : { status: "found", ordinal: data.ordinal, row };
 }
 
 function useChatLocateRequester(
   args: ChatLocateRowArgs,
 ): ChatLocateRowArgs["client"] {
-  const { chatId, client: chatHostClient, epicId } = args;
+  const chatHostClient = args.client;
   // Asked of the peer that serves this chat's transcript, the same one its
   // stream is open on: an ordinal is only meaningful in that peer's window.
-  const witnessedHostId = useChatServingHostId({
-    hostId: chatHostClient?.getActiveHostId() ?? "",
-    epicId,
-    chatId,
-  });
+  const chatHostId = chatHostClient?.getActiveHostId() ?? "";
   const servingHostId =
     args.poolStream === undefined
-      ? (args.servingHostId ?? witnessedHostId)
+      ? (args.servingHostId ?? chatHostId)
       : POOL_HOST_ID;
   return useMemo(
     () =>
-      chatHostClient === null ||
-      servingHostId === chatHostClient.getActiveHostId()
+      chatHostClient === null || servingHostId === chatHostId
         ? chatHostClient
         : chatHostClient.createRequesterForHostId(servingHostId),
-    [chatHostClient, servingHostId],
+    [chatHostClient, chatHostId, servingHostId],
   );
 }
 

@@ -586,6 +586,7 @@ function renderChip(
       <TooltipProvider>
         <WindowHostLatches startPageAwaitingHost={startPageAwaitingHost}>
           <ActiveHostWorkspaceControls
+            folderless={false}
             sandboxStaging={null}
             disabled={false}
             stagingKey={{ surface: "landing", hostId: null, draftId: null }}

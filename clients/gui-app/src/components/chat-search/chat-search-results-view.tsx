@@ -48,6 +48,8 @@ import { useChatSearchNavProps } from "@/components/chat-search/chat-search-keyb
 import { ChatSearchWaitNote } from "@/components/chat-search/chat-search-wait-note";
 import { ChatSearchLineageMark } from "@/components/chat-search/chat-search-lineage-mark";
 import { taskBadgeColor } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import { TRACY_ENTRY_LABEL } from "@/components/layout/tabs/use-tracy-entry";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { displayTitle } from "@/lib/display-title";
@@ -228,7 +230,7 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
             testId={undefined}
             variant={undefined}
           />
-          <ChatSearchWaitNote failing={false} />
+          <ChatSearchWaitNote failing={false} brief={null} />
         </div>
       ) : null}
     </div>
@@ -753,7 +755,9 @@ function TaskLabel(props: {
 }) {
   const { listed } = props;
   const registered = useRegisteredEpicTitle(props.epicId);
-  const title = registered ?? listed?.title ?? null;
+  // The task list leaves Tracy's task out, so its name comes from its id.
+  const tracy = useIsAssistantTask(props.epicId) ? TRACY_ENTRY_LABEL : null;
+  const title = tracy ?? registered ?? listed?.title ?? null;
   if (title === null || title.length === 0) return null;
   if (listed?.kind !== "factory") {
     return <span className="max-w-full truncate">{title}</span>;

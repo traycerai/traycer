@@ -39,10 +39,6 @@ import {
   DEFAULT_HISTORY_SEARCH,
   historySearchParamsSchema,
 } from "@/lib/history-search";
-import {
-  armHistoryModalScope,
-  useHistoryModalScopeStore,
-} from "@/lib/history-scope-handoff";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
@@ -221,7 +217,6 @@ beforeEach(() => {
     handoffPending: false,
   });
   useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
-  armHistoryModalScope("all");
 });
 
 afterEach(() => {
@@ -272,7 +267,7 @@ describe("useSystemPageBecomesModal", () => {
     setWindowWidth(PHONE_WIDTH);
     const epicPath = seedEpicTab();
     const router = buildRouter(
-      memoryHistory([epicPath, "/epics?historyQuery=foo&historyScope=tasks"]),
+      memoryHistory([epicPath, "/epics?historyQuery=foo"]),
       { hookMounted: true, hydrated: true },
     );
     render(<RouterProvider router={router} />);
@@ -293,7 +288,6 @@ describe("useSystemPageBecomesModal", () => {
       });
     });
     expect(useHistorySearchStore.getState().search.query).toBe("foo");
-    expect(useHistoryModalScopeStore.getState().scope).toBe("tasks");
     expect(useTabsStore.getState().systemTabs.history).toBeNull();
   });
 

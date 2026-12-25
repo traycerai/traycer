@@ -20,6 +20,7 @@ import { CommandPaletteRouterContext } from "@/components/command-palette/comman
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
+import { ownValue } from "@/lib/own-value";
 import { cn } from "@/lib/utils";
 import { chatSandboxStateLine } from "@/components/epic-canvas/renderers/chat-sandbox-state-line";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -42,7 +43,7 @@ import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   CHOOSE_ANOTHER_HOST,
-  restedDraftLine,
+  restedMessageLine,
   returnedSandboxMessageLine,
   stoppedAddBotLine,
   stoppedSandboxLine,
@@ -127,7 +128,12 @@ export function StoppedSandboxSendReceipts(): ReactNode {
   return (
     <>
       {receipts.map((receipt) => (
-        <StoppedReceipt key={receipt.id} receipt={receipt} tabId={null} />
+        <StoppedReceipt
+          key={receipt.id}
+          receipt={receipt}
+          tabId={null}
+          onBox={false}
+        />
       ))}
     </>
   );
@@ -138,6 +144,8 @@ export function StoppedSandboxSendReceiptStrip(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly chatId?: string;
+  /** The sends whose own tile in this tab says what became of them. */
+  readonly saidInTiles: readonly string[];
 }): ReactNode {
   const readingWidth = useReadingWidthStyle();
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
@@ -177,7 +185,8 @@ export function StoppedSandboxSendReceiptStrip(props: {
       }));
     };
   }, [key]);
-  if (receipts.length === 0) return null;
+  const said = receipts.filter(({ id }) => !props.saidInTiles.includes(id));
+  if (said.length === 0) return null;
   return (
     <div
       className={cn(
@@ -187,13 +196,47 @@ export function StoppedSandboxSendReceiptStrip(props: {
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
-      {receipts.map((receipt) => (
+      {said.map((receipt) => (
         <StoppedReceipt
           key={receipt.id}
           receipt={receipt}
           tabId={props.tabId}
+          onBox={false}
         />
       ))}
+    </div>
+  );
+}
+
+/**
+ * The receipt of one send, on the task's New bot box. With the message in that
+ * box there is no way back to it to offer. The box picks its host by itself as
+ * it opens, so a pick does not answer this line as it does the strip's.
+ */
+export function OpeningSendReceipt(props: {
+  readonly sendId: string;
+  readonly tabId: string;
+}): ReactNode {
+  const { sendId, tabId } = props;
+  const receipt = useStoppedSandboxSendReceiptStore(
+    (state) => ownValue(state.receipts, sendId) ?? null,
+  );
+  if (receipt === null) return null;
+  const offersStart =
+    receipt.kind === "stopped" && receipt.returned.kind === "task";
+  return (
+    <div role="status">
+      {offersStart ? (
+        <ReturnedSendReceipt
+          receipt={receipt}
+          tabId={tabId}
+          onBox
+          startSandbox={null}
+          sandboxLine={null}
+        />
+      ) : (
+        <StoppedReceipt receipt={receipt} tabId={tabId} onBox />
+      )}
     </div>
   );
 }
@@ -201,20 +244,24 @@ export function StoppedSandboxSendReceiptStrip(props: {
 function StoppedReceipt(props: {
   readonly receipt: StoppedSandboxSendReceipt;
   readonly tabId: string | null;
+  readonly onBox: boolean;
 }): ReactNode {
-  const { receipt, tabId } = props;
+  const { receipt, tabId, onBox } = props;
   if (receipt.kind === "stopped")
-    return <StoppedReceiptOwner receipt={receipt} tabId={tabId} />;
+    return (
+      <StoppedReceiptOwner receipt={receipt} tabId={tabId} onBox={onBox} />
+    );
   // A sandbox's own state is nobody's gesture: it is said in its task, never
   // in a toast.
   if (receipt.kind === "rested" || receipt.kind === "ended")
     return tabId === null ? null : (
-      <SandboxStateReceipt receipt={receipt} tabId={tabId} />
+      <SandboxStateReceipt receipt={receipt} tabId={tabId} onBox={onBox} />
     );
   return (
     <ReturnedSendReceipt
       receipt={receipt}
       tabId={tabId}
+      onBox={onBox}
       startSandbox={null}
       sandboxLine={null}
     />
@@ -228,16 +275,20 @@ function SandboxStateReceipt(props: {
     { readonly kind: "rested" | "ended" }
   >;
   readonly tabId: string;
+  readonly onBox: boolean;
 }): ReactNode {
-  const { receipt } = props;
+  const { receipt, onBox } = props;
   const state = useChatSandboxState(receipt.epicId, receipt.hostId, false);
   const { line } = resolveChatSandbox(state, RECEIPT_VIEWER);
   const taskMessageLine = useRestedTaskMessageLine(receipt.epicId);
+  const inTask = receipt.returned.kind === "task";
   // That line says this and where the message is: the task strip shows it.
-  if (receipt.returned.kind === "task" && taskMessageLine !== null) return null;
+  if (inTask && taskMessageLine !== null && !onBox) return null;
   let sandboxLine: ReactNode = null;
+  if (line !== null && state.kind === "resting" && inTask && onBox)
+    sandboxLine = <span>{restedMessageLine(line.text, false)}</span>;
   // A state not known here says nothing of this task: the receipt's sentence does.
-  if (line !== null && state.kind !== "pending") {
+  else if (line !== null && state.kind !== "pending") {
     // Only a message put away in Drafts needs saying: one back in the
     // composer is in plain sight.
     const inDrafts =
@@ -245,7 +296,9 @@ function SandboxStateReceipt(props: {
     const slot = chatSandboxStateLine(line, null);
     sandboxLine = (
       <>
-        {line.place === "footer" ? <ChatSandboxFooter line={line} /> : null}
+        {line.place === "footer" ? (
+          <ChatSandboxFooter line={line} typingStarts={false} />
+        ) : null}
         {slot === null || inDrafts ? null : (
           <>
             <span>{slot.line}</span>
@@ -257,7 +310,7 @@ function SandboxStateReceipt(props: {
             </TabHostContext.Provider>
           </>
         )}
-        {inDrafts ? <span>{restedDraftLine(line.text)}</span> : null}
+        {inDrafts ? <span>{restedMessageLine(line.text, true)}</span> : null}
       </>
     );
   }
@@ -265,6 +318,7 @@ function SandboxStateReceipt(props: {
     <ReturnedSendReceipt
       receipt={receipt}
       tabId={props.tabId}
+      onBox={onBox}
       startSandbox={null}
       sandboxLine={sandboxLine}
     />
@@ -277,6 +331,7 @@ const RECEIPT_VIEWER = {
   canEdit: false,
   ownedByViewer: false,
   environmentOwned: false,
+  startAsked: false,
 } as const;
 
 /** Capture the host-bound mutation here; a background toast renders outside that provider. */
@@ -286,6 +341,7 @@ function StoppedReceiptOwner(props: {
     { readonly kind: "stopped" }
   >;
   readonly tabId: string | null;
+  readonly onBox: boolean;
 }): ReactNode {
   const { receipt } = props;
   const row = useSandboxList().data?.sandboxes.find(
@@ -362,6 +418,8 @@ function canOpenReturnedTask(receipt: StoppedSandboxSendReceipt): boolean {
 function ReturnedSendReceipt(props: {
   readonly receipt: StoppedSandboxSendReceipt;
   readonly tabId: string | null;
+  /** Drawn on the task's New bot box: see `OpeningSendReceipt`. */
+  readonly onBox: boolean;
   readonly startSandbox: {
     readonly start: () => void;
     readonly pending: boolean;
@@ -403,11 +461,18 @@ function ReturnedSendReceipt(props: {
     (state) =>
       state.draftPatchesByEpicId[receipt.epicId]?.returnedSandbox ?? null,
   );
-  const inAddBot =
-    useTaskHasNoChats(receipt.epicId) &&
-    receipt.returned.kind === "task" &&
-    props.tabId !== null;
-  const currentPicks = stoppedReceiptPicks(receipt.epicId, pins, stages);
+  const inUnseenBox =
+    receipt.returned.kind === "task" && props.tabId !== null && !props.onBox;
+  const inAddBot = useTaskHasNoChats(receipt.epicId) && inUnseenBox;
+  const placedHost = useNewConversationModalStore(
+    (state) => state.draftPatchesByEpicId[receipt.epicId]?.placedHost,
+  );
+  const currentPicks = stoppedReceiptPicks(
+    receipt.epicId,
+    pins,
+    stages,
+    placedHost,
+  );
   const readAt = sandboxListReadSentAt(sandboxList.data);
   const sandboxId =
     receipt.kind === "cancelled" || receipt.kind === "recovered"
@@ -415,6 +480,7 @@ function ReturnedSendReceipt(props: {
       : receipt.sandboxId;
   const picksChanged =
     receipt.kind !== "recovered" &&
+    !props.onBox &&
     receiptPicksMoved(receipt, currentPicks, taskReturned);
   const row = sandboxList.data?.sandboxes.find(
     (sandbox) => sandbox.id === sandboxId,
@@ -476,9 +542,7 @@ function ReturnedSendReceipt(props: {
     receipt.returned.kind === "landing-draft" ||
     // Back in this task's composer: the way back to it, where Stop's
     // Choose another host is not offered.
-    (receipt.returned.kind === "task" &&
-      props.tabId !== null &&
-      startSandbox === null);
+    (inUnseenBox && startSandbox === null);
   const hasActions = showOpenDraft || startSandbox !== null;
   const receiptSentence =
     receipt.kind === "stopped"

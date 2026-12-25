@@ -32,6 +32,7 @@ import {
   type TombstonedProfileResolver,
 } from "@/components/chat/use-tombstoned-profile-label";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { RecordRestsContext } from "@/components/epic-canvas/surface-host/record-rests-context";
 import {
   TabHostContext,
   useTabHostId,
@@ -132,6 +133,7 @@ export interface LiveRestoredComposerSlot {
 
 const noActiveTurn = () => null;
 const draftBlobNotConfirmed = () => false;
+const supplyNoFiles = () => null;
 const noLowerRowsAnswer = () => undefined;
 
 function pendingComposerInput(
@@ -161,6 +163,7 @@ function pendingComposerInput(
     autoPermissionModeProtocolSupported: null,
     ultracodeProtocolSupported: false,
     getDraftBlobBridgeSupported: draftBlobNotConfirmed,
+    supplyFiles: supplyNoFiles,
     getActiveTurnForSteer: noActiveTurn,
     editingQueueItemId: null,
     onCancelQueueEdit: null,
@@ -191,6 +194,8 @@ function createComposerPlacement(
     binding,
     pendingDraft: {
       mayEdit: binding.mayEdit,
+      mayKeep: binding.mayKeep,
+      awaitsChat: () => !settled && binding.mayEdit(),
       onConfirmation(callback) {
         confirm = callback;
         return () => {
@@ -290,11 +295,11 @@ export function RestoredChatComposerOwner(
     placement,
     refused,
   ]);
-  const { input, hideDock, liveInert, dockInert } = restoredDockPresentation(
+  const { input, hideDock, rowsInert, dockInert } = restoredDockPresentation(
     props,
     placement,
     live,
-    verdict,
+    { verdict, resting: use(RecordRestsContext) },
   );
   return (
     <RestoredComposerContext value={owner}>
@@ -304,7 +309,7 @@ export function RestoredChatComposerOwner(
           binding={binding}
           hidden={hideDock}
           dockInert={dockInert}
-          rowsInert={liveInert}
+          rowsInert={rowsInert}
           onDock={setDock}
           onDockRows={setDockRows}
           contexts={live?.contexts ?? inherited}
@@ -326,6 +331,11 @@ export type OpeningComposerPreLive = Pick<
   | "onSubmitMessage"
   | "topSpacing"
   | "restoredDraft"
+  | "sendDisabled"
+  | "sendDisabledHint"
+  | "sendDisabledNotice"
+  | "activeTurnStatus"
+  | "stopDisabled"
 >;
 
 /**
@@ -397,12 +407,6 @@ export function OpeningChatComposerOwner(props: {
             ...pendingComposerInput(binding),
             ...preLive,
             restoredDraft: preLive.restoredDraft,
-            sendDisabled: false,
-            // The first message is on its way, as a running turn: Stop is
-            // drawn as one, and it is inert until the chat's own box, which
-            // can act on it, takes the box's place.
-            activeTurnStatus: "running",
-            stopDisabled: false,
           },
     [binding, preLive],
   );
@@ -459,6 +463,10 @@ function ComposerDockPane(props: {
     onDock,
     onDockRows,
   } = props;
+  // A record that rests is `aria-hidden` for its dock too. The dock's own would
+  // restyle much of the record with each switch: some rules look for an
+  // `aria-hidden` with `:has()`, as a button group's do.
+  const hiddenByItself = hidden && !use(RecordRestsContext);
   const dropClaim = contexts.drop?.claim;
   const drop = useMemo<ComposerDropScopeBinding | null>(() => {
     if (dropClaim === undefined) return null;
@@ -470,10 +478,10 @@ function ComposerDockPane(props: {
     <div
       data-chat-pane=""
       data-restored-chat-dock-pane=""
-      aria-hidden={hidden || undefined}
+      aria-hidden={hiddenByItself || undefined}
       className={cn(
         "pointer-events-none absolute inset-x-0 bottom-0 z-10 h-full [container-type:size]",
-        hidden && "invisible",
+        hiddenByItself && "invisible",
       )}
       style={{ height: "anchor-size(--restored-chat-pane height, 100%)" }}
     >
@@ -580,18 +588,24 @@ function restoredDockPresentation(
   props: RestoredChatComposerOwnerProps,
   placement: RestoredComposerPlacement | null,
   live: LiveRestoredComposerSlot | null,
-  verdict: "pending" | "confirmed" | "refused",
+  state: {
+    readonly verdict: "pending" | "confirmed" | "refused";
+    readonly resting: boolean;
+  },
 ) {
-  const { binding, livePresented, showPending } = props;
+  const { binding, livePresented, liveReadOnly, showPending } = props;
+  const { verdict, resting } = state;
   const pending = verdict === "pending";
-  const liveReadOnly = props.liveReadOnly || !livePresented;
   // Let a composed word finish while the live write controls are held.
-  const liveInert =
-    (liveReadOnly || (pending && !props.maySettle)) && !props.composing;
+  const rowsInert =
+    (liveReadOnly ||
+      (!livePresented && !resting) ||
+      (pending && !props.maySettle)) &&
+    !props.composing;
   return {
     hideDock: !pending && !livePresented,
-    liveInert,
-    dockInert: liveInert && !pending,
+    rowsInert,
+    dockInert: rowsInert && !pending,
     input:
       binding === null || placement === null
         ? null
@@ -601,8 +615,8 @@ function restoredDockPresentation(
             verdict,
             pendingDraft: placement.pendingDraft,
             showPending,
-            liveReadOnly,
-            inertForHostChange: livePresented && liveInert,
+            liveReadOnly: liveReadOnly || !livePresented,
+            inertForHostChange: livePresented && rowsInert,
           }),
   };
 }
@@ -727,9 +741,11 @@ function RestoredLowerRows(props: {
   return dockRows === null ? null : createPortal(children, dockRows);
 }
 
+export type RestoredChatVerdict = "pending" | "writable" | "refused";
+
 export function RestoredChatComposerSnapshot(props: {
   readonly tile: StartupChatTile;
-  readonly verdict: "pending" | "writable" | "refused";
+  readonly verdict: RestoredChatVerdict;
 }): null {
   const owner = use(RestoredComposerContext);
   const { verdict, tile } = props;
@@ -743,17 +759,23 @@ export function RestoredChatComposerSnapshot(props: {
 export function RestoredChatLiveVerdict(props: {
   readonly tile: StartupChatTile;
   readonly hostId: string;
+  /** The host whose chat takes the draft now. */
+  readonly draftHostId: string | undefined;
   readonly handle: ChatSessionStoreHandle;
+  /** What the box over a dropped chat's copy makes of the draft, else `null`. */
+  readonly droppedChatBox: RestoredChatVerdict | null;
   readonly isCopy: boolean;
   readonly readOnlyReason: ChatReadOnlyReason | null;
   readonly messageInput: boolean;
 }): ReactNode {
-  const { handle, hostId, isCopy, readOnlyReason, messageInput, tile } = props;
+  const { handle, droppedChatBox, isCopy, readOnlyReason, messageInput, tile } =
+    props;
   // Another host can show the chat without answering for this local draft.
-  const local = handle.servingHostId === hostId;
+  const local = props.draftHostId === props.hostId;
   const verdict = useStore(handle.store, (state) =>
     resolveRestoredChatLiveVerdict(state, {
       local,
+      droppedChatBox,
       isCopy,
       readOnlyReason,
       messageInput,
@@ -766,11 +788,12 @@ function resolveRestoredChatLiveVerdict(
   state: ChatSessionState,
   options: {
     readonly local: boolean;
+    readonly droppedChatBox: RestoredChatVerdict | null;
     readonly isCopy: boolean;
     readonly readOnlyReason: ChatReadOnlyReason | null;
     readonly messageInput: boolean;
   },
-): "pending" | "writable" | "refused" {
+): RestoredChatVerdict {
   const accessVerdict = effectiveChatAccessVerdict(state);
   if (accessVerdict.kind === "inapplicable") return "refused";
   if (!options.local) return "pending";
@@ -779,6 +802,12 @@ function resolveRestoredChatLiveVerdict(
       state.fatalClose.restartIntent !== undefined
       ? "pending"
       : "refused";
+  }
+  if (options.droppedChatBox !== null) {
+    if (!hasCurrentSnapshot(state)) return "pending";
+    return options.messageInput
+      ? options.droppedChatBox
+      : restoredVerdictForSnapshotAccess(accessVerdict, false);
   }
   if (isTerminalAccessRefusal(accessVerdict)) return "refused";
   if (!hasCurrentSnapshot(state)) return "pending";
@@ -801,7 +830,7 @@ function isTerminalAccessRefusal(accessVerdict: ChatAccessVerdict): boolean {
 function restoredVerdictForSnapshotAccess(
   accessVerdict: ChatAccessVerdict,
   composerOpen: boolean,
-): "pending" | "writable" | "refused" {
+): RestoredChatVerdict {
   switch (accessVerdict.kind) {
     case "pending":
     case "unavailable":

@@ -7,6 +7,7 @@ import {
   defineConfig,
   normalizePath,
   type HtmlTagDescriptor,
+  type Rolldown,
   type UserConfig,
 } from "vite";
 import { asciiOnlyOutput } from "../gui-app/vite/ascii-only-output";
@@ -15,6 +16,7 @@ import { sandboxAssets } from "../gui-app/vite/sandbox-assets";
 import { unicodeLicense } from "../gui-app/vite/unicode-license";
 import { reactCompilerPlugin } from "./scripts/react-compiler-plugin";
 import { CONTENT_SECURITY_POLICY } from "./src/shared/content-security-policy";
+import { START_FILES_ID } from "./src/shared/start-files";
 
 const rendererEnvPrefix = [
   "VITE_APP_",
@@ -25,6 +27,29 @@ const rendererEnvPrefix = [
   "VITE_TRAYCER_OSS_REPO",
   "VITE_TRAYCER_SIGN_IN_URL",
 ];
+
+/**
+ * The file of `start`, every file it imports, directly or not, and their
+ * stylesheets.
+ */
+function staticFiles(
+  bundle: Rolldown.OutputBundle,
+  start: Rolldown.OutputChunk,
+): ReadonlySet<string> {
+  const files = new Set<string>();
+  const add = (chunk: Rolldown.OutputChunk): void => {
+    if (files.has(chunk.fileName)) return;
+    files.add(chunk.fileName);
+    for (const fileName of chunk.viteMetadata?.importedCss ?? [])
+      files.add(fileName);
+    for (const fileName of chunk.imports) {
+      const imported = bundle[fileName];
+      if (imported?.type === "chunk") add(imported);
+    }
+  };
+  add(start);
+  return files;
+}
 
 /**
  * Desktop renderer Vite config.
@@ -106,22 +131,40 @@ export default defineConfig((): UserConfig => {
           order: "post",
           handler(_html, { bundle }): HtmlTagDescriptor[] {
             if (bundle === undefined) return [];
-            const chunk = Object.values(bundle).find(
-              (output) =>
-                output.type === "chunk" &&
-                output.moduleIds.includes(rendererApp),
+            const chunks = Object.values(bundle).filter(
+              (output) => output.type === "chunk",
             );
-            if (chunk === undefined) return [];
-            // Fetch and parse alongside preference IPC. The dynamic import
-            // still evaluates the app only after the preference store opens.
+            const entry = chunks.find((chunk) => chunk.isEntry);
+            const app = chunks.find((chunk) =>
+              chunk.moduleIds.includes(rendererApp),
+            );
+            if (entry === undefined || app === undefined)
+              throw new Error("The build has no file for the page or its app");
+            // The page has its own script and what that imports already.
+            const onPage = staticFiles(bundle, entry);
+            const others = [...staticFiles(bundle, app)].filter(
+              (fileName) => fileName !== app.fileName && !onPage.has(fileName),
+            );
+            const link = (fileName: string): HtmlTagDescriptor => ({
+              tag: "link",
+              attrs: {
+                ...(fileName.endsWith(".css")
+                  ? { rel: "preload", as: "style" }
+                  : { rel: "modulepreload" }),
+                crossorigin: true,
+                href: `./${fileName}`,
+              },
+            });
+            // Fetched and compiled alongside preference IPC; the dynamic
+            // import still runs them only after the preference store opens.
+            // The page itself fetches the app's own file, and its script the
+            // files that one imports (`fetch-start-files.ts`).
             return [
+              { ...link(app.fileName), injectTo: "head" },
               {
-                tag: "link",
-                attrs: {
-                  rel: "modulepreload",
-                  crossorigin: true,
-                  href: `./${chunk.fileName}`,
-                },
+                tag: "template",
+                attrs: { id: START_FILES_ID },
+                children: others.map(link),
                 injectTo: "head",
               },
             ];
@@ -145,9 +188,9 @@ export default defineConfig((): UserConfig => {
       // Emitted JS as pure ASCII: one character above U+00FF makes the engine
       // keep a whole chunk's source as UTF-16 (see the plugin).
       asciiOnlyOutput(),
-      // CI's `build` check sets TRAYCER_REACT_COMPILER_CACHE_DIR so a build
-      // compiles only the modules that changed; a release build leaves it
-      // unset and compiles every module.
+      // CI's `build` check and the dev server (`scripts/dev/dev-stack.cjs`)
+      // set TRAYCER_REACT_COMPILER_CACHE_DIR and compile only the modules that
+      // changed; a release build leaves it unset and compiles every module.
       reactCompilerPlugin({
         compilerOptions: {},
         cacheDir: process.env.TRAYCER_REACT_COMPILER_CACHE_DIR,
@@ -200,6 +243,17 @@ export default defineConfig((): UserConfig => {
                 tags: ["$initial"],
                 priority: startupRoots.length + 1,
               },
+              // Each of these builds large tables as it loads. V8 compiles a
+              // chunk's whole start code to machine code once a loop in it runs
+              // long, and keeps that for the life of the window. In chunks of
+              // their own they leave the app's start code out of it. One chunk
+              // each, because the entry needs the first two and would wait for
+              // the third as well if they shared one.
+              ...["posthog-js", "fflate", "tldts"].map((library, index) => ({
+                name: `startup-${library}`,
+                test: new RegExp(`[\\\\/]node_modules[\\\\/]${library}[\\\\/]`),
+                priority: startupRoots.length + 2 + index,
+              })),
               ...startupRoots.map(([name, root], index) => ({
                 name,
                 test: (id: string) => id === normalizePath(root),
@@ -219,7 +273,9 @@ export default defineConfig((): UserConfig => {
       // watcher, so UI edits never reload the Electron window until a
       // manual restart. Default dev keeps live reload (`hmr: true`).
       hmr: noWatch ? false : true,
-      watch: noWatch ? null : undefined,
+      // Tailwind adds every file it scans to the watcher, and half of gui-app's
+      // are tests, which the app never loads.
+      watch: noWatch ? null : { ignored: ["**/__tests__/**"] },
       // Stand-in soundtrack stems served from outside every repository
       // (`gui-app/src/lib/soundtrack/dev-manifest.ts`). Same origin, because the
       // renderer's CSP admits no other plain-http origin and a plain file server

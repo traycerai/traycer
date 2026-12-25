@@ -1,5 +1,6 @@
 import { usePoolSandboxDefault } from "@/components/composer/use-pool-sandbox-default";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { useLandingDraftHostPin } from "@/hooks/host/use-composer-surface-host-pin";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 import {
@@ -21,6 +22,15 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AuthService } from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host";
+import {
+  accountFactsOverride,
+  resetAccountFacts,
+} from "@/hooks/host/__tests__/new-task-host-seams";
+import {
+  VIEWER,
+  computerOption,
+} from "@/lib/composer/__tests__/new-task-host-fixture";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT } from "@traycer/protocol/host/sandbox-control";
@@ -121,6 +131,9 @@ import { swapTerminalRequest } from "@/lib/sandboxes/pending-stage-storage";
 import {
   composerSurfaceKey,
   landingDraftOwnSurfaceKey,
+  newBotSurfaceKey,
+  newConversationSurfaceKey,
+  useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import {
   harness as stagedRunHarness,
@@ -152,6 +165,19 @@ vi.mock(
     useTeamBundleBalances: () => (teamId: string) =>
       mocks.teamBalancesMc.get(teamId) ?? null,
   }),
+);
+
+// The real order for a new task runs over the stores; only the account
+// reads that need the app's providers are replaced.
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newBotHostModule(),
+);
+vi.mock("@/lib/composer/new-bot-account-facts", async (importOriginal) =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newAccountFactsModule(await importOriginal()),
 );
 
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
@@ -206,9 +232,11 @@ vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
   ) =>
     selector({
       chats: {
+        allIds: ["agent-26"],
         byId: {
           "agent-26": {
             id: "agent-26",
+            hostId: null,
             title: "Create Sandbox e2e-sbx-agent26",
           },
         },
@@ -226,8 +254,13 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 /** The query client the shape sheet's readiness read needs, one per mounted tree. */
 function QueryProviders(props: { readonly children: ReactNode }): ReactNode {
   const [client] = useState(() => new QueryClient());
+  const [runnerHost] = useState(() => createFakeRunnerHost({}));
   return (
-    <QueryClientProvider client={client}>{props.children}</QueryClientProvider>
+    <RunnerHostContext.Provider value={runnerHost}>
+      <QueryClientProvider client={client}>
+        {props.children}
+      </QueryClientProvider>
+    </RunnerHostContext.Provider>
   );
 }
 
@@ -517,24 +550,42 @@ beforeEach(() => {
     byHost: {},
     lastConfigurationByHost: {},
   });
-  useAuthStore.setState({
-    status: "signed-in",
-    contextMetadata: { userId: "u1", username: "ada" },
-  });
+  signInAs("u1", "ada");
   latest = null;
 });
 
 afterEach(() => {
   cleanup();
-  useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  resetAccountFacts();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
 });
+
+/** The signed-in account, as the context and the profile the fleet is matched against. */
+function signInAs(userId: string, username: string): void {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId, username },
+    profile: { userId, userName: username, email: "", avatarUrl: null },
+  });
+}
+
+/** What the landing composer feeds `usePoolSandboxDefault`: the host it resolved cannot take work, and the order for a new task names none. */
+function useLandingSuggestion(draftId: string | null): boolean {
+  const pin = useLandingDraftHostPin(draftId);
+  const unavailable = usePoolComputerUnavailable(pin.resolvedHostId);
+  return unavailable && pin.nothingCanTake;
+}
 
 function PoolPicker(props: {
   readonly hasDraft: boolean;
   readonly computer: HostScopeOption;
   readonly landingDraftId: string | null;
 }) {
-  const unavailable = usePoolComputerUnavailable(null);
+  const unavailable = useLandingSuggestion(props.landingDraftId);
   usePoolSandboxDefault({
     hosts: [props.computer],
     surfaceKey: SURFACE,
@@ -543,6 +594,7 @@ function PoolPicker(props: {
     pinnedHostId: null,
     unavailable,
     hasDraft: props.hasDraft,
+    thisComputerAllowed: true,
   });
   return <StagingPickerHarness hosts={[]} />;
 }
@@ -567,17 +619,11 @@ describe("a pool composer", () => {
     );
     expect(readStagedSandbox(SURFACE)).toBeNull();
     act(() => {
-      useAuthStore.setState({
-        contextMetadata: { userId: "other", username: "Other" },
-      });
+      signInAs("other", "Other");
       authority.publishRegistry([]);
     });
     expect(readStagedSandbox(SURFACE)).toBeNull();
-    act(() =>
-      useAuthStore.setState({
-        contextMetadata: { userId: "u1", username: "ada" },
-      }),
-    );
+    act(() => signInAs("u1", "ada"));
     expect(staging().composer.stagedConfigurationKey).toBe("personal");
     act(() => {
       void staging().composer.onPickHost(LAPTOP);
@@ -639,6 +685,10 @@ describe("a pool composer", () => {
       authority.publishFleet([returningLaptop], MEMORY_HOST);
       authority.connectComputer(MEMORY_HOST);
       authority.publishRegistry([MEMORY_HOST]);
+      accountFactsOverride.current = {
+        hosts: [computerOption(MEMORY_HOST, "me", false)],
+        viewerId: VIEWER,
+      };
     });
     expect(authority.snapshot().servingPeer?.kind).toBe("pool");
     expect(authority.snapshot().leases).toContainEqual(
@@ -2320,7 +2370,7 @@ describe("a draft with a saved terminal request, over a pool suggestion", () => 
         ? ownKey
         : WINDOW,
     );
-    const unavailable = usePoolComputerUnavailable(null);
+    const unavailable = useLandingSuggestion(props.draftId);
     useLandingReturnedSandbox(surfaceKey, props.draftId, props.active);
     usePoolSandboxDefault({
       hosts: [LAPTOP],
@@ -2330,6 +2380,7 @@ describe("a draft with a saved terminal request, over a pool suggestion", () => 
       pinnedHostId: null,
       unavailable,
       hasDraft: props.hasDraft,
+      thisComputerAllowed: true,
     });
     return null;
   }
@@ -3062,6 +3113,37 @@ describe("the allowance block under a stage", () => {
 
     expect(useStagedSandboxStore.getState().bySurface[SURFACE]).toBeUndefined();
   });
+
+  it.each([
+    {
+      staged: "the task's own sandbox",
+      pinned: STOPPED.hostId,
+      left: undefined,
+    },
+    { staged: "another sandbox", pinned: AWAKE.hostId, left: AWAKE.hostId },
+  ])(
+    "takes a sleeping sandbox's pin off with the stage when it is $staged",
+    ({ pinned, left }) => {
+      const surfaceKey = newConversationSurfaceKey("epic-1");
+      const pin = newBotSurfaceKey("epic-1");
+      render(<Harness surfaceKey={surfaceKey} hosts={[LAPTOP, STOPPED]} />);
+      act(() => {
+        void staging().composer.onPickHost(STOPPED);
+      });
+      act(() =>
+        useSurfaceHostSelectionStore.getState().setSelection(pin, pinned),
+      );
+      expect(readStagedSandbox(surfaceKey)).not.toBeNull();
+
+      act(() => staging().chooseAnotherHost?.());
+
+      expect(readStagedSandbox(surfaceKey)).toBeNull();
+      expect(useSurfaceHostSelectionStore.getState().selections[pin]).toBe(
+        left,
+      );
+      useSurfaceHostSelectionStore.getState().setSelection(pin, null);
+    },
+  );
 
   it("says Use another host when the list has no row for it", () => {
     shortAllowanceBlock([]);

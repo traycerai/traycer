@@ -5,6 +5,7 @@ import {
   nextFrames,
   wheelsDelivered,
 } from "./support/fixtures";
+import { installFrameReader } from "./support/painted-frames";
 
 /**
  * A kept thread that changed while it was hidden is right in the FIRST frame
@@ -65,6 +66,11 @@ declare global {
       readonly frames: PaintedFrame[];
       running: boolean;
     };
+    /** One line in the transcript, and one in a shadow root there. */
+    __evenFades: HTMLElement[] | undefined;
+    /** Each end the page told of a fade: the line's place in `__evenFades`, and when. */
+    __fadeEnds: Array<{ readonly line: number; readonly at: number }>;
+    __keyboardFrames: Promise<readonly KeyboardFrame[]>;
   }
 }
 
@@ -75,6 +81,9 @@ const LONG_STEPS = 40;
 const WATCHED_FRAMES = 20;
 const FADE_MS = 300;
 const OPENED_PX = 120;
+const EVEN_FADE_MS = 3000;
+/** The longest a fade may take to begin after its change. */
+const LATE_MS = 150;
 /** A text size a person can choose that is not the app's own. */
 const CHOSEN_TEXT_SIZE = 19;
 const RESIZED_BY = { width: 60, height: 160 } as const;
@@ -89,11 +98,29 @@ const DEVICES = [
 type Device = (typeof DEVICES)[number];
 
 async function show(page: Page, name: ThreadName): Promise<void> {
+  await switched(page, async () => {
+    const { x, y } = await centreOf(page.getByTestId(`strip-${name}`));
+    await page.mouse.click(x, y);
+  });
+}
+
+/**
+ * Switches with no pointer. Once a pointer has been on the page the browser
+ * lays the page out before the next frame to find what is under it, which puts
+ * right what the first frame would show by itself.
+ */
+async function showByKey(page: Page, name: ThreadName): Promise<void> {
+  await switched(page, async () => {
+    await page.getByTestId(`strip-${name}`).focus();
+    await page.keyboard.press("Enter");
+  });
+}
+
+async function switched(page: Page, press: () => Promise<void>): Promise<void> {
   const before = await page.evaluate(() =>
     window.__switchProbe.paintedSwitches(),
   );
-  const { x, y } = await centreOf(page.getByTestId(`strip-${name}`));
-  await page.mouse.click(x, y);
+  await press();
   await page.waitForFunction(
     (count) => window.__switchProbe.paintedSwitches() > count,
     before,
@@ -103,12 +130,22 @@ async function show(page: Page, name: ThreadName): Promise<void> {
 
 /** Loads the page, mounts both threads, and leaves the long one shown and at rest. */
 async function open(page: Page, device: Device, query: string): Promise<void> {
+  await openBy(show, page, device, query);
+}
+
+async function openBy(
+  showThread: typeof show,
+  page: Page,
+  device: Device,
+  query: string,
+): Promise<void> {
   await page.setViewportSize(device.size);
   await page.goto(
     `${fixture("kept-thread-switch")}?steps=${String(LONG_STEPS)}${device.query}${query}`,
   );
   await page.waitForFunction(() => window.__switchProbe.ready());
-  await show(page, "long");
+  if ((await page.evaluate(() => window.__switchProbe.shown())) !== "long")
+    await showThread(page, "long");
   await expect
     .poll(() =>
       page.evaluate(() =>
@@ -247,6 +284,80 @@ function expectReadingHeld(
   ).toEqual([]);
 }
 
+/** When, on the browser's own animation clock, the fades began and turned back. */
+interface EvenFade {
+  readonly begun: number;
+  readonly turned: number | null;
+}
+
+/** What one painted frame showed, read inside the frame (`framesByKeyboard`). */
+interface KeyboardFrame {
+  /** The browser's own animation clock in this frame. */
+  readonly at: number;
+  readonly fromEnd: number;
+  /** Of the two lines that fade (`putEvenFades`), or none. */
+  readonly opacities: readonly number[];
+}
+
+const EVEN_FADES: ReadonlyArray<{
+  readonly when: string;
+  readonly ms: number;
+  readonly run: (page: Page) => Promise<EvenFade>;
+}> = [
+  {
+    when: "begun while hidden",
+    ms: EVEN_FADE_MS,
+    run: async (page) => {
+      await showByKey(page, "short");
+      const begun = await fadeEvenlyTo(page, 0);
+      await animationClockReaches(page, begun + EVEN_FADE_MS / 4);
+      return { begun, turned: null };
+    },
+  },
+  {
+    when: "turned back while hidden",
+    ms: EVEN_FADE_MS,
+    run: async (page) => {
+      await showByKey(page, "short");
+      const begun = await fadeEvenlyTo(page, 0);
+      await animationClockReaches(page, begun + EVEN_FADE_MS / 4);
+      const turned = await fadeEvenlyTo(page, 1);
+      await animationClockReaches(page, turned + EVEN_FADE_MS / 10);
+      return { begun, turned };
+    },
+  },
+  {
+    when: "begun just before the chat was left",
+    ms: EVEN_FADE_MS,
+    run: async (page) => {
+      const begun = await fadeEvenlyTo(page, 0);
+      await showByKey(page, "short");
+      await animationClockReaches(page, begun + EVEN_FADE_MS / 4);
+      return { begun, turned: null };
+    },
+  },
+  {
+    when: "begun and over while hidden",
+    ms: FADE_MS,
+    run: async (page) => {
+      await showByKey(page, "short");
+      const begun = await fadeEvenlyTo(page, 0);
+      await animationClockReaches(page, begun + FADE_MS + LATE_MS);
+      return { begun, turned: null };
+    },
+  },
+  {
+    when: "begun just before the chat was left and over while hidden",
+    ms: FADE_MS,
+    run: async (page) => {
+      const begun = await fadeEvenlyTo(page, 0);
+      await showByKey(page, "short");
+      await animationClockReaches(page, begun + FADE_MS + LATE_MS);
+      return { begun, turned: null };
+    },
+  },
+];
+
 for (const device of DEVICES) {
   test.describe(device.device, () => {
     for (const [place, query] of [
@@ -275,6 +386,21 @@ for (const device of DEVICES) {
         ).toEqual([]);
       });
     }
+
+    // The first showing of a task mounts it while the long thread is on its way
+    // out (`?opensShort=left`), and measures every place on the canvas again.
+    test("left by the first showing of another task: the row they read has not moved", async ({
+      page,
+    }) => {
+      await open(page, device, "&opensShort=left");
+      const reading = await readInTheMiddle(page);
+      await show(page, "short");
+      await nextFrames(page, 3);
+      expectReadingHeld(
+        await framesOfReturn(page, { rowKey: reading.rowKey, marker: "" }),
+        reading,
+      );
+    });
 
     for (const { kind, name, tall } of LATE_CONTENT) {
       test(`${name} that arrives while hidden: a follower comes back at the end`, async ({
@@ -345,11 +471,7 @@ for (const device of DEVICES) {
         await themeColor(page, before.classes),
       );
       await show(page, "short");
-      await page.evaluate(
-        (size) => window.__switchProbe.chooseLook("dark", size),
-        CHOSEN_TEXT_SIZE,
-      );
-      await nextFrames(page, 3);
+      await chooseLook(page, "dark", CHOSEN_TEXT_SIZE);
       const color = await themeColor(page, before.classes);
       expect(color, "the theme changed").not.toBe(before.color);
       const size = (before.size * CHOSEN_TEXT_SIZE) / before.appSize;
@@ -390,7 +512,277 @@ for (const device of DEVICES) {
       ).toEqual([]);
       expectAtTheEnd(frames);
     });
+
+    test("a larger text chosen while hidden: a follower comes back at the end by the keyboard", async ({
+      page,
+    }) => {
+      await openBy(showByKey, page, device, "");
+      await showByKey(page, "short");
+      await chooseLook(page, "dark", CHOSEN_TEXT_SIZE);
+      const frames = await framesByKeyboard(page);
+      expect(
+        frames.filter(({ fromEnd }) => fromEnd > STRICT_BOTTOM_PX),
+        "every painted frame is at the end",
+      ).toEqual([]);
+    });
+
+    for (const { when, ms, run } of EVEN_FADES) {
+      test(`a fade that changes no size, ${when}, is in its place from the first frame`, async ({
+        page,
+      }) => {
+        await openBy(showByKey, page, device, "");
+        await putEvenFades(page, ms);
+        const fade = await run(page);
+        const frames = await framesByKeyboard(page);
+        const wrong = frames.filter(
+          ({ at, opacities }) =>
+            opacities.length !== 2 ||
+            opacities.some(
+              (opacity) =>
+                Math.abs(opacity - evenOpacity(fade, ms, at)) >
+                (at - fade.begun > ms + LATE_MS ? 0 : LATE_MS / ms),
+            ),
+        );
+        expect(wrong, JSON.stringify(fade)).toEqual([]);
+      });
+    }
+
+    test("fades of every kind begun together while hidden are each in place from the first frame, and end once in their time", async ({
+      page,
+    }) => {
+      await openBy(showByKey, page, device, "");
+      await putMixedFades(page, EVEN_FADE_MS);
+      await showByKey(page, "short");
+      const begun = await fadeEvenlyTo(page, 0);
+      await animationClockReaches(page, begun + (EVEN_FADE_MS * 3) / 4);
+      const frames = await framesByKeyboard(page);
+      const wrong = frames.filter(
+        ({ at, opacities }) =>
+          opacities.length !== MIXED_FADES.length ||
+          opacities.some((opacity, line) => {
+            const fade = {
+              begun: begun + MIXED_FADES[line].delay,
+              turned: null,
+            };
+            const due = evenOpacity(fade, EVEN_FADE_MS, at);
+            return Math.abs(opacity - due) > LATE_MS / EVEN_FADE_MS;
+          }),
+      );
+      expect(wrong, `begun at ${String(begun)}`).toEqual([]);
+      const ends = await endsOfMixedFades(page);
+      expect(
+        ends.filter(
+          ({ line, at }) => at < begun + MIXED_FADES[line].delay + EVEN_FADE_MS,
+        ),
+        `begun at ${String(begun)}`,
+      ).toEqual([]);
+    });
+
+    test("fades that ended while hidden have each said so once when the chat is back", async ({
+      page,
+    }) => {
+      await openBy(showByKey, page, device, "");
+      await putMixedFades(page, FADE_MS);
+      await showByKey(page, "short");
+      const begun = await fadeEvenlyTo(page, 0);
+      await animationClockReaches(page, begun + 2 * FADE_MS + LATE_MS);
+      await showByKey(page, "long");
+      await endsOfMixedFades(page);
+    });
+
+    // The panels at the message box and the picture's cover leave on it.
+    test("an animation of the app's own that ends while hidden finishes there", async ({
+      page,
+    }) => {
+      await openBy(showByKey, page, device, "");
+      await showByKey(page, "short");
+      const shownAtTheEnd = await page.evaluate(async (ms) => {
+        const row = document.querySelector(
+          '[data-thread="long"] [data-row-key]',
+        );
+        if (row === null) throw new Error("the thread has no row");
+        const animation = row.animate([{ opacity: 0 }, { opacity: 1 }], ms);
+        await new Promise((resolve) => {
+          animation.onfinish = resolve;
+        });
+        return window.__switchProbe.shown();
+      }, FADE_MS);
+      expect(shownAtTheEnd).toBe("short");
+    });
   });
+}
+
+function evenOpacity(
+  { begun, turned }: EvenFade,
+  ms: number,
+  at: number,
+): number {
+  const down = Math.min(1, Math.max(0, (turned ?? at) - begun) / ms);
+  const up = (at - (turned ?? at)) / ms;
+  return Math.min(1, 1 - down + up);
+}
+
+/** Two lines in the last row whose opacity changes evenly, the second in a shadow root. */
+async function putEvenFades(page: Page, ms: number): Promise<void> {
+  await page.evaluate((duration) => {
+    const row = window.__switchProbe.lastRow("long");
+    const comparison = row.appendChild(document.createElement("div"));
+    window.__evenFades = [row, comparison.attachShadow({ mode: "open" })].map(
+      (place) => {
+        const line = place.appendChild(document.createElement("p"));
+        line.textContent = "even";
+        line.style.cssText = `opacity:1;transition:opacity ${String(duration)}ms linear`;
+        return line;
+      },
+    );
+  }, ms);
+  await nextFrames(page, 3);
+}
+
+/** Lines that fade as evenly, all begun by the same change of their opacity. */
+const MIXED_FADES = [
+  { kind: "transition", delay: 0, shadow: false },
+  { kind: "transition", delay: 150, shadow: false },
+  { kind: "keyframes", delay: 0, shadow: false },
+  { kind: "transition", delay: 0, shadow: true },
+] as const;
+
+/** One line for each of `MIXED_FADES` in the last row, and a record of their ends. */
+async function putMixedFades(page: Page, ms: number): Promise<void> {
+  await page.evaluate(
+    ({ fades, duration }) => {
+      const row = window.__switchProbe.lastRow("long");
+      const comparison = row.appendChild(document.createElement("div"));
+      const drawn = comparison.attachShadow({ mode: "open" });
+      const keyframes = row.appendChild(document.createElement("style"));
+      keyframes.textContent = `
+        @keyframes even { from { opacity: 1; } to { opacity: 0; } }
+        .even[style*="opacity: 0"] { animation: even ${String(duration)}ms linear both; }
+      `;
+      window.__fadeEnds = [];
+      window.__evenFades = fades.map(({ kind, delay, shadow }, index) => {
+        const line = (shadow ? drawn : row).appendChild(
+          document.createElement("p"),
+        );
+        line.textContent = "even";
+        line.style.cssText = "opacity: 1;";
+        if (kind === "keyframes") line.className = "even";
+        else
+          line.style.transition = `opacity ${String(duration)}ms linear ${String(delay)}ms`;
+        for (const name of ["transitionend", "animationend"]) {
+          line.addEventListener(name, () => {
+            window.__fadeEnds.push({
+              line: index,
+              at: Number(document.timeline.currentTime),
+            });
+          });
+        }
+        return line;
+      });
+    },
+    { fades: MIXED_FADES, duration: ms },
+  );
+  await nextFrames(page, 3);
+}
+
+/** Waits until the page has told of each line's end, and once only. */
+async function endsOfMixedFades(
+  page: Page,
+): Promise<ReadonlyArray<{ readonly line: number; readonly at: number }>> {
+  await page.waitForFunction(
+    (count) => window.__fadeEnds.length >= count,
+    MIXED_FADES.length,
+    { polling: "raf" },
+  );
+  await nextFrames(page, WATCHED_FRAMES);
+  const ends = await page.evaluate(() => window.__fadeEnds);
+  expect(ends.map(({ line }) => line).sort()).toEqual(
+    MIXED_FADES.map((_fade, line) => line),
+  );
+  return ends;
+}
+
+/** Changes every line in one frame, and returns the animation clock there. */
+async function fadeEvenlyTo(page: Page, opacity: number): Promise<number> {
+  return page.evaluate(async (to) => {
+    await new Promise(requestAnimationFrame);
+    for (const line of window.__evenFades ?? [])
+      line.style.opacity = String(to);
+    return Number(document.timeline.currentTime);
+  }, opacity);
+}
+
+/**
+ * Switches to the long thread by the keyboard and returns its first painted
+ * frames. Nothing in the thread is asked before it is shown: the question alone
+ * makes the browser style what it leaves alone while hidden.
+ */
+async function framesByKeyboard(page: Page): Promise<readonly KeyboardFrame[]> {
+  await installFrameReader(page);
+  await page.evaluate((count) => {
+    window.__keyboardFrames = new Promise((resolve) => {
+      const frames = new Map<number, KeyboardFrame>();
+      const stop = window.__inEveryFrame((frame) => {
+        const probe = window.__switchProbe;
+        if (probe.shown() !== "long" || probe.paint("long")?.held !== false)
+          return;
+        if (frames.size === count && !frames.has(frame)) {
+          stop();
+          resolve([...frames.values()]);
+          return;
+        }
+        frames.set(frame, {
+          at: Number(document.timeline.currentTime),
+          fromEnd: probe.view()?.fromEnd ?? Number.POSITIVE_INFINITY,
+          opacities: (window.__evenFades ?? []).map((line) =>
+            Number(getComputedStyle(line).opacity),
+          ),
+        });
+      });
+    });
+  }, WATCHED_FRAMES);
+  await showByKey(page, "long");
+  return page.evaluate(() => window.__keyboardFrames);
+}
+
+async function animationClockReaches(page: Page, time: number): Promise<void> {
+  await page.waitForFunction(
+    (until) => Number(document.timeline.currentTime) >= until,
+    time,
+    { polling: "raf" },
+  );
+}
+
+/**
+ * Chooses a look, and resolves when the thread has taken it on, hidden or not.
+ * That takes time: the copy button of a code block grows to a new text size
+ * over a transition, and the list follows its row a frame later. A box outside
+ * every chat with the button's size and transition tells when it is over. The
+ * hidden chat is not asked, since the question makes the browser style what it
+ * may leave alone while hidden.
+ */
+async function chooseLook(
+  page: Page,
+  theme: "light" | "dark",
+  textSize: number,
+): Promise<void> {
+  await page.evaluate(
+    async ({ theme: chosen, textSize: size }) => {
+      const box = document.createElement("div");
+      box.className = "invisible fixed size-6 transition-all";
+      document.body.append(box);
+      // The transition needs a size to start from.
+      box.getBoundingClientRect();
+      const grown = new Promise((resolve) => {
+        box.addEventListener("transitionend", resolve, { once: true });
+      });
+      window.__switchProbe.chooseLook(chosen, size);
+      await grown;
+      box.remove();
+    },
+    { theme, textSize },
+  );
+  await nextFrames(page, 3);
 }
 
 /**
@@ -400,17 +792,7 @@ for (const device of DEVICES) {
 async function putFades(page: Page): Promise<void> {
   await page.evaluate(
     ({ ms, height }) => {
-      const row = Array.from(
-        document.querySelectorAll<HTMLElement>(
-          '[data-thread="long"] [data-row-key]',
-        ),
-      )
-        .sort(
-          (a, b) =>
-            a.getBoundingClientRect().top - b.getBoundingClientRect().top,
-        )
-        .at(-1);
-      if (row === undefined) throw new Error("the thread has no row");
+      const row = window.__switchProbe.lastRow("long");
       const place = document.createElement("div");
       place.dataset.testid = "fades";
       place.innerHTML = `

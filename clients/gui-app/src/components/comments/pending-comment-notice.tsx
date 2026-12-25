@@ -22,6 +22,7 @@ import {
   type PendingComment,
   type PendingCommentStatus,
 } from "@/stores/comments/pending-comment-store";
+import { cn } from "@/lib/utils";
 
 function PendingText(props: { readonly status: PendingCommentStatus }) {
   const { status } = props;
@@ -137,12 +138,19 @@ export function PendingCommentNotice(props: {
 export function PendingPinChip(props: {
   readonly threadId: string;
   readonly status: PendingCommentStatus | undefined;
+  /** Of the pin: right of one that stands after the words it is on. */
+  readonly side: "left" | "right";
 }) {
-  const { threadId, status } = props;
+  const { threadId, status, side } = props;
   useEffect(() => notePendingPinDrawn(threadId), [threadId]);
   if (status?.state !== "saving" && status?.state !== "checking") return null;
   return (
-    <span className="pointer-events-none absolute right-full mr-1 rounded-sm border border-border bg-popover px-1.5 py-0.5 text-ui-xs font-normal whitespace-nowrap text-popover-foreground shadow-sm">
+    <span
+      className={cn(
+        "pointer-events-none absolute rounded-sm border border-border bg-popover px-1.5 py-0.5 text-ui-xs font-normal whitespace-nowrap text-popover-foreground shadow-sm",
+        side === "left" ? "right-full mr-1" : "left-full ml-1",
+      )}
+    >
       {pendingCommentText(status)}
     </span>
   );

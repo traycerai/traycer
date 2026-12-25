@@ -1267,7 +1267,7 @@ describe("useTabStripController", () => {
     }
   });
 
-  it("reports an empty landing only with Home off, no tabs and route /", async () => {
+  it("reports an empty landing only with Home and Tracy off, no tabs and route /", async () => {
     const list = await renderAt("/");
     expect(list.getAttribute("data-empty-landing")).toBe("true");
   });

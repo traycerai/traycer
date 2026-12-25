@@ -723,6 +723,7 @@ describe("a failed comment and the phone's drawer", () => {
                   artifactId={CANVAS_ID}
                   tileId={CANVAS_TILE}
                   hostClient={session.client}
+                  isOnPage={() => false}
                   onCreated={() => undefined}
                   onClosed={() => undefined}
                   sendToChat={null}
@@ -823,7 +824,9 @@ describe("a failed comment and the phone's drawer", () => {
       drawn: { pages: [""], boards: [] },
       sourceForBoard: () => null,
       revealBoard: () => false,
-      revealCanvasPoint: () => false,
+      notePages: new Map(),
+      placedNotesOn: () => new Map(),
+      revealCanvasPin: () => false,
       clearNodeSelection: () => undefined,
     });
     const frontTile = (): string | null => {

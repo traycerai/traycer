@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { ChevronDown, ChevronUp, Reply } from "lucide-react";
@@ -25,10 +26,8 @@ import {
   useChatDockListFit,
 } from "@/components/chat/chat-dock-overlay-list";
 import { OpenRequestsShownContext } from "@/components/chat/open-requests-shown";
-import {
-  RequestPermissionCard,
-  type PermissionSubject,
-} from "@/components/chat/segments/request-permission-card";
+import type { PermissionSubject } from "@/components/chat/segments/request-card-text";
+import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
 import { questionReplyText } from "@/components/chat/segments/request-question-values";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { courierBotNameOf } from "@/components/courier/use-courier-chat-scope";
@@ -426,6 +425,7 @@ function ChildRequestCard(props: {
       chatId: chat.id,
       hostId: chat.hostId,
       hostVersion: null,
+      imageWaitsFor: null,
       client: null,
     };
   }, [chat.hostId, chat.id, scope]);
@@ -499,6 +499,9 @@ export function ChildRequestSessions(props: {
   ));
 }
 
+const NOOP_ATTENTION_SUBSCRIBE = (): (() => void) => () => undefined;
+const NOT_ATTENDING = (): boolean => false;
+
 /**
  * A child's card is answered from its parent's bar, so a person attending the
  * parent attends the child too: its host then holds the push and bell for it
@@ -513,7 +516,11 @@ function ChildRequestSession(props: {
   const attention = use(ChatSurfaceAttentionContext);
   const surfaceId =
     attention === null ? null : `child-requests:${attention.surfaceId}`;
-  const attending = attention?.attending ?? false;
+  const attending = useSyncExternalStore(
+    attention?.subscribe ?? NOOP_ATTENTION_SUBSCRIBE,
+    attention?.getAttending ?? NOT_ATTENDING,
+    NOT_ATTENDING,
+  );
   useEffect(() => {
     if (handle === null || surfaceId === null || !attending) return undefined;
     handle.setSurfaceAttending(surfaceId, true);

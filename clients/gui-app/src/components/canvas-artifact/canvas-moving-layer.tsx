@@ -17,7 +17,19 @@ import {
   type ScreenArea,
 } from "@/lib/canvas-page";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
+import { inHiddenChatRecord } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { cn } from "@/lib/utils";
+import {
+  area,
+  clipFor,
+  clipsInside,
+  inTopLayer,
+  meet,
+  UNCLIPPED,
+  WHOLE_SCREEN,
+  type Clips,
+  type Edges,
+} from "./shown-area";
 import "./canvas-moving-layer.css";
 
 interface CanvasMovingLayerProps {
@@ -404,76 +416,6 @@ function followScroll(from: HTMLElement, to: HTMLElement): void {
   if (to.scrollTop !== from.scrollTop) to.scrollTop = from.scrollTop;
 }
 
-/** A part of the screen, in CSS pixels of the app's own page. */
-interface Edges {
-  readonly left: number;
-  readonly top: number;
-  readonly right: number;
-  readonly bottom: number;
-}
-
-const WHOLE_SCREEN: Edges = {
-  left: -Infinity,
-  top: -Infinity,
-  right: Infinity,
-  bottom: Infinity,
-};
-
-function area(edges: Edges): ScreenArea {
-  return {
-    x: edges.left,
-    y: edges.top,
-    width: edges.right - edges.left,
-    height: edges.bottom - edges.top,
-  };
-}
-
-/** Where `a` and `b` meet, or null where they do not. */
-function meet(a: Edges, b: Edges): Edges | null {
-  const left = Math.max(a.left, b.left);
-  const top = Math.max(a.top, b.top);
-  const right = Math.min(a.right, b.right);
-  const bottom = Math.min(a.bottom, b.bottom);
-  if (right <= left || bottom <= top) return null;
-  return { left, top, right, bottom };
-}
-
-/**
- * Whether a box is in the top layer, which lifts it out of every box that
- * would clip it, whatever its `position`: a popover shown with
- * `showPopover()` (an MCP App's full screen), or a raised dialog, which says
- * it is modal (an expanded artifact, the app's one `showModal()`).
- */
-function inTopLayer(element: Element): boolean {
-  if (element.localName === "dialog")
-    return (
-      element.hasAttribute("open") &&
-      element.getAttribute("aria-modal") === "true"
-    );
-  // `:popover-open` throws where popovers do not exist (Safari before 17,
-  // below the phone's WebView floor in `clients/mobile/platform-floor.json`).
-  return (
-    POPOVERS_SHOW &&
-    element.hasAttribute("popover") &&
-    element.matches(":popover-open")
-  );
-}
-
-const POPOVERS_SHOW = "showPopover" in HTMLElement.prototype;
-
-/**
- * The part of the screen a box can show in, left by the boxes around it that
- * clip what they hold (overflow other than `visible`). Which of those count
- * depends on how the box is placed: one in the flow is cut by every clipping
- * box it is in, one placed absolutely only by those that also hold the
- * positioned box it is placed in, and a fixed one by none.
- */
-interface Clips {
-  readonly flow: Edges;
-  readonly absolute: Edges;
-  readonly fixed: Edges;
-}
-
 /**
  * Where the app's page keeps the touches over a canvas whose stage is `box`.
  *
@@ -511,9 +453,13 @@ function appTouchAreas(hole: HTMLElement, box: DOMRect): ScreenArea[] {
     const style = window.getComputedStyle(element);
     const holdsCanvas = element.contains(hole);
     // Nothing in a box that is not drawn is on screen: a tab kept alive
-    // behind the one in front is hidden one way or the other, and not walked.
+    // behind the one in front is hidden one way or another, and not walked.
     if (style.display === "none") return;
-    if (!holdsCanvas && style.visibility === "hidden") return;
+    if (
+      !holdsCanvas &&
+      (style.visibility === "hidden" || inHiddenChatRecord(element))
+    )
+      return;
     const lifted = inTopLayer(element);
     const clip = lifted ? WHOLE_SCREEN : clipFor(style.position, clips);
     const rect = element.getBoundingClientRect();
@@ -526,26 +472,11 @@ function appTouchAreas(hole: HTMLElement, box: DOMRect): ScreenArea[] {
     }
     // A box that takes no touches, lies off the canvas or is hidden may still
     // hold one that shows over it.
-    const inside = clipsContent(style)
-      ? cutByOverflow(clip, rect, style)
-      : clip;
-    // A box in the top layer is positioned whatever its `position` says.
-    const positioned = lifted || style.position !== "static";
-    const next: Clips = {
-      flow: inside,
-      absolute: positioned ? inside : clips.absolute,
-      fixed: clips.fixed,
-    };
-    for (const child of element.children) visit(child, next);
+    const inside = clipsInside({ style, rect, lifted, clip }, clips);
+    for (const child of element.children) visit(child, inside);
   };
-  // `<body>` itself is not measured: it holds the canvas, and CSS hands its
-  // overflow to the screen, where the walk starts.
-  const screen = {
-    flow: WHOLE_SCREEN,
-    absolute: WHOLE_SCREEN,
-    fixed: WHOLE_SCREEN,
-  };
-  for (const child of document.body.children) visit(child, screen);
+  // `<body>` itself is not measured: it holds the canvas.
+  for (const child of document.body.children) visit(child, UNCLIPPED);
   return found;
 }
 
@@ -553,42 +484,6 @@ function appTouchAreas(hole: HTMLElement, box: DOMRect): ScreenArea[] {
 function claimOver(rect: DOMRect, clip: Edges, box: Edges): Edges | null {
   const shown = meet(rect, clip);
   return shown === null ? null : meet(shown, box);
-}
-
-/** The part of the screen a box placed by `position` (its CSS) shows in. */
-function clipFor(position: string, clips: Clips): Edges {
-  if (position === "fixed") return clips.fixed;
-  if (position === "absolute") return clips.absolute;
-  return clips.flow;
-}
-
-/**
- * Whether a box cuts what it holds to itself. Only a box with content of its
- * own can: one that is `display: contents` or inline keeps the overflow it
- * computes to and clips nothing.
- */
-function clipsContent(style: CSSStyleDeclaration): boolean {
-  return (
-    style.display !== "contents" &&
-    style.display !== "inline" &&
-    (style.overflowX !== "visible" || style.overflowY !== "visible")
-  );
-}
-
-/** `clip`, cut to `rect` in each direction its box clips what it holds. */
-function cutByOverflow(
-  clip: Edges,
-  rect: DOMRect,
-  style: CSSStyleDeclaration,
-): Edges {
-  const across = style.overflowX !== "visible";
-  const down = style.overflowY !== "visible";
-  return {
-    left: across ? Math.max(clip.left, rect.left) : clip.left,
-    right: across ? Math.min(clip.right, rect.right) : clip.right,
-    top: down ? Math.max(clip.top, rect.top) : clip.top,
-    bottom: down ? Math.min(clip.bottom, rect.bottom) : clip.bottom,
-  };
 }
 
 /**

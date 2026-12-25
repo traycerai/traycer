@@ -64,7 +64,7 @@ const fieldSample = {
 describe("browser.sessions@2.9 native browser contract", () => {
   it("registers 2.9 and freezes the released 2.8 wire line", () => {
     const line = hostStreamRpcRegistry["browser.sessions"][2];
-    expect(line.latestMinor).toBe(12);
+    expect(line.latestMinor).toBe(14);
     expect(line.versions[8]?.contract).toBe(browserSessionsV28);
     expect(line.versions[9]?.contract).toBe(browserSessionsV29);
     expect(browserSessionsV29.schemaVersion).toEqual({ major: 2, minor: 9 });
@@ -131,7 +131,7 @@ describe("browser.sessions@2.9 native browser contract", () => {
     expect(browserSessionsV29.clientFrameSchema.parse(report)).toEqual(report);
     expect(
       projectBrowserSessionsClientFrameToV28(
-        browserSessionsV29.clientFrameSchema.parse(report),
+        browserSessionsClientFrameSchema.parse(report),
       ),
     ).toEqual({
       kind: "reportViewport",
@@ -234,7 +234,7 @@ describe("browser.sessions@2.9 native browser contract", () => {
       expect(browserSessionsV29.clientFrameSchema.parse(frame)).toEqual(frame);
       expect(
         projectBrowserSessionsClientFrameToV28(
-          browserSessionsV29.clientFrameSchema.parse(frame),
+          browserSessionsClientFrameSchema.parse(frame),
         ),
       ).toBeNull();
     }
@@ -256,7 +256,7 @@ describe("browser.sessions@2.9 native browser contract", () => {
     );
     expect(
       projectBrowserSessionsClientFrameToV28(
-        browserSessionsV29.clientFrameSchema.parse(frame),
+        browserSessionsClientFrameSchema.parse(frame),
       ),
     ).toBeNull();
     expect(
@@ -494,7 +494,7 @@ describe("browser.sessions@2.11 phone density", () => {
   it("registers 2.11 with phoneDensity required from it on", () => {
     const line = hostStreamRpcRegistry["browser.sessions"][2];
     expect(BROWSER_SESSIONS_PHONE_DENSITY_MINOR).toBe(11);
-    expect(line.latestMinor).toBe(12);
+    expect(line.latestMinor).toBe(14);
     expect(line.versions[11]?.contract).toBe(browserSessionsV211);
     expect(browserSessionsV211.schemaVersion).toEqual({ major: 2, minor: 11 });
     expect(browserSessionsV210.serverFrameSchema).toBe(

@@ -22,7 +22,7 @@
  */
 import {
   epicArtifactRecordSchema,
-  epicStateSubscribeServerFrameSchemaV17,
+  epicStateSubscribeServerFrameSchemaV18,
   type EpicArtifactRecord,
   type EpicCommentThreadRecord,
   type EpicDeletedArtifactRecord,
@@ -135,7 +135,7 @@ export function laneArtifactRecord(spec: LaneArtifactSpec): EpicArtifactRecord {
   };
   return epicArtifactRecordSchema.parse(
     spec.kind === "ticket" || spec.kind === "story"
-      ? { ...base, kind: spec.kind, assignee: "", status: spec.status }
+      ? { ...base, kind: spec.kind, status: spec.status }
       : { ...base, kind: spec.kind },
   );
 }
@@ -181,14 +181,14 @@ export function laneStatusSnapshot(input: {
 /** The records lane's snapshot, every row replaced. */
 export function laneStateSnapshot(input: {
   readonly authorityEpoch: string;
-  readonly basis: "cold" | "authorityEpochChanged";
+  readonly basis: "cold" | "authorityEpochChanged" | "resumeTooOld";
   readonly position: number;
   readonly title: string;
   readonly artifactRecords: readonly EpicArtifactRecord[];
   readonly deletedArtifacts: readonly EpicDeletedArtifactRecord[];
   readonly commentThreads: readonly EpicCommentThreadRecord[];
 }): EpicStateSnapshotFrame {
-  const parsed = epicStateSubscribeServerFrameSchemaV17.parse({
+  const parsed = epicStateSubscribeServerFrameSchemaV18.parse({
     kind: "snapshot",
     hasBinaryPayload: false,
     authorityEpoch: input.authorityEpoch,
@@ -460,7 +460,7 @@ export function createLaneSessionDriver(options: {
     deliverStateDelta(delta) {
       if (authorityEpoch === null) throw new Error("no task is served yet");
       position += 1;
-      const parsed = epicStateSubscribeServerFrameSchemaV17.parse({
+      const parsed = epicStateSubscribeServerFrameSchemaV18.parse({
         kind: "delta",
         hasBinaryPayload: false,
         authorityEpoch,

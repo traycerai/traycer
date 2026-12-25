@@ -6,9 +6,12 @@ import {
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
+  CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
+  CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+  CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_CODEX_GOAL_MINOR, codexGoalSchema } from "./codex-goal";
@@ -233,6 +236,7 @@ import {
   chatAccumulatedChangeChunkSchemaPreHtml,
   chatIndexChangeSchema,
   chatIndexChangeSchemaV153,
+  chatIndexChangeSchemaV172,
   chatLoadRangeRequestSchema,
   chatLoadRangeRequestSchemaPreHeldRecords,
   chatRangeResponseSchema,
@@ -247,6 +251,7 @@ import {
   chatRecordSchema as chatRecordSchemaLive,
   chatSkeletonChunkSchema,
   chatSkeletonChunkSchemaV153,
+  chatSkeletonChunkSchemaV172,
   chatTranscriptDerivedSchema,
   chatTranscriptDerivedSchemaPreCostEstimated,
   chatTranscriptDerivedSchemaPreSetupPlacement,
@@ -436,6 +441,27 @@ export type ChatSubscribeOpenRequestV149 = z.infer<
 export const CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR = 49;
 
 /**
+ * The open request of `chat.subscribe@1.72`: 1.49's, and the client may ask
+ * for Focused view's own index at the rule version it draws with.
+ *
+ * A host that holds a complete Focused index at that version answers with
+ * `snapshot.focusedIndex`; any other host, or a chat whose index is not
+ * complete yet, answers the stream it answers today and leaves the field out.
+ * So a client must read the snapshot, not its own request, to know which
+ * index it was given.
+ */
+export const chatSubscribeOpenRequestSchemaV172 = lazySchema(() =>
+  chatSubscribeOpenRequestSchemaV149.extend({
+    focused: z
+      .object({ ruleVersion: z.number().int().nonnegative() })
+      .optional(),
+  }),
+);
+export type ChatSubscribeOpenRequestV172 = z.infer<
+  typeof chatSubscribeOpenRequestSchemaV172
+>;
+
+/**
  * Fatal close: the chat this host holds is not the one the open expected (its
  * owner or its public id differs). The message echoes neither.
  */
@@ -544,8 +570,11 @@ const chatActionSchemaV154ToV167 = lazySchema(() =>
     "requestProvideSecret",
   ]),
 );
-export const chatActionSchema = lazySchema(() =>
+const chatActionSchemaV168ToV169 = lazySchema(() =>
   z.enum([...chatActionSchemaV154ToV167.options, "dismissWaitingTrigger"]),
+);
+export const chatActionSchema = lazySchema(() =>
+  z.enum([...chatActionSchemaV168ToV169.options, "requestSecretSaved"]),
 );
 export type ChatAction = z.infer<typeof chatActionSchema>;
 
@@ -7076,6 +7105,29 @@ const chatSubscribeIndexChangedServerFrameSchemaV153 = lazySchema(() =>
   }),
 );
 
+/**
+ * The skeleton frames `chat.subscribe@1.72` ships: entries that may carry
+ * `focusedClass` and `focusedExchangeAgentIds`, and an index change that may
+ * restate `derived`.
+ *
+ * `derived` otherwise rides the snapshot alone. On a subscription with a
+ * Focused index, a part of a running turn that settles is reduced, and what
+ * the pinned to-dos read from it leaves the rows; a question's row may change
+ * position. The host restates `derived` on the index change that does it, so
+ * the two never disagree for a frame. Absent means unchanged.
+ */
+const chatSubscribeSkeletonChunkServerFrameSchemaV172 = lazySchema(() =>
+  chatSubscribeSkeletonChunkServerFrameSchemaV119.extend({
+    chunk: chatSkeletonChunkSchemaV172,
+  }),
+);
+const chatSubscribeIndexChangedServerFrameSchemaV172 = lazySchema(() =>
+  chatSubscribeIndexChangedServerFrameSchema.extend({
+    changes: z.array(chatIndexChangeSchemaV172),
+    derived: chatTranscriptDerivedSchema.optional(),
+  }),
+);
+
 const chatSubscribeRangeServerFrameSchemaPreMessageDelivery = lazySchema(() =>
   z.object({
     kind: z.literal("range"),
@@ -9053,6 +9105,15 @@ const queuedPromptWorktreeIntentFields = {
   worktreeIntent: lazySchema(() => worktreeIntentSchema.nullable().optional()),
 };
 
+/**
+ * `chat.subscribe@1.71`: the queued prompt's words were spoken on a call, so
+ * the user row its turn writes says so too. `1.70` and every older line bind a
+ * prompt item without it (`CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR`).
+ */
+const queuedPromptSpokenFields = {
+  spoken: lazySchema(() => z.literal(true).optional()),
+};
+
 // 1.41 carries the per-chat request. Earlier lines keep settings, queues,
 // fallback views and message tails exactly as their contracts defined them.
 // 1.43 adds the `slack` user payload to the live prompt item; the open queue
@@ -9062,6 +9123,7 @@ export const chatQueuedPromptItemSchema = lazySchema(() =>
     settings: chatRunSettingsSchema,
     message: userMessagePayloadSchema,
     ...queuedPromptWorktreeIntentFields,
+    ...queuedPromptSpokenFields,
   }),
 );
 const openChatQueuedPromptItemSchemaPreSlack = lazySchema(() =>
@@ -9079,11 +9141,15 @@ const openChatQueuedPromptItemSchemaPreQueuedWorktreeIntent = lazySchema(() =>
     message: userMessagePayloadSchemaPreExternal,
   }),
 );
-export const openChatQueuedPromptItemSchema = lazySchema(() =>
+/** The open prompt item `chat.subscribe` lines through `1.70` ship: no `spoken`. */
+const openChatQueuedPromptItemSchemaPreSpoken = lazySchema(() =>
   openChatQueuedPromptItemSchemaPreQueuedWorktreeIntent.extend({
     ...queuedPromptWorktreeIntentFields,
     message: userMessagePayloadSchema,
   }),
+);
+export const openChatQueuedPromptItemSchema = lazySchema(() =>
+  openChatQueuedPromptItemSchemaPreSpoken.extend(queuedPromptSpokenFields),
 );
 const openChatQueuedPromptItemSchemaPreExternal = lazySchema(() =>
   openChatQueuedPromptItemSchemaPreQueuedWorktreeIntent.extend(
@@ -9126,6 +9192,18 @@ const openChatQueuedItemSchemaPreQueuedWorktreeIntent = lazySchema(() =>
     openChatQueuedPromptItemSchemaPreQueuedWorktreeIntent,
   ]),
 );
+const openChatQueuedItemSchemaPreSpoken = lazySchema(() =>
+  z.union([
+    chatQueuedManagedCommandItemSchema,
+    chatQueuedPortForwardItemSchema,
+    chatQueuedConversationMessageItemSchema,
+    chatQueuedTaskCheckinItemSchema,
+    chatQueuedTaskOverdueItemSchema,
+    chatQueuedMemoryCurationItemSchema,
+    chatQueuedNotificationDigestItemSchema,
+    openChatQueuedPromptItemSchemaPreSpoken,
+  ]),
+);
 export const openChatQueuedItemSchema = lazySchema(() =>
   z.union([
     chatQueuedManagedCommandItemSchema,
@@ -9165,6 +9243,12 @@ const openChatQueueStateSchemaPreSlack = lazySchema(() =>
 const openChatQueueStateSchemaPreQueuedWorktreeIntent = lazySchema(() =>
   openChatQueueStateSchemaPreUltracode.extend({
     items: z.array(openChatQueuedItemSchemaPreQueuedWorktreeIntent),
+  }),
+);
+/** The open queue `chat.subscribe` lines through `1.70` ship: prompt items without `spoken`. */
+const openChatQueueStateSchemaPreSpoken = lazySchema(() =>
+  openChatQueueStateSchemaPreUltracode.extend({
+    items: z.array(openChatQueuedItemSchemaPreSpoken),
   }),
 );
 export const openChatQueueStateSchema = lazySchema(() =>
@@ -9407,6 +9491,29 @@ const codexGoalFieldsV167 = {
   ),
 };
 
+/**
+ * `chat.subscribe@1.70`: whether programs on this host get its environment's
+ * secrets. Absent from an older host.
+ */
+const environmentSecretsFieldsV170 = {
+  environmentSecretsUsable: lazySchema(() => z.boolean().optional()),
+};
+
+/**
+ * `chat.subscribe@1.72`: present when this subscription is numbered in Focused
+ * view's own index, at the rule version the client asked for. Then every
+ * position on the stream (row count, index revision, tail, chunks, index
+ * changes, ranges, the reconnect claim, a waiting question's row) is a
+ * position in that index, `epoch` is that index's own, entries carry
+ * `focusedClass`, and settled turns arrive reduced to what Focused draws.
+ * Absent: the stream is 1.71's.
+ */
+const focusedIndexFieldsV172 = {
+  focusedIndex: lazySchema(() =>
+    z.object({ ruleVersion: z.number().int().nonnegative() }).optional(),
+  ),
+};
+
 const chatSubscribeCodexGoalChangedServerFrameSchema = lazySchema(() =>
   z.object({
     kind: z.literal("codexGoalChanged"),
@@ -9430,6 +9537,7 @@ export const chatSnapshotSchema = lazySchema(() =>
     ...historyFieldsV164,
     ...portForwardsFieldsV166,
     ...codexGoalFieldsV167,
+    ...environmentSecretsFieldsV170,
   }),
 );
 export const openChatSnapshotSchema = lazySchema(() =>
@@ -9445,6 +9553,7 @@ export const openChatSnapshotSchema = lazySchema(() =>
     ...historyFieldsV164,
     ...portForwardsFieldsV166,
     ...codexGoalFieldsV167,
+    ...environmentSecretsFieldsV170,
   }),
 );
 export const chatWindowedSnapshotSchema = lazySchema(() =>
@@ -9463,6 +9572,8 @@ export const chatWindowedSnapshotSchema = lazySchema(() =>
     ...historyFieldsV164,
     ...portForwardsFieldsV166,
     ...codexGoalFieldsV167,
+    ...environmentSecretsFieldsV170,
+    ...focusedIndexFieldsV172,
   }),
 );
 const openChatWindowedSnapshotSchemaV141 = lazySchema(() =>
@@ -9519,7 +9630,7 @@ const openChatWindowedSnapshotSchemaPreAccessPublication = lazySchema(() =>
     chat: chatRecordSchemaLive,
     tail: openChatTranscriptWindowSchema,
     derived: chatTranscriptDerivedSchema,
-    queue: openChatQueueStateSchema,
+    queue: openChatQueueStateSchemaPreSpoken,
     managedCommands: z.array(chatManagedCommandSchema).default([]),
     ...personWriteFieldsV152,
     ...retirementHoldFieldsV155,
@@ -9527,12 +9638,15 @@ const openChatWindowedSnapshotSchemaPreAccessPublication = lazySchema(() =>
 );
 export const openChatWindowedSnapshotSchema = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreAccessPublication.extend({
+    queue: openChatQueueStateSchema,
     ...deliverySenderFieldsV169,
     ...accessPublicationFieldsOptionalV163,
     ...historyFieldsV164,
     ...activeTurnFieldsV165,
     ...portForwardsFieldsV166,
     ...codexGoalFieldsV167,
+    ...environmentSecretsFieldsV170,
+    ...focusedIndexFieldsV172,
   }),
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV141 =
@@ -9719,13 +9833,18 @@ const chatSubscribeCommonServerFrameSchemasOpenHarnessV154 = [
   ...chatSubscribeRequestServerFrameSchemas,
 ];
 function openCommonFrames<
-  Action extends typeof chatActionSchemaV154ToV167 | typeof chatActionSchema,
->(action: Action) {
+  Action extends
+    | typeof chatActionSchemaV154ToV167
+    | typeof chatActionSchemaV168ToV169
+    | typeof chatActionSchema,
+  // Not a union of the two queues: that infers the frame's `queue` as `unknown`.
+  Queue extends z.ZodType,
+>(action: Action, queue: Queue) {
   return [
     ...buildChatSubscribeCommonServerFrameSchemas({
       ...chatSubscribeCommonServerFrameOptionsOpenHarnessV144,
       message: openUserMessageSchema,
-      queue: openChatQueueStateSchema,
+      queue,
       event: openChatEventSchema,
       action,
     }),
@@ -9734,9 +9853,21 @@ function openCommonFrames<
 }
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV155 = openCommonFrames(
   chatActionSchemaV154ToV167,
+  openChatQueueStateSchemaPreSpoken,
 );
-const chatSubscribeCommonServerFrameSchemasOpenHarnessV168 =
-  openCommonFrames(chatActionSchema);
+const chatSubscribeCommonServerFrameSchemasOpenHarnessV168 = openCommonFrames(
+  chatActionSchemaV168ToV169,
+  openChatQueueStateSchemaPreSpoken,
+);
+const chatSubscribeCommonServerFrameSchemasOpenHarnessV170 = openCommonFrames(
+  chatActionSchema,
+  openChatQueueStateSchemaPreSpoken,
+);
+// 1.71: `queueChanged` carries prompt items that may say `spoken`.
+const chatSubscribeCommonServerFrameSchemasOpenHarnessV171 = openCommonFrames(
+  chatActionSchema,
+  openChatQueueStateSchema,
+);
 const chatSubscribeRangeServerFrameSchemaOpenHarnessV143 = lazySchema(() =>
   z.object({
     kind: z.literal("range"),
@@ -9856,13 +9987,17 @@ function composeOpenChatWindowedServerFrameSchema<
     | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV147
     | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV154
     | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV155
-    | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV168,
+    | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV168
+    | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV170
+    | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV171,
   SkeletonChunk extends
     | typeof chatSubscribeSkeletonChunkServerFrameSchemaV119
-    | typeof chatSubscribeSkeletonChunkServerFrameSchemaV153,
+    | typeof chatSubscribeSkeletonChunkServerFrameSchemaV153
+    | typeof chatSubscribeSkeletonChunkServerFrameSchemaV172,
   IndexChanged extends
     | typeof chatSubscribeIndexChangedServerFrameSchema
-    | typeof chatSubscribeIndexChangedServerFrameSchemaV153,
+    | typeof chatSubscribeIndexChangedServerFrameSchemaV153
+    | typeof chatSubscribeIndexChangedServerFrameSchemaV172,
   PortForwardsChanged extends
     | typeof chatSubscribePortForwardsChangedServerFrameSchema
     | typeof chatSubscribePortForwardsChangedServerFrameSchemaV166,
@@ -10487,6 +10622,130 @@ const openChatSubscribeWindowedServerFrameSchemaV169 = lazySchema(() =>
   ]),
 );
 
+/** The open server frame `chat.subscribe@1.70` ships: 1.69's frames, whose snapshot says whether the host gets its environment's secrets. */
+const openChatSubscribeWindowedServerFrameSchemaV170 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
+        ...accountWaitFieldsV146,
+        tail: openChatTranscriptWindowSchema,
+        ...pendingRequestsFields,
+        ...accessPublicationFieldsRequiredV163,
+        ...historyFieldsV164,
+        ...activeTurnFieldsV165,
+        ...portForwardsFieldsV166,
+        ...codexGoalFieldsV167,
+        ...deliverySenderFieldsV169,
+        ...environmentSecretsFieldsV170,
+      }),
+      turnState:
+        chatSubscribeTurnStateChangedServerFrameSchemaV155.extend(
+          activeTurnFieldsV165,
+        ),
+      range: openChatRangeResponseSchema,
+      runtimeEvent: openRuntimeEventSchema,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV170,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+      portForwardsChanged:
+        chatSubscribePortForwardsChangedServerFrameSchemaV166,
+      messageDeliveryChanged: messageDeliveryChangedServerFrameSchemaV169,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+    chatSubscribeAccessPublicationChangedServerFrameSchema,
+    chatSubscribeHistoryChangedServerFrameSchema,
+    chatSubscribeCodexGoalChangedServerFrameSchema,
+    waitingTriggerStatusServerFrameSchema,
+  ]),
+);
+
+/** The open server frame `chat.subscribe@1.71` ships: 1.70's frames, whose queued prompts may say `spoken`. */
+const openChatSubscribeWindowedServerFrameSchemaV171 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
+        ...accountWaitFieldsV146,
+        queue: openChatQueueStateSchema,
+        tail: openChatTranscriptWindowSchema,
+        ...pendingRequestsFields,
+        ...accessPublicationFieldsRequiredV163,
+        ...historyFieldsV164,
+        ...activeTurnFieldsV165,
+        ...portForwardsFieldsV166,
+        ...codexGoalFieldsV167,
+        ...deliverySenderFieldsV169,
+        ...environmentSecretsFieldsV170,
+      }),
+      turnState:
+        chatSubscribeTurnStateChangedServerFrameSchemaV155.extend(
+          activeTurnFieldsV165,
+        ),
+      range: openChatRangeResponseSchema,
+      runtimeEvent: openRuntimeEventSchema,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV171,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+      portForwardsChanged:
+        chatSubscribePortForwardsChangedServerFrameSchemaV166,
+      messageDeliveryChanged: messageDeliveryChangedServerFrameSchemaV169,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+    chatSubscribeAccessPublicationChangedServerFrameSchema,
+    chatSubscribeHistoryChangedServerFrameSchema,
+    chatSubscribeCodexGoalChangedServerFrameSchema,
+    waitingTriggerStatusServerFrameSchema,
+  ]),
+);
+
+/**
+ * The open server frame `chat.subscribe@1.72` ships: 1.71's frames, whose
+ * snapshot may say it is numbered in Focused view's own index and whose
+ * skeleton frames carry what that index needs.
+ */
+const openChatSubscribeWindowedServerFrameSchemaV172 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
+        ...accountWaitFieldsV146,
+        queue: openChatQueueStateSchema,
+        tail: openChatTranscriptWindowSchema,
+        ...pendingRequestsFields,
+        ...accessPublicationFieldsRequiredV163,
+        ...historyFieldsV164,
+        ...activeTurnFieldsV165,
+        ...portForwardsFieldsV166,
+        ...codexGoalFieldsV167,
+        ...deliverySenderFieldsV169,
+        ...environmentSecretsFieldsV170,
+        ...focusedIndexFieldsV172,
+      }),
+      turnState:
+        chatSubscribeTurnStateChangedServerFrameSchemaV155.extend(
+          activeTurnFieldsV165,
+        ),
+      range: openChatRangeResponseSchema,
+      runtimeEvent: openRuntimeEventSchema,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV171,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV172,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV172,
+      portForwardsChanged:
+        chatSubscribePortForwardsChangedServerFrameSchemaV166,
+      messageDeliveryChanged: messageDeliveryChangedServerFrameSchemaV169,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+    chatSubscribeAccessPublicationChangedServerFrameSchema,
+    chatSubscribeHistoryChangedServerFrameSchema,
+    chatSubscribeCodexGoalChangedServerFrameSchema,
+    waitingTriggerStatusServerFrameSchema,
+  ]),
+);
+
 export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
@@ -10499,9 +10758,9 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
       runtimeEvent: openRuntimeEventSchema,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
-      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV168,
-      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
-      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV171,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV172,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV172,
       portForwardsChanged:
         chatSubscribePortForwardsChangedServerFrameSchemaV166,
       messageDeliveryChanged: messageDeliveryChangedServerFrameSchemaV169,
@@ -10700,7 +10959,9 @@ const requestDecideClientFrameSchema = lazySchema(() =>
   }),
 );
 /**
- * The owner saves the secret a request asked for, or skips it with `null`.
+ * The owner saves the secret a request asked for on this host, or skips it
+ * with `null`. From `1.70` a secret for the host's environment is saved by the
+ * app and answered with `requestSecretSaved`.
  * The only frame that carries the value: no frame, event or record the host
  * writes afterwards does.
  */
@@ -10710,6 +10971,19 @@ const requestProvideSecretClientFrameSchema = lazySchema(() =>
     ...ownerActionFrameFields,
     requestId: z.string(),
     value: z.string().min(1).max(65_536).nullable(),
+  }),
+);
+/**
+ * The person's app saved the secret a request asked for in this host's
+ * environment, or keeps the one saved there. It names the environment and
+ * never carries the value.
+ */
+const requestSecretSavedClientFrameSchema = lazySchema(() =>
+  z.object({
+    kind: z.literal("requestSecretSaved"),
+    ...ownerActionFrameFields,
+    requestId: z.string(),
+    environmentId: z.string(),
   }),
 );
 /** Ends the running turn so the agent takes a settled request's answer now. */
@@ -10793,8 +11067,29 @@ const chatSubscribeClientFrameSchemaOptionsV168 = [
   ),
 ] as const;
 
+const chatSubscribeClientFrameSchemaOptionsV170 = [
+  ...chatSubscribeClientFrameSchemaOptionsV168,
+  requestSecretSavedClientFrameSchema,
+] as const;
+
+/**
+ * `1.71`: `spoken` says the message's words were said aloud on a call. A typed
+ * message leaves it out. The host stores it on the user row, whichever way the
+ * message reaches a turn, and tells the agent.
+ */
+const [sendV170, ...afterSendV170] = chatSubscribeClientFrameSchemaOptionsV170;
+const chatSubscribeClientFrameSchemaOptionsV171 = [
+  lazySchema(() =>
+    z.object({
+      ...sendV170.shape,
+      spoken: z.literal(true).optional(),
+    }),
+  ),
+  ...afterSendV170,
+] as const;
+
 export const chatSubscribeClientFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", chatSubscribeClientFrameSchemaOptionsV168),
+  z.discriminatedUnion("kind", chatSubscribeClientFrameSchemaOptionsV171),
 );
 /** The windowed client union `chat.subscribe@1.54` through `@1.59` ship. */
 export const chatSubscribeWindowedClientFrameSchemaPreHeldRecords = lazySchema(
@@ -10821,9 +11116,23 @@ const chatSubscribeWindowedClientFrameSchemaV164 = lazySchema(() =>
     resnapshotClientFrameSchema,
   ]),
 );
-export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
+const chatSubscribeWindowedClientFrameSchemaV168 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...chatSubscribeClientFrameSchemaOptionsV168,
+    loadRangeClientFrameSchema,
+    resnapshotClientFrameSchema,
+  ]),
+);
+const chatSubscribeWindowedClientFrameSchemaV170 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...chatSubscribeClientFrameSchemaOptionsV170,
+    loadRangeClientFrameSchema,
+    resnapshotClientFrameSchema,
+  ]),
+);
+export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...chatSubscribeClientFrameSchemaOptionsV171,
     loadRangeClientFrameSchema,
     resnapshotClientFrameSchema,
   ]),
@@ -11290,7 +11599,7 @@ export const chatSubscribeV168 = defineStreamRpcContract({
   } as const,
   openRequestSchema: chatSubscribeV167.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV168,
-  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchemaV168,
 });
 
 /**
@@ -11310,6 +11619,72 @@ export const chatSubscribeV169 = defineStreamRpcContract({
   openRequestSchema: chatSubscribeV168.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV169,
   clientFrameSchema: chatSubscribeV168.clientFrameSchema,
+});
+
+/**
+ * 1.70: a secret an agent asked for is saved in the host's environment by the
+ * person's own app, which then says so with `requestSecretSaved`. The
+ * snapshot's `environmentSecretsUsable` says whether programs on the host get
+ * the environment's secrets. The open request is 1.69's.
+ *
+ * `1.69` and every older line send no such frame, see it in no `actionAck`,
+ * and are sent the snapshot without the field
+ * (`CHAT_SUBSCRIBE_SECRET_SAVED_MINOR`).
+ */
+export const chatSubscribeV170 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV169.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV170,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchemaV170,
+});
+
+/**
+ * 1.71: a `send` may say its words were spoken on a call (`spoken`), and a
+ * queued prompt carries the mark on the snapshot's queue and on `queueChanged`.
+ * The open request is 1.70's.
+ *
+ * `1.70` and every older line send no such mark and are sent queued prompts
+ * without it (`CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR`). The stored user row has had
+ * the key since 1.43.
+ */
+export const chatSubscribeV171 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV170.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV171,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+});
+
+/**
+ * `chat.subscribe@1.72`: Focused view's own index.
+ *
+ * The open request may carry `focused: { ruleVersion }`
+ * ({@link chatSubscribeOpenRequestSchemaV172}). A host that holds a complete
+ * Focused index at that version answers `snapshot.focusedIndex`, and that
+ * subscription is then numbered in the Focused index throughout; see
+ * `focusedIndexFieldsV172`. A second subscription of the same chat without
+ * `focused` is the whole transcript, as on 1.71. Client frames are 1.71's:
+ * `loadRange` keeps its shape, its ordinals are the subscription's.
+ *
+ * `1.71` and every older line never see the three additions
+ * (`CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR`).
+ */
+export const chatSubscribeV172 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeOpenRequestSchemaV172,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV172,
+  clientFrameSchema: chatSubscribeV171.clientFrameSchema,
 });
 
 const chatSubscribeCommonServerFrameSchemasLive = [
@@ -11338,9 +11713,9 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     chatSubscribeWindowedSnapshotServerFrameSchema.extend({
       snapshot: chatWindowedSnapshotSchema,
     }),
-    chatSubscribeSkeletonChunkServerFrameSchemaV119,
+    chatSubscribeSkeletonChunkServerFrameSchemaV172,
     chatSubscribeAccumulatedChangesServerFrameSchema,
-    chatSubscribeIndexChangedServerFrameSchema,
+    chatSubscribeIndexChangedServerFrameSchemaV172,
     chatSubscribeRangeServerFrameSchema.extend({
       range: chatRangeResponseSchema,
     }),

@@ -226,7 +226,7 @@ describe("the app closes after a kept edit was placed in another document", () =
     });
   }, 20_000);
 
-  it("A deletion waits for the next start when the device cannot keep the note", async () => {
+  it("A deletion on an unchanged line applies even when the device cannot keep the note, and settles on the next start", async () => {
     const name = nextName();
     const faulty = installFaultyIndexedDb("cuts");
     suite.faulty = faulty;
@@ -249,8 +249,7 @@ describe("the app closes after a kept edit was placed in another document", () =
     );
     await first.rig.drive();
 
-    // The next run would not know of the deletion and make it once more.
-    expect(first.rig.computerSaved()).toEqual(line(WORD_1));
+    expect(first.rig.computerSaved()).toEqual([`published ${WORD_1}`]);
 
     faulty.arm(() => false);
     expect(await journalHeaders()).toMatchObject([

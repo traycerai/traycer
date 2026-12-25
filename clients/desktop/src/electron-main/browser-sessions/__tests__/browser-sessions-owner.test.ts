@@ -31,10 +31,16 @@ import {
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { log } from "../../app/logger";
 import { createBrowserSessionsHostDirectory } from "../browser-sessions-transport";
+// Loaded with this file: a directory answering with a remote row waits for it.
+import "../personal-remote-transport";
 import {
   BrowserSessionsRegistry,
   FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS,
 } from "../browser-sessions-owner";
+import {
+  isSiteJustUsed,
+  noteSiteUsed,
+} from "../../browser-view/storage/site-use";
 import type {
   BrowserSessionsNativeCapturePort,
   BrowserSessionsTabPort,
@@ -419,6 +425,35 @@ describe("the browser.sessions jar plane lives in main", () => {
     registry.dispose();
   });
 
+  it("forwards sendsFingerPairs from the stream client's negotiated version to CDP dispatch", async () => {
+    const session = await openLiveStream(harness, registry, "window-1");
+    session.emit(createTabFrame(), null);
+    await vi.waitFor(() => expect(harness.tabs.ensured).toHaveLength(1));
+
+    const request = (requestId: string): BrowserSessionsServerFrame => ({
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId,
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      target: { kind: "root" },
+      command: { kind: "cdpGetFrameTree" },
+    });
+
+    session.emit(request("cdp-unnegotiated"), null);
+    session.negotiatedSchemaVersion = { major: 2, minor: 12 };
+    session.emit(request("cdp-212"), null);
+    session.negotiatedSchemaVersion = { major: 2, minor: 13 };
+    session.emit(request("cdp-213"), null);
+
+    await vi.waitFor(() => expect(harness.tabs.cdp).toHaveLength(3));
+    expect(harness.tabs.cdp).toEqual([
+      { tabId: "tab-1", sendsFingerPairs: false },
+      { tabId: "tab-1", sendsFingerPairs: false },
+      { tabId: "tab-1", sendsFingerPairs: true },
+    ]);
+  });
+
   it("keeps a STANDING capture request instead of answering it", async () => {
     const session = await openLiveStream(harness, registry, "window-1");
 
@@ -655,7 +690,7 @@ describe("the browser.sessions jar plane lives in main", () => {
         session.emitContinuityStatus("reconnecting", "held");
         harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 9 };
         harness.jar.emitLedgerChange();
-        const pushed = registry.capturePrimaryProfileOnEveryHost();
+        const pushed = registry.capturePrimaryProfileOnEveryHost([]);
         let counted: number | null = null;
         void pushed.then((count) => {
           counted = count;
@@ -683,7 +718,7 @@ describe("the browser.sessions jar plane lives in main", () => {
           session.emit(standing, null);
 
           session.emitContinuityStatus("reconnecting", "held");
-          const firstPushed = registry.capturePrimaryProfileOnEveryHost();
+          const firstPushed = registry.capturePrimaryProfileOnEveryHost([]);
           await turns();
           expect(session.framesOfKind("primaryProfileCaptured")).toHaveLength(
             1,
@@ -694,7 +729,7 @@ describe("the browser.sessions jar plane lives in main", () => {
           expect(await firstPushed).toBe(0);
 
           session.emitContinuityStatus("open", "continued");
-          const secondPushed = registry.capturePrimaryProfileOnEveryHost();
+          const secondPushed = registry.capturePrimaryProfileOnEveryHost([]);
           await turns();
           expect(session.framesOfKind("primaryProfileCaptured")).toHaveLength(
             2,
@@ -721,7 +756,7 @@ describe("the browser.sessions jar plane lives in main", () => {
         session.emit(standing, null);
 
         session.emitContinuityStatus("reconnecting", "held");
-        const pushed = registry.capturePrimaryProfileOnEveryHost();
+        const pushed = registry.capturePrimaryProfileOnEveryHost([]);
         await turns();
         expect(session.framesOfKind("primaryProfileCaptured")).toHaveLength(1);
 
@@ -732,7 +767,7 @@ describe("the browser.sessions jar plane lives in main", () => {
         session.emit(captureAck, null);
 
         expect(await pushed).toBe(0);
-        const again = registry.capturePrimaryProfileOnEveryHost();
+        const again = registry.capturePrimaryProfileOnEveryHost([]);
         await turns();
         expect(session.framesOfKind("primaryProfileCaptured")).toHaveLength(1);
         expect(await again).toBe(0);
@@ -847,7 +882,7 @@ describe("the browser.sessions jar plane lives in main", () => {
     );
 
     harness.jar.deferBarrier = true;
-    const pushed = registry.capturePrimaryProfileOnEveryHost();
+    const pushed = registry.capturePrimaryProfileOnEveryHost([]);
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -1124,7 +1159,7 @@ describe("the browser.sessions jar plane lives in main", () => {
     // The final capture is queued behind the barrier first ...
     const flushed = registry.captureFinalPrimaryProfiles("window-1");
     // ... and the import's own push arrives while it is still waiting.
-    const pushed = registry.capturePrimaryProfileOnEveryHost();
+    const pushed = registry.capturePrimaryProfileOnEveryHost([]);
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -2041,7 +2076,7 @@ describe("the browser.sessions jar plane lives in main", () => {
       );
     }
 
-    const pushed = registry.capturePrimaryProfileOnEveryHost();
+    const pushed = registry.capturePrimaryProfileOnEveryHost([]);
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -2084,7 +2119,7 @@ describe("the browser.sessions jar plane lives in main", () => {
       null,
     );
 
-    const pushed = registry.capturePrimaryProfileOnEveryHost();
+    const pushed = registry.capturePrimaryProfileOnEveryHost([]);
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -2116,7 +2151,7 @@ describe("the browser.sessions jar plane lives in main", () => {
       );
     }
 
-    const pushed = registry.capturePrimaryProfileOnEveryHost();
+    const pushed = registry.capturePrimaryProfileOnEveryHost([]);
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -2155,7 +2190,7 @@ describe("the browser.sessions jar plane lives in main", () => {
     }
 
     harness.jar.deferCaptures = true;
-    const pushed = registry.capturePrimaryProfileOnEveryHost();
+    const pushed = registry.capturePrimaryProfileOnEveryHost([]);
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -2208,7 +2243,7 @@ describe("the browser.sessions jar plane lives in main", () => {
     );
 
     harness.jar.deferCaptures = true;
-    const pushed = registry.capturePrimaryProfileOnEveryHost();
+    const pushed = registry.capturePrimaryProfileOnEveryHost([]);
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -2257,7 +2292,7 @@ describe("the browser.sessions jar plane lives in main", () => {
       );
 
       harness.jar.deferCaptures = true;
-      const firstPushed = registry.capturePrimaryProfileOnEveryHost();
+      const firstPushed = registry.capturePrimaryProfileOnEveryHost([]);
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
@@ -2299,7 +2334,7 @@ describe("the browser.sessions jar plane lives in main", () => {
       // Control: a second run, this time with no ack at all. Its OWN budget
       // starts only once ITS frame leaves, and expires normally from there.
       harness.jar.deferCaptures = true;
-      const secondPushed = registry.capturePrimaryProfileOnEveryHost();
+      const secondPushed = registry.capturePrimaryProfileOnEveryHost([]);
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
@@ -2334,7 +2369,7 @@ describe("the browser.sessions jar plane lives in main", () => {
       );
 
       // The first capture's frame leaves and is never acked - it times out.
-      const firstPushed = registry.capturePrimaryProfileOnEveryHost();
+      const firstPushed = registry.capturePrimaryProfileOnEveryHost([]);
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
@@ -2347,7 +2382,7 @@ describe("the browser.sessions jar plane lives in main", () => {
       // there are now two frames outstanding under "standing-1" - the timed
       // out one (settled, but still queued to absorb its own late ack) and
       // this live one.
-      const secondPushed = registry.capturePrimaryProfileOnEveryHost();
+      const secondPushed = registry.capturePrimaryProfileOnEveryHost([]);
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
@@ -2404,7 +2439,7 @@ describe("the browser.sessions jar plane lives in main", () => {
       );
 
       // The first capture's frame leaves and is never acked - it times out.
-      const firstPushed = registry.capturePrimaryProfileOnEveryHost();
+      const firstPushed = registry.capturePrimaryProfileOnEveryHost([]);
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
@@ -2416,7 +2451,7 @@ describe("the browser.sessions jar plane lives in main", () => {
       // The second capture's jar read is held open, so its frame has not
       // left yet - no ack waiter for it exists.
       harness.jar.deferCaptures = true;
-      const secondPushed = registry.capturePrimaryProfileOnEveryHost();
+      const secondPushed = registry.capturePrimaryProfileOnEveryHost([]);
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
@@ -2498,7 +2533,7 @@ describe("the browser.sessions jar plane lives in main", () => {
     );
 
     harness.jar.failNextCapture = new Error("EACCES /Users/x/Library/Cookies");
-    const firstPushed = registry.capturePrimaryProfileOnEveryHost();
+    const firstPushed = registry.capturePrimaryProfileOnEveryHost([]);
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -2527,7 +2562,7 @@ describe("the browser.sessions jar plane lives in main", () => {
     // read: its own ack must satisfy its own slot - proving the first
     // frame's ack did not spuriously satisfy this next slot in the
     // ack-in-send-order sequence.
-    const secondPushed = registry.capturePrimaryProfileOnEveryHost();
+    const secondPushed = registry.capturePrimaryProfileOnEveryHost([]);
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -2567,7 +2602,7 @@ describe("the browser.sessions jar plane lives in main", () => {
     // final capture queued ahead of it there would have the push wait on the
     // capture that waits on the push) - so both read the jar and send their
     // own frame independently, quoting the one standing id.
-    const pushed = registry.capturePrimaryProfileOnEveryHost();
+    const pushed = registry.capturePrimaryProfileOnEveryHost([]);
     const flushed = registry.captureFinalPrimaryProfiles("window-1");
     await Promise.resolve();
     await Promise.resolve();
@@ -2617,9 +2652,9 @@ describe("the browser.sessions jar plane lives in main", () => {
     // trailing capture rather than each minting their own - a burst of
     // overlapping callers costs two frames total on this stream, never one
     // per caller.
-    const first = registry.capturePrimaryProfileOnEveryHost();
-    const second = registry.capturePrimaryProfileOnEveryHost();
-    const third = registry.capturePrimaryProfileOnEveryHost();
+    const first = registry.capturePrimaryProfileOnEveryHost([]);
+    const second = registry.capturePrimaryProfileOnEveryHost([]);
+    const third = registry.capturePrimaryProfileOnEveryHost([]);
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -2660,7 +2695,7 @@ describe("the browser.sessions jar plane lives in main", () => {
   it("counts no host for an import push when none issued a standing capture request", async () => {
     const session = await openLiveStream(harness, registry, "window-1");
 
-    const notified = await registry.capturePrimaryProfileOnEveryHost();
+    const notified = await registry.capturePrimaryProfileOnEveryHost([]);
 
     // Zero is the ordinary opportunistic outcome the Done step reports as
     // "saved on this machine", not a failure - and the jar is never even read,
@@ -3916,7 +3951,9 @@ describe("remote desktop lifecycle readiness, capability gating, and acceptance"
     expect(
       remote.framesOfKind("nativeGuestReleaseRouteCapability"),
     ).toHaveLength(1);
-    expect(remote.framesOfKind("electronTabLifecycleReady")).toHaveLength(0);
+    expect(remote.framesOfKind("electronTabLifecycleReady")).toEqual([
+      expect.objectContaining({ coLocatedHostId: null }),
+    ]);
     expect(remote.framesOfKind("electronTabLifecycleReadyV2")).toHaveLength(0);
     registry.dispose();
   });
@@ -3970,6 +4007,7 @@ describe("remote desktop lifecycle readiness, capability gating, and acceptance"
     harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 3 };
     harness.jar.emitLedgerChange();
     home.emitStatus("open");
+    home.emit(snapshotFrame(), null);
 
     expect(home.framesOfKind("primaryProfileForgetLedger").at(-1)).toEqual({
       kind: "primaryProfileForgetLedger",
@@ -4029,6 +4067,8 @@ describe("remote desktop lifecycle readiness, capability gating, and acceptance"
     harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 3 };
     harness.jar.emitLedgerChange();
     sandbox.emitStatus("open");
+    sandbox.emit(snapshotFrame(), null);
+    sandbox.emit(acceptanceFrame("window-sandbox", true), null);
 
     expect(sandbox.framesOfKind("primaryProfileForgetLedger").at(-1)).toEqual({
       kind: "primaryProfileForgetLedger",
@@ -4076,6 +4116,7 @@ describe("remote desktop lifecycle readiness, capability gating, and acceptance"
     harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 3 };
     harness.jar.emitLedgerChange();
     home.emitStatus("open");
+    home.emit(snapshotFrame(), null);
 
     expect(home.framesOfKind("primaryProfileForgetLedger").at(-1)).toEqual({
       kind: "primaryProfileForgetLedger",
@@ -5274,6 +5315,7 @@ describe("a removal from this desktop's own jar", () => {
       const observer = new BrowserCookieChangeObserver({
         cookies: source,
         emit: harness.jar.emitObservedDelta,
+        isJustUsed: () => false,
         now: () => 5,
         removalGraceClock: () => graceClockMs,
         coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
@@ -5371,5 +5413,356 @@ describe("a removal from this desktop's own jar", () => {
       });
       registry.dispose();
     });
+  });
+});
+
+describe("a personal sandbox and the saved logins", () => {
+  const SANDBOX_ID = "login-sandbox";
+
+  const SIGN_IN = {
+    domain: "example.com",
+    cookies: SEED.cookies,
+    removedKeys: [],
+    issuedAt: 1_000,
+    removalId: null,
+    removalsOnly: false,
+  };
+
+  function harnessWithHosts(
+    entries: readonly RemoteHostDirectoryEntry[],
+  ): RegistryHarness {
+    const harness = createRegistryHarness();
+    for (const entry of entries) {
+      harness.publishDirectoryEntry(entry.hostId, entry);
+    }
+    harness.resolveHost = async (hostId) =>
+      entries.find((entry) => entry.hostId === hostId) ?? null;
+    return harness;
+  }
+
+  function sentJarKinds(session: FakeStreamSession): readonly string[] {
+    return session.sentFrames
+      .map((frame) => frame.kind)
+      .filter(
+        (kind) =>
+          kind.startsWith("electronTabLifecycleReady") ||
+          kind.startsWith("primaryProfile"),
+      );
+  }
+
+  async function openSandbox(harness: RegistryHarness): Promise<{
+    readonly registry: BrowserSessionsRegistry;
+    readonly session: FakeStreamSession;
+  }> {
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const session = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-1",
+      SANDBOX_ID,
+      14,
+    );
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("remoteDesktopLifecycleReady")).toHaveLength(
+        1,
+      ),
+    );
+    return { registry, session };
+  }
+
+  it("sends nothing of the jar before the sandbox accepts this desktop, and sends it afterwards", async () => {
+    const harness = harnessWithHosts([
+      sandboxEntryOwnedBy(SANDBOX_ID, PERSONAL_OWNER),
+    ]);
+    const { registry, session } = await openSandbox(harness);
+
+    harness.jar.emitDelta(SIGN_IN);
+    expect(sentJarKinds(session)).toEqual([]);
+
+    session.emit(acceptanceFrame("window-1", true), null);
+    await vi.waitFor(() => expect(sentJarKinds(session)).not.toEqual([]));
+    harness.jar.emitObservedDelta(
+      { ...SIGN_IN, domain: "after.example" },
+      [],
+      true,
+    );
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("primaryProfileDelta")).toContainEqual(
+        expect.objectContaining({ domain: "after.example", justUsed: true }),
+      ),
+    );
+    registry.dispose();
+  });
+
+  it("sends a sandbox that refuses this desktop the Forget all digest, and never the jar or a change of it", async () => {
+    const harness = harnessWithHosts([
+      sandboxEntryOwnedBy(SANDBOX_ID, PERSONAL_OWNER),
+    ]);
+    harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 3 };
+    const { registry, session } = await openSandbox(harness);
+    expect(registry.forgetLoginsOnEveryHost("user-1")).toBe(0);
+
+    session.emit(acceptanceFrame("window-1", false), null);
+    await vi.waitFor(() =>
+      expect(
+        session.framesOfKind("primaryProfileForgetLedger").at(-1),
+      ).toMatchObject({ forgetAllAt: 99, revision: 3 }),
+    );
+    expect(registry.forgetLoginsOnEveryHost("user-1")).toBe(0);
+    harness.jar.emitDelta(SIGN_IN);
+    await registry.capturePrimaryProfileOnEveryHost([]);
+
+    expect(
+      sentJarKinds(session).filter(
+        (kind) => kind !== "primaryProfileForgetLedger",
+      ),
+    ).toEqual([]);
+    expect(session.framesOfKind("forgetLogins")).toEqual([]);
+    registry.dispose();
+  });
+
+  it("treats a sandbox's acceptance after its refusal on the same connection as a first acceptance", async () => {
+    const harness = harnessWithHosts([
+      sandboxEntryOwnedBy(SANDBOX_ID, PERSONAL_OWNER),
+    ]);
+    harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 3 };
+    harness.deps = {
+      ...harness.deps,
+      remotePartitions: {
+        ...harness.deps.remotePartitions,
+        captureCookies: async () => [],
+      },
+    };
+    const { registry, session } = await openSandbox(harness);
+
+    session.emit(acceptanceFrame("window-1", false), null);
+    harness.jar.emitDelta(SIGN_IN);
+    expect(sentJarKinds(session)).toEqual(["primaryProfileForgetLedger"]);
+
+    session.emit(acceptanceFrame("window-1", true), null);
+    harness.jar.emitObservedDelta(
+      { ...SIGN_IN, domain: "after.example" },
+      [],
+      true,
+    );
+    await vi.waitFor(() =>
+      expect(sentJarKinds(session)).toEqual([
+        "primaryProfileForgetLedger",
+        "electronTabLifecycleReady",
+        "primaryProfileForgetLedger",
+        "primaryProfileDelta",
+      ]),
+    );
+    expect(session.framesOfKind("primaryProfileDelta")).toMatchObject([
+      { domain: "after.example" },
+    ]);
+    await vi.waitFor(() =>
+      expect(
+        session.framesOfKind("remotePartitionCookiesSnapshot"),
+      ).toHaveLength(1),
+    );
+    expect(session.framesOfKind("remoteDesktopLifecycleReady")).toHaveLength(1);
+    registry.dispose();
+  });
+
+  it("gives sandboxes twelve places of their own, so twelve of them push no computer out", async () => {
+    const sandboxes = Array.from({ length: 13 }, (_, index) =>
+      sandboxEntryOwnedBy(`sandbox-${index}`, PERSONAL_OWNER),
+    );
+    const computers = Array.from({ length: 13 }, (_, index) => {
+      const entry = personalRemoteEntry(`computer-${index}`);
+      if (!isRemoteHostDirectoryEntry(entry)) {
+        throw new Error("expected a remote row");
+      }
+      return entry;
+    });
+    const harness = harnessWithHosts([...sandboxes, ...computers]);
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const open = async (hostId: string): Promise<void> => {
+      registry.open("window-1", { ...OPEN_REQUEST, hostId });
+      await settle();
+    };
+
+    for (const sandbox of sandboxes.slice(0, 12)) await open(sandbox.hostId);
+    expect(harness.clients).toHaveLength(12);
+    for (const computer of computers.slice(0, 12)) await open(computer.hostId);
+    expect(harness.clients).toHaveLength(24);
+
+    await open("sandbox-12");
+    await open("computer-12");
+    expect(harness.clients).toHaveLength(24);
+    for (const hostId of ["sandbox-12", "computer-12"]) {
+      expect(
+        statusesForHost(harness, hostId).map((status) => status.lifecycle),
+      ).toEqual(["failed"]);
+    }
+    registry.dispose();
+  });
+
+  it("carries no change of the jar to another person's computer from a desktop with no host", async () => {
+    const own = personalRemoteEntry("own-computer");
+    const collaborator = remoteEntryOwnedBy("their-computer", {
+      kind: "user",
+      id: "user-2",
+    });
+    if (
+      !isRemoteHostDirectoryEntry(own) ||
+      !isRemoteHostDirectoryEntry(collaborator)
+    ) {
+      throw new Error("expected remote rows");
+    }
+    const harness = harnessWithHosts([own, collaborator]);
+    harness.localHostId = null;
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const ownSession = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-1",
+      "own-computer",
+      14,
+    );
+    const theirSession = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-1",
+      "their-computer",
+      14,
+    );
+
+    harness.jar.emitDelta(SIGN_IN);
+    await vi.waitFor(() =>
+      expect(ownSession.framesOfKind("primaryProfileDelta")).toHaveLength(1),
+    );
+
+    expect(sentJarKinds(theirSession)).toEqual([]);
+    registry.dispose();
+  });
+
+  function digestRevisions(session: FakeStreamSession): readonly unknown[] {
+    return session
+      .framesOfKind("primaryProfileForgetLedger")
+      .map((frame) => frame.revision);
+  }
+
+  it("tells a computer the newer digest when a connection held through the drop comes back as a new one", async () => {
+    const own = personalRemoteEntry("own-computer");
+    if (!isRemoteHostDirectoryEntry(own)) {
+      throw new Error("expected a remote row");
+    }
+    const harness = harnessWithHosts([own]);
+    harness.localHostId = null;
+    harness.jar.ledger = { forgetAllAt: null, domains: [], revision: 4 };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const session = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-1",
+      "own-computer",
+      14,
+    );
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("electronTabLifecycleReady")).toHaveLength(1),
+    );
+
+    session.emitContinuityStatus("reconnecting", "held");
+    harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 9 };
+    harness.jar.emitLedgerChange();
+    const sentWhileHeld = digestRevisions(session).length;
+    session.emitContinuityStatus("open", null);
+
+    expect(digestRevisions(session)).toHaveLength(sentWhileHeld + 1);
+    expect(digestRevisions(session).at(-1)).toBe(9);
+    registry.dispose();
+  });
+
+  it("tells a sandbox the newer digest with its answer when a held connection comes back as a new one", async () => {
+    const harness = harnessWithHosts([
+      sandboxEntryOwnedBy(SANDBOX_ID, PERSONAL_OWNER),
+    ]);
+    harness.jar.ledger = { forgetAllAt: null, domains: [], revision: 4 };
+    const { registry, session } = await openSandbox(harness);
+    session.emit(acceptanceFrame("window-1", true), null);
+    await vi.waitFor(() => expect(sentJarKinds(session)).not.toEqual([]));
+
+    session.emitContinuityStatus("reconnecting", "held");
+    harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 9 };
+    harness.jar.emitLedgerChange();
+    const sentWhileHeld = digestRevisions(session).length;
+    session.emitContinuityStatus("open", null);
+    // The new connection has not answered yet.
+    expect(digestRevisions(session)).toHaveLength(sentWhileHeld);
+
+    session.emit(acceptanceFrame("window-1", true), null);
+    expect(digestRevisions(session)).toHaveLength(sentWhileHeld + 1);
+    expect(digestRevisions(session).at(-1)).toBe(9);
+    registry.dispose();
+  });
+
+  it("names the imported sites on the capture that follows one already running", async () => {
+    const harness = createRegistryHarness();
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const session = await openStreamWithVersion(
+      harness,
+      registry,
+      "window-1",
+      OPEN_REQUEST.hostId,
+      14,
+    );
+    session.emit(
+      {
+        kind: "capturePrimaryProfile",
+        hasBinaryPayload: false,
+        requestId: "standing-1",
+        standing: true,
+      },
+      null,
+    );
+    const acknowledge = (): void => {
+      session.emit(
+        {
+          kind: "primaryProfileCaptureAck",
+          hasBinaryPayload: false,
+          requestId: "standing-1",
+        },
+        null,
+      );
+    };
+
+    harness.jar.deferCaptures = true;
+    const running = registry.capturePrimaryProfileOnEveryHost(["first.test"]);
+    const second = registry.capturePrimaryProfileOnEveryHost(["second.test"]);
+    const third = registry.capturePrimaryProfileOnEveryHost(["third.test"]);
+    await vi.waitFor(() => expect(harness.jar.captures).toBe(1));
+    harness.jar.deferCaptures = false;
+    harness.jar.resolvePendingCapture();
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("primaryProfileCaptured")).toHaveLength(1),
+    );
+    acknowledge();
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("primaryProfileCaptured")).toHaveLength(2),
+    );
+    acknowledge();
+    await Promise.all([running, second, third]);
+
+    expect(
+      session
+        .framesOfKind("primaryProfileCaptured")
+        .map((frame) => frame.importedSites),
+    ).toEqual([["first.test"], ["second.test", "third.test"]]);
+    registry.dispose();
+  });
+});
+
+describe("what the person had just used, across a sleep", () => {
+  it("is forgotten when the computer wakes", () => {
+    const registry = new BrowserSessionsRegistry(createRegistryHarness().deps);
+    noteSiteUsed("persist:woken", "https://mail.used.test/inbox");
+    expect(isSiteJustUsed("persist:woken", "used.test")).toBe(true);
+
+    registry.notifySystemResumed();
+
+    expect(isSiteJustUsed("persist:woken", "used.test")).toBe(false);
+    registry.dispose();
   });
 });

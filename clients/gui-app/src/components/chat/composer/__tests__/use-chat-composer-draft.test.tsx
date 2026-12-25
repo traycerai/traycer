@@ -101,6 +101,7 @@ function ChatDraftWithAttachHarness(props: {
   const route = useMemo<ComposerFileRoute>(
     () => ({
       target: targetFor("host-1"),
+      awaitsUpload: true,
       put,
       settleDraft: () => undefined,
     }),
@@ -842,7 +843,9 @@ describe("useChatComposerDraft same-draft refresh and replacement", () => {
       if (draftId === null) throw new Error("draft id missing");
 
       await act(async () => {
-        composerDraftRememberSynced(draftId, 1, draft.generation, "host-1");
+        composerDraftRememberSynced(draftId, 1, draft.generation, {
+          ownerHostId: "host-1",
+        });
         await applyIncomingDraftDocument(
           composerHostDocument({
             draftId,

@@ -1,9 +1,11 @@
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
-import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
+import {
+  publishedChatOwner,
+  type PublishedChatRecords,
+} from "@/lib/chats/published-chat-owner";
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 import {
-  use,
   useCallback,
   useEffect,
   useMemo,
@@ -21,6 +23,7 @@ import { readOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { retireStaleTerminalTiles } from "@/lib/canvas/tile-open/retire-stale-terminal-tiles";
 import { observeOpenedAgentTile } from "@/components/chat/focus-loading-agent-tile";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useContinuedChatFirstId } from "@/hooks/chats/use-continued-chat";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   useActiveEpicArtifactId,
@@ -70,7 +73,16 @@ import {
   cloudChatListAuthorizesRecordSweep,
   useCloudChatHasCloudAuthorization,
   useCloudChatList,
+  useCloudChatViewerId,
 } from "@/hooks/chats/use-cloud-chat-queries";
+import { useNegotiatedStreamMethodVersion } from "@/hooks/host/use-host-supports-method";
+import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
+import {
+  forgetNotifiedRemovedArtifacts,
+  supportsRemovedArtifactAttribution,
+  sweepRemovedCanvasTabs,
+  takeRestoredOwnDeletions,
+} from "@/components/epic-canvas/hooks/removed-artifact-tab-notice";
 import {
   replaceMovedChatTabsInEpic,
   resolveMovedChatOwnerHostId,
@@ -122,9 +134,12 @@ import {
   makeCloudChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { displayTitle } from "@/lib/display-title";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { useHostBinding } from "@/lib/host";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { readChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import { poolChatOpenerRef } from "@/lib/commands/sources/open/chats-subpage";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -140,6 +155,7 @@ import {
   useEpicChatRecordListAuthoritative,
   useEpicChatRecordListFailed,
   useEpicLastFocusedArtifactId,
+  useEpicShown,
   useEpicSnapshotLoaded,
 } from "@/lib/epic-selectors";
 import {
@@ -231,6 +247,33 @@ function restoredFocus<T extends string | null | undefined>(
   return id === `${epicId}-phase-conversation` ? cloudChatIdOf(id) : id;
 }
 
+// A link to a chat's second cloud id opens the chat under its first. The
+// request is still the one the route names: the lookup answering does not make
+// it a new one, so what the person did meanwhile still counts against it.
+function useRestoredRouteFocus(
+  handle: OpenEpicStoreHandle,
+  epicId: string,
+  routeFocus: string | undefined,
+): {
+  readonly namedFocus: string | undefined;
+  readonly focusArtifactId: string | undefined;
+} {
+  const namedFocus = restoredFocus(epicId, routeFocus);
+  const firstId = useContinuedChatFirstId(handle, namedFocus ?? null);
+  return { namedFocus, focusArtifactId: firstId ?? namedFocus };
+}
+
+function focusRequestKeyOf(request: {
+  readonly epicId: string;
+  readonly namedFocus: string | undefined;
+  readonly requestKeyId: string | undefined;
+  readonly focusedAt: number | undefined;
+}): string | null {
+  const { epicId, namedFocus, requestKeyId, focusedAt } = request;
+  if (requestKeyId === undefined) return null;
+  return `${epicId}|${namedFocus ?? requestKeyId}|${focusedAt ?? ""}`;
+}
+
 /**
  * Keeps the route's focus intent, the live per-epic session store, and the
  * GUI-owned canvas/tab store synchronized after mount. These writes target
@@ -254,7 +297,13 @@ export function useEpicRouteSynchronization(
   const navigate = useNavigate();
   const handle = useOpenEpicHandle();
   const snapshotLoaded = useEpicSnapshotLoaded();
-  const focusArtifactId = restoredFocus(epicId, routeFocus);
+  // For back and forward, which need the canvas and no current records.
+  const taskShown = useEpicShown();
+  const { namedFocus, focusArtifactId } = useRestoredRouteFocus(
+    handle,
+    epicId,
+    routeFocus,
+  );
   const persistedFocus = restoredFocus(epicId, useEpicLastFocusedArtifactId());
   const records = useEpicArtifactRecords();
   // A status answer can settle a bot without changing its record.
@@ -389,7 +438,7 @@ export function useEpicRouteSynchronization(
     cloudChats,
     poolLandingAnswered: poolLanding?.answered,
   });
-  const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
+  const directory = useLandingDirectory();
   // A chat a member creates on a team host is environment-owned, so its row
   // reaches this client only as the arm's published cloud row - never as a
   // record that would retire the stand-in filed under the creator. The arm
@@ -461,6 +510,18 @@ export function useEpicRouteSynchronization(
     handle.store,
     projectionHasArtifactRecords,
   );
+  const deletedArtifacts = useStore(
+    handle.store,
+    (state) => state.deletedArtifacts,
+  );
+  const stateStreamVersion = useNegotiatedStreamMethodVersion(
+    sessionHostId,
+    "epic.state.subscribe",
+  );
+  const removalNoticesSupported =
+    supportsRemovedArtifactAttribution(stateStreamVersion);
+  const viewerUserId = useCloudChatViewerId();
+  const resolvePerson = usePersonIdentityResolver();
   const artifactTabPins = useOpenArtifactTabPins(indexSession, canvas);
   const hasRestoredCanvas = canvas.root !== null;
   // Whether the canvas shows anything. A canvas whose only pane is the empty
@@ -517,10 +578,12 @@ export function useEpicRouteSynchronization(
   // A pending artifact-focus request and whether the person has since retired
   // it. See `markExplicitNestedFocusIntent` for why the signal is a stamp taken
   // at the navigation boundary rather than anything read off the canvas.
-  const focusRequestKey =
-    requestKeyId === undefined
-      ? null
-      : `${epicId}|${requestKeyId}|${focusedAt ?? ""}`;
+  const focusRequestKey = focusRequestKeyOf({
+    epicId,
+    namedFocus,
+    requestKeyId,
+    focusedAt,
+  });
   // Subscribed rather than read imperatively, because one gesture this has to
   // catch moves nothing else: re-selecting the already-focused tile leaves the
   // canvas byte-identical, so a consumer watching canvas state would never
@@ -533,7 +596,7 @@ export function useEpicRouteSynchronization(
     ),
   );
   const routeRequest = nestedFocusRequestIdentity({
-    focusArtifactId,
+    focusArtifactId: namedFocus,
     focusAgentPublicId,
     focusedAt,
   });
@@ -675,7 +738,7 @@ export function useEpicRouteSynchronization(
   }, [epicId, tabId]);
 
   useEffect(() => {
-    if (!snapshotLoaded) {
+    if (!taskShown) {
       return;
     }
     if (!nestedFocusEnabled) {
@@ -727,7 +790,7 @@ export function useEpicRouteSynchronization(
       return;
     }
   }, [
-    snapshotLoaded,
+    taskShown,
     nestedFocusEnabled,
     hasRestoredCanvas,
     nestedRouteTarget,
@@ -753,7 +816,7 @@ export function useEpicRouteSynchronization(
   // tab-strip rename.
   const lastRestoredNestedTargetRef = useRef<NestedFocusTarget | null>(null);
   useEffect(() => {
-    if (!snapshotLoaded) return;
+    if (!taskShown) return;
     if (!nestedFocusEnabled) return;
     if (!hasRestoredCanvas) return;
     if (nestedRouteTarget === null) return;
@@ -783,7 +846,7 @@ export function useEpicRouteSynchronization(
       window.cancelAnimationFrame(frame);
     };
   }, [
-    snapshotLoaded,
+    taskShown,
     nestedFocusEnabled,
     hasRestoredCanvas,
     nestedRouteTarget,
@@ -978,7 +1041,7 @@ export function useEpicRouteSynchronization(
         epicId,
         tabId,
         handle,
-        session: { epicId, sessionHostId, servingWitnessPresent },
+        session: { epicId, sessionHostId, directory },
         spendKey: () => {
           lastAutoOpenKey.current = key;
         },
@@ -1016,8 +1079,10 @@ export function useEpicRouteSynchronization(
       session: {
         epicId,
         chats: epicState.chats,
+        chatRecordHeads: epicState.chatRecordHeads,
+        evictedChatIds: epicState.evictedChatIds,
         sessionHostId,
-        servingWitnessPresent,
+        directory,
       },
     });
     // The person acted while this request was waiting, so it is theirs to lose
@@ -1212,7 +1277,7 @@ export function useEpicRouteSynchronization(
     hasLandingCandidate,
     cloudChatList,
     sessionHostId,
-    servingWitnessPresent,
+    directory,
     census,
   ]);
 
@@ -1280,6 +1345,17 @@ export function useEpicRouteSynchronization(
     if (!projectionDecides && indexSession === null) return;
     const liveIds = new Set(records.map((record) => record.id));
     const hasLiveRecord = (id: string) => liveIds.has(id);
+    if (projectionDecides && projectionHasArtifacts) {
+      forgetNotifiedRemovedArtifacts(epicId, liveIds);
+      const { selfDeletedArtifactIds, unmarkArtifactSelfDeleted } =
+        useEpicCanvasStore.getState();
+      takeRestoredOwnDeletions(
+        epicId,
+        selfDeletedArtifactIds,
+        liveIds,
+        deletedArtifacts.byId,
+      ).forEach(unmarkArtifactSelfDeleted);
+    }
     // Only rows that prove a same-host tile's chat, the predicate
     // `usePublishedChatFallbackRef` gates on too: `chatId` is host-minted and
     // the list carries collaborators' rows, so an id-only set could keep a
@@ -1350,14 +1426,27 @@ export function useEpicRouteSynchronization(
         !pendingClosedInstances.has(tile.instanceId) &&
         !keepsTile(tile),
     );
-    for (const pane of collectPanes(canvas.root)) {
-      for (const instanceId of pane.tabInstanceIds) {
-        const tab = canvas.tilesByInstanceId[instanceId];
-        if (tab === undefined) continue;
-        if (keepsTile(tab)) continue;
-        closeCanvasTab(tabId, pane.id, tab.instanceId);
-      }
-    }
+    const canvasState = useEpicCanvasStore.getState();
+    sweepRemovedCanvasTabs({
+      epicId,
+      tabId,
+      canvas,
+      indexSessionActive: indexSession !== null,
+      keepsTile,
+      hasLiveRecord,
+      liveArtifactsById: handle.store.getState().artifacts.byId,
+      deletedById: deletedArtifacts.byId,
+      selfDeletedIds: canvasState.selfDeletedArtifactIds,
+      removalNoticesSupported,
+      viewerUserId,
+      resolvePerson,
+      closeCanvasTab,
+      replaceArtifactTileInTab: canvasState.replaceArtifactTileInTab,
+      createInstanceId: uuidv4,
+      notify: (message) => {
+        toast(message);
+      },
+    });
   }, [
     snapshotLoaded,
     recordSweepRuns,
@@ -1374,6 +1463,11 @@ export function useEpicRouteSynchronization(
     indexSession,
     projectionHasArtifacts,
     artifactTabPins,
+    deletedArtifacts,
+    handle,
+    removalNoticesSupported,
+    viewerUserId,
+    resolvePerson,
   ]);
 
   useReconcileMovedChatTabs({
@@ -1817,14 +1911,19 @@ function holdForLandingBotTabs(args: {
   readonly epicId: string;
   readonly tabId: string;
   readonly handle: OpenEpicStoreHandle;
-  readonly session: Omit<LandingSession, "chats">;
+  readonly session: Omit<LandingSession, keyof LandingChatRecords>;
   readonly spendKey: () => void;
 }): boolean {
   if (args.hasExplicitFocus || !args.landingAwaitsFirstRecords) return false;
   if (args.chatRecordListFailed) return false;
   if (!args.chatRecordsAnswered) return true;
   const epicState = args.handle.store.getState();
-  const session = { ...args.session, chats: epicState.chats };
+  const session = {
+    ...args.session,
+    chats: epicState.chats,
+    chatRecordHeads: epicState.chatRecordHeads,
+    evictedChatIds: epicState.evictedChatIds,
+  };
   // In a pool-served task a bot opens as the landing opens any chat there:
   // its published copy while its owner is not live here.
   const nodes = landingBotTiles({
@@ -2124,12 +2223,18 @@ function landingChats(
   return { recencyByNodeId: epicNodeRecency(state), cloudChat };
 }
 
+function useLandingDirectory(): HostDirectoryService | null {
+  return useHostBinding()?.directory ?? null;
+}
+
+/** The task's records a landing reads: its chats, and which have a saved copy. */
+type LandingChatRecords = Pick<OpenEpicState, "chats"> & PublishedChatRecords;
+
 /** What a landing reads to choose how a chat opens. */
-interface LandingSession {
+interface LandingSession extends LandingChatRecords {
   readonly epicId: string;
-  readonly chats: OpenEpicState["chats"];
   readonly sessionHostId: string | null;
-  readonly servingWitnessPresent: boolean;
+  readonly directory: HostDirectoryService | null;
 }
 
 /**
@@ -2158,11 +2263,16 @@ function poolChatLandingTileRef(
     ownerUserId,
     ownerIsUnreachable:
       record.hostId === POOL_HOST_ID ||
-      !cloudChatOpensLive(
-        readHostDirectoryEntry(record.hostId),
-        session.servingWitnessPresent,
-      ),
+      !cloudChatOpensLive(readHostDirectoryEntry(record.hostId)),
     ownerRefusesStore: false,
+    ownerPoolState:
+      publishedChatOwner(session, session.sessionHostId, {
+        chatId: record.id,
+        hostId: record.hostId,
+        userId: ownerUserId,
+      }) === null
+        ? "legacy"
+        : readChatOwnerPoolState(record.hostId, session.directory),
     name: record.name,
     sessionHostId: POOL_HOST_ID,
   });
@@ -2180,32 +2290,43 @@ function landingTileRef(
     const projected = Object.hasOwn(session.chats.byId, record.id)
       ? session.chats.byId[record.id]
       : null;
-    const sandboxOwner =
+    const publishedOwner =
       record.type === "chat" &&
       projected !== null &&
       projected.hostId === record.hostId
-        ? teamSandboxOwnerIdentity(record.hostId, projected.userId)
-        : undefined;
+        ? publishedChatOwner(session, session.sessionHostId, {
+            chatId: record.id,
+            hostId: record.hostId,
+            userId: projected.userId,
+          })
+        : null;
     return {
       ...record,
       instanceId: uuidv4(),
-      ...(sandboxOwner === undefined ? {} : { ownerUserId: sandboxOwner }),
+      ...(publishedOwner === null ? {} : { ownerUserId: publishedOwner }),
     };
   }
   const { chat } = landing;
-  return makeCloudChatOpenTileRef({
-    chat,
-    name: displayTitle(chat.title ?? "", statedChatTitleKind(chat)),
-    // Read as the landing opens: the owner can come or go while the lists
-    // are still answering.
-    opensLive:
-      chat.ownerHostId !== POOL_HOST_ID &&
-      cloudChatOpensLive(
-        readHostDirectoryEntry(chat.ownerHostId),
-        session.servingWitnessPresent,
-      ),
-    sessionHostId: session.sessionHostId ?? UNKNOWN_HOST_PLACEHOLDER,
-  });
+  const name = displayTitle(chat.title ?? "", statedChatTitleKind(chat));
+  const sessionHostId = session.sessionHostId ?? UNKNOWN_HOST_PLACEHOLDER;
+  // Read as the landing opens: the owner can come or go while the lists are
+  // still answering.
+  return (
+    poolChatOpenerRef({
+      chat,
+      name,
+      directory: session.directory,
+      readingHostId: sessionHostId,
+    }) ??
+    makeCloudChatOpenTileRef({
+      chat,
+      name,
+      opensLive:
+        chat.ownerHostId !== POOL_HOST_ID &&
+        cloudChatOpensLive(readHostDirectoryEntry(chat.ownerHostId)),
+      sessionHostId,
+    })
+  );
 }
 
 /**
@@ -2603,12 +2724,7 @@ function routeAutoOpenTarget(args: {
   readonly focusBoundHostId: string | null;
   readonly persistedFocus: string | null;
   readonly chats: AutoOpenLandingChats<CloudChatSummary> | null;
-  readonly session: {
-    readonly epicId: string;
-    readonly chats: OpenEpicState["chats"];
-    readonly sessionHostId: string | null;
-    readonly servingWitnessPresent: boolean;
-  };
+  readonly session: LandingSession;
 }): EpicCanvasTileRef | AutoOpenAwaitingIndex | null {
   if (args.agentTarget !== null) {
     return { ...args.agentTarget, instanceId: uuidv4() };

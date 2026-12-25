@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -50,6 +51,7 @@ import {
   type HostProvisioningLifecycle,
 } from "@/components/host/host-provisioning-controller";
 import { GATE_BYPASS_PATH_PREFIX } from "@/lib/host/gate-bypass-path";
+import { publishThisComputerStarting } from "@/lib/host/this-computer-starting";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
 import { useHostBinding } from "@/lib/host";
@@ -473,6 +475,10 @@ function HostReadinessControllerContents(props: {
     targetsThisMachine: props.targetsThisMachine,
     startPageShown: props.startPageShown,
   });
+  useLayoutEffect(() => {
+    publishThisComputerStarting(startPageAwaitingHost);
+    return () => publishThisComputerStarting(false);
+  }, [startPageAwaitingHost]);
   // Held until the ordinary ready latch takes over, even if the host never
   // answers. A restored chat supplies its own local placement, so it does not
   // wait for the authority either.

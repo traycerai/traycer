@@ -8,6 +8,7 @@ import {
   useCloudChatList,
   useCloudChatViewerId,
 } from "@/hooks/chats/use-cloud-chat-queries";
+import { hostListKeyIdentity } from "@/hooks/environment/environment-host-list-key";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import {
   useEnvironmentHostLists,
@@ -184,6 +185,7 @@ export function useTaskMoveReads(
     runningShellChatIds,
     destinationAccess: destinationSetup.access,
     destinationSecrets: destinationSetup.secrets,
+    secretsReachComputers: destinationSetup.secretsReachComputers,
     destinationConnectors: destinationSetup.connectors,
   };
   const waiting =
@@ -327,7 +329,11 @@ function useTaskMoveOwner(
     sourceEnvironmentId === null
       ? [target.environmentId]
       : [target.environmentId, sourceEnvironmentId];
-  const hostLists = useEnvironmentHostLists(listedEnvironmentIds, true);
+  const hostLists = useEnvironmentHostLists(
+    listedEnvironmentIds,
+    true,
+    "listed",
+  );
   const readSinceOpen = useHostListsReadSinceOpen(listedEnvironmentIds);
   const source = sourceHostsOf(hostLists, sourceEnvironmentId, direction);
   const names = useMemo(
@@ -374,7 +380,7 @@ function useHostListsReadSinceOpen(
             "environment.host.list",
             { environmentId },
             viewerUserId,
-            [],
+            hostListKeyIdentity("listed"),
           ).queryKey,
           exact: true,
         })

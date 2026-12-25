@@ -150,6 +150,9 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
       submitTarget: target,
       hostLabelFor: () => target.hostLabel,
       followsEffective: true,
+      nothingCanTake: false,
+      ownerPending: false,
+      thisComputerAllowed: true,
     };
   },
 }));
@@ -395,6 +398,7 @@ vi.mock("@/stores/epics/canvas/store", () => ({
         if (testState.titleWriteError !== null) throw testState.titleWriteError;
       }),
       clearChatTitlePending: vi.fn(),
+      closeConfirmedDeletedAgentTiles: vi.fn(),
     }),
   },
 }));

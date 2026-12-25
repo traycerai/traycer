@@ -18,6 +18,7 @@ import {
   useRegisteredEpicLiveAgentIds,
   useRegisteredEpicLiveAgents,
 } from "@/lib/epic-selectors";
+import { useArrangementValue } from "@/lib/layout-overrides";
 import { useEpicAgentActivityWithFleetCarry } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
@@ -33,7 +34,7 @@ import {
   type UnreadLocalFailures,
 } from "@/stores/notifications/notification-indicator-state";
 import { useLiveChatReasons } from "@/stores/task-bots/needs-you-prompts";
-import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
+import { usePhoneTaskList } from "@/components/layout/tabs/side-strip/strip-agents-mode";
 import { useStripTaskNeedsYou } from "./strip-needs-you-context";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
@@ -173,6 +174,7 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
           ),
     ),
   );
+  const highlightUnread = useArrangementValue("highlightUnread");
   const selectAgentStates = useCallback(
     (
       indicators: SurfaceNotificationIndicators,
@@ -184,10 +186,10 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
               localFailures[index],
               { epicId, chatId: id },
               null,
-              indicators,
+              { indicators, highlightUnread },
             ),
           ),
-    [epicId, liveAgentIdList, localFailures],
+    [epicId, liveAgentIdList, localFailures, highlightUnread],
   );
   const agentStates = useNotificationIndicatorsSelector(
     selectAgentStates,
@@ -196,7 +198,7 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
   const needsYou = useStripTaskNeedsYou(epicId);
   // On the phone a chat's live session answers for it, as for its task's
   // pill: its own reason stands in for a waiting bit the feed has not cleared.
-  const liveReasons = useLiveChatReasons(epicId, useMobileStripForm() !== null);
+  const liveReasons = useLiveChatReasons(epicId, usePhoneTaskList());
   const statuses = useMemo(() => {
     const found: Array<{
       readonly id: string;

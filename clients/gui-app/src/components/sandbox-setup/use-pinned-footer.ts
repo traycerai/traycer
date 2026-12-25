@@ -5,7 +5,7 @@ import { useLayoutEffect, useState } from "react";
  * taller than the part of its scroller a person sees, whichever of its rows
  * made it so. `footerRef` goes on the footer, a direct child of its card.
  * `coveredRef` goes on an element as tall as what overlays the scroller's foot
- * (`--transcript-end-inset`), which has to be measured to be followed.
+ * (`TranscriptEndInsetContext`), which has to be measured to be followed.
  */
 export function usePinnedFooter() {
   const [footer, footerRef] = useState<HTMLElement | null>(null);
@@ -68,7 +68,7 @@ export function useCoveredByFooter(
   return element !== null && hidden;
 }
 
-function nearestScroller(element: HTMLElement): HTMLElement | null {
+export function nearestScroller(element: HTMLElement): HTMLElement | null {
   let parent = element.parentElement;
   while (parent !== null) {
     const { overflowY } = getComputedStyle(parent);

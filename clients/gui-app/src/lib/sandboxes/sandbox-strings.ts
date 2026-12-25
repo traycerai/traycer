@@ -807,9 +807,12 @@ export function stoppedAddBotLine(name: string): string {
 export function returnedSandboxMessageLine(savedInDrafts: boolean): string {
   return `Your message wasn't sent. ${savedInDrafts ? "It's saved in your drafts." : "It's back in the composer."}`;
 }
-/** A rest's give-back the composer had no room for, after its state line. */
-export function restedDraftLine(restingLine: string): string {
-  return `${restingLine}. ${returnedSandboxMessageLine(true)}`;
+/** A rest's state line, then where the message it gave back is. */
+export function restedMessageLine(
+  restingLine: string,
+  savedInDrafts: boolean,
+): string {
+  return `${restingLine}. ${returnedSandboxMessageLine(savedInDrafts)}`;
 }
 /** A task with no chat, whose message waits in a composer that isn't on screen. */
 export function restedTaskMessageLine(name: string, stopped: boolean): string {

@@ -68,7 +68,7 @@ import { useVirtualRowPin } from "@/components/task-bots/task-panel/task-panel-v
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import {
-  addBotAction,
+  useAddBotAction,
   useBotStartsThreads,
 } from "@/components/task-bots/task-panel-actions";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
@@ -113,10 +113,7 @@ import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { subscribeRecordWriteRouting } from "@/lib/host/owner-gone-write-routing";
 import { isEditableRole } from "@/lib/epic-permissions";
-import {
-  useEpicPermissionRole,
-  useEpicSnapshotLoaded,
-} from "@/lib/epic-selectors";
+import { useEpicPermissionRole, useEpicShown } from "@/lib/epic-selectors";
 import { epicMutationKeys } from "@/lib/query-keys";
 import { useSampledNow } from "@/lib/relative-time";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
@@ -404,7 +401,7 @@ function TaskBotsList(
   const open = useOpenCloudTaskChat(epicId, use(MobileTileOpenTargetContext));
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const threadFilter = useTaskThreadFilter(tabId);
-  const loaded = useEpicSnapshotLoaded();
+  const taskShown = useEpicShown();
   const canEdit = isEditableRole(useEpicPermissionRole());
   const sessionHostId = useEpicSessionHostId();
   // While one of the list's bots is dragged, the list stays as the drag found
@@ -469,7 +466,7 @@ function TaskBotsList(
     () => supportByHost(restoreSupport),
     [restoreSupport],
   );
-  const empty = props.bots.length === 0 && !loaded;
+  const empty = props.bots.length === 0 && !taskShown;
   // A teammate's threads are listed under All threads only: the person
   // started none of them. The person's own under a teammate's bot, which only
   // a team's computer has, are listed either way. Each of their bots is its
@@ -1348,7 +1345,7 @@ function TaskBotsHeading(props: {
 }): ReactNode {
   const teammates = use(TeammateTaskBotsContext);
   const closeDrawer = useTaskPanelDrawerClose();
-  const addBot = addBotAction;
+  const addBot = useAddBotAction(props.epicId);
   return (
     <PanelListHeading
       label="Bots"
@@ -1501,6 +1498,7 @@ function ArchivedBotRow(props: {
       <BotMascot
         chatId={bot.chat.id}
         appearance={bot.chat.appearance ?? null}
+        taskId={epicId}
         size="sm"
       />
       <div className="flex min-w-0 flex-1 flex-col gap-px">
@@ -1817,6 +1815,7 @@ function TaskBotRow(props: {
           <BotMascot
             chatId={bot.chat.id}
             appearance={bot.chat.appearance ?? null}
+            taskId={epicId}
             size="sm"
           />
           <div

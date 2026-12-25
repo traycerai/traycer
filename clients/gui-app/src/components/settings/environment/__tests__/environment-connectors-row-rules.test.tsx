@@ -1,11 +1,7 @@
 import {
   connectedOAuthAuthnServer,
-  headingOver,
-  itemsNamed,
   mountEnvPage,
   rereadServices,
-  requireSingleItem,
-  rowActions,
   serverDeclaration,
   settled,
   catalogueEntryById,
@@ -36,8 +32,16 @@ import {
   type ServerState,
   type SummaryVariant,
 } from "./environment-connectors-row-rules-sweep";
-import { act, render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import {
+  connectorsNamed,
+  connectorNamed,
+  isTile,
+  offeredBy,
+  standingOf,
+} from "./connector-list-test-support";
+import { act, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { menus } from "./environment-connectors-flat-menus";
 import {
   CONNECTOR_CATALOGUE_PROVIDERS,
   connectorCatalogueProvider,
@@ -51,6 +55,11 @@ import {
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
+
+vi.mock("@/components/ui/dropdown-menu", async (importOriginal) => {
+  const { withFlatMenus } = await import("./environment-connectors-flat-menus");
+  return withFlatMenus(await importOriginal());
+});
 
 // A row is decided by its own service's summary and server entry, so a page here
 // holds different states for different services. No service draws a state that
@@ -243,6 +252,13 @@ function kindOf(server: ServerState): string {
 }
 
 describe("connector rows over every service and state", () => {
+  beforeEach(() => {
+    menus.flat = true;
+  });
+  afterEach(() => {
+    menus.flat = false;
+  });
+
   // A status the schemas gain but the builder can't shape would drop out unseen.
   it("builds an accepted state for every tools and events status", () => {
     expect(new Set(ACCEPTED.map((accepted) => accepted.tools?.status))).toEqual(
@@ -402,6 +418,7 @@ describe("connector rows over every service and state", () => {
       return describeState(step.cells.get(service.id) ?? ABSENT, server);
     };
     const broken: string[] = [];
+    let disconnects = 0;
     for (const nextServer of servers) {
       server = nextServer;
       for (const [at, nextStep] of stepsOf(server).entries()) {
@@ -418,9 +435,12 @@ describe("connector rows over every service and state", () => {
         expect(reading.accountLines, stateOf(GITHUB_NAME)).toBe(
           step.github.accounts.length,
         );
+        disconnects += reading.disconnects;
         broken.push(...reading.broken);
       }
     }
+    // Every class of sign-in has a bot or a server that can be disconnected.
+    expect(disconnects).toBeGreaterThan(0);
     expectNoBrokenRows(broken);
   });
 
@@ -445,7 +465,7 @@ describe("connector rows over every service and state", () => {
 
 describe("a listed server the services read doesn't name", () => {
   // Its stored sign-in can't be used, so there is nothing to disconnect.
-  it("offers Connect and Remove, without Disconnect, under Available", async () => {
+  it("offers Connect and Remove, without Disconnect, while not logged in", async () => {
     const declaration = serverDeclaration(
       serverIdFor(1),
       "slack",
@@ -469,12 +489,18 @@ describe("a listed server the services read doesn't name", () => {
     await screen.findByRole("region", { name: "Connectors" });
     await settled(harness);
 
-    const rows = itemsNamed("Slack").filter((row) =>
-      rowActions(row).includes("Connect"),
+    const rows = connectorsNamed("Slack").filter((row) =>
+      offeredBy(row).includes("Connect"),
     );
     expect(rows).toHaveLength(1);
-    expect(headingOver(rows[0]).startsWith("Available")).toBe(true);
-    expect(rowActions(rows[0])).toEqual(["Connect", "Remove Slack"]);
+    expect(standingOf(rows[0])).toMatch(/^Not logged in/u);
+    expect(offeredBy(rows[0])).toEqual([
+      "Connect",
+      "Edit",
+      "Tools",
+      "Turn off",
+      "Remove",
+    ]);
   });
 });
 
@@ -486,32 +512,20 @@ describe("a row the services read can't confirm", () => {
     { key: "slack", revision: 1, toolToggles: {}, offFor: [] },
   );
 
-  function expectStanding(
-    row: HTMLElement,
-    heading: string,
-    buttons: readonly string[],
-  ): void {
-    expect(headingOver(row).startsWith(heading), headingOver(row)).toBe(true);
-    expect(rowActions(row)).toEqual(buttons);
-    for (const name of buttons)
-      expect(within(row).getByRole("button", { name })).toHaveProperty(
-        "disabled",
-        true,
-      );
+  function expectUnsure(row: HTMLElement): void {
+    expect(isTile(row)).toBe(false);
+    expect(standingOf(row)).toBe(new URL(slack.url ?? "").host);
+    expect(offeredBy(row)).toEqual(["Tools"]);
   }
 
   it.each([
     {
       signIn: "signed in",
       listed: connectedOAuthAuthnServer,
-      heading: "Connected",
-      buttons: ["Disconnect"],
     },
     {
       signIn: "not signed in, nothing stored",
       listed: startedOAuthAuthnServer,
-      heading: "Available",
-      buttons: ["Connect"],
     },
     {
       signIn: "stored but not usable",
@@ -519,12 +533,10 @@ describe("a row the services read can't confirm", () => {
         ...connectedOAuthAuthnServer(declaration),
         status: "DISCONNECTED",
       }),
-      heading: "Available",
-      buttons: ["Connect"],
     },
   ])(
-    "stands under $heading with held $buttons while the services read fails: $signIn",
-    async ({ listed, heading, buttons }) => {
+    "offers only Tools while the services read fails: $signIn",
+    async ({ listed }) => {
       const harness = mountEnvPage({
         servers: () => [slack],
         hostServers: [],
@@ -541,7 +553,7 @@ describe("a row the services read can't confirm", () => {
       await screen.findByRole("region", { name: "Connectors" });
       await settled(harness);
 
-      expectStanding(requireSingleItem("Slack"), heading, buttons);
+      expectUnsure(connectorNamed("Slack"));
     },
   );
 
@@ -558,10 +570,14 @@ describe("a row the services read can't confirm", () => {
     await screen.findByRole("region", { name: "Connectors" });
     await settled(harness);
 
-    const listed = itemsNamed("Slack").filter((row) =>
-      rowActions(row).includes("Disconnect"),
+    // Slack's own tile can stand beside its server's row, and takes no press.
+    const [row, ...others] = connectorsNamed("Slack").filter(
+      (item) => !isTile(item),
     );
-    expect(listed).toHaveLength(1);
-    expectStanding(listed[0], "Connected", ["Disconnect"]);
+    expect(others).toEqual([]);
+    expectUnsure(row);
+    expect(connectorsNamed("Slack").filter(isTile).flatMap(offeredBy)).toEqual(
+      [],
+    );
   });
 });

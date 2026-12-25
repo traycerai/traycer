@@ -25,7 +25,10 @@ import {
   type ChatMigrationSlice,
 } from "./chat-migration-slice";
 import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
-import type { EpicArtifactSync } from "@traycer/protocol/host/epic/status-subscribe";
+import type {
+  EpicArtifactSync,
+  EpicConversionLoss,
+} from "@traycer/protocol/host/epic/status-subscribe";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   EpicCloudFreshness,
@@ -238,6 +241,11 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
   readonly snapshotMeta: SnapshotMetaEpic | null;
   readonly snapshotLoaded: boolean;
   /**
+   * Whether the records are the last ones known, kept while the task loads
+   * again. Never true together with `snapshotLoaded`. See `task-reload.ts`.
+   */
+  readonly reloading: boolean;
+  /**
    * Renderer-local divergence: this replica holds root or body bytes the host
    * has not acknowledged. Leg (iv) of the sync indicator's inputs, and NOT the
    * host's own durability (that is {@link EpicControlProjection.rootDirty}).
@@ -266,6 +274,7 @@ export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
   commentThreads: EMPTY_COMMENT_THREADS_SLICE,
   snapshotMeta: null,
   snapshotLoaded: false,
+  reloading: false,
   isDirty: false,
   locallyDivergentRoomIds: [],
   localRootEditRevision: 0,
@@ -398,6 +407,8 @@ export interface EpicControlProjection {
    * there are none, and when the host does not report them.
    */
   readonly refusedChanges: readonly RefusedChange[];
+  /** Items affected when this task was converted (`epic.status.subscribe@1.5`), or `null`. */
+  readonly conversionLoss: EpicConversionLoss | null;
   /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`.
@@ -509,6 +520,7 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   liveUpdatesDelayed: false,
   outboundSyncBlocked: false,
   refusedChanges: NO_REFUSED_CHANGES,
+  conversionLoss: null,
   durabilityLegsNegotiated: false,
   durabilityStatusNegotiated: false,
   retainedDurabilityStatus: null,

@@ -213,6 +213,17 @@ function sandboxOf(overrides: Partial<SandboxSummary>): HostScopeSandbox {
   };
 }
 
+function sandboxOwnedBy(
+  ownerKind: HostScopeSandbox["ownerKind"],
+  overrides: Partial<SandboxSummary>,
+): HostScopeSandbox {
+  return {
+    ...sandboxOf(overrides),
+    ownerKind,
+    teamOwned: ownerKind === "team",
+  };
+}
+
 /** Renders `ui`, and returns what draws another in its place on the same page. */
 function renderWithProviders(ui: ReactNode): (next: ReactNode) => void {
   const client = new QueryClient({
@@ -350,10 +361,10 @@ describe("sandbox facts on the Overview", () => {
     expect(screen.queryByTestId("sandbox-idle-settings")).toBeNull();
   });
 
-  it("disables both Change buttons for a viewer who may not edit", () => {
+  it("lets a team viewer change when an idle sandbox sleeps and how long it is kept", () => {
     renderWithProviders(
       <ConfigurationSourceContext.Provider value={teamConfigSource("viewer")}>
-        {overview(sandboxOf({}), null)}
+        {overview(sandboxOwnedBy("team", {}), null)}
       </ConfigurationSourceContext.Provider>,
     );
     for (const when of ["when idle", "when asleep"]) {
@@ -361,7 +372,7 @@ describe("sandbox facts on the Overview", () => {
         screen
           .getByRole("button", { name: `Change ${when}` })
           .hasAttribute("disabled"),
-      ).toBe(true);
+      ).toBe(false);
     }
   });
 
@@ -506,7 +517,6 @@ function failedResume(): Extract<
     error: new SandboxOperationError(refusal(502, "provider_failed")),
     code: "provider_failed",
     reference: "SBX-0507",
-    destroyRequest: undefined,
     record: 1,
   };
 }
@@ -747,10 +757,14 @@ describe("order of the Overview", () => {
 });
 
 function headerMenu(overrides: Partial<SandboxSummary>): ReactNode {
+  return headerMenuOf(sandboxOf(overrides));
+}
+
+function headerMenuOf(sandbox: HostScopeSandbox): ReactNode {
   return (
     <SandboxHeaderActions
       hostName="build-box"
-      sandbox={sandboxOf(overrides)}
+      sandbox={sandbox}
       onDestroyed={null}
       renderActions={(primary, menuItems) => (
         <>
@@ -866,5 +880,29 @@ describe("sandbox header menu", () => {
     expect(
       screen.getByRole("menuitem", { name: "Copy diagnostics" }),
     ).toBeDefined();
+  });
+});
+
+describe("who may change a sandbox", () => {
+  function off(element: HTMLElement): boolean {
+    return (
+      element.hasAttribute("disabled") || element.hasAttribute("data-disabled")
+    );
+  }
+
+  it("opens Change, Keep, Suspend and Destroy to a team viewer on a team's sandbox", () => {
+    const sandbox = sandboxOwnedBy("team", { burst: true });
+    renderWithProviders(
+      <ConfigurationSourceContext.Provider value={teamConfigSource("viewer")}>
+        {overview(sandbox, null)}
+        {headerMenuOf(sandbox)}
+      </ConfigurationSourceContext.Provider>,
+    );
+    expect(off(screen.getByRole("button", { name: "Change when idle" }))).toBe(
+      false,
+    );
+    for (const item of ["keep", "suspend", "destroy"]) {
+      expect(off(screen.getByTestId(`sandbox-card-${item}`))).toBe(false);
+    }
   });
 });

@@ -85,7 +85,10 @@ import {
   subagentOpenInitializedScopes,
   useSubagentOpenStore,
 } from "@/stores/chats/subagent-open-store";
-import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import {
+  tileWithUnsentWords,
+  useAnchoredDraftStore,
+} from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { evictTileFindUi, resetFind } from "@/stores/tile-find/tile-find-store";
 import { promoteChatTabPersistenceToDurable } from "@/stores/chats/chat-tab-persistence-eviction";
@@ -136,6 +139,7 @@ import {
   toggleGitDiffBundleFileCollapsed,
   toggleSnapshotDiffBundleFileCollapsed,
   rebindPendingBrowserTile,
+  showDashboardTileTab,
   updateBrowserTileViewportPreset,
   updateHtmlArtifactVersion,
   updateFileArtifactVersion,
@@ -161,6 +165,7 @@ import {
   type TilePaneRole,
 } from "@/stores/epics/canvas/tile-tree";
 import {
+  isChatOpeningTileRef,
   isUnsupportedEpicTerminalRef,
   isOpenableEpicNodeKind,
   makeOpenableNodeRef,
@@ -782,6 +787,12 @@ export interface EpicCanvasStore {
     tileInstanceId: string,
     viewportPreset: BrowserViewViewportPresetId,
   ) => void;
+  /** Turns the open dashboard tile, if there is one, to a tab or the first. */
+  showDashboardTileTabInTab: (
+    tabId: string,
+    tileId: string,
+    dashboardTabId: string | null,
+  ) => void;
   updateCommGraphTileViewInTab: (
     tabId: string,
     tileId: string,
@@ -942,8 +953,9 @@ export interface EpicCanvasStore {
   closeTilesOnHosts: (hostIds: ReadonlySet<string>) => number;
   /**
    * Swaps a published-copy tab for the live chat tile the row would open now
-   * (`PublishedChatTile`'s conversion), in the published tab's own slot. The
-   * published copy is NOT captured as a closed tile: a reopen gesture or
+   * (`PublishedChatTile`'s conversion), in the published tab's own slot; a tab
+   * on a chat's second cloud id goes the same way. The replaced tab is NOT
+   * captured as a closed tile: a reopen gesture or
    * Back/Forward entry that resurrected the stale copy over the live chat
    * would recreate the trap this replaces. No-op when the instance is not a
    * tab of that pane (the canvas renders a copy over a live ref without the
@@ -954,6 +966,17 @@ export interface EpicCanvasStore {
     paneId: string,
     publishedInstanceId: string,
     liveRef: EpicCanvasTileRef,
+  ) => void;
+  /**
+   * Swap an open artifact tile (for example a file taken over by a page) in
+   * place for its live successor without stealing focus from another active
+   * tab and without recording the superseded tile in closed-tab recovery.
+   */
+  replaceArtifactTileInTab: (
+    tabId: string,
+    paneId: string,
+    instanceId: string,
+    replacementRef: EpicCanvasTileRef,
   ) => void;
   /** Retarget an open top-level chat-draft tile's host in place without remounting. */
   updateChatDraftTileHost: (
@@ -1429,6 +1452,7 @@ function captureClosedTilePayloads(
   const removed = Object.entries(before).flatMap(([instanceId, ref]) =>
     ref !== undefined &&
     (ref.type !== "chat-draft" || keepClosedDraftTile(ref.id)) &&
+    !isChatOpeningTileRef(ref) &&
     after[instanceId] === undefined &&
     !(ref.type === "browser-session" && ref.pending !== undefined)
       ? [ref]
@@ -2058,14 +2082,13 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
       ): Omit<PlacedFocusTarget, "target"> => {
         const { node, authority } = input;
         const before = canvasForExistingTab(get(), tabId);
-        // When the target pane's
-        // parent group runs perpendicular to `position` (or the target is
-        // the bare root pane), inserting beside it WRAPS the target instead
-        // of a flat insertion (`insertPaneAtEdge`) - the target's own
-        // painted chat remounts even though this call never touches its
-        // content. Flushing its active tab's viewport unconditionally is
-        // cheap and correct either way (a flat, non-wrapping insertion
-        // leaves it mounted, and the flush is simply harmless there).
+        // When the target pane's parent group runs perpendicular to
+        // `position`, inserting beside it WRAPS the target instead of a flat
+        // insertion (`insertPaneAtEdge`) - the target's own painted chat
+        // remounts even though this call never touches its content. Flushing
+        // its active tab's viewport unconditionally is cheap and correct
+        // either way (a flat insertion and a split of the bare root pane
+        // leave it mounted, and the flush is simply harmless there).
         //
         // Separately: `splitPaneAtEdge` (actions.ts) resolves a `node`
         // source whose content is ALREADY OPEN somewhere into a `tab`-kind
@@ -2973,11 +2996,15 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               state.mobileSecondaryTileByTabId;
             const slots = next === null ? others : { ...others, [tabId]: next };
             const canvas = state.canvasByTabId[tabId];
+            const epicId = state.tabsById[tabId]?.epicId;
             const evicted =
               canvas !== undefined &&
+              epicId !== undefined &&
               held?.transient === true &&
               held.instanceId !== next?.instanceId &&
-              held.instanceId !== selectMobileTile(canvas)?.ref.instanceId
+              held.instanceId !== selectMobileTile(canvas)?.ref.instanceId &&
+              // A comment half written in it would go too, so it stays open.
+              held.instanceId !== tileWithUnsentWords(epicId)
                 ? held.instanceId
                 : null;
             return {
@@ -3156,6 +3183,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
                 tileInstanceId,
                 viewportPreset,
               ),
+            ),
+          );
+        },
+
+        showDashboardTileTabInTab: (tabId, tileId, dashboardTabId) => {
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) =>
+              showDashboardTileTab(canvas, tileId, dashboardTabId),
             ),
           );
         },
@@ -3709,6 +3744,20 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               closedTilePayloadsByTabId: state.closedTilePayloadsByTabId,
             };
           });
+        },
+
+        replaceArtifactTileInTab: (
+          tabId,
+          paneId,
+          instanceId,
+          replacementRef,
+        ) => {
+          get().replacePublishedChatTileInTab(
+            tabId,
+            paneId,
+            instanceId,
+            replacementRef,
+          );
         },
 
         updateChatDraftTileHost: (epicId, draftId, hostId) => {
@@ -4517,6 +4566,32 @@ export function tagMatchedChatTile(input: {
   readonly isCurrent: () => boolean;
 }): boolean {
   const { address, token, instanceId, ownerUserId, isCurrent } = input;
+  return tagChatTile({ address, instanceId, ownerUserId }, () =>
+    isCurrent() ? { address, token, instanceId, isCurrent } : null,
+  );
+}
+
+/**
+ * Tags the untagged chat tile `instanceId` with the owner its chat's own record
+ * names, while no open by address expects anything of that chat.
+ */
+export function tagRecordedChatTile(input: {
+  readonly address: ChatPlacementReceipt["address"];
+  readonly instanceId: string;
+  readonly ownerUserId: string;
+}): boolean {
+  return tagChatTile(input, undefined);
+}
+
+function tagChatTile(
+  input: {
+    readonly address: ChatPlacementReceipt["address"];
+    readonly instanceId: string;
+    readonly ownerUserId: string;
+  },
+  authorize: AuthorizeChatPlacement | undefined,
+): boolean {
+  const { address, instanceId, ownerUserId } = input;
   const state = useEpicCanvasStore.getState();
   const tabId = Object.keys(state.canvasByTabId).find(
     (id) =>
@@ -4550,7 +4625,7 @@ export function tagMatchedChatTile(input: {
         };
       }),
     undefined,
-    () => (isCurrent() ? { address, token, instanceId, isCurrent } : null),
+    authorize,
   );
 }
 
@@ -5161,6 +5236,26 @@ useEpicCanvasStore.subscribe((state) => {
     });
   }
 });
+
+/**
+ * A preview gives its place to the next one opened, and a comment half written
+ * in it would go too. So a tab that was written in stays, like one that was
+ * double-clicked.
+ */
+function keepTileWithUnsentWords(epicId: string): void {
+  const written = tileWithUnsentWords(epicId);
+  if (written === null) return;
+  const { canvasByTabId, promotePreviewInTab } = useEpicCanvasStore.getState();
+  for (const [tabId, canvas] of Object.entries(canvasByTabId)) {
+    const pane = collectPanes(canvas?.root ?? null).find(
+      (candidate) => candidate.previewTabId === written,
+    );
+    if (pane !== undefined) promotePreviewInTab(tabId, pane.id);
+  }
+}
+useAnchoredDraftStore.subscribe(({ byEpicId }) =>
+  Object.keys(byEpicId).forEach(keepTileWithUnsentWords),
+);
 
 export {
   pendingTitleVisible,

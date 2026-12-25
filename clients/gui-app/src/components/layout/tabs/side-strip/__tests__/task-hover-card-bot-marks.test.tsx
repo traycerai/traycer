@@ -24,6 +24,7 @@ import {
   onlyDrawn,
 } from "@/components/task-bots/task-panel/__tests__/bot-marks-queries";
 import { TaskHoverCard } from "../task-hover-card";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
 /**
@@ -410,5 +411,62 @@ describe("the hover card of a task that is not open", () => {
     expect(onlyDrawn(row, "bot-activity-word").textContent).toMatch(/^Idle/);
     expect(within(row).queryByTestId("bot-needs-you-label")).toBeNull();
     expect(drawn(row, ".working-dots")).toHaveLength(0);
+  });
+});
+
+describe("the hover card of an open task whose bot list has not answered", () => {
+  function openStore() {
+    const handle = getOpenEpicRegistry().peek(OPEN_TASK);
+    if (handle === null) throw new Error("the task is not open");
+    return handle.store;
+  }
+
+  beforeEach(() => {
+    recordNegotiatedHostManifest(SESSION_HOST, {
+      "epic.listChatRecords": { major: 1, minor: 0 },
+    });
+  });
+
+  it("shows the loading rows, and says there are no bots only once the list answers", () => {
+    warmBots(0);
+    renderCard(OPEN_TASK);
+
+    expect(screen.queryByText("No bots in this task yet.")).toBeNull();
+    expect(screen.queryByTestId("task-hover-card-loading")).not.toBeNull();
+
+    act(() => {
+      openStore().setState({ chatRecordListAuthoritative: true });
+    });
+
+    expect(screen.queryByTestId("task-hover-card-loading")).toBeNull();
+    expect(screen.queryByText("No bots in this task yet.")).not.toBeNull();
+  });
+
+  it("reads as unavailable when the list failed", () => {
+    warmBots(0);
+    renderCard(OPEN_TASK);
+
+    act(() => {
+      openStore().setState({ chatRecordListFailed: true });
+    });
+
+    expect(screen.queryByTestId("task-hover-card-loading")).toBeNull();
+    expect(screen.queryByText("No bots in this task yet.")).toBeNull();
+    expect(screen.queryByText("Unavailable right now")).not.toBeNull();
+  });
+
+  it("keeps saying there are no bots for a computer too old to give the list", () => {
+    recordNegotiatedHostManifest(SESSION_HOST, {
+      "epic.createChat": { major: 1, minor: 6 },
+    });
+    warmBots(0);
+    renderCard(OPEN_TASK);
+
+    act(() => {
+      openStore().setState({ chatRecordListFailed: true });
+    });
+
+    expect(screen.queryByTestId("task-hover-card-loading")).toBeNull();
+    expect(screen.queryByText("No bots in this task yet.")).not.toBeNull();
   });
 });
