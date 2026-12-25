@@ -17,6 +17,8 @@ import {
   botTelegramClaimAnswerSchema,
   connectorBindingAllowRequestSchema,
   connectorBindingDetailsReaderSchema,
+  connectorUnnamedBotResponseReaderSchema,
+  connectorUnnamedBotResponseSchema,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 
@@ -596,5 +598,33 @@ describe("connector binding wire", () => {
       options: [{ key: "channel:C1", label: "general" }],
       nextCursor: null,
     });
+  });
+});
+
+describe("the answer about Linear's unnamed bot", () => {
+  const bot = { taskId: "task-1", botOwnerKey: "owner-1", botChatId: "c-1" };
+  const named = {
+    kind: "bot",
+    bot,
+    name: "Reviewer",
+    stored: true,
+    canChange: true,
+  };
+
+  it.each([
+    named,
+    { kind: "nobody", canChange: false },
+    { kind: "none", canChange: false },
+  ])("is read as $kind, without a newer server's keys", (answer) => {
+    expect(connectorUnnamedBotResponseSchema.parse(answer)).toStrictEqual(
+      answer,
+    );
+    expect(
+      connectorUnnamedBotResponseReaderSchema.parse({
+        ...answer,
+        later: true,
+        ...(answer.kind === "bot" && { bot: { ...bot, later: true } }),
+      }),
+    ).toStrictEqual(answer);
   });
 });

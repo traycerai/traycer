@@ -225,6 +225,30 @@ describe("connector trigger descriptors from a newer server", () => {
     ).toEqual({ providers: [slack] });
   });
 
+  it("keeps that a parameter is filled, and adds no such key to one that isn't", () => {
+    const [mention] = bindingSchema.triggers;
+    const parameter = { type: "string-list", required: false };
+    const providers = [
+      {
+        ...slack,
+        bindingSchema: {
+          ...bindingSchema,
+          triggers: [
+            {
+              ...mention,
+              parameters: [
+                { ...parameter, key: "stateIds", filled: true },
+                { ...parameter, key: "statusNames" },
+              ],
+            },
+          ],
+        },
+      },
+    ];
+
+    expect(read({ providers })).toStrictEqual({ providers });
+  });
+
   it("drops keys it does not read inside a binding definition", () => {
     const [mention] = bindingSchema.triggers;
     expect(

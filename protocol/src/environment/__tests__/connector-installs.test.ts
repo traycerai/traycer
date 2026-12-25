@@ -668,6 +668,50 @@ describe("the Teams row's add-to-team link", () => {
   );
 });
 
+describe("the Linear row's own facts", () => {
+  const row = {
+    catalogueId: "linear",
+    tools: null,
+    events: {
+      status: "connected",
+      installs: [
+        {
+          ...install,
+          id: INSTALL_KEY,
+          provider: "linear",
+          botAddress: null,
+          status: "connected",
+        },
+      ],
+    },
+    actionSnapshot: { tools: null, install: installSnapshot },
+  } as const;
+  const linear = {
+    workspaceUrlKey: "acme",
+    adminWait: { expiresAt: "2026-12-12T00:00:00Z", mine: true },
+  };
+
+  function read(sent: unknown): unknown {
+    return environmentConnectorsResponseReaderSchema.parse({
+      connectors: [{ ...row, linear: sent }],
+    });
+  }
+
+  it("reach the reader, lose an unknown key, and cost only themselves when malformed", () => {
+    expect(read(linear)).toStrictEqual({ connectors: [{ ...row, linear }] });
+    expect(
+      read({
+        ...linear,
+        later: true,
+        adminWait: { ...linear.adminWait, later: true },
+      }),
+    ).toStrictEqual({ connectors: [{ ...row, linear }] });
+    expect(read({ ...linear, workspaceUrlKey: 7 })).toEqual({
+      connectors: [row],
+    });
+  });
+});
+
 describe("GitHub account connector summaries", () => {
   it("aggregates every account status, giving connected precedence over approval", () => {
     const cases = [
