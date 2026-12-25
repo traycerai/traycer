@@ -310,8 +310,11 @@ describe("Add a profile around one sign-in", () => {
         body: JSON.stringify({ harnessId: "claude", name: "Personal" }),
       },
     ]);
-    expect(harness.listsAfterAwait()).toBe(3);
-    expect(methodCount(harness.messenger.calls, "providers.list")).toBe(3);
+    // The color's save ends before the list is read again.
+    await waitFor(() => {
+      expect(harness.listsAfterAwait()).toBe(3);
+      expect(methodCount(harness.messenger.calls, "providers.list")).toBe(3);
+    });
     expect(methodCount(harness.messenger.calls, "providers.startLogin")).toBe(
       1,
     );

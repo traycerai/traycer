@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { notifyManager, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { releasedManagedProfileValue } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import { PROFILE_RECORD_FAILURE_COPY } from "@traycer-clients/shared/host-client/profile-record-actions";
 import type {
@@ -54,6 +54,7 @@ import {
 import { useAuthService } from "@/lib/host";
 import { toastSaveFailure } from "@/lib/host-error-toast";
 import { environmentMutationKeys } from "@/lib/query-keys";
+import { answersShown } from "@/lib/query/answers-shown";
 import { retireTeamProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import { configurationProviderItemsKey } from "@/hooks/environment/team/use-provider-items-query";
@@ -313,8 +314,6 @@ function useAccountListsAfterRemove(): () => Promise<void> {
       type: "active" as const,
       fetchStatus: "fetching" as const,
     }));
-    const nextTurn = () =>
-      new Promise<void>((resolve) => notifyManager.schedule(resolve));
     // Another refresh can replace a read this waits on, so wait until none is left.
     do {
       await Promise.all(
@@ -323,10 +322,9 @@ function useAccountListsAfterRemove(): () => Promise<void> {
         ),
       );
       // A refresh that cancels first asks again a moment later.
-      await nextTurn();
+      await answersShown();
     } while (reading.some((list) => queries.isFetching(list) > 0));
-    // The page is told of an answer in a later turn, so this waits behind it.
-    await nextTurn();
+    await answersShown();
   };
 }
 
