@@ -250,9 +250,7 @@ describe("where a worker's skill change stands in the bot's chat", () => {
     );
 
     expect(
-      standing(
-        withWorkerSkillChanges(cut, [workerChange("notes", at(7))], null),
-      ),
+      standing(laidInto(cut, [workerChange("notes", at(7))], null)),
     ).toEqual(["first", ["read"], "steer-1", "steer-2", ["notes", "grep"]]);
   });
 });
@@ -338,11 +336,11 @@ describe("a chat of which only a part is loaded", () => {
   it("keeps a change the segment it was while the turn that holds it goes on", () => {
     const changes = [workerChange("notes", at(22))];
     const running: ChatMessage = { ...rows[2], runState: "running" };
-    const laid = withWorkerSkillChanges([running], changes, window);
+    const laid = laidInto([running], changes, null);
     expect(standing(laid)).toEqual([["Three.", "notes"]]);
 
     const streamed = { ...running, content: "Three. And" };
-    const next = withWorkerSkillChanges([streamed], changes, window);
+    const next = laidInto([streamed], changes, null);
     expect(next[0].segments[1]).toBe(laid[0].segments[1]);
   });
 });

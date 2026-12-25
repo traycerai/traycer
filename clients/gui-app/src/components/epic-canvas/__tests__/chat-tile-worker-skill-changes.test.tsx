@@ -85,7 +85,7 @@ async function openBotChat(): Promise<void> {
  * whole index but only the rows from `tailFrom` on.
  */
 function emitTail(messages: readonly Message[], tailFrom: number): void {
-  const { callbacks } = chatHarness;
+  const callbacks = chatHarness.callbacks();
   const frame = windowedSnapshotWith(
     { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id, userId: "owner-1" },
     { role: "owner", canAct: true },
@@ -93,7 +93,7 @@ function emitTail(messages: readonly Message[], tailFrom: number): void {
   );
   const epoch = frame.snapshot.transcriptEpoch;
   act(() => {
-    callbacks().onWindowedSnapshot({
+    callbacks.onWindowedSnapshot({
       ...frame,
       snapshot: {
         ...frame.snapshot,
@@ -105,7 +105,7 @@ function emitTail(messages: readonly Message[], tailFrom: number): void {
         },
       },
     });
-    callbacks().onSkeletonChunk({
+    callbacks.onSkeletonChunk({
       kind: "skeletonChunk",
       hasBinaryPayload: false,
       epicId: EPIC_ID,
