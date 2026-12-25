@@ -295,6 +295,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     data,
     isPending,
     isFetching,
+    isSearching,
     error,
     hostId,
     sort,
@@ -493,7 +494,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     },
     onKeyDown: keyboardNav.onSearchKeyDown,
     clearOnEscape: !selectionMode,
-    isFetching,
+    isSearching,
     focusOnMount: props.autoFocusSearch,
   };
   const controls: HistoryTaskControlsProps = {

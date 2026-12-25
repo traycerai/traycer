@@ -43,9 +43,10 @@ import {
   type Deferred,
   deferred,
 } from "@/lib/history-composition/test-support/history-answering-peer-integration";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   act,
+  cleanup,
   fireEvent,
   renderHook,
   screen,
@@ -96,6 +97,82 @@ import {
 import { observeOwnHistoryRecordChange } from "@/hooks/home/use-optimistic-activity-history-items";
 import { startSelectingTasks } from "@/components/epics/__tests__/history-more-menu";
 
+/** A pool-served History whose `epic.listTasks` replies the test releases. */
+async function heldHistoryList() {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  let reply = deferred<ListTasksResponse>();
+  const messenger = new MockHostMessenger({
+    registry: hostRpcRegistry,
+    requestId: () => "history-search-spinner",
+    handlers: {
+      "epic.listTasks": () => reply.promise,
+      "epic.localHistory.read": () => emptyLocalHistory,
+    },
+  });
+  const binding = await makeBinding(
+    queryClient,
+    messenger,
+    TEAM_HOST_ID,
+    undefined,
+  );
+  for (const hostId of [TEAM_HOST_ID, POOL_HOST_ID])
+    recordNegotiatedHostManifest(hostId, {
+      "epic.listTasks": { major: 1, minor: 11 },
+    });
+  await mountServingPeer(
+    { kind: "computer", hostId: TEAM_HOST_ID },
+    [],
+    TEAM_HOST_ID,
+  );
+  const listReads = () =>
+    messenger.calls.filter((call) => call.method === "epic.listTasks").length;
+  const release = () =>
+    reply.resolve(
+      settledPoolHistoryPage(
+        [serverHistoryTaskLight("listed", null, directOwnerPermission())],
+        false,
+        undefined,
+      ),
+    );
+  const refreshBusy = () =>
+    screen.getByTestId("epics-list-refresh").getAttribute("aria-busy");
+  // Returns once the panel itself shows the read, so that an absent search
+  // spinner is not just a render that has yet to happen.
+  const startBackgroundRead = async (): Promise<void> => {
+    // History shows that the list is being read on this menu's Refresh item.
+    fireEvent.keyDown(screen.getByRole("button", { name: "More" }), {
+      key: "Enter",
+    });
+    await screen.findByTestId("epics-list-refresh");
+    const readsBefore = listReads();
+    reply = deferred<ListTasksResponse>();
+    act(() => {
+      void queryClient.refetchQueries({ type: "active" });
+    });
+    await waitFor(() => {
+      expect(listReads()).toBeGreaterThan(readsBefore);
+      expect(refreshBusy()).toBe("true");
+    });
+  };
+  const finishRead = async (): Promise<void> => {
+    act(release);
+    await waitFor(() => expect(refreshBusy()).toBe("false"));
+  };
+  return {
+    queryClient,
+    binding,
+    listReads,
+    release,
+    startBackgroundRead,
+    finishRead,
+  };
+}
+
 describe("History routes its loader, hook, and retained pages through one answering peer", () => {
   const poolOwner = (id: string, userId: string) =>
     poolListedTaskAt16({
@@ -105,6 +182,50 @@ describe("History routes its loader, hook, and retained pages through one answer
       pinned: false,
       updatedAt: 1,
     });
+
+  describe("search spinner", () => {
+    const searchSpinner = () =>
+      screen.queryByTestId("epics-list-search-spinner");
+
+    // These panels save the page they list, and a later test reads saved pages.
+    afterEach(async () => {
+      cleanup();
+      await viewReplicaStore.evict({ kind: "identity-retired" });
+    });
+
+    it("shows no search spinner while the list is re-read with nothing typed", async () => {
+      const history = await heldHistoryList();
+      renderHistoryPanel(history.queryClient, history.binding);
+      await waitFor(() => expect(history.listReads()).toBeGreaterThan(0));
+      act(history.release);
+      await screen.findByText("listed");
+
+      await history.startBackgroundRead();
+
+      expect(searchSpinner()).toBeNull();
+      await history.finishRead();
+    });
+
+    it("shows the search spinner until a query is first answered, not while it is re-read", async () => {
+      const history = await heldHistoryList();
+      renderHistoryPanelWithSearch(
+        history.queryClient,
+        history.binding,
+        parseHistorySearch({ historyQuery: "listed" }),
+      );
+      await waitFor(() => expect(history.listReads()).toBeGreaterThan(0));
+      expect(
+        await screen.findByTestId("epics-list-search-spinner"),
+      ).toBeTruthy();
+      act(history.release);
+      await waitFor(() => expect(searchSpinner()).toBeNull());
+
+      await history.startBackgroundRead();
+
+      expect(searchSpinner()).toBeNull();
+      await history.finishRead();
+    });
+  });
 
   it("keeps only the previous pool owner's pending row when offline History settles", async () => {
     const owner = poolOwner("owned", USER_ID);
