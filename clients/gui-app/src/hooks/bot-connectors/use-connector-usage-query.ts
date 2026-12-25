@@ -9,23 +9,10 @@ import { botConnectorQueryKeys } from "@/lib/query-keys";
 
 export type ConnectorUsageRead = ConnectorUsageResponse | "loading" | undefined;
 
-export interface ConnectorUsageReads {
-  readonly usage: ConnectorUsageRead;
-  /** What the last read answered: `usage`, or what stood before a reread. */
-  readonly lastUsage: ConnectorUsageResponse | undefined;
-}
-
 export function useConnectorUsageQuery(
   environmentId: string | null,
   servicesFetching: boolean,
 ): ConnectorUsageRead {
-  return useConnectorUsageReads(environmentId, servicesFetching).usage;
-}
-
-export function useConnectorUsageReads(
-  environmentId: string | null,
-  servicesFetching: boolean,
-): ConnectorUsageReads {
   const viewer = useBotConnectorViewer();
   const query = useQuery(
     queryOptions({
@@ -46,14 +33,12 @@ export function useConnectorUsageReads(
       },
     }),
   );
-  if (!viewer.ready) return { usage: undefined, lastUsage: undefined };
-  const lastUsage =
-    environmentId === null || query.isPlaceholderData ? undefined : query.data;
-  if (servicesFetching || query.isFetching)
-    return { usage: "loading", lastUsage };
-  return {
-    usage:
-      query.isSuccess && query.fetchStatus === "idle" ? lastUsage : undefined,
-    lastUsage,
-  };
+  if (!viewer.ready) return undefined;
+  if (servicesFetching || query.isFetching) return "loading";
+  if (environmentId === null) return undefined;
+  return query.isSuccess &&
+    query.fetchStatus === "idle" &&
+    !query.isPlaceholderData
+    ? query.data
+    : undefined;
 }

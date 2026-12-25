@@ -37,6 +37,7 @@ import {
   connectorConfigured,
   connectorSwitchedOff,
   hasGithubTools,
+  listedBots,
   repositoriesOn,
 } from "./connector-list-model";
 import {
@@ -162,7 +163,6 @@ function GithubHead(
       title="GitHub"
       catalogueId="github"
       bots={null}
-      lastBots={null}
     />
   ) : (
     <ConnectorAttempt
@@ -170,7 +170,6 @@ function GithubHead(
       title="GitHub"
       catalogueId="github"
       bots={null}
-      lastBots={null}
     />
   );
 }
@@ -181,10 +180,9 @@ function GithubSettledHead(
   },
 ): ReactNode {
   const { page, connection, legacy } = props;
-  const { open, setOpen, listed, usedBy } = useRowPanel(
-    connectorBots(connection.row, page.usage),
-    connectorBots(connection.row, page.lastUsage),
-  );
+  const usedBy = connectorBots(connection.row, page.usage);
+  const [open, setOpen] = useRowPanel(usedBy);
+  const listed = open === "bots" ? listedBots(usedBy) : null;
   const github = connection.row?.github;
   const connected = (github?.accounts ?? []).filter(
     (account) => account.status === "connected",

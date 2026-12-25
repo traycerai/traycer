@@ -2890,7 +2890,6 @@ describe("Sentry's second approval in the same browser trip", () => {
         title="Sentry"
         catalogueId="sentry"
         bots={null}
-        lastBots={null}
       />
     );
   }

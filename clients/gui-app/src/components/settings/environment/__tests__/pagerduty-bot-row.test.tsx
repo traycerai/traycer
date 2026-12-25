@@ -160,8 +160,6 @@ interface Cloud {
   readonly computer: ConnectorUsageBot["computer"] | null;
   /** What a read of the bots waits for. */
   held: Promise<void>;
-  /** Whether a read of the bots is refused. */
-  unread: boolean;
 }
 
 const CLOUD: Cloud = {
@@ -173,7 +171,6 @@ const CLOUD: Cloud = {
   refuseCreate: false,
   computer: null,
   held: Promise.resolve(),
-  unread: false,
 };
 
 function botClient(cloud: Cloud) {
@@ -192,7 +189,6 @@ function botClient(cloud: Cloud) {
       switch (request.op) {
         case "usage.list":
           await cloud.held;
-          if (cloud.unread) return { kind: "unavailable" };
           return ok({
             op: "usage.list",
             usage: {
@@ -1021,37 +1017,4 @@ describe("adding PagerDuty to a bot", () => {
     const offAfterClear = within(bot).getByText(said);
     expect(offAfterClear.closest(".text-warning-foreground")).not.toBeNull();
   });
-});
-
-describe("the open list of a connector's bots", () => {
-  it.each(["pagerduty", "sentry"] as const)(
-    "stays while %s's bots are read again, and when they can't be",
-    async (provider) => {
-      const { cloud, harness } = await draw(
-        { provider, bots: [listening({})] },
-        null,
-      );
-      const bot = await openBot(provider === "sentry" ? "Sentry" : "PagerDuty");
-      const read = Promise.withResolvers<void>();
-      cloud.held = read.promise;
-      cloud.unread = true;
-
-      const reread = harness.queryClient.invalidateQueries();
-      await waitFor(() =>
-        expect(harness.queryClient.isFetching()).toBeGreaterThan(0),
-      );
-      expect(bot.isConnected).toBe(true);
-
-      await act(async () => {
-        read.resolve();
-        await reread;
-      });
-      await settled(harness);
-
-      expect(bot.isConnected).toBe(true);
-      await userEvent.click(screen.getByRole("button", { name: "1 bot" }));
-      expect(bot.isConnected).toBe(false);
-      expect(screen.getByText("Unknown")).toBeTruthy();
-    },
-  );
 });
