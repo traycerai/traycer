@@ -1,0 +1,5 @@
+/* A held touch belongs to the device, not to the image under the finger. */
+img {
+  -webkit-touch-callout: none;
+  -webkit-user-drag: none;
+}
