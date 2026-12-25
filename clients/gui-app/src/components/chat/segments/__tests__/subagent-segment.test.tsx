@@ -20,6 +20,7 @@ import {
 import type {
   SubagentChildSegment,
   SubagentSegment as SubagentSegmentModel,
+  ToolSegment,
 } from "@/stores/composer/chat-store";
 
 function requireConversation(container: Element): HTMLElement {
@@ -1618,7 +1619,7 @@ function toolChild(
   id: string,
   toolName: string,
   inputSummary: string,
-): SubagentChildSegment {
+): ToolSegment {
   return {
     id,
     kind: "tool",
@@ -1766,6 +1767,29 @@ describe("<SubagentSegment /> header line", () => {
       expect(screen.queryByText("read_file · src/b.ts")).toBeNull();
     },
   );
+
+  it("names the repository on the row of a subagent that proposed adding it", () => {
+    const proposing: SubagentChildSegment = {
+      ...toolChild("t1", "traycer_propose_connector", "github"),
+      connectorProposal: {
+        catalogueId: "github",
+        reason: "To read billing",
+        dismissed: false,
+        repository: { state: "asked", owner: "acme", name: "billing" },
+      },
+    };
+    render(
+      <LineCard
+        id="line-repository"
+        variant="row"
+        nested={[proposing]}
+        progressUpdates={[]}
+        result={null}
+        isStreaming
+      />,
+    );
+    expect(screen.getByText("Add billing to acme")).toBeTruthy();
+  });
 
   it("draws no line on a finished promoted subagent", () => {
     render(

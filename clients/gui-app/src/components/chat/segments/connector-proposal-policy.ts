@@ -5,6 +5,8 @@ import {
 import {
   connectorServiceConnection,
   type EnvironmentConnectorSummary,
+  type GithubConnectorAccount,
+  type GithubConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 
 /**
@@ -61,6 +63,20 @@ export function connectorCatalogueName(catalogueId: string): string | null {
   return service?.connectScope === "bot" ? null : catalogueName(catalogueId);
 }
 
+/** The connected account of `owner`, whichever way its name is cased. */
+export function connectedGithubAccount(
+  { github }: GithubConnectorSummary,
+  owner: string,
+): GithubConnectorAccount | null {
+  return (
+    github.accounts.find(
+      ({ status, accountLogin }) =>
+        status === "connected" &&
+        accountLogin?.toLowerCase() === owner.toLowerCase(),
+    ) ?? null
+  );
+}
+
 /**
  * What the card shows. The stamp's reason is not an input. A missing
  * catalogue name, a dismissal, or a successful list that omits the id
@@ -70,6 +86,8 @@ export function connectorCatalogueName(catalogueId: string): string | null {
 export function proposalCardView(input: {
   readonly catalogueId: string;
   readonly dismissed: boolean;
+  /** The GitHub account the card needs. Null: any connection will do. */
+  readonly githubOwner: string | null;
   readonly environment: ProposalEnvironmentRead;
   readonly services: ProposalServicesRead;
   readonly connectReady: boolean;
@@ -92,7 +110,13 @@ export function proposalCardView(input: {
     return { kind: "dismiss-only", name };
   }
   const connection = connectorServiceConnection(entry);
-  if (connection === "connected") return { kind: "connected", name };
+  if (
+    connection === "connected" &&
+    (input.githubOwner === null ||
+      !("github" in entry) ||
+      connectedGithubAccount(entry, input.githubOwner) !== null)
+  )
+    return { kind: "connected", name };
   return {
     kind: "connect",
     name,

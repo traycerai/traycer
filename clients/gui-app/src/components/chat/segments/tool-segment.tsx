@@ -341,6 +341,7 @@ export function ToolSegment(props: ToolSegmentProps) {
         blockId={props.id}
         catalogueId={props.connectorProposal.catalogueId}
         dismissed={props.connectorProposal.dismissed}
+        repository={props.connectorProposal.repository}
         environmentResolver={undefined}
         connect={undefined}
         dismiss={undefined}

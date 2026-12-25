@@ -5,6 +5,7 @@ import {
   GithubAccountRefused,
   readGithubAccounts,
   readGithubRepositoryNames,
+  readGithubRepositoryReach,
   readGithubUnlinkLoss,
   unlinkGithubSignIn,
 } from "../configuration-github-accounts";
@@ -72,6 +73,21 @@ const operations = [
     run: (cloud: EnvironmentCloud) =>
       readGithubRepositoryNames(cloud, "team a", "4/2", signal()),
     result: { names: ["web"], more: false, manageUrl: null, alsoIn: [] },
+  },
+  {
+    name: "whether bots reach a repository",
+    method: "GET",
+    path: `${BASE}/reach/ac%2Fme/bill%20ing`,
+    body: null,
+    answer: { reached: true, futureField: "ignored" },
+    run: (cloud: EnvironmentCloud) =>
+      readGithubRepositoryReach(
+        cloud,
+        "team a",
+        { owner: "ac/me", name: "bill ing" },
+        signal(),
+      ),
+    result: { reached: true },
   },
   {
     name: "what Unlink ends",

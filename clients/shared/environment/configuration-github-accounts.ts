@@ -10,6 +10,7 @@ import {
   githubAccountListReaderSchema,
   githubAccountsCloseResponseReaderSchema,
   githubRepositoryNamesReaderSchema,
+  githubRepositoryReachReaderSchema,
   githubSignInUnlinkResponseReaderSchema,
   githubSignInVersionBodySchema,
   githubUnlinkLossReaderSchema,
@@ -17,6 +18,7 @@ import {
   type GithubAccountConnectResponse,
   type GithubAccountList,
   type GithubRepositoryNames,
+  type GithubRepositoryReach,
   type GithubUnlinkLoss,
 } from "@traycer/protocol/environment/github-accounts";
 import {
@@ -132,6 +134,25 @@ export function readGithubRepositoryNames(
       `accounts/${encodeURIComponent(installationId)}/repositories`,
     ),
     githubRepositoryNamesReaderSchema,
+    signal,
+  );
+}
+
+/** Whether the environment's bots reach the repository on GitHub. */
+export function readGithubRepositoryReach(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  repository: { readonly owner: string; readonly name: string },
+  signal: AbortSignal,
+): Promise<GithubRepositoryReach> {
+  const { owner, name } = repository;
+  return read(
+    cloud,
+    githubPath(
+      environmentId,
+      `reach/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`,
+    ),
+    githubRepositoryReachReaderSchema,
     signal,
   );
 }

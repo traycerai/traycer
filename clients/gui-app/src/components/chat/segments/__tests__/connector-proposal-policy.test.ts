@@ -4,6 +4,7 @@ import {
   type EnvironmentConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import {
+  connectedGithubAccount,
   proposalCardView,
   type ProposalCardView,
   type ProposalEnvironmentRead,
@@ -83,6 +84,7 @@ function success(
 function view(input: {
   readonly catalogueId?: string;
   readonly dismissed?: boolean;
+  readonly githubOwner?: string | null;
   readonly environment?: ProposalEnvironmentRead;
   readonly services?: ProposalServicesRead;
   readonly connectReady?: boolean;
@@ -90,6 +92,7 @@ function view(input: {
   return proposalCardView({
     catalogueId: input.catalogueId ?? "slack",
     dismissed: input.dismissed ?? false,
+    githubOwner: input.githubOwner ?? null,
     environment: input.environment ?? ENVIRONMENT,
     services: input.services ?? success([]),
     connectReady: input.connectReady ?? true,
@@ -282,6 +285,42 @@ describe("proposalCardView", () => {
           services: success([githubRow([githubAccount(1, {})], true)]),
         }),
       ).toEqual({ kind: "connected", name: "GitHub" });
+    });
+
+    it("matches a repository's connected GitHub account regardless of case, and keeps Connect when only another account is connected", () => {
+      const acme = githubAccount(1, { accountLogin: "AcMe" });
+      const other = githubAccount(2, { accountLogin: "octo-other" });
+      const disconnected = githubAccount(3, {
+        accountLogin: "acme",
+        status: "disconnected",
+      });
+
+      expect(
+        connectedGithubAccount(githubRow([other, acme], true), "aCmE"),
+      ).toEqual(acme);
+      expect(
+        view({
+          catalogueId: "github",
+          githubOwner: "aCmE",
+          services: success([githubRow([other, acme], true)]),
+        }),
+      ).toEqual({ kind: "connected", name: "GitHub" });
+
+      expect(
+        connectedGithubAccount(githubRow([other, disconnected], true), "acme"),
+      ).toBeNull();
+      expect(
+        view({
+          catalogueId: "github",
+          githubOwner: "acme",
+          services: success([githubRow([other, disconnected], true)]),
+        }),
+      ).toEqual({
+        kind: "connect",
+        name: "GitHub",
+        connectEnabled: true,
+        reconnect: false,
+      });
     });
 
     it.each([
