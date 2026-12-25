@@ -4,6 +4,9 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   connectorBindingSchema,
   connectorProviderIdSchema,
+  CONNECTOR_TRIGGER_ANSWERS_MAX,
+  connectorBotComputerSchema,
+  connectorTriggerAnswersSchema,
   triggerProposalRuleSchema,
 } from "./connector-bindings";
 import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
@@ -160,6 +163,8 @@ export const connectorBindingDetailsReaderSchema = lazySchema(() =>
      * asked any more. Null when none was saved.
      */
     scopeName: z.string().max(255).nullable().optional().catch(undefined),
+    /** Absent from an older server. */
+    answers: connectorTriggerAnswersSchema.optional().catch(undefined),
   }),
 );
 export type ConnectorBindingDetails = z.infer<
@@ -187,6 +192,8 @@ export const connectorBindingDetailsListResponseReaderSchema = lazySchema(() =>
       bindings: z.array(connectorBindingDetailsReaderSchema).max(1_000),
       supportsPause: z.boolean().default(false),
       proposalDecision: proposalDecisionSchema.optional(),
+      /** Absent from an older server, and when it couldn't be read. */
+      computer: connectorBotComputerSchema.optional().catch(undefined),
     })
     .refine(({ bindings, proposalDecision }) => {
       if (proposalDecision?.state !== "bound") return true;
@@ -505,6 +512,72 @@ export const botTelegramClaimAnswerReaderSchema = lazySchema(() =>
   }),
 );
 
+/**
+ * `PUT /api/connector-bindings/answers`: a bot says where one trigger's answers
+ * go. The server makes one line of it. Null, or nothing but spaces, clears it.
+ * It leaves the trigger's version alone, so an open form stays current.
+ */
+export const connectorTriggerAnswersWriteSchema = lazySchema(() =>
+  connectorBotKeySchema.extend({
+    bindingId: identifier,
+    answers: z.string().max(CONNECTOR_TRIGGER_ANSWERS_MAX).nullable(),
+  }),
+);
+export type ConnectorTriggerAnswersWrite = z.infer<
+  typeof connectorTriggerAnswersWriteSchema
+>;
+export const connectorTriggerAnswersResponseSchema = lazySchema(() =>
+  z.strictObject({ answers: connectorTriggerAnswersSchema }),
+);
+
+/**
+ * `GET /api/connector-bindings/received`: what one service sent a bot, newest
+ * first. `before` is the last page's `next`.
+ */
+export const connectorReceivedQuerySchema = lazySchema(() =>
+  connectorBotKeySchema.extend({
+    environmentId: identifier,
+    provider: connectorProviderIdSchema,
+    installKey: identifier,
+    before: z.string().min(1).max(255).optional(),
+  }),
+);
+export type ConnectorReceivedQuery = z.infer<
+  typeof connectorReceivedQuerySchema
+>;
+const connectorReceivedEventSchema = lazySchema(() =>
+  z.strictObject({
+    /** The same id is on the message the computer stored for it. */
+    deliveryId: identifier,
+    at: z.string().datetime({ offset: true }),
+    title: z.string().min(1).max(2_048),
+    /** The service's own words: "high" and "checkout-api". */
+    level: z.string().min(1).max(64).nullable(),
+    place: z.string().min(1).max(255).nullable(),
+    /** The chat it went to. Absent when this reader can't open it. */
+    chatId: identifier.optional(),
+  }),
+);
+export type ConnectorReceivedEvent = z.infer<
+  typeof connectorReceivedEventSchema
+>;
+export const connectorReceivedResponseSchema = lazySchema(() =>
+  z.strictObject({
+    received: z.array(connectorReceivedEventSchema).max(100),
+    /** Null when there is nothing older. */
+    next: z.string().min(1).max(255).nullable(),
+  }),
+);
+export const connectorReceivedResponseReaderSchema = lazySchema(() =>
+  z.object({
+    received: z.array(connectorReceivedEventSchema.strip()).max(100),
+    next: connectorReceivedResponseSchema.shape.next,
+  }),
+);
+export type ConnectorReceivedResponse = z.infer<
+  typeof connectorReceivedResponseSchema
+>;
+
 /** The value at which a count stops: this many or more. */
 export const CONNECTOR_COUNT_LIMIT = 1_000;
 /** The most scopes one read may ask about. */
@@ -527,6 +600,12 @@ export const connectorCountsQuerySchema = lazySchema(() =>
     want: z.enum(["week", "levels", "open"]),
     /** Counts only these levels for `week` and `open`. Left out: every level. */
     levels: z.array(identifier).min(1).max(10).optional(),
+    /**
+     * PagerDuty: a trigger's own services and priorities, as its parameters
+     * hold them. Left out: every one. Its levels are its urgencies.
+     */
+    serviceIds: z.array(identifier).min(1).max(64).optional(),
+    priorityIds: z.array(identifier).min(1).max(100).optional(),
   }),
 );
 export type ConnectorCountsQuery = z.infer<typeof connectorCountsQuerySchema>;
@@ -534,6 +613,7 @@ export type ConnectorCountsQuery = z.infer<typeof connectorCountsQuerySchema>;
 const countSchema = lazySchema(() =>
   z.number().int().min(0).max(CONNECTOR_COUNT_LIMIT),
 );
+const countNameSchema = lazySchema(() => z.enum(["week", "byLevel", "open"]));
 /** A number is null when it wasn't asked for or couldn't be read, never 0. */
 const connectorScopeCountsSchema = lazySchema(() =>
   z.strictObject({
@@ -541,6 +621,11 @@ const connectorScopeCountsSchema = lazySchema(() =>
     week: countSchema.nullable(),
     byLevel: z.record(identifier, countSchema.nullable()).nullable(),
     open: countSchema.nullable(),
+    /**
+     * The numbers that are a lower bound, because the service gave no complete
+     * count. Left out when every number is complete.
+     */
+    orMore: z.array(countNameSchema).min(1).max(3).optional(),
   }),
 );
 export type ConnectorScopeCounts = z.infer<typeof connectorScopeCountsSchema>;
@@ -552,6 +637,13 @@ export const connectorCountsResponseSchema = lazySchema(() =>
 /** Reads any number, so a server that counts further loses the app nothing. */
 export const connectorCountsResponseReaderSchema = lazySchema(() => {
   const count = z.number().int().min(0).nullable();
+  const orMore = z.array(z.unknown()).transform((names) => {
+    const known = names.flatMap((name) => {
+      const read = countNameSchema.safeParse(name);
+      return read.success ? [read.data] : [];
+    });
+    return known.length === 0 ? undefined : known;
+  });
   return z.object({
     counts: z.array(
       z.object({
@@ -559,6 +651,7 @@ export const connectorCountsResponseReaderSchema = lazySchema(() => {
         week: count,
         byLevel: z.record(identifier, count).nullable(),
         open: count,
+        orMore: orMore.optional().catch(undefined),
       }),
     ),
   });
