@@ -14,11 +14,13 @@ const WORK = { activeTurns: 1, terminals: 0, hostName: "This Mac" };
 const PREVIEW: RemovePreviewModel = {
   sandboxesToRekey: 1,
   workNow: WORK,
+  computers: null,
 };
 
 function renderRemove(preview: RemovePreviewModel): string {
   render(
     <RemovePreviewDialog
+      environmentId="env-1"
       open
       memberName="Priya"
       memberEmail="priya@acme.test"
@@ -116,6 +118,7 @@ describe("RemovePreviewDialog", () => {
   it("shows a refusal and disables Remove", () => {
     render(
       <RemovePreviewDialog
+        environmentId="env-1"
         open
         memberName="Priya"
         memberEmail="priya@acme.test"
