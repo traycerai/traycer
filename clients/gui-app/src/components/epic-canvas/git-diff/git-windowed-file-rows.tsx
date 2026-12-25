@@ -81,9 +81,10 @@ export function GitWindowedFileRows(props: {
   // How far below the top of the scroller's content this list begins.
   const [top, setTop] = useState(0);
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
-  // Under a finger or a mouse button: a row being dragged has to stay on the
-  // page until it is dropped, wherever focus and the view go meanwhile.
-  const [pressedPath, setPressedPath] = useState<string | null>(null);
+  // The row last pressed by a mouse or pen. One being dragged has to stay on
+  // the page until it is dropped, wherever focus and the view go meanwhile. A
+  // finger never drags (`EpicCanvasPointerSensor`), so it does not take over.
+  const pressedRef = useRef<string | null>(null);
   const indexByPath = useMemo(
     () => new Map(files.map((file, index) => [file.path, index])),
     [files],
@@ -92,15 +93,15 @@ export function GitWindowedFileRows(props: {
   const nearRef = useRef<ReadonlyArray<ReadonlyArray<string>>>([[], []]);
   // The ends of the list, so Tab from a header reaches its first or last file,
   // and the focused row with its neighbours, so focus survives scrolling away
-  // and Tab goes on to the next file. The files that were near the screen are
-  // drawn once more, so the row the browser holds in place is still there when
-  // many rows are added above it.
+  // and Tab goes on to the next file. The pressed row, for a drag. The files
+  // that were near the screen are drawn once more, so the row the browser holds
+  // in place is still there when many rows are added above it.
   const rangeExtractor = (range: Range): number[] => {
     const indexes = new Set(defaultRangeExtractor(range));
     const kept = [0, files.length - 1];
     const focused = indexByPath.get(focusedPath ?? "");
     if (focused !== undefined) kept.push(focused - 1, focused, focused + 1);
-    for (const path of [pressedPath, ...nearRef.current.flat()]) {
+    for (const path of [pressedRef.current, ...nearRef.current.flat()]) {
       const index = indexByPath.get(path ?? "");
       if (index !== undefined) kept.push(index);
     }
@@ -202,16 +203,10 @@ export function GitWindowedFileRows(props: {
               aria-setsize={files.length}
               aria-posinset={row.index + 1}
               data-index={row.index}
-              onPointerDown={() => {
-                setPressedPath(file.path);
-                const held = new AbortController();
-                const release = (): void => {
-                  held.abort();
-                  setPressedPath(null);
-                };
-                const options = { signal: held.signal };
-                window.addEventListener("pointerup", release, options);
-                window.addEventListener("pointercancel", release, options);
+              onPointerDown={(event) => {
+                if (event.pointerType !== "touch") {
+                  pressedRef.current = file.path;
+                }
               }}
               onFocus={() => setFocusedPath(file.path)}
               onBlur={(event) => {

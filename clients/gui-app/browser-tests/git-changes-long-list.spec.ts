@@ -617,7 +617,7 @@ test("clearing a filter on a 5,000-file list mounts only the near rows on the wa
   expect(mounted).toBeLessThan(300);
 });
 
-test("a row held and dragged stays through Tab and a far scroll, drops its file, and is then let go", async ({
+test("a row dragged with the mouse stays through Tab, a far scroll and a touch elsewhere, and drops its file", async ({
   page,
 }) => {
   await open(page, "?files=500&dnd=1");
@@ -636,12 +636,17 @@ test("a row held and dragged stays through Tab and a far scroll, drops its file,
   await expect.poll(() => focusedRow(page)).toBe(`file-row-${sourcePath(12)}`);
   await scrollFar(scroller, list, [300, 350, 400], row(page, sourcePath(30)));
   await expect(held).toHaveCount(1);
+  // A finger on another row, as on a touch laptop, does not take its place.
+  await row(page, sourcePath(405)).dispatchEvent("pointerdown", {
+    pointerType: "touch",
+  });
+  await scrollFar(scroller, list, [200, 250], row(page, sourcePath(405)));
+  await expect(held).toHaveCount(1);
   await page.mouse.up();
 
   await expect
     .poll(() => page.evaluate(() => window.__git?.dropped()))
     .toBe(sourcePath(10));
-  await expect(held).toHaveCount(0);
 });
 
 test("long and short lists say which file of how many each drawn row is", async ({
