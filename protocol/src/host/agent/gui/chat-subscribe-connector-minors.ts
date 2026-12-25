@@ -60,3 +60,17 @@ export const CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR = 69;
  * (`environmentSecretsUsable`).
  */
 export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
+
+/**
+ * Conversations outside Traycer in a bot's own chat. A message from one names
+ * its place, says what happened there (`note`), carries what a trigger brought
+ * (`event`) and whether the work on it is over (`ended`). A tool call carries
+ * the post it made (`connectorPost`), its quiet line (`connectorLine`) and the
+ * message it answers (`answersEvent`), which the bot's own text and a question
+ * carry too. A permission request carries the change it is for (`change`,
+ * `listening`), and a proposal card whether it adds the bot itself (`channel`),
+ * who gets the events (`to`) and why it is asked for (`heldBecause`). Below it
+ * the host deletes the three keys on blocks; an older reader drops the others
+ * itself.
+ */
+export const CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR = 71;

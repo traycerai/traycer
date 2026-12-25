@@ -384,7 +384,7 @@ describe("useMentionItems on the index lane", () => {
             hostId: rig.questions.hostClient.getActiveHostId() ?? "",
             name: "test-box",
             listsFromIt: true,
-            nextMessageWakes: true,
+            start: () => undefined,
           }}
         >
           <rig.Wrapper>{props.children}</rig.Wrapper>

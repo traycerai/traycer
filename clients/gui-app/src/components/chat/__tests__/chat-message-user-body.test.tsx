@@ -40,7 +40,15 @@ import {
   Conversation,
   Stamped,
 } from "@/components/chat/__tests__/chat-message-user-body-fixture-components";
-import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
+import {
+  deriveA2AReceivedCollapsibleKey,
+  deriveInterviewCollapsibleKey,
+} from "@/components/chat/chat-collapsible-key";
+import { chatFindMessageContentUnitId } from "@/components/chat/chat-find";
+import {
+  ForceOpenHandle,
+  type ForceOpen,
+} from "@/components/chat/__tests__/chat-find-drawn-units";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import { ChatSendOffReasonContext } from "@/components/chat/chat-send-off-reason-context";
 import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
@@ -739,16 +747,7 @@ describe("<UserMessageBody /> agent messages", () => {
   });
 
   it("toggles a Show more affordance only when the prompt overflows", () => {
-    const scrollHeight = Object.getOwnPropertyDescriptor(
-      HTMLElement.prototype,
-      "scrollHeight",
-    );
-    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-      configurable: true,
-      get: () => 600,
-    });
-
-    try {
+    withOverflowingContent(() => {
       render(
         <UserMessageBody
           actions={null}
@@ -763,17 +762,54 @@ describe("<UserMessageBody /> agent messages", () => {
 
       const collapse = screen.getByRole("button", { name: "Show less" });
       expect(collapse.getAttribute("aria-expanded")).toBe("true");
-    } finally {
-      if (scrollHeight === undefined) {
-        Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
-      } else {
-        Object.defineProperty(
-          HTMLElement.prototype,
-          "scrollHeight",
-          scrollHeight,
+    });
+  });
+
+  it("opens a folded prompt for a find match, until Show less closes it", () => {
+    const message = plainUserMessage("A very tall prompt.");
+    let forceOpen: ForceOpen | null = null;
+    const force = (open: boolean): void => {
+      act(() => {
+        if (forceOpen === null) throw new Error("the prompt was not drawn");
+        forceOpen(
+          deriveInterviewCollapsibleKey(
+            "user-body-test-tile",
+            chatFindMessageContentUnitId(message.id),
+          ),
+          open,
         );
-      }
-    }
+      });
+    };
+    const isOpen = (): boolean =>
+      screen.queryByRole("button", { name: "Show less" }) !== null;
+
+    withOverflowingContent(() => {
+      render(
+        <ChatExpansionTestProviders tileInstanceId="user-body-test-tile">
+          <ForceOpenHandle
+            onReady={(next) => {
+              forceOpen = next;
+            }}
+          />
+          <TabHostProvider hostId={TAB_HOST_ID}>
+            <TooltipProvider>
+              <UserMessageBody actions={null} message={message} />
+            </TooltipProvider>
+          </TabHostProvider>
+        </ChatExpansionTestProviders>,
+      );
+      force(true);
+      expect(isOpen()).toBe(true);
+      // Closing it under a match lets go of the match, so it stays closed.
+      fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+      expect(isOpen()).toBe(false);
+
+      force(true);
+      force(false);
+      expect(isOpen()).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+      expect(isOpen()).toBe(false);
+    });
   });
 
   it("omits the Show more affordance for short prompts", () => {
@@ -3011,6 +3047,32 @@ function restoreProperty(
     return;
   }
   Object.defineProperty(target, key, descriptor);
+}
+
+/** jsdom lays nothing out, so content is made taller than the fold here. */
+function withOverflowingContent(run: () => void): void {
+  const scrollHeight = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "scrollHeight",
+  );
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    configurable: true,
+    get: () => 600,
+  });
+
+  try {
+    run();
+  } finally {
+    if (scrollHeight === undefined) {
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
+    } else {
+      Object.defineProperty(
+        HTMLElement.prototype,
+        "scrollHeight",
+        scrollHeight,
+      );
+    }
+  }
 }
 
 function renderUserRow(
