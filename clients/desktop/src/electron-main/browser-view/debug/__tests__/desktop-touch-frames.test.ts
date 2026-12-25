@@ -505,6 +505,7 @@ async function zoomedEmbedTab(verdicts: ReadonlyMap<number, "outer" | "page">) {
               value: {
                 verdict: verdicts.get(Number(params["objectId"])) ?? "top",
                 isOnSlider: false,
+                locked: null,
               },
             },
           }
