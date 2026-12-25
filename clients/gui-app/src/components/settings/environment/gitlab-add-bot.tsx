@@ -26,6 +26,8 @@ export function GitlabAddBot(props: {
   readonly service: EnvironmentConnectorSummary;
   readonly environmentId: string;
   readonly page: ConnectorListPage;
+  /** While the row or the page is being written. */
+  readonly held: boolean;
 }): ReactNode {
   const { listing, service, environmentId, page } = props;
   const { name, standing } = listing;
@@ -65,7 +67,7 @@ export function GitlabAddBot(props: {
       onPick={pick}
       onNewBot={null}
     >
-      <Button type="button" disabled={page.held || adding}>
+      <Button type="button" disabled={props.held || adding}>
         {COPY.addBot}
         {adding ? <MutedAgentSpinner /> : null}
       </Button>

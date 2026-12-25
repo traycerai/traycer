@@ -1681,6 +1681,7 @@ function ProfileFields(props: {
         onChange={(description) => edit({ description })}
       />
       <MascotField
+        taskId={epicId}
         chatId={chat.id}
         mascot={values.mascot}
         disabled={ownLocked || !props.looks}
@@ -1880,6 +1881,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           <BotMascot
             chatId={chat.id}
             appearance={profile.stored.mascot}
+            taskId={epicId}
             size="sm"
           />
           <span className="truncate">{chat.title}</span>
@@ -2359,6 +2361,7 @@ function FieldCaption(props: { readonly children: ReactNode }): ReactNode {
  * pressed), and "Customize" for every part and colour.
  */
 function MascotField(props: {
+  readonly taskId: string;
   readonly chatId: string;
   readonly mascot: ChatAppearance;
   readonly disabled: boolean;
@@ -2372,7 +2375,12 @@ function MascotField(props: {
         Mascot
       </span>
       <div className="flex flex-wrap items-center gap-3">
-        <BotMascot chatId={props.chatId} appearance={props.mascot} size="lg" />
+        <BotMascot
+          chatId={props.chatId}
+          appearance={props.mascot}
+          taskId={props.taskId}
+          size="lg"
+        />
         <div
           role="group"
           aria-labelledby={labelId}
@@ -2392,12 +2400,14 @@ function MascotField(props: {
               <BotMascot
                 chatId={props.chatId}
                 appearance={{ ...props.mascot, color: hex }}
+                taskId={props.taskId}
                 size="sm"
               />
             </Button>
           ))}
         </div>
         <MascotEditor
+          taskId={props.taskId}
           chatId={props.chatId}
           mascot={props.mascot}
           disabled={props.disabled}

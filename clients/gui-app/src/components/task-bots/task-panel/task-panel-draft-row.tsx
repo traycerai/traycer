@@ -46,7 +46,7 @@ export function DraftBotRow(props: {
           inFront && "bg-foreground/6",
         )}
       >
-        <BotMascot chatId={chatId} appearance={null} size="sm" />
+        <BotMascot chatId={chatId} appearance={null} taskId={null} size="sm" />
         <div className="flex min-w-0 flex-1 flex-col gap-px">
           <div className="flex min-w-0 items-center gap-1.5">
             <button

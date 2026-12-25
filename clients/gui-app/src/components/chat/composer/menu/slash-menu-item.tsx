@@ -12,7 +12,7 @@ export function SlashMenuItem(props: SlashMenuItemProps) {
   const { command, trigger } = props;
   const argHint = command.argumentHint ?? "";
   return (
-    <div className="flex min-w-0 items-center gap-2 px-1 py-0.5">
+    <div className="flex min-w-0 flex-1 items-center gap-2 px-1 py-0.5">
       <span className="shrink-0 font-mono text-code text-foreground">
         {trigger}
         {command.name}

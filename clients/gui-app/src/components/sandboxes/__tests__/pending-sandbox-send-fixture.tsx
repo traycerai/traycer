@@ -444,6 +444,13 @@ const mocks = vi.hoisted(() => ({
   hostAnswers: new Map<string, unknown>(),
   answerListeners: new Set<() => void>(),
   answerVersion: 0,
+  /** When each host was last answered: its agents query's `dataUpdatedAt`. */
+  answeredAt: new Map<string, number>(),
+  /** The hosts whose agents read is out, each until `answerHost` answers it. */
+  agentReadsOut: new Set<string>(),
+  /** The hosts whose agents and providers queries rendered enabled, in order. */
+  agentReads: [] as string[],
+  providerReads: [] as string[],
   setupAnswer: null as { sandboxes: SandboxSummary[] } | null,
   createChatCalls: [] as unknown[],
   createChatError: null as Error | null,
@@ -737,9 +744,19 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
       client === null || !activity.enabled
         ? undefined
         : answersFor(client.hostId);
+    if (client !== null && activity.enabled)
+      mocks.agentReads.push(client.hostId);
     return {
       data:
         answers === undefined ? undefined : { harnesses: answers.harnesses },
+      dataUpdatedAt:
+        client === null || answers === undefined
+          ? 0
+          : (mocks.answeredAt.get(client.hostId) ?? 0),
+      isFetching:
+        client !== null &&
+        activity.enabled &&
+        mocks.agentReadsOut.has(client.hostId),
       refetch: () => {
         mocks.harnessRefetches += 1;
         return Promise.resolve(undefined);
@@ -852,6 +869,8 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
       client === null || !activity.enabled
         ? undefined
         : answersFor(client.hostId);
+    if (client !== null && activity.enabled)
+      mocks.providerReads.push(client.hostId);
     return {
       data: answers === undefined ? undefined : providersListData(answers),
       isError: false,
@@ -1491,6 +1510,8 @@ export const TEAM_TARGET: Extract<StagedSandboxTarget, { kind: "new" }> = {
 
 export function answerHost(hostId: string, answers: HostAnswers): void {
   mocks.hostAnswers.set(hostId, answers);
+  mocks.answeredAt.set(hostId, Date.now());
+  mocks.agentReadsOut.delete(hostId);
   notifyAnswerListeners();
 }
 
@@ -1684,6 +1705,10 @@ const deliveredLineSchema = z.strictObject({
   prepareMs: z.number().nonnegative(),
   contentMs: z.number().nonnegative(),
   claimedMs: z.number().nonnegative(),
+  agentsMs: z.number().nonnegative(),
+  providersMs: z.number().nonnegative(),
+  listedMs: z.number().nonnegative(),
+  listReadMs: z.number().nonnegative(),
   issueMs: z.number().nonnegative(),
   answerMs: z.number().nonnegative(),
   receiptMs: z.number().nonnegative(),
@@ -1700,6 +1725,7 @@ export function expectDeliveredLine(fields: unknown, pendingId: string): void {
     line.prepareMs,
     line.contentMs,
     line.claimedMs,
+    line.listedMs,
     line.issueMs,
     line.answerMs,
     line.receiptMs,
@@ -1988,6 +2014,18 @@ export function listAnswers(rows: SandboxSummary[]): SandboxListFetchResult {
   return { kind: "ok", response: { sandboxes: rows } };
 }
 
+/**
+ * The list is read for real, each read stamped when it is sent and answered
+ * `ms` later with the account's rows.
+ */
+export function readListAnsweringAfter(ms: number): void {
+  sandboxListState.realRows = true;
+  mocks.listSandboxes.mockImplementation(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    return listAnswers(mocks.sandboxes);
+  });
+}
+
 export interface Deferred<T> {
   readonly promise: Promise<T>;
   readonly resolve: (value: T) => void;
@@ -2220,6 +2258,10 @@ beforeEach(() => {
   mocks.modelRefetches.length = 0;
   mocks.modelRefetchRequests.length = 0;
   mocks.harnessRefetches = 0;
+  mocks.answeredAt.clear();
+  mocks.agentReadsOut.clear();
+  mocks.agentReads.length = 0;
+  mocks.providerReads.length = 0;
   mocks.wake.mockReset();
   mocks.wake.mockResolvedValue({ kind: "awake" });
   mocks.realWake = false;

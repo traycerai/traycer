@@ -28,7 +28,9 @@ import {
   renderFocusedConnectorLive,
   expectConnectArguments,
   holdConnect,
+  expectConnectWaits,
   expectNoUrlOrReason,
+  pressableConnect,
   settleResolver,
   scopeKey,
   mountedServicesQuery,
@@ -104,11 +106,41 @@ describe("ConnectorProposalLive", () => {
 
     expect(screen.getByText("Slack")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull(),
+    );
+    // Its place stays, so "Not now" keeps its own.
+    expect(screen.getByText("Connect", { selector: "button" })).toBeTruthy();
     expect(screen.queryByText("Connected")).toBeNull();
     expect(harness.servicesCalls).toEqual([]);
     expect(connect).not.toHaveBeenCalled();
     expectNoUrlOrReason();
+  });
+
+  it("draws Connect beside Not now from the start, to press once the list is read", async () => {
+    const gate = deferred<ProposalEnvironmentAnswer>();
+    const resolve = vi.fn(() => gate.promise);
+    serveListed(CATALOGUE_ID, "disconnected");
+    renderLive({
+      environmentResolver: { resolve },
+      connect: vi.fn<UnifiedConnectorConnect>(),
+      dismiss: vi.fn(),
+    });
+
+    const drawn = screen.getAllByRole("button");
+    expect(drawn.map((button) => button.textContent)).toEqual([
+      "Not now",
+      "Connect",
+    ]);
+    expectConnectWaits();
+
+    await settleResolver(gate, {
+      kind: "environment",
+      environmentId: ENVIRONMENT_ID,
+    });
+
+    expect(await pressableConnect()).toBe(drawn[1]);
+    expect(screen.getAllByRole("button")).toEqual(drawn);
   });
 
   it("offers no Dismiss on a host without the dismiss method, and offers it once the host has it", async () => {
@@ -195,7 +227,7 @@ describe("ConnectorProposalLive", () => {
     });
 
     expect(harness.servicesCalls).toEqual([]);
-    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
+    expectConnectWaits();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -219,7 +251,7 @@ describe("ConnectorProposalLive", () => {
     });
 
     expect(harness.servicesCalls).toEqual([]);
-    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
+    expectConnectWaits();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -433,7 +465,7 @@ describe("ConnectorProposalLive", () => {
     expect(
       await screen.findByText(markedLine("Connect Slack to Personal")),
     ).toBeTruthy();
-    const button = await screen.findByRole("button", { name: "Connect" });
+    const button = await pressableConnect();
     expect(connect).not.toHaveBeenCalled();
     fireEvent.click(button);
 
@@ -495,7 +527,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    const button = await screen.findByRole("button", { name: /^Connect/ });
+    const button = await pressableConnect();
     const signedIn = harness.runtime;
     if (signedIn === null) throw new Error("auth runtime was not started");
     const era = signedIn.auth.currentAuthEra();
@@ -506,9 +538,7 @@ describe("ConnectorProposalLive", () => {
     fireEvent.click(button);
 
     expect(await screen.findByText(CONNECT_FAILED)).toBeTruthy();
-    expect(
-      await screen.findByRole("button", { name: /^Connect/ }),
-    ).toBeTruthy();
+    expect(await pressableConnect()).toBeTruthy();
     expect(connect).not.toHaveBeenCalled();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
@@ -533,7 +563,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
+    fireEvent.click(await pressableConnect());
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     });
@@ -565,9 +595,14 @@ describe("ConnectorProposalLive", () => {
       peerBlockId: "block-peer",
     });
 
-    const buttons = await screen.findAllByRole("button", { name: /^Connect/ });
-    expect(buttons).toHaveLength(2);
-    fireEvent.click(buttons[0]);
+    await waitFor(() => {
+      const buttons = screen.getAllByRole("button", { name: /^Connect/ });
+      expect(buttons.map((button) => button.hasAttribute("disabled"))).toEqual([
+        false,
+        false,
+      ]);
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: /^Connect/ })[0]);
     await waitFor(() => {
       expect(entered).toBe(true);
     });
@@ -612,7 +647,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
+    fireEvent.click(await pressableConnect());
     await waitFor(() => {
       expect(entered).toBe(true);
     });
@@ -648,9 +683,7 @@ describe("ConnectorProposalLive", () => {
     await act(async () => {
       await live.queryClient.refetchQueries({ queryKey: scopeKey() });
     });
-    expect(
-      await screen.findByRole("button", { name: /^Connect/ }),
-    ).toBeTruthy();
+    expect(await pressableConnect()).toBeTruthy();
     const restored = live.queryClient.getQueryData<{
       readonly sequence: number;
     }>(refused.queryKey);
@@ -683,7 +716,7 @@ describe("ConnectorProposalLive", () => {
       throw new Error("auth runtime was not started");
     const signedIn = harness.runtime;
 
-    await screen.findByRole("button", { name: /^Connect/ });
+    await pressableConnect();
     phase = "held";
     void live.queryClient
       .refetchQueries({ queryKey: scopeKey() })
@@ -728,7 +761,7 @@ describe("ConnectorProposalLive", () => {
         fetchStatus: "fetching",
       });
     });
-    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
+    expectConnectWaits();
     expect(screen.queryByText("Connected")).toBeNull();
     expect(
       await screen.findByText(markedLine("Connect Slack to Personal")),
@@ -739,9 +772,7 @@ describe("ConnectorProposalLive", () => {
       rotated.resolve(jsonListed(CATALOGUE_ID, "disconnected"));
       await rotated.promise;
     });
-    expect(
-      await screen.findByRole("button", { name: /^Connect/ }),
-    ).toBeTruthy();
+    expect(await pressableConnect()).toBeTruthy();
     expectNoUrlOrReason();
   });
 
@@ -779,7 +810,7 @@ describe("ConnectorProposalLive", () => {
     await act(async () => {
       await live.queryClient.refetchQueries({ queryKey: scopeKey() });
     });
-    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
+    fireEvent.click(await pressableConnect());
     await waitFor(() => {
       expect(connect).toHaveBeenCalledTimes(1);
     });
@@ -875,7 +906,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
+    fireEvent.click(await pressableConnect());
     await waitFor(() => {
       expect(calls).toBe(1);
     });
@@ -925,7 +956,7 @@ describe("ConnectorProposalLive", () => {
       throw new Error("auth runtime was not started");
     const signedIn = harness.runtime;
 
-    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
+    fireEvent.click(await pressableConnect());
     await waitFor(() => {
       expect(calls).toBe(1);
     });
@@ -964,7 +995,8 @@ describe("ConnectorProposalLive", () => {
       dismiss,
     });
 
-    const button = await screen.findByRole("button", { name: /^Connect/ });
+    await screen.findByText(markedLine("Connect Slack to Personal"));
+    const button = screen.getByRole("button", { name: /^Connect/ });
     expect(button).toHaveProperty("disabled", true);
     fireEvent.click(button);
     expect(dismiss).not.toHaveBeenCalled();
@@ -1006,7 +1038,8 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    const button = await screen.findByRole("button", { name: /^Connect/ });
+    await screen.findByText(markedLine("Connect Slack to Personal"));
+    const button = screen.getByRole("button", { name: /^Connect/ });
     expect(button).toHaveProperty("disabled", true);
 
     const older = vi.fn<UnifiedConnectorConnect>();
@@ -1147,9 +1180,7 @@ describe("ConnectorProposalLive", () => {
       fresh.resolve(listed(CATALOGUE_ID, "disconnected"));
       await fresh.promise;
     });
-    expect(
-      await screen.findByRole("button", { name: /^Connect/ }),
-    ).toBeTruthy();
+    expect(await pressableConnect()).toBeTruthy();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -1183,9 +1214,7 @@ describe("ConnectorProposalLive", () => {
     await act(async () => {
       await live.queryClient.invalidateQueries({ queryKey: scopeKey() });
     });
-    expect(
-      await screen.findByRole("button", { name: /^Connect/ }),
-    ).toBeTruthy();
+    expect(await pressableConnect()).toBeTruthy();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -1214,9 +1243,7 @@ describe("ConnectorProposalLive", () => {
     await act(async () => {
       await live.queryClient.invalidateQueries({ queryKey: scopeKey() });
     });
-    expect(
-      await screen.findByRole("button", { name: /^Connect/ }),
-    ).toBeTruthy();
+    expect(await pressableConnect()).toBeTruthy();
 
     await act(async () => {
       held.resolve(jsonResponse(403, { code: "environment_action_forbidden" }));
@@ -1253,9 +1280,7 @@ describe("ConnectorProposalLive", () => {
     await act(async () => {
       await signInOwnEnvironmentAs(signedIn, VIEWER_ID, "user-1-rotated-token");
     });
-    expect(
-      await screen.findByRole("button", { name: /^Connect/ }),
-    ).toBeTruthy();
+    expect(await pressableConnect()).toBeTruthy();
 
     await act(async () => {
       held.resolve(jsonResponse(401, { code: "unauthorized" }));
@@ -1326,7 +1351,7 @@ describe("ConnectorProposalLive", () => {
       ),
     });
 
-    const button = await screen.findByRole("button", { name: /^Connect/ });
+    const button = await pressableConnect();
     expect(harness.servicesCalls).toEqual([PERSONAL_ID]);
     fireEvent.click(button);
     await waitFor(() => {
@@ -1374,7 +1399,7 @@ describe("ConnectorProposalLive", () => {
       ),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
+    fireEvent.click(await pressableConnect());
     await waitFor(() => {
       expect(entered).toBe(true);
     });
@@ -1407,7 +1432,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
+    fireEvent.click(await pressableConnect());
     await waitFor(() => {
       expect(entered).toBe(true);
     });
@@ -1440,7 +1465,7 @@ describe("ConnectorProposalLive", () => {
       transcriptHostId: WINDOW_HOST,
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
+    fireEvent.click(await pressableConnect());
     await waitFor(() => {
       expect(entered).toBe(true);
     });
@@ -1477,7 +1502,7 @@ describe("ConnectorProposalLive", () => {
       throw new Error("auth runtime was not started");
     const signedIn = harness.runtime;
 
-    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
+    fireEvent.click(await pressableConnect());
     await waitFor(() => {
       expect(entered).toBe(true);
     });
@@ -1499,7 +1524,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
+    fireEvent.click(await pressableConnect());
     await held.entered();
     expect(screen.getByRole("button", { name: /^Connect/ })).toHaveProperty(
       "disabled",
@@ -1517,7 +1542,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
+    fireEvent.click(await pressableConnect());
     await held.entered();
     live.dismissPrimary();
     expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
@@ -1536,7 +1561,7 @@ describe("ConnectorProposalLive", () => {
     expect(
       await screen.findByText(markedLine("Connect Slack to Personal")),
     ).toBeTruthy();
-    const connect = await screen.findByRole("button", { name: /^Connect/ });
+    const connect = await pressableConnect();
     await waitFor(() => expect(connect).toHaveProperty("disabled", false));
     fireEvent.click(connect);
     await held.entered();
@@ -1556,7 +1581,7 @@ describe("ConnectorProposalLive", () => {
     expect(
       await screen.findByText(markedLine("Connect Slack to Personal")),
     ).toBeTruthy();
-    const connect = await screen.findByRole("button", { name: "Connect" });
+    const connect = await pressableConnect();
     await waitFor(() => expect(connect).toHaveProperty("disabled", false));
     fireEvent.click(connect);
     await held.entered();
@@ -1573,7 +1598,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
+    fireEvent.click(await pressableConnect());
     await held.entered();
     live.replacePrimaryBlock("block-2");
     expect(await held.release()).toBe(false);
@@ -1617,7 +1642,7 @@ describe("ConnectorProposalLive", () => {
       binding: { ...named, hostId: HOST_ID },
     });
 
-    const button = await screen.findByRole("button", { name: /^Connect/ });
+    const button = await pressableConnect();
     expect(harness.servicesCalls).toEqual([TEAM_B_ID]);
     fireEvent.click(button);
     await waitFor(() => {
@@ -1687,7 +1712,7 @@ describe("ConnectorProposalLive", () => {
     expect(await screen.findByText("Slack")).toBeTruthy();
     expect(harness.servicesCalls).toEqual([]);
     expect(connect).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
+    expectConnectWaits();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -1718,7 +1743,7 @@ describe("ConnectorProposalLive", () => {
     });
     expect(harness.servicesCalls).toEqual([]);
     expect(connect).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
+    expectConnectWaits();
     expectNoUrlOrReason();
   });
 });

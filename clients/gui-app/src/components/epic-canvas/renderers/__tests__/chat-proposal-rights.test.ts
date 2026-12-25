@@ -7,7 +7,13 @@ const TEAM = { ...OWN, ownedByViewer: false };
 function rights(
   over: Partial<Parameters<typeof chatProposalRights>[0]>,
 ): Parameters<typeof chatProposalRights>[0] {
-  return { chat: OWN, canEditTask: true, readOnlyNotice: null, ...over };
+  return {
+    chat: OWN,
+    hostLetsAct: true,
+    canEditTask: true,
+    readOnlyNotice: null,
+    ...over,
+  };
 }
 
 describe("chatProposalRights", () => {
@@ -15,6 +21,7 @@ describe("chatProposalRights", () => {
     expect(chatProposalRights(rights({}))).toEqual({
       canWrite: true,
       canEdit: true,
+      canDismissConnect: true,
     });
   });
 
@@ -22,11 +29,19 @@ describe("chatProposalRights", () => {
     expect(chatProposalRights(rights({ chat: TEAM }))).toEqual({
       canWrite: true,
       canEdit: false,
+      canDismissConnect: false,
     });
   });
 
   it.each([
-    { name: "is unknown", over: { chat: null } },
+    {
+      name: "is unlisted, and its computer lets the person only read",
+      over: { chat: null, hostLetsAct: false },
+    },
+    {
+      name: "is unlisted, and read-only here",
+      over: { chat: null, readOnlyNotice: "Copy" },
+    },
     { name: "is archived", over: { chat: { ...TEAM, archivedAt: 1 } } },
     { name: "is moving", over: { chat: { ...TEAM, pendingMove: true } } },
     { name: "is read-only here", over: { chat: TEAM, readOnlyNotice: "Copy" } },

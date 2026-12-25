@@ -15,7 +15,7 @@ import { chatFindSegmentUnitId } from "./chat-find";
 import { ChatSenderOverline } from "./chat-message-timestamp";
 import { rowPaintsNothing, singleSpecialSegment } from "./chat-special-segment";
 import { UserMessageBody } from "./chat-message-user-body";
-import { useHeldSend } from "./waiting-send-context";
+import { useHeldSend, useUnsentSend } from "./waiting-send-context";
 import {
   userRowStatusLabel,
   useStatusWaitingFor,
@@ -277,6 +277,7 @@ function ChatMessageImpl(props: ChatMessageProps) {
   const courierSkin = useCourierSkin();
   const waitingFor = useStatusWaitingFor();
   const held = useHeldSend(message.id);
+  const unsent = useUnsentSend(message.id);
   // Another person's message in a bot's group chat sits on the left.
   const otherPerson = useCourierOtherPerson();
   // The list withholds these rows (`withholdUnpaintedRows`); this is the same
@@ -294,9 +295,11 @@ function ChatMessageImpl(props: ChatMessageProps) {
 
   const userActions = actions?.type === "user" ? actions : null;
   const senderLabel = message.senderLabel ?? ROLE_LABELS[message.role];
-  const status = held
-    ? "Held"
-    : userRowStatusLabel(message, userActions, waitingFor);
+  const status = rowStatusLabel(
+    held !== undefined,
+    unsent !== undefined,
+    userRowStatusLabel(message, userActions, waitingFor),
+  );
   const label = senderStatusLabel(senderLabel, status);
   // A row the model does not have yet leads with its status instead of a
   // time: stamping it would read as a send time it does not have. The other
@@ -355,6 +358,15 @@ function ChatMessageImpl(props: ChatMessageProps) {
       </span>
     </div>
   );
+}
+
+function rowStatusLabel(
+  held: boolean,
+  unsent: boolean,
+  label: string | null,
+): string | null {
+  if (unsent) return "Not sent";
+  return held ? "Held" : label;
 }
 
 /**

@@ -90,6 +90,8 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
       isError: false,
       refetch: vi.fn(),
     },
+    firstPageError: null,
+    refetch: () => Promise.resolve(undefined),
     fetchNextPage: vi.fn(),
     hasNextPage: false,
     isFetchingNextPage: false,
@@ -562,6 +564,7 @@ function createDirtyEpicHandle(
   const store = create<OpenEpicState>()((set, get) => ({
     ...idleWriteAdmission,
     displayedWriterByArtifactId: {},
+    heldForRecordsByArtifactId: {},
     epicId,
     doc,
     awareness,

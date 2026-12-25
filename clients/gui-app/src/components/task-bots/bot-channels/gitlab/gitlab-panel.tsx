@@ -261,6 +261,7 @@ function Receiver(props: {
               <BotMascot
                 chatId={bot.botChatId}
                 appearance={chat?.appearance ?? null}
+                taskId={bot.taskId}
                 size={14}
               />
             ) : null

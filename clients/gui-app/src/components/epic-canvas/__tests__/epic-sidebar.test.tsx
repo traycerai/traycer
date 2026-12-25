@@ -18,7 +18,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 vi.mock("@/lib/animation/use-motion-enabled", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/animation/use-motion-enabled")>();
-  return { ...actual, useMotionEnabled: () => false };
+  return {
+    ...actual,
+    useMotionEnabled: () => false,
+    useMotionPreference: () => false,
+  };
 });
 import {
   EpicLeftPanelHost,

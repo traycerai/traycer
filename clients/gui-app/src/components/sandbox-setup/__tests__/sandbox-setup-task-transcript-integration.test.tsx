@@ -969,20 +969,14 @@ function openMenu(trigger: HTMLElement): HTMLElement {
   return screen.getByRole("menu");
 }
 
-function offersFix(trigger: HTMLElement): boolean {
-  const menu = openMenu(trigger);
-  const fix = within(menu).queryByRole("menuitem", {
-    name: "Fix with an agent",
-  });
-  fireEvent.keyDown(menu, { key: "Escape" });
-  return fix !== null;
+/** The Fix under the script of the platform shown. */
+async function findScriptFix(): Promise<HTMLElement> {
+  const box = await screen.findByRole("region", { name: "Setup script" });
+  return within(box).findByRole("button", { name: "Fix with an agent" });
 }
 
-/** One platform's build menus, newest build first. */
-function findBuildMenus(os: "Linux" | "Windows"): Promise<HTMLElement[]> {
-  return screen.findAllByRole("button", {
-    name: new RegExp(`^Actions for the ${os} build from `),
-  });
+function showPlatform(os: "Linux" | "Windows"): void {
+  fireEvent.mouseDown(screen.getByRole("tab", { name: os }), { button: 0 });
 }
 
 describe("sandbox setup build failure in Settings", () => {
@@ -1002,31 +996,22 @@ describe("sandbox setup build failure in Settings", () => {
       name: "Repositories",
     });
     const repository = within(repositories).getByRole("listitem");
-    expect(repository.textContent).toBe("acme/widgetBuild failed");
+    await waitFor(() =>
+      expect(repository.textContent).toBe("acme/widgetBuild failed"),
+    );
 
-    const builds = screen.getByRole("region", { name: "Builds" });
-    const rows = within(builds).getAllByRole("listitem");
-    expect(rows).toHaveLength(3);
-    const [latest, , running] = rows;
-    expect(within(latest).getByText("Failed")).toBeTruthy();
-    expect(within(running).getByText("In use")).toBeTruthy();
+    const fix = await findScriptFix();
     expect(screen.getByTestId("sandbox-setup-image-status").textContent).toBe(
       "Build failed",
     );
-
-    const [latestMenu, previousMenu, runningMenu] =
-      await findBuildMenus("Linux");
-    expect(offersFix(previousMenu)).toBe(false);
-    expect(offersFix(runningMenu)).toBe(false);
-    const menu = openMenu(latestMenu);
+    const box = screen.getByRole("region", { name: "Setup script" });
     expect(
-      within(menu).getByRole("menuitem", { name: "Open log" }),
+      within(box).getByText(/^New sandboxes still use the image from /),
     ).toBeTruthy();
+    expect(within(box).getByRole("button", { name: "Log" })).toBeTruthy();
 
     const draftOpened = nextActiveDraft();
-    fireEvent.click(
-      within(menu).getByRole("menuitem", { name: "Fix with an agent" }),
-    );
+    fireEvent.click(fix);
     await draftOpened;
     expect(activeDraftsAtClose).toEqual([null]);
     const { activeDraftId, drafts } = useLandingDraftStore.getState();
@@ -1077,7 +1062,7 @@ describe("sandbox setup build failure in Settings", () => {
     });
   });
 
-  it("opens the fix draft when the build leaves the shown rows before its log is read", async () => {
+  it("opens the fix draft when its button goes away before its log is read", async () => {
     state.logPages.set(null, {
       text: "system step failed\n",
       before: null,
@@ -1091,18 +1076,16 @@ describe("sandbox setup build failure in Settings", () => {
     };
     const { approvedFailure, environmentId, client } =
       renderSettingsWithFailedApproval("script", null, null);
-    const [fixedMenu] = await findBuildMenus("Linux");
-    fireEvent.click(
-      within(openMenu(fixedMenu)).getByRole("menuitem", {
-        name: "Fix with an agent",
-      }),
-    );
+    const fix = await findScriptFix();
+    fireEvent.click(fix);
     await readStarted.promise;
 
     state.builds = [
       ...[11, 10, 9, 8, 7].map((at) => ({
         ...approvedFailure,
         buildId: `newer-${at}`,
+        failureKind: "platform" as const,
+        failedStep: "create-sandbox" as const,
         startedAt: at,
         endedAt: at,
       })),
@@ -1114,7 +1097,7 @@ describe("sandbox setup build failure in Settings", () => {
         environmentId,
       ),
     });
-    expect(fixedMenu.isConnected).toBe(false);
+    expect(fix.isConnected).toBe(false);
 
     const draftOpened = nextActiveDraft();
     answer.resolve();
@@ -1145,25 +1128,17 @@ describe("sandbox setup build failure in Settings", () => {
       "script",
       null,
     );
-    const [windowsMenu] = await findBuildMenus("Windows");
-    const [linuxMenu] = await findBuildMenus("Linux");
-    fireEvent.click(
-      within(openMenu(linuxMenu)).getByRole("menuitem", {
-        name: "Fix with an agent",
-      }),
-    );
+    const linuxFix = await findScriptFix();
+    fireEvent.click(linuxFix);
     await readStarted.promise;
     await waitFor(() => {
-      expect(linuxMenu.getAttribute("aria-busy")).toBe("true");
+      expect(linuxFix.getAttribute("aria-busy")).toBe("true");
     });
 
-    const menu = openMenu(windowsMenu);
-    const otherFix = within(menu).getByRole("menuitem", {
-      name: "Fix with an agent",
-    });
-    expect(otherFix.getAttribute("aria-disabled")).toBe("true");
+    showPlatform("Windows");
+    const otherFix = await findScriptFix();
+    expect(otherFix.hasAttribute("disabled")).toBe(true);
     fireEvent.click(otherFix);
-    fireEvent.keyDown(menu, { key: "Escape" });
 
     const draftOpened = nextActiveDraft();
     answer.resolve();
@@ -1178,7 +1153,7 @@ describe("sandbox setup build failure in Settings", () => {
 
   it.each([
     { from: "the repository's row menu", fromRow: true },
-    { from: "the Builds list", fromRow: false },
+    { from: "the script box", fromRow: false },
   ])("runs one fix when it is opened from $from", async ({ fromRow }) => {
     state.logPages.set(null, {
       text: "system step failed\n",
@@ -1196,28 +1171,30 @@ describe("sandbox setup build failure in Settings", () => {
       null,
       null,
     );
-    const [buildMenu] = await findBuildMenus("Linux");
+    const boxFix = await findScriptFix();
     const repositoryMenu = await screen.findByRole("button", {
       name: "Actions for acme/widget",
     });
-    const [opened, other] = fromRow
-      ? [repositoryMenu, buildMenu]
-      : [buildMenu, repositoryMenu];
-    fireEvent.click(
-      within(openMenu(opened)).getByRole("menuitem", {
+    if (fromRow) {
+      fireEvent.click(
+        within(openMenu(repositoryMenu)).getByRole("menuitem", {
+          name: "Fix with an agent",
+        }),
+      );
+      await readStarted.promise;
+      await waitFor(() => expect(boxFix.hasAttribute("disabled")).toBe(true));
+    } else {
+      fireEvent.click(boxFix);
+      await readStarted.promise;
+      const menu = openMenu(repositoryMenu);
+      const rowFix = within(menu).getByRole("menuitem", {
         name: "Fix with an agent",
-      }),
-    );
-    await readStarted.promise;
-
-    const menu = openMenu(other);
-    const otherFix = within(menu).getByRole("menuitem", {
-      name: "Fix with an agent",
-    });
-    await waitFor(() =>
-      expect(otherFix.getAttribute("aria-disabled")).toBe("true"),
-    );
-    fireEvent.keyDown(menu, { key: "Escape" });
+      });
+      await waitFor(() =>
+        expect(rowFix.getAttribute("aria-disabled")).toBe("true"),
+      );
+      fireEvent.keyDown(menu, { key: "Escape" });
+    }
 
     const draftOpened = nextActiveDraft();
     answer.resolve();
@@ -1247,16 +1224,17 @@ describe("sandbox setup build failure in Settings", () => {
         null,
       );
 
-      const [windowsMenu] = await findBuildMenus("Windows");
-      const [linuxMenu] = await findBuildMenus("Linux");
-      expect(offersFix(windowsMenu)).toBe(windowsFix);
+      await findScriptFix();
+      showPlatform("Windows");
+      // Log comes with the failure, so Fix has had its chance to be drawn.
+      expect(await screen.findByRole("button", { name: "Log" })).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "Fix with an agent" }) !== null,
+      ).toBe(windowsFix);
 
+      showPlatform("Linux");
       const draftOpened = nextActiveDraft();
-      fireEvent.click(
-        within(openMenu(linuxMenu)).getByRole("menuitem", {
-          name: "Fix with an agent",
-        }),
-      );
+      fireEvent.click(await findScriptFix());
       await draftOpened;
       const { activeDraftId, drafts } = useLandingDraftStore.getState();
       const draft = drafts.find(({ id }) => id === activeDraftId);
@@ -1268,21 +1246,26 @@ describe("sandbox setup build failure in Settings", () => {
   );
 
   it.each([
-    { failureKind: "platform", repositoryState: "Build failed" },
-    { failureKind: "stopped", repositoryState: "Included" },
+    {
+      failureKind: "platform",
+      shows: "Build failed",
+      repositoryState: "Build failed",
+    },
+    { failureKind: "stopped", shows: "no state", repositoryState: "" },
   ] as const)(
-    "shows $repositoryState without Fix for an approved $failureKind build while the older image runs",
+    "shows $shows without Fix for an approved $failureKind build while the older image runs",
     async ({ failureKind, repositoryState }) => {
       renderSettingsWithFailedApproval(failureKind, null, null);
 
-      const repositories = await screen.findByRole("region", {
-        name: "Repositories",
-      });
+      // The image's status is drawn only once the builds are read.
+      await screen.findByTestId("sandbox-setup-image-status");
+      const repositories = screen.getByRole("region", { name: "Repositories" });
       expect(within(repositories).getByRole("listitem").textContent).toBe(
         `acme/widget${repositoryState}`,
       );
-      const menus = await findBuildMenus("Linux");
-      expect(menus.map(offersFix)).toEqual([false, false, false]);
+      expect(
+        screen.queryByRole("button", { name: "Fix with an agent" }),
+      ).toBeNull();
     },
   );
 });
@@ -3319,6 +3302,7 @@ describe("proposals of one chat, one replacing another", () => {
               hostId: "task-host",
               servingHostId: "task-host",
               computerOutOfReach: false,
+              imageWaitsFor: null,
               hostVersion: null,
               client: null,
             }}

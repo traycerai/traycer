@@ -57,6 +57,7 @@ const NO_FLAGS: HostNotificationsIndicatorState = {
   unreadFailure: false,
   unreadDone: false,
   unreadCount: 0,
+  unreadWorthReading: false,
 };
 
 function splitItem(left: HeaderTab, right: HeaderTab): SplitStripItem {

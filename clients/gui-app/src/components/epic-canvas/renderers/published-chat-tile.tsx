@@ -1,4 +1,5 @@
 import { usePublishedChatSetAside } from "@/lib/bots-in-tasks/use-chat-powers";
+import { useReopenContinuedChatTab } from "@/hooks/chats/use-continued-chat";
 import { ChatTileSetAside } from "./chat-tile-runtime-gate";
 import {
   boxSandboxOf,
@@ -740,6 +741,12 @@ function useQualifiedReplicaCopy(
  */
 export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
   const setAside = usePublishedChatSetAside(props.node);
+  useReopenContinuedChatTab({
+    chatId: props.node.chatId,
+    viewTabId: props.viewTabId,
+    paneId: props.tileId,
+    instanceId: props.node.instanceId,
+  });
   const [retryId, setRetryId] = useState<string>();
   if (setAside) {
     return (

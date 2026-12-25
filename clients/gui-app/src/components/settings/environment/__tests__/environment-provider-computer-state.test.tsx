@@ -24,10 +24,12 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   admitCurrentUserToTeamWindow,
   configurationItem,
+  hostIdsOf,
   mountTeamPageThroughBoundary,
   mountVerifiedTeamProvidersPage,
   personalPoolSource,
   registerBorrowableRemoteSession,
+  setTeamPageHostDirectoryAvailability,
   teamAwaitLoginSignInRequestAnswer,
   teamLoginStartedAnswer,
   teamProfileRecord,
@@ -557,6 +559,40 @@ describe("a local sign-in on an environment's Providers page", () => {
     });
   });
 
+  it("asks a signed-out OpenCode to sign in on its computer, with no empty limits card beside it", async () => {
+    const harness = mountTeamPageThroughBoundary(
+      "editor",
+      {
+        ...handlers(() => [providerEnabledItem("opencode", true, 1)]),
+        "environment.host.list": () => ({ hosts: [LOCAL_SIGN_IN_HOST] }),
+        "providers.list": () => ({
+          providers: [{ ...signedOutLocally(), providerId: "opencode" }],
+          native: null,
+          offersSignIns: true,
+        }),
+      },
+      "providers",
+    );
+    const methods = {
+      "providers.list": { major: 10, minor: 20 },
+      ...LOGIN_METHODS,
+    };
+    negotiateMethods(methods);
+    negotiateMethodsOn(LOCAL_SIGN_IN_HOST.hostId, methods);
+    await admit();
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^OpenCode/ }),
+    );
+
+    expect(await screen.findByText("Not signed in")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Sign in on Mac mini" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("No rate limits reported.")).toBeNull();
+  });
+
   it("is offered to Personal on a computer that serves the window read-only", async () => {
     await mountReadOnlyPersonal("owner");
 
@@ -610,6 +646,45 @@ describe("a local sign-in on an environment's Providers page", () => {
     ).toBeTruthy();
     expect(screen.queryByText(/You have view-only access\./)).toBeNull();
   });
+});
+
+describe("which computers an environment's Providers page reads", () => {
+  it.each(["personal", "sandbox"] as const)(
+    "reads an online %s computer this window has no open connection to, and keeps its report once it is offline",
+    async (kind) => {
+      const harness = mountTeamPageThroughBoundary(
+        "editor",
+        {
+          ...handlers(() => []),
+          "environment.host.list": () => ({
+            hosts: [{ ...reachableHost, kind }],
+          }),
+          "providers.list": () => ({
+            providers: [signedOutLocally()],
+            native: null,
+            offersSignIns: true,
+          }),
+        },
+        "providers",
+      );
+      const methods = { "providers.list": { major: 10, minor: 20 } };
+      negotiateMethods(methods);
+      negotiateMethodsOn(reachableHost.hostId, methods);
+      await admit();
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+
+      await screen.findByText("Not signed in");
+      expect(hostIdsOf(harness, "providers.list")).toEqual([
+        reachableHost.hostId,
+      ]);
+
+      setTeamPageHostDirectoryAvailability(reachableHost.hostId, false);
+      await act(() => harness.queryClient.invalidateQueries());
+
+      expect(screen.getByText("Not signed in")).toBeTruthy();
+      expect(hostIdsOf(harness, "providers.list")).toHaveLength(1);
+    },
+  );
 });
 
 describe("Profiles & Limits scopes config and rate limits to the selected profile", () => {

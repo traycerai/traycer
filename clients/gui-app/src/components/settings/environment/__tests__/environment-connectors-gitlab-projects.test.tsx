@@ -281,6 +281,31 @@ describe("the lines about GitLab projects that are not connected", () => {
     },
   );
 
+  it("takes no press while GitLab's tools are being turned on", async () => {
+    const harness = mountGitlab({ ...CONNECTED, tools: "off" }, TROUBLED);
+    const turnOn = "PUT /api/v3/environments/env-a/items/mcp_server";
+    harness.cloudResponses.set(turnOn, () =>
+      json(200, { item: null, replayed: false, revision: 1 }),
+    );
+    const held = holdNext(harness, turnOn);
+    openPage(harness, "editor");
+    const change = await changeButton();
+    expect(change).toHaveProperty("disabled", false);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Turn on GitLab" }),
+    );
+    await held.asked();
+
+    for (const button of [
+      change,
+      screen.getByRole("button", { name: "Try again: acme/docs" }),
+    ])
+      expect(button).toHaveProperty("disabled", true);
+    held.release(null);
+    await waitFor(() => expect(change).toHaveProperty("disabled", false));
+  });
+
   it("takes one press at a time, showing which one is on its way", async () => {
     const harness = mountGitlab(CONNECTED, TROUBLED);
     harness.cloudResponses.set(`POST ${PROJECTS_PATH}/retry`, () =>

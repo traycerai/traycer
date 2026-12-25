@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { expectAnswersHoldPlaces } from "./support/held-answers.ts";
 
 // What a bot proposes to watch in GitLab, one picture per board, as wide as the
 // app's window and as a phone: the card names the service, the place and the
@@ -79,6 +80,46 @@ for (const { width, height } of FORMS) {
 
         await card.getByRole("button", { name: "Allow", exact: true }).click();
         await expect(page.getByText(after)).toBeVisible();
+      });
+    }
+
+    for (const { board, op, adding, right } of [
+      {
+        board: "c-allow",
+        op: "mentions.list",
+        adding: ["Allow", "Always allow"],
+        right: "may",
+      },
+      {
+        board: "c-allow",
+        op: "mentions.list",
+        adding: ["Allow", "Always allow"],
+        right: "may_not",
+      },
+      {
+        board: "c-allow",
+        op: "standing.list",
+        adding: ["Always allow", "Allow"],
+        right: "may",
+      },
+      {
+        board: "c-raise",
+        op: "mentions.list",
+        adding: ["Allow"],
+        right: "may",
+      },
+    ] as const) {
+      test(`${board}: the answers keep their places once ${op} says ${right}`, async ({
+        page,
+      }) => {
+        await open(page, `${board}&held=${op}&right=${right}`);
+        await expectAnswersHoldPlaces({
+          page,
+          card: page.getByRole("region", { name: "Proposed trigger" }),
+          op,
+          adding,
+          mayAdd: right === "may",
+        });
       });
     }
 

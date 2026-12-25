@@ -43,6 +43,8 @@ Turn the shortcut on or off with **Steer with ⌘+Enter** (**Steer with Ctrl+Ent
 
 If **Delivery not confirmed** appears beside the composer, click **Check delivery** to check with the host. This does not send the message again. While the agent is reconnecting to the host, sending is paused.
 
+If the connection drops before the host confirms a message, Traycer sends it once more when it reconnects. If that also fails, the message stays in the chat marked **Not sent**. Choose **Retry** to send it again, **Edit** to move it to the composer, or **Delete** to discard it.
+
 ### Coding Agents That Can't Steer
 
 Cursor, Droid, Kimi, Kilo Code, Amp, and Command Code can't take a message in the middle of a turn. With these agents, the steer shortcut queues the message as **After turn**. The row's steer button still works, but it ends the current turn and restarts it with your message, so the row shows **Restart pending**.

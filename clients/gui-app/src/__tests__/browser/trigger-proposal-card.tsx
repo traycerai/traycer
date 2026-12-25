@@ -106,7 +106,7 @@ const CONNECTOR = {
   workspace: null,
   connected: false,
   dismissed: false,
-  showConnect: true,
+  connectOffer: "ready",
   showDismiss: true,
   reconnect: false,
   connectDisabled: false,

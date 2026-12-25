@@ -286,6 +286,8 @@ async function namesTheTask(page: Page): Promise<readonly string[]> {
 test("Send shows the real task screen from the frame after Enter, and every part of it is the same node from the press through the first snapshot", async ({
   page,
 }, testInfo) => {
+  // Keep this painted-frame claim independent of the task entrance motion.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const editor = await openDraftWithText(
     page,
     "Please inspect these images",

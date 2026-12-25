@@ -20,7 +20,11 @@ import {
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { connectorRightAnswer, untilAnswered } from "./held-connector-reads";
+import {
+  connectorRightAnswer,
+  isFailing,
+  untilAnswered,
+} from "./held-connector-reads";
 import type { OutsideService } from "./outside-service";
 import { SAVED_CONVERSATION_VIEWER_ID } from "./saved-conversation-messages";
 
@@ -91,6 +95,7 @@ class PageConnectorClient implements BotConnectorSettingsClient {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
     await untilAnswered(request.op);
+    if (isFailing(request.op)) return { kind: "unavailable" };
     return this.#answer(request);
   }
 

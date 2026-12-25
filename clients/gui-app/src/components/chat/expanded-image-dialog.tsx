@@ -36,6 +36,7 @@ import {
 
 export type ExpandedImageState =
   | { readonly status: "loading" }
+  | { readonly status: "computer-offline"; readonly message: string }
   | { readonly status: "unavailable" }
   | {
       readonly status: "ready";
@@ -221,14 +222,16 @@ export function ExpandedImageBody(props: {
     return (
       <div
         className={cn(
-          "animate-pulse rounded-lg bg-foreground/10",
+          "flex animate-pulse items-center justify-center rounded-lg bg-foreground/10 text-ui-sm text-muted-foreground",
           EXPANDED_IMAGE_STAGE_BOX,
         )}
-        aria-hidden
-      />
+        role="status"
+      >
+        Loading image…
+      </div>
     );
   }
-  if (image.status === "unavailable") {
+  if (image.status === "computer-offline" || image.status === "unavailable") {
     return (
       <div
         className={cn(
@@ -237,8 +240,12 @@ export function ExpandedImageBody(props: {
         )}
         role="status"
       >
-        <ImageOff className="size-8" aria-hidden />
-        <p className="text-ui-sm">Image unavailable</p>
+        {image.status === "unavailable" ? (
+          <ImageOff className="size-8" aria-hidden />
+        ) : null}
+        <p className="text-ui-sm">
+          {image.status === "unavailable" ? "Image unavailable" : image.message}
+        </p>
       </div>
     );
   }

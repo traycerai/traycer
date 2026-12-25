@@ -265,3 +265,101 @@ describe("the device's notes of where a kept edit is placed", () => {
     expect(await journalHeaders()).toMatchObject([{ notesEveryPlace: false }]);
   });
 });
+
+/** Two edits typed one after the other, which the device keeps in one record. */
+async function keepTwoEdits(): Promise<
+  readonly [RendererBodyCutRef, RendererBodyCutRef]
+> {
+  const first = typedIn("first", 1);
+  const held = first.readHeld?.();
+  if (!held) throw new Error("expected the edit's bytes");
+  const basis = { update: held.update, previous: held.basis };
+  const second = cutOf({ ...held, basis }, 2);
+  heldBodyJournal.hold(ACCOUNT, "epic", first);
+  heldBodyJournal.hold(ACCOUNT, "epic", second);
+  await heldBodyJournal.flush();
+  expect(await journalHeaders()).toHaveLength(1);
+  return [first, second];
+}
+
+/** How many edits the journal gives back to an editor. */
+async function givenBack(): Promise<number> {
+  const taken = await heldBodyJournal.take(ACCOUNT, "epic");
+  return taken.reduce((count, { edits }) => count + edits.length, 0);
+}
+
+describe("an edit left behind in a record it shares with one that arrived", () => {
+  it.each([
+    // Only the arrival frees the record by itself. What a fence leaves last
+    // is read back when the fence lifts.
+    ["before", 0, 1],
+    ["after", 1, 0],
+  ])(
+    "is given back when it was left %s the other arrived",
+    async (_label, turn, told) => {
+      const [left, arrived] = await keepTwoEdits();
+      const freed = vi.fn();
+      heldBodyJournal.observe({
+        writerReleased: freed,
+        stored: () => undefined,
+        faulted: () => undefined,
+        cleared: () => undefined,
+      });
+      const steps = [
+        () => heldBodyJournal.abandonCut(left),
+        () => heldBodyJournal.release(arrived),
+      ];
+      if (turn === 1) steps.reverse();
+      steps[0]();
+      expect(await givenBack()).toBe(0);
+      expect(freed).not.toHaveBeenCalled();
+      steps[1]();
+      await heldBodyJournal.flush();
+
+      // An open task that is told need not be closed to show the edit.
+      expect(freed.mock.calls).toEqual(
+        Array.from({ length: told }, () => [ACCOUNT, "epic"]),
+      );
+      expect(await givenBack()).toBe(1);
+      // It is out once: a second reader gets nothing.
+      expect(await givenBack()).toBe(0);
+    },
+  );
+
+  it.each([
+    ["first", 0],
+    ["second", 1],
+  ])(
+    "is given back when it was the %s of two read back and left while they were placed",
+    async (_label, leftAt) => {
+      await keepTwoEdits();
+      device.locks?.releaseAll();
+      nextFakeWebLocksClient();
+      heldBodyJournal = await startJournal();
+      const [taken] = await heldBodyJournal.take(ACCOUNT, "epic");
+      const cuts = taken.edits.map((edit, index) => {
+        const cut = cutOf({ ...edit, docGuid: "first" }, index + 1);
+        edit.bindDeviceCopy?.(cut);
+        return cut;
+      });
+      expect(cuts).toHaveLength(2);
+      heldBodyJournal.abandonCut(cuts[leftAt]);
+      heldBodyJournal.release(cuts[1 - leftAt]);
+      heldBodyJournal.settle(taken.edits, cuts);
+      await heldBodyJournal.flush();
+
+      expect(await givenBack()).toBe(1);
+    },
+  );
+
+  it("is deleted with the task's other edits when the person discards them", async () => {
+    const [left, arrived] = await keepTwoEdits();
+    heldBodyJournal.abandonCut(left);
+    heldBodyJournal.release(arrived);
+    heldBodyJournal.releaseEpic(ACCOUNT, "epic");
+    await heldBodyJournal.flush();
+
+    expect(await givenBack()).toBe(0);
+    expect(await journalHeaders()).toEqual([]);
+  });
+});

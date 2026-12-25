@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, waitFor } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { UnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
 import {
@@ -17,6 +17,7 @@ import {
   environmentAnswer,
   harness,
   installLiveHarness,
+  pressableConnect,
   renderLive,
   serveListed,
 } from "./connector-proposal-live-test-support";
@@ -37,7 +38,7 @@ async function pressConnect(catalogueId: string) {
     connect,
     dismiss: vi.fn(),
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+  fireEvent.click(await pressableConnect());
   await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
   return { server, forBot: connect.mock.calls[0][0].forBot };
 }

@@ -88,7 +88,8 @@ export function projectsAnswer(
 }
 
 export interface GitlabShape {
-  readonly tools: boolean;
+  /** "off": signed in, and switched off in the environment. */
+  readonly tools: boolean | "off";
   readonly events: boolean;
   /** GitLab ended the sign-in while the events stay connected. */
   readonly ended: boolean;
@@ -137,7 +138,8 @@ export function mountGitlab(
   shape: GitlabShape,
   answer: GitlabProjectsResponse,
 ): TeamPageHarness {
-  const server = gitlabDeclaration();
+  const declared = gitlabDeclaration();
+  const server = shape.tools === "off" ? { ...declared, item: null } : declared;
   const harness = mountEnvPage({
     servers: () => (shape.tools ? [server] : []),
     hostServers: [],

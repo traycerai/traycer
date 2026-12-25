@@ -6,6 +6,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
+import { CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import {
   createServer,
   type Server,
@@ -175,22 +176,22 @@ describe("GitLab's row", () => {
     readonly line: string;
   }>([
     {
-      stand: "1.70 asks for an update first",
-      minor: 70,
+      stand: "the minor before outside conversations asks for an update first",
+      minor: CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR - 1,
       gitlab: onGitlab(
         gitlabBot({ mentions: [DOCS], missing: [NOT_IN_INFRA] }),
       ),
       line: "Update Traycer on this computer first.",
     },
     {
-      stand: "1.71 shows the normal row",
-      minor: 71,
+      stand: "outside conversations' own minor shows the normal row",
+      minor: CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
       gitlab: onGitlab(gitlabBot({})),
       line: "@reviewer-acme",
     },
     {
-      stand: "1.70 yields to ended access",
-      minor: 70,
+      stand: "the minor before it yields to ended access",
+      minor: CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR - 1,
       gitlab: {
         connection: ENDED,
         bot: gitlabBot({ mentions: [DOCS], missing: [NOT_IN_INFRA] }),

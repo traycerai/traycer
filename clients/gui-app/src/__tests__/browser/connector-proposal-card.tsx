@@ -15,6 +15,7 @@ import { ConnectorProposalLive } from "@/components/chat/segments/connector-prop
 import type { ProposalEnvironmentResolver } from "@/components/chat/segments/connector-proposal-policy";
 import {
   ProposalEditContext,
+  ProposalDismissConnectContext,
   ProposalWriteContext,
 } from "@/components/chat/segments/trigger-proposal-context";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
@@ -41,6 +42,8 @@ import { createPageQueryClient } from "./page-query-client";
 
 type ProposalScene =
   | "chat-1"
+  | "chat-reading"
+  | "chat-reading-ended"
   | "chat-waiting"
   | "chat-trouble"
   | "chat-code"
@@ -59,6 +62,8 @@ interface ProposalCardProbe {
   readonly ready: boolean;
   readonly show: (scene: ProposalScene) => Promise<void>;
   readonly answer: (operation: string, answer: AttemptAnswer) => void;
+  /** Answers the list a "chat-reading" scene waits for. */
+  readonly release: () => void;
   readonly opened: () => readonly string[];
 }
 
@@ -85,6 +90,9 @@ interface SceneState {
   readonly role: "editor" | "viewer";
   readonly revision: number;
 }
+
+/** The read that says whether there is something to connect. */
+const LIST_READ = "GET connector-services";
 
 function catalogueOf(scene: ProposalScene): string {
   if (scene.startsWith("linear-")) return "linear";
@@ -119,6 +127,13 @@ function buildWorld(scene: ProposalScene): {
       break;
     case "chat-viewer":
       role = "viewer";
+      break;
+    case "chat-reading":
+      world.hold(LIST_READ);
+      break;
+    case "chat-reading-ended":
+      world.endSentryApproval("Acme", 0);
+      world.hold(LIST_READ);
       break;
     case "chat-2":
       world.connect("sentry", "Acme", 1);
@@ -312,6 +327,7 @@ export function ConnectorProposalFixture(): ReactNode {
         await queryClient.invalidateQueries();
       },
       answer: (operation, answer) => active.world.answer(operation, answer),
+      release: () => active.world.release(),
       opened: () => [...opened],
     };
     return () => {
@@ -333,27 +349,29 @@ export function ConnectorProposalFixture(): ReactNode {
         >
           <TooltipProvider>
             <ProposalWriteContext value>
-              <ProposalEditContext value={state.role !== "viewer"}>
-                <ChatTileSessionContext value={SESSION}>
-                  <UnifiedConnectorConnectMount />
-                  <main className="min-h-screen bg-background px-3.5 py-5 text-foreground sm:px-14 sm:py-6">
-                    <div
-                      data-testid="proposal-column"
-                      className="mx-auto flex w-full max-w-3xl flex-col gap-3"
-                    >
-                      <ConnectorProposalLive
-                        key={`${state.catalogueId}-${String(state.revision)}`}
-                        blockId={`proposal-${String(state.revision)}`}
-                        catalogueId={state.catalogueId}
-                        dismissed={false}
-                        environmentResolver={RESOLVER}
-                        connect={undefined}
-                        dismiss={() => undefined}
-                      />
-                    </div>
-                  </main>
-                </ChatTileSessionContext>
-              </ProposalEditContext>
+              <ProposalDismissConnectContext value={state.role !== "viewer"}>
+                <ProposalEditContext value={state.role !== "viewer"}>
+                  <ChatTileSessionContext value={SESSION}>
+                    <UnifiedConnectorConnectMount />
+                    <main className="min-h-screen bg-background px-3.5 py-5 text-foreground sm:px-14 sm:py-6">
+                      <div
+                        data-testid="proposal-column"
+                        className="mx-auto flex w-full max-w-3xl flex-col gap-3"
+                      >
+                        <ConnectorProposalLive
+                          key={`${state.catalogueId}-${String(state.revision)}`}
+                          blockId={`proposal-${String(state.revision)}`}
+                          catalogueId={state.catalogueId}
+                          dismissed={false}
+                          environmentResolver={RESOLVER}
+                          connect={undefined}
+                          dismiss={() => undefined}
+                        />
+                      </div>
+                    </main>
+                  </ChatTileSessionContext>
+                </ProposalEditContext>
+              </ProposalDismissConnectContext>
             </ProposalWriteContext>
           </TooltipProvider>
         </HostRuntimeProvider>

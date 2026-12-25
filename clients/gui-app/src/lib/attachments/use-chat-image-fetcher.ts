@@ -15,6 +15,8 @@ import type {
   ScopedImageBytesFetcher,
 } from "@/lib/attachments/image-blob-cache";
 import { persistTranscriptImageBytes } from "@/lib/attachments/transcript-image-bytes-store";
+import { ImageSourceNotReadyError } from "@/lib/attachments/can-image-still-come";
+import type { ImageBlobUrlState } from "@/lib/attachments/use-image-blob-url";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import { getImageBytes } from "@/lib/composer/landing-image-store";
@@ -26,6 +28,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-content-read-response-timeout";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /**
@@ -119,6 +122,14 @@ export const CHAT_ATTACHMENT_READ_TIMEOUT_MS = 8_000;
  * RPC retry once the host recovers.
  */
 export const LANDING_FALLBACK_TIMEOUT_MS = 1_000;
+
+/**
+ * How long the computer is asked alone before this window's own image store is
+ * looked at too. A computer may take up to an hour over one image
+ * ({@link CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS}), and nobody waits that long
+ * for a picture they attached here.
+ */
+export const OWN_IMAGE_HEAD_START_MS = 1_000;
 
 async function readLandingImageBytesBounded(
   hash: string,
@@ -226,7 +237,8 @@ async function readChatAttachmentFromHost(
   hash: string,
   signal: AbortSignal,
 ): Promise<ImageBytesResult | null> {
-  if (scope === null || scope.client === null) return null;
+  if (scope === null) return null;
+  if (scope.client === null) throw new ImageSourceNotReadyError();
   const buildKey = hostBuildKey(scope);
   if (buildKey !== null && hostBuildsWithoutChatAttachmentRead.has(buildKey)) {
     return null;
@@ -249,25 +261,25 @@ async function readChatAttachmentFromHost(
     // spent by a session that asked for the disk leg precisely because it may
     // hold none. Binding the floor to the frame is the only check the
     // replacement cannot outrun.
-    const response =
-      plane === null
-        ? await scope.client.requestWithSignal(
-            "epic.readChatAttachment",
-            request,
-            signal,
-          )
-        : await scope.client.requestWithSignalRequiringHostMethodVersion(
-            "epic.readChatAttachment",
-            request,
-            signal,
-            {
-              method: "epic.readChatAttachment",
-              version: {
-                major: 1,
-                minor: READ_CHAT_ATTACHMENT_LOCAL_ONLY_MINOR,
+    const response = await scope.client.requestWithOptions(
+      "epic.readChatAttachment",
+      request,
+      {
+        idempotencyKey: null,
+        responseTimeoutMs: CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS,
+        requiredHostMethodVersion:
+          plane === null
+            ? null
+            : {
+                method: "epic.readChatAttachment",
+                version: {
+                  major: 1,
+                  minor: READ_CHAT_ATTACHMENT_LOCAL_ONLY_MINOR,
+                },
               },
-            },
-          );
+        signal,
+      },
+    );
     if (!response.ok) return null;
     const bytes = base64ToBytes(response.bytesBase64);
     if (bytes === null) {
@@ -293,6 +305,45 @@ async function readChatAttachmentFromHost(
 }
 
 /**
+ * The chat plane's answer, or this window's own copy when that answer takes
+ * longer than {@link OWN_IMAGE_HEAD_START_MS}. A window without a copy goes on
+ * waiting for the computer. The read nobody needs any more is cancelled.
+ */
+async function readChatPlaneOrOwnCopy(
+  scope: ChatAttachmentScopeValue | null,
+  hash: string,
+  signal: AbortSignal,
+): Promise<ImageBytesResult | null> {
+  const read = new AbortController();
+  const cancel = (): void => read.abort();
+  if (signal.aborted) cancel();
+  signal.addEventListener("abort", cancel, { once: true });
+  let headStart: number | undefined;
+  const ownCopy = new Promise<ImageBytesResult>((resolve) => {
+    headStart = window.setTimeout(() => {
+      getImageBytes(hash).then(
+        (bytes) => {
+          if (bytes !== undefined) resolve({ bytes, mediaType: null });
+        },
+        () => {
+          // Partition missing (tests, no IndexedDB): only the computer has it.
+        },
+      );
+    }, OWN_IMAGE_HEAD_START_MS);
+  });
+  try {
+    return await Promise.race([
+      readChatAttachmentFromHost(scope, hash, read.signal),
+      ownCopy,
+    ]);
+  } finally {
+    window.clearTimeout(headStart);
+    signal.removeEventListener("abort", cancel);
+    cancel();
+  }
+}
+
+/**
  * The byte source for images rendered INSIDE a chat.
  *
  * Resolution order, and each leg is here for a different era of the same image:
@@ -306,7 +357,8 @@ async function readChatAttachmentFromHost(
  *    the blob the owning host published, where the server applies the chat's
  *    ACL; Traycer cloud, for a chat read at rest, reads that published blob
  *    with the reader's own bearer.
- * 3. This window's own image store, which holds what was attached here.
+ * 3. This window's own image store, which holds what was attached here. It is
+ *    asked once leg 2 has no image, and beside it when leg 2 is slow.
  *
  * With no chat scope (a chat-shaped surface rendered outside a tile) leg 2 is
  * skipped, which is exactly where those surfaces already were.
@@ -328,7 +380,7 @@ export function useChatImageFetcher(
       let chatPlaneError: unknown;
       if (chatPlaneLegAdmitted(handle, scope)) {
         try {
-          fromChatPlane = await readChatAttachmentFromHost(scope, hash, signal);
+          fromChatPlane = await readChatPlaneOrOwnCopy(scope, hash, signal);
         } catch (error: unknown) {
           if (
             signal.aborted ||
@@ -339,6 +391,9 @@ export function useChatImageFetcher(
           hasChatPlaneError = true;
           chatPlaneError = error;
         }
+      } else if (scope !== null) {
+        hasChatPlaneError = true;
+        chatPlaneError = new ImageSourceNotReadyError();
       }
       if (fromChatPlane !== null) return fromChatPlane;
       try {
@@ -360,6 +415,21 @@ export function useChatImageFetcher(
     const fetcher = { scopeKey: chatAttachmentScopeKey(handle, scope), fetch };
     return persistBytes ? persistTranscriptImageBytes(fetcher) : fetcher;
   }, [handle, scope, fetch, persistBytes]);
+}
+
+/**
+ * What a chat image says instead of `status` while the chat's computer is offline,
+ * or null. Traycer cloud is asked in that computer's place: a read there is
+ * still loading, but not having the image is no answer from the computer.
+ */
+export function chatImageWaitsFor(
+  scope: ChatAttachmentScopeValue | null,
+  status: ImageBlobUrlState["status"],
+): string | null {
+  if (scope === null) return null;
+  const waiting =
+    scope.servingHostId === scope.hostId ? "loading" : "unavailable";
+  return status === waiting ? scope.imageWaitsFor : null;
 }
 
 /**
