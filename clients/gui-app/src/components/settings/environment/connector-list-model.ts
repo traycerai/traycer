@@ -42,6 +42,7 @@ import {
   connectorAccessEnded,
   connectorApprovalEnded,
   connectorApprovalWait,
+  connectorWebhookStopped,
 } from "./connector-approval";
 import type { ReturnView } from "./connector-return-broker";
 
@@ -405,6 +406,8 @@ type ConnectorStanding =
   | "unfinished"
   /** The service ended the connection. */
   | "lost"
+  /** It is connected, and the service sends the bots nothing. */
+  | "stopped"
   /** It waits for the service's own admin. */
   | "approval"
   | "signed-out"
@@ -451,8 +454,9 @@ function serverStanding(
 /** A connection somebody has to act on before it works, whatever its tools have. */
 function interruptedStanding(
   service: EnvironmentConnectorSummary | undefined,
-): "lost" | "approval" | null {
+): "lost" | "stopped" | "approval" | null {
   if (connectorApprovalWait(service) !== null) return "approval";
+  if (connectorWebhookStopped(service) !== null) return "stopped";
   return connectorAccessEnded(service) ? "lost" : null;
 }
 
@@ -739,7 +743,9 @@ export function takesBots(
   service: EnvironmentConnectorSummary | undefined,
 ): boolean {
   return (
-    service?.events?.status === "connected" && !connectorApprovalEnded(service)
+    service?.events?.status === "connected" &&
+    !connectorApprovalEnded(service) &&
+    connectorWebhookStopped(service) === null
   );
 }
 
@@ -786,6 +792,7 @@ export function listedBots(usedBy: ConnectorBots): ConnectorUse | null {
 
 const ADD_TO_BOT_TITLES: ReadonlyMap<string | null, string> = new Map([
   ["sentry", "Add Sentry to a bot"],
+  ["pagerduty", "Add PagerDuty to a bot"],
 ]);
 
 /** What the picker is called for a connector that its row adds to a bot. */

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  CONNECTOR_LIST_COPY,
+  peopleToAsk,
   connectorAddress,
   connectorComputersOff,
   connectorFailureLine,
@@ -838,5 +840,20 @@ describe("connectorAddress", () => {
 
   it("is empty for a server with no address", () => {
     expect(http(null)).toBe("");
+  });
+});
+
+describe("whom a Viewer asks for a connector", () => {
+  it.each([
+    [["Dana Reed"], "Ask Dana Reed to add one"],
+    [["Dana Reed", "Sam Rivera"], "Ask Dana Reed or Sam Rivera to add one"],
+    [["Dana Reed", "Sam Rivera", "Kim Sato"], "Ask an admin to add one"],
+    [
+      ["sam@acme.example", "Member", " ", "Dana Reed"],
+      "Ask Dana Reed to add one",
+    ],
+    [[], "Ask an admin to add one"],
+  ])("says for %j: %s", (names, line) => {
+    expect(CONNECTOR_LIST_COPY.askToAdd(peopleToAsk(names))).toBe(line);
   });
 });

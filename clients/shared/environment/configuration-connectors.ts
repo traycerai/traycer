@@ -31,6 +31,7 @@ import {
   EnvironmentCloudError,
   environmentPath,
   errorBodyCode,
+  errorBodyReason,
   isSuccess,
   parseSettings,
   readSettings,
@@ -94,6 +95,14 @@ export class ConnectorStartRefusal extends EnvironmentCloudError {
   ) {
     super(kind, message);
     this.name = "ConnectorStartRefusal";
+  }
+}
+
+/** PagerDuty itself said no. Trying again changes nothing until `reason` does. */
+export class PagerDutyWebhookRefusal extends EnvironmentCloudError {
+  constructor(readonly reason: string) {
+    super("refused", SETTINGS_REFUSED_MESSAGE);
+    this.name = "PagerDutyWebhookRefusal";
   }
 }
 
@@ -219,6 +228,35 @@ export async function cancelSentryAdminRequest(
   throw refusal.kind === "invalid"
     ? new EnvironmentCloudError("invalid", CANCEL_FAILED)
     : refusal;
+}
+
+/** Has PagerDuty send its events again, for the connection the row showed. */
+export async function switchOnPagerDutyWebhook(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  {
+    installKey,
+    ownershipGeneration,
+  }: Pick<
+    NonNullable<ConnectorServiceActionSnapshot["install"]>,
+    "installKey" | "ownershipGeneration"
+  >,
+): Promise<void> {
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    `${environmentPath(environmentId)}/connector-services/pagerduty/webhook/switch-on`,
+    { installKey, ownershipGeneration },
+  );
+  requireOriginSignIn(cloud);
+  if (isSuccess(answer)) return;
+  const code = errorBodyCode(answer.body);
+  if (code === "connector_install_changed")
+    throw new ConnectorRevisionConflictError(SETTINGS_REFUSED_MESSAGE);
+  const reason = errorBodyReason(answer.body);
+  throw code === "connector_provider_refused" && reason !== null
+    ? new PagerDutyWebhookRefusal(reason)
+    : settingsRefusal(answer);
 }
 
 function requireOriginSignIn(cloud: EnvironmentCloud): void {

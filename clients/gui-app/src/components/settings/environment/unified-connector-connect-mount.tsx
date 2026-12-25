@@ -3,7 +3,11 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { useEffect, useEffectEvent } from "react";
 import { toast } from "sonner";
-import { useQueryClient, type QueryFilters } from "@tanstack/react-query";
+import {
+  notifyManager,
+  useQueryClient,
+  type QueryFilters,
+} from "@tanstack/react-query";
 import { registerUnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
@@ -117,6 +121,9 @@ export function UnifiedConnectorConnectMount(): null {
           );
         }
         if (connected) await invalidateBotConnectorSettings(client);
+        // The page hears of an answer in a later turn. A new connection's row
+        // must be there before its attempt ends, or a tile takes its place.
+        await new Promise<void>((heard) => notifyManager.schedule(heard));
       },
     };
   });

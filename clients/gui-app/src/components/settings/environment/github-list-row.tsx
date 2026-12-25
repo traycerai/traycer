@@ -389,7 +389,11 @@ function AccountActions(
   return (
     <>
       {message === null ? null : (
-        <CopyMessageButton message={message} describedBy={nameId} />
+        <CopyMessageButton
+          message={message}
+          shown={false}
+          describedBy={nameId}
+        />
       )}
       {start === null ? null : (
         <Button
@@ -641,7 +645,12 @@ function DisconnectAccountQuestion(props: {
       description={
         // Bots already don't work with an account that is off.
         asking.account.status === "connected"
-          ? disconnectReach(personal, name, entry, bots?.length ?? null)
+          ? disconnectReach(
+              { personal, name },
+              entry,
+              "github",
+              bots?.length ?? null,
+            )
           : null
       }
       cascadeSummary={null}

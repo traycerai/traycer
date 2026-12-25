@@ -279,7 +279,9 @@ function listingEntry(
   const failed = attempt?.state.kind === "failed";
   const slack = slackStanding(listing, page.slack);
   const shown =
-    failed && standsWithoutAttempt(attempt, connected, slack) ? null : attempt;
+    failed && standsWithoutAttempt(attempt, { connected, standing }, slack)
+      ? null
+      : attempt;
   const entry = {
     key,
     name,
@@ -361,11 +363,11 @@ function approvalRow(
 /** Whether a failed attempt has nothing to add to how its connector stands. */
 function standsWithoutAttempt(
   attempt: ReturnView,
-  connected: boolean,
+  now: Pick<ConnectorListing, "standing"> & { readonly connected: boolean },
   slack: SlackStanding,
 ): boolean {
   // It took nothing from a connector that is still connected.
-  if (connected) return !slack.connectAgain;
+  if (now.connected || now.standing === "stopped") return !slack.connectAgain;
   // Slack's request page never sends the person back, so their trip runs out.
   return (
     attempt.failure?.code === "connector_state_expired" &&
@@ -377,6 +379,7 @@ function standingRank({ standing, service }: ConnectorListing): number {
   if (
     standing === "unfinished" ||
     standing === "lost" ||
+    standing === "stopped" ||
     connectorApprovalEnded(service)
   )
     return NEEDS_THE_PERSON;

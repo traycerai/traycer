@@ -203,6 +203,11 @@ const SCENES: Readonly<Record<string, () => void>> = {
     world.connect("slack", "Acme", 1);
     world.endSentryApproval("Acme", 1);
   },
+  pagerDutyWebhookOff: () => {
+    world.connect("slack", "Acme", 2);
+    world.connect("pagerduty", "acme", 1);
+    world.change("pagerduty", { reason: "webhook_off" });
+  },
   unreadBots: () => {
     world.connect("slack", "Acme", 3);
     world.countsBots = false;

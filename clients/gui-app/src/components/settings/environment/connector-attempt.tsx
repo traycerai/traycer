@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Check, X } from "lucide-react";
+import { ArrowUpRight, Check, Copy, X } from "lucide-react";
 import {
   CONNECTOR_LIST_COPY as COPY,
   connectorShortName,
+  type ConnectorFailureLine,
 } from "@traycer/protocol/environment/connector-list";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -14,6 +15,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import { useOpenLink } from "@/lib/links/open-link";
 import { attemptPhase, attemptStatus } from "./connector-attempt-status";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import {
@@ -45,6 +47,8 @@ import { useRowPanel } from "./use-row-panel";
 /** Copies what the person can send to whoever has to act. */
 export function CopyMessageButton(props: {
   readonly message: string;
+  /** Whether the row also shows the message. */
+  readonly shown: boolean;
   /** Names the account, where several lines have this button. */
   readonly describedBy: string | undefined;
 }): ReactNode {
@@ -61,6 +65,7 @@ export function CopyMessageButton(props: {
       onClick={() => copy(props.message)}
     >
       {copied ? <Check aria-hidden /> : null}
+      {!copied && props.shown ? <Copy aria-hidden /> : null}
       {copied ? COPY.copied : COPY.copyMessage}
     </Button>
   );
@@ -417,6 +422,49 @@ export function ConnectorAttempt(props: AttemptProps): ReactNode {
   );
 }
 
+interface FailureProps {
+  /** Null while nothing failed. */
+  readonly failure: ConnectorFailureLine | null;
+}
+
+/** The way on that a failure offers: a message to send, or the service's site. */
+export function FailureActions({ failure }: FailureProps): ReactNode {
+  const openLink = useOpenLink();
+  if (failure === null) return null;
+  const { message, note, site } = failure;
+  return (
+    <>
+      {message === null ? null : (
+        <CopyMessageButton
+          message={message}
+          shown={note !== null}
+          describedBy={undefined}
+        />
+      )}
+      {site === null ? null : (
+        <Button
+          type="button"
+          variant="outline"
+          onClick={(event) => void openLink(site.url, "account", event)}
+        >
+          {site.label}
+          <ArrowUpRight aria-hidden />
+        </Button>
+      )}
+    </>
+  );
+}
+
+/** The message as its row shows it, where it does. */
+export function FailureNote({ failure }: FailureProps): ReactNode {
+  const note = failure?.note ?? null;
+  return note === null ? null : (
+    <p className="max-w-155 rounded-md border border-border/60 px-3 py-2.5 text-ui-xs wrap-anywhere text-muted-foreground">
+      {note}
+    </p>
+  );
+}
+
 /** A connector's row after connecting it failed. */
 export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
   const { view, title, catalogueId } = props;
@@ -434,7 +482,7 @@ export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
       <ConnectorRowHead
         name={title}
         catalogueId={catalogueId}
-        wraps={failure.message !== null}
+        wraps={failure.message !== null || failure.site !== null}
         status={
           <ConnectorStatus
             name={title}
@@ -447,12 +495,7 @@ export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
         actions={
           <>
             {bots.button}
-            {failure.message === null ? null : (
-              <CopyMessageButton
-                message={failure.message}
-                describedBy={undefined}
-              />
-            )}
+            <FailureActions failure={failure} />
             {failure.retry ? (
               <Button type="button" onClick={returnActions(view).again}>
                 {COPY.tryAgain}
@@ -470,6 +513,9 @@ export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
           </>
         }
       />
+      <ConnectorRowPanel>
+        <FailureNote failure={failure} />
+      </ConnectorRowPanel>
       {bots.list}
     </>
   );
