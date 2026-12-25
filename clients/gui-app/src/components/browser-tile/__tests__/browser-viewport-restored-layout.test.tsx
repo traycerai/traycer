@@ -80,10 +80,24 @@ function Tile(props: { readonly native: boolean }) {
   return <div ref={areaRef} />;
 }
 
-function tile(input: { readonly native: boolean; readonly focused: boolean }) {
+const actingSessions: BrowserSessionsState = {
+  ...sessions,
+  items: [
+    {
+      ...session,
+      tabs: session.tabs.map((tab) => ({ ...tab, agentDriven: true })),
+    },
+  ],
+};
+
+function tile(input: {
+  readonly native: boolean;
+  readonly focused: boolean;
+  readonly sessions: BrowserSessionsState;
+}) {
   return (
     <QueryClientProvider client={new QueryClient()}>
-      <BrowserSessionsContext.Provider value={sessions}>
+      <BrowserSessionsContext.Provider value={input.sessions}>
         <PaneSurfaceActivityContext.Provider
           value={{ visible: true, focused: input.focused }}
         >
@@ -114,20 +128,30 @@ afterEach(() => {
 // The first press in this file's window ends its unused state for good, so the
 // one test that presses comes last.
 it("sizes a native tab restored on the desktop to its pane at once", () => {
-  render(tile({ native: true, focused: true }));
+  render(tile({ native: true, focused: true, sessions }));
 
   expect(claims()).toContain(true);
 });
 
 it("sizes the page to a phone or web client's pane as it opens", () => {
   app.windowId = null;
-  render(tile({ native: false, focused: true }));
+  render(tile({ native: false, focused: true, sessions }));
 
   expect(claims()).toContain(true);
 });
 
+it("claims nothing for a streamed pane opened during an agent's step in an unused desktop window, nor when the step ends", () => {
+  const opened = { native: false, focused: true };
+  const view = render(tile({ ...opened, sessions: actingSessions }));
+  expect(claims()).not.toContain(true);
+
+  view.rerender(tile({ ...opened, sessions }));
+
+  expect(claims()).not.toContain(true);
+});
+
 it("leaves a streamed page's size alone in a restored desktop layout until a person acts", () => {
-  const view = render(tile({ native: false, focused: true }));
+  const view = render(tile({ native: false, focused: true, sessions }));
   expect(claims()).toEqual([false]);
 
   act(() => {
@@ -135,7 +159,7 @@ it("leaves a streamed page's size alone in a restored desktop layout until a per
   });
   expect(claims()).toEqual([false]);
 
-  view.rerender(tile({ native: false, focused: false }));
-  view.rerender(tile({ native: false, focused: true }));
+  view.rerender(tile({ native: false, focused: false, sessions }));
+  view.rerender(tile({ native: false, focused: true, sessions }));
   expect(claims()).toContain(true);
 });

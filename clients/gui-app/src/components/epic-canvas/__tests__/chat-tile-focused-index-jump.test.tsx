@@ -49,6 +49,12 @@ import {
   useChatTranscriptJumpStore,
 } from "@/stores/chats/chat-transcript-jump-store";
 import { evictChatTabStateForEpic } from "@/stores/chats/chat-tab-state-cache";
+import { scopedChatOpenId } from "@/stores/chats/open-store-scope";
+import {
+  evictSubagentOpenStoresForEpic,
+  subagentOpenInitializedScopes,
+  useSubagentOpenStore,
+} from "@/stores/chats/subagent-open-store";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { QueryClient } from "@tanstack/react-query";
@@ -97,6 +103,7 @@ import {
   showDetailed,
   silentTurn,
   skeletonOf,
+  STEERED_HELPER_ROW,
   steeredTurn,
   textBlock,
   wheelTo,
@@ -305,12 +312,28 @@ function expectAskedInFocused(): void {
   }
 }
 
+function expectAskedInDetailed(): void {
+  expect(locateRequests.some((request) => request.focused === undefined)).toBe(
+    true,
+  );
+}
+
+function expectAskedOnlyInDetailed(): void {
+  expect(locateRequests.length).toBeGreaterThan(0);
+  for (const request of locateRequests) {
+    expect(request.focused).toBeUndefined();
+  }
+}
+
 beforeEach(() => {
   resetQueueEditTileTest();
   evictChatTabStateForEpic(EPIC_ID);
   hostState.turnRunning = false;
   useToolOpenStore.setState({ openIds: new Set() });
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useSubagentOpenStore.setState({ openIds: new Set() });
+  subagentOpenInitializedScopes.delete(CHAT_ARTIFACT.instanceId);
+  evictSubagentOpenStoresForEpic(EPIC_ID);
   setCourierDetailedView(CHAT_ARTIFACT.id, false);
   locateRequests.length = 0;
   streams.length = 0;
@@ -1260,6 +1283,190 @@ describe("a press on a running helper that later turns hold again", () => {
 
     expectLandedOn(HELPER_ROW);
   });
+
+  function detailedStream(): PagedStream {
+    const full = streams.at(1);
+    if (full === undefined) throw new Error("expected the Detailed stream");
+    return full;
+  }
+
+  async function openDetailedWithHelper(fromRowId: string): Promise<{
+    readonly detailed: PagedChat;
+    readonly full: PagedStream;
+  }> {
+    const messages = helperChat("hidden");
+    const detailed = detailedChat(messages);
+    await openWithHelper({
+      ...allLoaded(messages),
+      detailedTailFrom: ordinalIn(detailed, fromRowId),
+    });
+    await showDetailed();
+    return { detailed, full: detailedStream() };
+  }
+
+  async function pressLocateAndServeInDetailed(
+    fromRowId: string,
+  ): Promise<void> {
+    const { detailed, full } = await openDetailedWithHelper(fromRowId);
+    const target = ordinalIn(detailed, HELPER_ROW);
+    locate = () => ({
+      found: true,
+      ordinal: target,
+      epoch: detailed.epoch,
+    });
+
+    await pressHelper();
+
+    expectAskedOnlyInDetailed();
+    expect(
+      full.rangeRequests.some(
+        (request) =>
+          request.fromOrdinal <= target && request.toOrdinal >= target,
+      ),
+    ).toBe(true);
+    await serveRanges(full, detailed);
+    await settleLegendList();
+
+    expectLandedOn(HELPER_ROW);
+  }
+
+  it("asks the host in Detailed and lands on the starting turn when no holder is loaded", async () => {
+    await pressLocateAndServeInDetailed("assistant:turn-message-send-60");
+  });
+
+  it("asks the host in Detailed and opens the card on the starting turn when only later copies are loaded", async () => {
+    await pressLocateAndServeInDetailed(AFTER_HELPER);
+
+    expect(
+      useSubagentOpenStore
+        .getState()
+        .openIds.has(
+          scopedChatOpenId(CHAT_ARTIFACT.instanceId, HELPER_ITEM.blockId),
+        ),
+    ).toBe(true);
+  });
+
+  it("lands on the starting turn in Detailed without asking the host when all earlier rows are loaded", async () => {
+    await openDetailedWithHelper("message-opening");
+
+    await pressHelper();
+
+    expect(locateRequests).toEqual([]);
+    expectLandedOn(HELPER_ROW);
+  });
+
+  it.each([
+    { name: "none of that turn is loaded", loadedFrom: AFTER_HELPER },
+    { name: "only that part is loaded", loadedFrom: STEERED_HELPER_ROW },
+  ])(
+    "lands in Detailed on the part of a steered turn that started the helper when $name",
+    async ({ loadedFrom }) => {
+      const messages = helperChat("steered");
+      const detailed = detailedChat(messages);
+      const target = ordinalIn(detailed, STEERED_HELPER_ROW);
+      await openWithHelper({
+        ...allLoaded(messages),
+        detailedTailFrom: ordinalIn(detailed, loadedFrom),
+      });
+      await showDetailed();
+      locate = () => ({ found: true, ordinal: target, epoch: detailed.epoch });
+
+      await pressHelper();
+
+      expectAskedOnlyInDetailed();
+      await serveRanges(detailedStream(), detailed);
+      await settleLegendList();
+      expectLandedOn(STEERED_HELPER_ROW);
+    },
+  );
+
+  it("asks the host in Detailed when the loaded card is of more work the helper was given", async () => {
+    const messages = [
+      ...helperChat("hidden"),
+      assistantRecord("message-more-work", 200, [
+        helperBlock("Check the notes again", 200),
+      ]),
+      ...sends(120, 30),
+    ];
+    const detailed = detailedChat(messages);
+    const target = ordinalIn(detailed, HELPER_ROW);
+    await openWithHelper({
+      ...allLoaded(messages),
+      detailedTailFrom: ordinalIn(detailed, "assistant:turn-message-more-work"),
+    });
+    await showDetailed();
+    locate = () => ({ found: true, ordinal: target, epoch: detailed.epoch });
+
+    await pressHelper();
+
+    expectAskedOnlyInDetailed();
+    await serveRanges(detailedStream(), detailed);
+    await settleLegendList();
+    expectLandedOn(HELPER_ROW);
+  });
+
+  it("lands on the first loaded copy in Detailed when the host stays silent", async () => {
+    await openDetailedWithHelper(AFTER_HELPER);
+    heldAnswer();
+    await pressHelper();
+    expectAskedOnlyInDetailed();
+    expect(highlighted()).toBe(0);
+
+    await advanceLegendListTime(HELD_ROW_WAIT_MS);
+    await settleLegendList();
+
+    expectLandedOn("assistant:turn-message-copy-1");
+  });
+
+  it("asks the host in Detailed and falls back to the first loaded copy when the host cannot locate it", async () => {
+    await openDetailedWithHelper(AFTER_HELPER);
+    locate = () => ({ found: false });
+
+    await pressHelper();
+
+    expectAskedOnlyInDetailed();
+    expectLandedOn("assistant:turn-message-copy-1");
+  });
+
+  it.each([
+    { name: "a later turn running", runningMessageId: LAST_COPY_MESSAGE },
+    { name: "no turn running", runningMessageId: null },
+  ])(
+    "asks Detailed and lands on the starting turn when switched before Focused answers, with $name",
+    async ({ runningMessageId }) => {
+      const messages = helperChat("hidden");
+      const detailed = detailedChat(messages);
+      const target = ordinalIn(detailed, HELPER_ROW);
+      await openWithHelper({
+        ...allLoaded(messages),
+        runningMessageId,
+        detailedTailFrom: ordinalIn(detailed, AFTER_HELPER),
+      });
+      locate = (request) =>
+        request.focused === undefined
+          ? { found: true, ordinal: target, epoch: detailed.epoch }
+          : new Promise(() => undefined);
+
+      await pressHelper();
+
+      expectAskedInFocused();
+      expect(highlighted()).toBe(0);
+
+      await showDetailed();
+      const full = detailedStream();
+      expectAskedInDetailed();
+      expect(
+        full.rangeRequests.some(
+          (request) =>
+            request.fromOrdinal <= target && request.toOrdinal >= target,
+        ),
+      ).toBe(true);
+      await serveRanges(full, detailed);
+      await settleLegendList();
+
+      expectLandedOn(HELPER_ROW);
+    },
+  );
 });
 
 describe("the load of Detailed behind a Focused chat", () => {

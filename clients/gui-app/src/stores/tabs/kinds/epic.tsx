@@ -1,5 +1,3 @@
-import { createElement } from "react";
-import { deferredComponent } from "@/lib/deferred-component";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { buildNestedFocusSearchPatch } from "@/lib/epic-nested-focus-route";
@@ -13,16 +11,8 @@ import {
   isTabStructurallyLocked,
 } from "@/stores/tabs/tab-structural-lock";
 import { TAB_KIND_SPLIT_ELIGIBILITY } from "@/stores/tabs/tab-kind-policy";
-
-// Deferred rather than `lazy`: a Send shows its task in the frame after the
-// press, which a Suspense fallback would hold back. A Start Page's module
-// carries this code and loads it here (`landing-draft-surface.tsx`), so once a
-// draft can be sent the task renders in the commit that mounts it.
-const epicSurface = deferredComponent(() =>
-  import("@/components/epic-tabs/epic-surface").then(
-    (module) => module.EpicSurface,
-  ),
-);
+import { EpicPage } from "@/stores/tabs/kinds/deferred-pages";
+import { epicSurface } from "@/stores/tabs/kinds/surface-code";
 
 export const preloadEpicSurface = epicSurface.preload;
 
@@ -76,11 +66,7 @@ export const epicTabModule: TabKindModule<"epic", EpicTabBuildSource> = {
   descriptor: {
     kind: "epic",
     surface: {
-      render: (tab) =>
-        createElement(epicSurface.Component, {
-          epicId: tab.epicId,
-          tabId: tab.id,
-        }),
+      render: (tab) => <EpicPage epicId={tab.epicId} tabId={tab.id} />,
       canonicalRoute: (tab) => tab.route,
       splitEligibility: TAB_KIND_SPLIT_ELIGIBILITY.epic,
       duplication: "allowed",

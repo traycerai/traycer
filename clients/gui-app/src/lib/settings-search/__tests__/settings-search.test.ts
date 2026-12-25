@@ -49,6 +49,7 @@ const DESKTOP: SettingsAvailabilityContext = {
   soundtrackRecordingOffered: false,
   soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
+  tracyOn: false,
 };
 
 /** The installed mobile app: no desktop bridges, push permission present. */
@@ -72,6 +73,7 @@ const MOBILE: SettingsAvailabilityContext = {
   soundtrackRecordingOffered: false,
   soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
+  tracyOn: false,
 };
 
 /** A desktop feature-settings bridge: only its presence gates Experimental. */
@@ -687,6 +689,13 @@ describe("settings search", () => {
         expect(anchorOf({ ...musicOn, soundtrackOffered: false })).toEqual([]);
       },
     );
+
+    it.each(["tracy", "beta"])("finds the Tracy row under %s", (query) => {
+      const hit = searchSettings(query, DESKTOP).find(
+        (result) => result.entry.anchor === "general-tracy",
+      );
+      expect(hit?.entry.section).toBe("general");
+    });
 
     it("offers the phone's push row on mobile and withholds it on desktop", () => {
       expect(labelsFor("push notifications", MOBILE)).toContain(

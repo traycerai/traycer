@@ -157,29 +157,8 @@ vi.mock("@/components/onboarding/onboarding-page", () => ({
   OnboardingPage: () => <div data-testid="onboarding-page-stub" />,
 }));
 
-vi.mock("@/providers/epic-session-provider", () => ({
-  EpicSessionProvider: (props: {
-    readonly children: ReactNode;
-    readonly epicId: string;
-  }) => (
-    <div data-epic-id={props.epicId} data-testid="epic-session-provider">
-      {props.children}
-    </div>
-  ),
-}));
-
-vi.mock("@/components/epic-canvas/epic-route-session-body", () => ({
-  // Note: epic-route-session-body stays at root, not moved
-  EpicRouteSessionBody: (props: {
-    readonly epicId: string;
-    readonly tabId: string;
-  }) => (
-    <div
-      data-epic-id={props.epicId}
-      data-tab-id={props.tabId}
-      data-testid="epic-route-session-body"
-    />
-  ),
+vi.mock("@/components/epic-canvas/epic-shell", () => ({
+  EpicShell: () => <div data-testid="epic-shell" />,
 }));
 
 const EPIC_ID = "epic-route-loop";
@@ -349,7 +328,6 @@ describe("/epics/$epicId/$tabId route", () => {
         `/epics/${EPIC_ID}/${TAB_ID}`,
       );
     });
-    expect(screen.queryByTestId("epic-route-session-body")).toBeNull();
     const state = useEpicCanvasStore.getState();
     expect(state.openTabOrder).toEqual([TAB_ID]);
     expect(Object.keys(state.tabsById)).toEqual([TAB_ID]);
@@ -360,6 +338,7 @@ describe("/epics/$epicId/$tabId route", () => {
       isLocalHome: false,
       refreshAccountHistory: true,
     });
+    expect(screen.queryByTestId("epic-shell")).toBeNull();
   });
 
   it("repairs a stale tab route to a sibling tab without carrying nested focus params", async () => {
@@ -392,7 +371,7 @@ describe("/epics/$epicId/$tabId route", () => {
     const router = renderAt(`/epics/${EPIC_ID}/${TAB_ID}`);
 
     await screen.findByTestId("onboarding-page-stub");
-    expect(screen.queryByTestId("epic-route-session-body")).toBeNull();
+    expect(screen.queryByTestId("epic-shell")).toBeNull();
     expect(router.state.location.pathname).toBe(`/epics/${EPIC_ID}/${TAB_ID}`);
   });
 });

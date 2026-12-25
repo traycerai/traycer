@@ -56,11 +56,6 @@ vi.mock("@/components/epic-tabs/phase-migration-controller-host", () => ({
   PhaseMigrationControllerHost: () => null,
 }));
 
-vi.mock(
-  "@/components/epic-canvas/surface-host/stable-tile-surface-host-switch",
-  () => ({ STABLE_TILE_SURFACE_HOST_ENABLED: false }),
-);
-
 function resetStores(): void {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });

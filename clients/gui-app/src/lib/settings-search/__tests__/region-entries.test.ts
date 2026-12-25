@@ -16,6 +16,7 @@ const CONTEXT: SettingsAvailabilityContext = {
   soundtrackRecordingOffered: false,
   soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
+  tracyOn: false,
 };
 
 /**
