@@ -1143,9 +1143,6 @@ function publishAccountTeams(
 ): void {
   const shareableTeams = shareableTeamsFor(environments);
   negotiatedTeams = shareableTeams;
-  // The app leaves its store alone when it reads the same teams again.
-  const known = useAuthStore.getState().shareableTeams;
-  if (JSON.stringify(known) === JSON.stringify(shareableTeams)) return;
   useAuthStore.setState({ shareableTeams });
 }
 

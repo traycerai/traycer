@@ -26,6 +26,13 @@ import {
   type LaneSessionDriver,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { deliverOpeningSend } from "@/lib/sandboxes/opening-send-delivery";
+import {
+  clearOpeningSends,
+  recordOpeningSend,
+} from "@/stores/sandboxes/opening-send-store";
+import { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 import { startSideChat } from "@/lib/commands/actions/start-side-chat";
 import { openAskedThread } from "@/lib/bots-in-tasks/start-thread";
 import { closeTaskTile } from "@/lib/bots-in-tasks/open-task-pane";
@@ -175,17 +182,20 @@ function renderWithProviders(children: ReactNode): QueryClient {
 }
 
 function registerPendingHandoff(): void {
-  registerPendingHandoffCreatedAt(Date.now());
+  registerPendingHandoffCreatedAt(CHAT_ID, Date.now());
 }
 
 /**
  * This fixture registers directly at dispatch. Backdating the registration
  * exercises the timeout of a chat that never projects.
  */
-function registerPendingHandoffCreatedAt(createdAt: number): void {
+function registerPendingHandoffCreatedAt(
+  chatId: string,
+  createdAt: number,
+): void {
   useInitialChatHandoffStore.getState().register({
     ...HANDOFF_SCOPE,
-    chatId: CHAT_ID,
+    chatId,
     content: HANDOFF_CONTENT,
     settings: HANDOFF_SETTINGS,
     worktreeIntent: null,
@@ -372,6 +382,7 @@ describe("initial chat handoff route coordinator", () => {
     // URL(...))` - the one form jsdom cannot execute.
     __setEpicRuntimeWorkerFactoryForTests(previousWorkerFactory);
     __getOpenEpicRegistryForTests().disposeAll();
+    clearOpeningSends();
     useInitialChatHandoffStore.getState().resetForTests();
     useAuthStore.setState({
       status: "signed-out",
@@ -666,7 +677,7 @@ describe("initial chat handoff route coordinator", () => {
     // pending-create mark is what exempts it from the record-liveness sweep in
     // `use-epic-route-synchronization`, so without a deadline that tab is
     // permanent - blank forever, with nothing to load into it.
-    registerPendingHandoffCreatedAt(Date.now() - 120_000);
+    registerPendingHandoffCreatedAt(CHAT_ID, Date.now() - 120_000);
     const queryClient = renderWithProviders(
       <TestEpicSessionTab epicId={EPIC_ID} tabId={EPIC_ID}>
         <EpicSessionGate fallback={null}>
@@ -713,7 +724,7 @@ describe("initial chat handoff route coordinator", () => {
     // serving the task arms the already-expired deadline under FAKE timers, and
     // the replacement lands and the original deadline fires inside one act
     // block - before any effect cleanup can run.
-    registerPendingHandoffCreatedAt(Date.now() - 120_000);
+    registerPendingHandoffCreatedAt(CHAT_ID, Date.now() - 120_000);
     const queryClient = renderWithProviders(
       <TestEpicSessionTab epicId={EPIC_ID} tabId={EPIC_ID}>
         <EpicSessionGate fallback={null}>
@@ -999,6 +1010,52 @@ describe("initial chat handoff route coordinator", () => {
 
     queryClient.clear();
   });
+  it("opens the chat beside its opening tile, and delivery then leaves only the chat", async () => {
+    const sendId = "send-opening";
+    const chatId = pendingSandboxSendChatId(sendId);
+    useEpicCanvasStore.getState().openTileInTab(EPIC_ID, {
+      id: chatId,
+      instanceId: "opening-instance",
+      type: "chat-opening",
+      name: "New chat",
+      hostId: UNKNOWN_HOST_PLACEHOLDER,
+    });
+    recordOpeningSend({
+      sendId,
+      epicId: EPIC_ID,
+      instanceId: "opening-instance",
+      content: HANDOFF_CONTENT,
+      settings: HANDOFF_SETTINGS,
+      createdAt: 1_000,
+      typed: null,
+      selection: null,
+    });
+    registerPendingHandoffCreatedAt(chatId, Date.now());
+
+    const queryClient = renderWithProviders(
+      <TestEpicSessionTab epicId={EPIC_ID} tabId={EPIC_ID}>
+        <EpicSessionGate fallback={null}>
+          <CoordinatorOnly epicId={EPIC_ID} tabId={EPIC_ID} />
+        </EpicSessionGate>
+      </TestEpicSessionTab>,
+    );
+    const lanes = openedLanes();
+    act(() => {
+      serveTask(lanes, "owner");
+    });
+
+    await waitFor(() => {
+      expect(canvasChatTabs().map((tab) => tab.type)).toContain("chat");
+    });
+
+    act(() => {
+      deliverOpeningSend({ chatId, hostId: HOST_ID, userId: USER_ID });
+    });
+
+    expect(canvasChatTabs().map((tab) => tab.type)).toEqual(["chat"]);
+    queryClient.clear();
+  });
+
   it("a /btw thread closed while it is being made stays closed when it arrives", async () => {
     const queryClient = renderWithProviders(
       <TestEpicSessionTab epicId={EPIC_ID} tabId={EPIC_ID}>

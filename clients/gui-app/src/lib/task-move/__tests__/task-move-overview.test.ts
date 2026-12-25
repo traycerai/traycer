@@ -304,6 +304,22 @@ describe("task move review model", () => {
     ).toBe(false);
   });
 
+  it.each([
+    { reach: false, status: "check-on-host" },
+    { reach: true, status: "missing" },
+  ])(
+    "checks a computer against the destination's secrets only once they reach it ($reach)",
+    ({ reach, status }) => {
+      const model = buildMoveOverview(
+        { ...INPUTS, secretsReachComputers: reach },
+        INITIAL_MOVE_CHOICES,
+      );
+      expect(model.setup.secrets.map((row) => [row.key, row.status])).toEqual([
+        ["STRIPE_KEY", status],
+      ]);
+    },
+  );
+
   it("separates shell and turn stop copy and keeps failed checks with capped dirty counts", () => {
     const source = INPUTS.sources[0];
     if (source.state !== "ok") throw new Error("expected laptop source");

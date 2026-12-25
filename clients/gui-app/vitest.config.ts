@@ -54,11 +54,9 @@ const MAX_TEST_WORKERS = Math.min(
 // walk its page chain; the compiler memoized that walk on the environment and
 // host alone, so a page that answered re-rendered the hook and got back the
 // first render's cursors - a team's second page was never asked for.
-// `useChatServingHostId` (chat-serving-witness) and `useServedAtRest`
-// (sandbox-tile-state-frame) discarded or only branched on the witness's
-// verdict and then memoized `chatServingHostId(..., witness, ...)` on the
-// witness's stable identity, so a frame that moved a chat from at rest to
-// live left the compiled hook on its first answer.
+// `chat-serving-witness`: a hook that memoizes on the witness's stable
+// identity instead of the state read from it keeps its first answer, so a
+// frame that moves a chat never reaches the compiled hook.
 // The rest are one class, swept together: a render read of something that
 // changes inside an object whose identity does not - a module registry entry,
 // a query cache, a host client, a requester, a kept-alive engine - which the
@@ -246,6 +244,7 @@ export default defineConfig({
     // `fake-indexeddb` is inlined for the same reason: `fake-indexeddb/auto`
     // installs `indexedDB` when it is first evaluated, so a file that imports it
     // after another file in the worker got a cached module and no `indexedDB`.
+    // `@vitest/web-worker` installs `Worker` the same way.
     // The worker reset cancels pending animation frames. Motion's frame batcher
     // must reset with them, since it keeps a latch for an already scheduled frame.
     // It cancels pending timers too, and both editors keep one for the whole
@@ -260,6 +259,7 @@ export default defineConfig({
           /[\\/]node_modules[\\/]zod[\\/]/,
           /[\\/]node_modules[\\/]sonner[\\/]/,
           /[\\/]node_modules[\\/]fake-indexeddb[\\/]/,
+          /[\\/]node_modules[\\/]@vitest[\\/]web-worker[\\/]/,
           /[\\/]node_modules[\\/](?:motion|framer-motion|motion-dom|motion-utils)[\\/]/,
           /[\\/]node_modules[\\/]@tiptap[\\/](?:y-tiptap|extension-collaboration|extension-collaboration-caret)[\\/]/,
           /[\\/]node_modules[\\/]@uiw[\\/]react-codemirror[\\/]/,

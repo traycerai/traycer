@@ -1,10 +1,5 @@
 import { useEffect, useRef } from "react";
-import type {
-  QueryClient,
-  QueryKey,
-  UseMutationResult,
-  UseQueryResult,
-} from "@tanstack/react-query";
+import type { QueryClient, UseQueryResult } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   putConfigurationMcpServer,
@@ -25,12 +20,7 @@ import type {
   HostRpcError,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import type {
-  EnvironmentConfigurationMcpServerPutRequestV11,
-  EnvironmentConfigurationMcpServerPutResponseV11,
-  EnvironmentConfigurationWriteResponse,
-  EnvironmentMcpServerCredentialV11,
-} from "@traycer/protocol/host/environment/configuration-contracts";
+import type { EnvironmentConfigurationWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
@@ -43,7 +33,6 @@ import {
 import { wasRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
-  environmentCloudQuery,
   onPressedSignIn,
   useCloudSavePress,
   useEnvironmentCloudMutation,
@@ -81,19 +70,6 @@ export type EnvironmentMcpServer = ResponseOfMethod<
   "environment.configuration.mcpServers.list"
 >["servers"][number];
 
-/** Where {@link useConfigurationMcpServersQuery} keeps its servers. */
-export function configurationMcpServersKey(
-  environmentId: string,
-  viewerId: string,
-): QueryKey {
-  return environmentCloudQuery(
-    "environment.configuration.mcpServers.list",
-    { environmentId },
-    viewerId,
-    [],
-  ).queryKey;
-}
-
 /**
  * The configuration's MCP servers, each with its `mcp_server` item, read by
  * the app itself from authn on the viewer's sign-in.
@@ -130,7 +106,7 @@ export interface GuardedConnectorFence {
   readonly read: ConnectorServicesFencedRead | null;
 }
 
-type ConnectorAction =
+export type ConnectorAction =
   | {
       kind: "create";
       environmentId: string;
@@ -272,7 +248,7 @@ export async function refreshGuardedServices(input: {
 }
 
 /** The mutation observer keeps its first callbacks, so the viewer is read at settle time. */
-function useServicesViewerId(): { readonly current: string } {
+export function useServicesViewerId(): { readonly current: string } {
   const viewerId = useCloudChatViewerId();
   const viewerIdRef = useRef(viewerId);
   useEffect(() => {
@@ -396,125 +372,12 @@ export const MCP_SERVER_READS = [
   "environment.configuration.items",
 ] as const;
 
-/** Never its credential. */
-export interface McpServerSave {
-  readonly request: Omit<
-    EnvironmentConfigurationMcpServerPutRequestV11,
-    "credential"
-  >;
-  readonly seenItemRevision: number | null;
-  readonly fence: GuardedConnectorFence | null;
-}
-
-const SAVE_METHOD = "environment.configuration.mcpServers.put";
-const SAVE_FAILED = "Couldn't save this server.";
+export const SAVE_METHOD = "environment.configuration.mcpServers.put";
+export const SAVE_FAILED = "Couldn't save this server.";
 
 /**
- * A server's declaration (`mcpServers.put`). The credential is read by
- * `readCredential` when the save is sent, so a typed value never becomes the
- * mutation's variables and reaches no mutation cache; null while it is still
- * missing, when nothing is sent.
- */
-export type McpServerEnableOutcome = "saved" | "refused" | "unknown" | null;
-
-export function useConfigurationMcpServerSave(
-  readCredential: () => EnvironmentMcpServerCredentialV11 | null,
-  enableAfterSave: boolean,
-): UseMutationResult<
-  EnvironmentConfigurationMcpServerPutResponseV11 & {
-    enableOutcome: McpServerEnableOutcome;
-  },
-  HostRpcError,
-  McpServerSave
-> {
-  const queries = useQueryClient();
-  const viewerId = useServicesViewerId();
-  const press = useCloudSavePress();
-  const handOver = useEnvironmentHandOver();
-  return usePressCapturedMutation<
-    EnvironmentConfigurationMcpServerPutResponseV11 & {
-      enableOutcome: McpServerEnableOutcome;
-    },
-    HostRpcError,
-    McpServerSave,
-    PressedCloudSave
-  >(() => press(null), {
-    mutationKey: environmentMutationKeys.configurationMcpServersPut(),
-    mutationFn: ({ request, seenItemRevision, fence }, pressed) =>
-      onPressedSignIn(pressed, SAVE_METHOD, SAVE_FAILED, (cloud) =>
-        withHostQueryErrorBoundary(SAVE_METHOD, async () => {
-          cloudVerdictPreflight(SAVE_METHOD)();
-          const credential = readCredential();
-          if (cloud === null || credential === null)
-            throw hostClientUnavailableError(SAVE_METHOD);
-          try {
-            const saved = await putConfigurationMcpServer(
-              cloud,
-              { ...request, credential },
-              seenItemRevision,
-              fence?.stamp ?? null,
-            );
-            if (
-              !enableAfterSave ||
-              saved.outcome !== "saved" ||
-              request.serverId === null ||
-              seenItemRevision !== null
-            ) {
-              handOver(request.environmentId);
-              return { ...saved, enableOutcome: null };
-            }
-            try {
-              const enabled = await setConfigurationMcpServerEnabled(
-                cloud,
-                {
-                  environmentId: request.environmentId,
-                  serverId: request.serverId,
-                  enabled: true,
-                },
-                fence?.stamp ?? null,
-              );
-              handOver(request.environmentId);
-              return {
-                ...saved,
-                enableOutcome:
-                  enabled.outcome === "saved" ? "saved" : "refused",
-              };
-            } catch {
-              return { ...saved, enableOutcome: "unknown" };
-            }
-          } catch (error) {
-            throw environmentCloudHostError(SAVE_METHOD, error);
-          }
-        }),
-      ),
-    onSuccess: (_result, { request }) =>
-      invalidateConfigurationReads(
-        queries,
-        request.environmentId,
-        MCP_SERVER_READS,
-      ),
-    onSettled: async (result, error, { request, fence }) => {
-      await refreshGuardedServices({
-        queries,
-        environmentId: request.environmentId,
-        viewerId: viewerId.current,
-        fence,
-        spent: spentRenderedSnapshot(
-          result !== undefined && result.outcome !== "saved",
-          error,
-        ),
-      });
-    },
-    onError: (error) => {
-      toastFromHostError(error, SAVE_FAILED);
-    },
-  });
-}
-
-/**
- * A server's removal (`delete`), its Enabled switch (`setEnabled`, whose caller
- * reads the lists again), and its item (`putItem`: the per-provider and
- * per-tool switches).
+ * A server's removal (`delete`), its Enabled switch (`setEnabled`), and its
+ * item (`putItem`: the per-provider and per-tool switches).
  */
 export function useConfigurationMcpServerMutations() {
   const queries = useQueryClient();
@@ -542,6 +405,7 @@ export function useConfigurationMcpServerMutations() {
     // The toast names the server and the way it was switched.
     errorMessage: null,
     invalidateMethods: [],
+    onSuccess: (_result, request) => reread(request.environmentId),
   });
   return { remove, putItem, setEnabled };
 }
@@ -551,9 +415,11 @@ const SET_ENABLED_METHOD = "environment.configuration.mcpServers.setEnabled";
 /**
  * The selected tools row's Enabled switch. The fence travels with the server
  * write the switch sends first, so a refused fence answers before the row's
- * item is written or removed. The caller reads the lists again.
+ * item is written or removed.
  */
 export function useFencedMcpServerSetEnabled() {
+  const queries = useQueryClient();
+  const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
   return usePressCapturedMutation<
     EnvironmentConfigurationWriteResponse,
@@ -584,6 +450,23 @@ export function useFencedMcpServerSetEnabled() {
           }
         }),
       ),
+    onSettled: async (result, error, request) => {
+      invalidateConfigurationReads(
+        queries,
+        request.environmentId,
+        MCP_SERVER_READS,
+      );
+      await refreshGuardedServices({
+        queries,
+        environmentId: request.environmentId,
+        viewerId: viewerId.current,
+        fence: request.fence,
+        spent: spentRenderedSnapshot(
+          result !== undefined && result.outcome !== "saved",
+          error,
+        ),
+      });
+    },
   });
 }
 

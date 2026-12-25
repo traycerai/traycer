@@ -110,6 +110,7 @@ import {
   dropForeignLandingMirrorsAbsent,
   draftHasWorkInFlight,
   dropLandingAbsentFromList,
+  landingDraftHasUnsyncedEdit,
   landingDraftIsDirty,
   landingDraftRememberSynced,
   landingDraftsUseDesktopProjection,
@@ -891,33 +892,32 @@ const sink: DraftMirrorSink = {
     });
     return document.kind !== "chat-composer" || installed;
   },
-  openListing(storeId) {
-    const composerInstalls = new ComposerListingInstalls(storeId);
+  openListing({ storeId, draftIds, stillCurrent }) {
+    const composerInstalls = new ComposerListingInstalls(storeId, stillCurrent);
+    const admitted = listedDraftsAllowedToRestore([...draftIds]);
     return {
-      queueUpsert: (document, stillCurrent, sessionOwner) =>
+      queueUpsert: (document, stillHeld, sessionOwner) =>
         queueHostDocument(
           document,
-          stillCurrent,
-          composerInstalls,
+          { admitted, stillHeld, stillCurrent, composerInstalls },
           sessionOwner,
         ),
       install: () => {
         composerInstalls.install();
       },
-      allowedSyncIds: (ids) => {
-        // Only installed composer rows have a purely local dirty check.
-        // Landing rows recheck retirement inside isDirty, so keep their
-        // independent admission immediately before that check.
-        if (!ids.every((id) => composerInstalls.installedAt.has(id)))
-          return null;
-        const allowed = desktopAllowedDraftIds(ids);
-        return allowed === null
-          ? null
-          : new Set(
-              ids.filter(
-                (id) => allowed.has(id) && !composerDraftWriteIsRetired(id),
-              ),
-            );
+      allowedSyncs: (ids) => {
+        // The dirty check that follows asks main about a landing row with an
+        // unsynced edit, so that row's admission is read right before it.
+        const together = ids.filter((id) => !landingDraftHasUnsyncedEdit(id));
+        const allowed = desktopAllowedDraftIds(together);
+        return new Map(
+          allowed === null
+            ? []
+            : together.map((id) => [
+                id,
+                allowed.has(id) && !composerDraftWriteIsRetired(id),
+              ]),
+        );
       },
       rememberSynced: (syncs) => {
         rememberListedSyncs(syncs, composerInstalls.installedAt);
@@ -1115,18 +1115,31 @@ function composerDocumentInstalled(
 
 interface WaitingComposerRow {
   readonly document: DraftDocument;
-  readonly stillCurrent: () => boolean;
+  readonly stillHeld: () => boolean;
   readonly sessionOwner: string | null;
   readonly settle: (taken: boolean) => void;
   readonly fail: (error: unknown) => void;
 }
 
-/** How a caller applying a listing's rows one after another hears of each. */
-interface ApplyQueue {
-  /** The row has passed its reads and waits for its install. */
-  readonly queued: () => void;
+/** What the rows of one listing share. */
+interface ListingRowContext {
+  /**
+   * The listed drafts main admitted when the listing opened, or `null` for
+   * each row to ask. Every install asks again before it writes.
+   */
+  readonly admitted: ReadonlySet<string> | null;
+  /** This row's part of `stillCurrent` that needs no answer from main. */
+  readonly stillHeld: () => boolean;
+  /** Asks main, once for the rows that install together. */
+  readonly stillCurrent: () => boolean;
   /** Where a chat-composer row waits for the listing's install. */
   readonly composerInstalls: ComposerListingInstalls;
+}
+
+/** How a caller applying a listing's rows one after another hears of each. */
+interface ApplyQueue extends ListingRowContext {
+  /** The row has passed its reads and waits for its install. */
+  readonly queued: () => void;
 }
 
 interface HostDocumentApplyContext {
@@ -1152,7 +1165,10 @@ interface HostDocumentApplyContext {
  * store first; each store still takes its rows in the order they were listed.
  */
 class ComposerListingInstalls {
-  constructor(private readonly storeId: string | null) {}
+  constructor(
+    private readonly storeId: string | null,
+    private readonly stillCurrent: () => boolean,
+  ) {}
   private readonly waiting: WaitingComposerRow[] = [];
 
   /** By draft id, the row each document this listing installed went into. */
@@ -1161,13 +1177,13 @@ class ComposerListingInstalls {
   /** Whether the row took `document`, once `install` has run. */
   wait(
     document: DraftDocument,
-    stillCurrent: () => boolean,
+    stillHeld: () => boolean,
     sessionOwner: string | null,
   ): Promise<boolean> {
     const { promise, resolve, reject } = Promise.withResolvers<boolean>();
     this.waiting.push({
       document,
-      stillCurrent,
+      stillHeld,
       sessionOwner,
       settle: resolve,
       fail: reject,
@@ -1182,18 +1198,21 @@ class ComposerListingInstalls {
     // whose check throws fails alone, and every row taken off the queue
     // settles, so each apply reaches the `finally` that releases its images.
     const waiting = this.waiting.splice(0);
+    let answer: boolean | null = null;
+    const isCurrent = (row: WaitingComposerRow): boolean =>
+      row.stillHeld() && (answer ??= this.stillCurrent());
     const allowed = listedDraftsAllowedToRestore(
       waiting.map((row) => row.document.draftId),
     );
     for (const row of waiting) {
       try {
         if (
-          applyWasAbandoned(row.stillCurrent, row.document) ||
+          applyWasAbandoned(() => isCurrent(row), row.document) ||
           row.sessionOwner === null ||
           currentDraftBlobOwnerId() !== row.sessionOwner ||
           predatesComposerDelete(row.document) ||
           (allowed === null
-            ? rejectRetiredDraftDocument(row.document)
+            ? rejectRetiredDraftDocument(row.document, null)
             : !allowed.has(row.document.draftId) &&
               handleRejectedDraftDocument(row.document))
         ) {
@@ -1229,13 +1248,13 @@ class ComposerListingInstalls {
           key,
           row.document,
           this.storeId,
-          row.stillCurrent,
+          () => row.stillHeld() && this.stillCurrent(),
         );
         if (saving === null) return installed();
         void saving
           .then((saved) => {
             if (
-              !row.stillCurrent() ||
+              !row.stillHeld() ||
               !draftMirrorWriteIsCurrent(signal) ||
               currentDraftBlobOwnerId() !== row.sessionOwner
             )
@@ -1280,7 +1299,11 @@ function documentBlobRead(document: DraftDocument): {
   return place === null || hashes.length === 0 ? null : { place, hashes };
 }
 
-function rejectRetiredDraftDocument(document: DraftDocument): boolean {
+function rejectRetiredDraftDocument(
+  document: DraftDocument,
+  admitted: ReadonlySet<string> | null,
+): boolean {
+  if (admitted?.has(document.draftId) === true) return false;
   if (document.kind === "stash-entry") return false;
   if (document.kind !== "landing" && !desktopLandingSends()) return false;
   if (landingDraftMayRestore(document.draftId)) return false;
@@ -1496,6 +1519,8 @@ let landingApplyTurn: {
 
 interface WaitingLandingRow {
   readonly document: Extract<DraftDocument, { kind: "landing" }>;
+  readonly stillHeld: () => boolean;
+  /** Asks main; a listing's rows share it, and a turn asks it once. */
   readonly stillCurrent: () => boolean;
   readonly settle: (taken: boolean) => void;
   readonly fail: (error: unknown) => void;
@@ -1550,8 +1575,9 @@ async function applyHostDocument(
   document: DraftDocument,
   context: HostDocumentApplyContext,
 ): Promise<boolean> {
+  const { queue, stillCurrent } = context;
   if (
-    !context.stillCurrent() ||
+    !(queue === null ? stillCurrent() : queue.stillHeld()) ||
     context.sessionOwner === null ||
     currentDraftBlobOwnerId() !== context.sessionOwner
   )
@@ -1589,8 +1615,7 @@ async function applyHostDocument(
  */
 function queueHostDocument(
   document: DraftDocument,
-  stillCurrent: () => boolean,
-  composerInstalls: ComposerListingInstalls,
+  row: ListingRowContext,
   sessionOwner: string | null,
 ): Promise<QueuedDraftUpsert> {
   return new Promise((resolve) => {
@@ -1599,8 +1624,8 @@ function queueHostDocument(
     };
     const installed = applyHostDocument(document, {
       stashImages: null,
-      queue: { queued, composerInstalls },
-      stillCurrent,
+      queue: { ...row, queued },
+      stillCurrent: () => row.stillHeld() && row.stillCurrent(),
       sessionOwner,
     }).then((taken) => document.kind !== "chat-composer" || taken);
     installed.then(queued, queued);
@@ -1623,16 +1648,29 @@ function dispatchAppliedHostDocument(
     return applyInterviewHostDocumentForOwner(document, sessionOwner);
   }
   if (document.kind === "landing") {
-    return installLandingHostDocument(
-      document,
-      stillCurrent,
-      queue === null ? null : queue.queued,
-    );
+    return installLandingHostDocument(document, stillCurrent, queue);
   }
   if (document.kind === "chat-composer") {
     return installComposerHostDocument(document, context);
   }
   return applyNewChatHostDocumentForOwner(document, sessionOwner);
+}
+
+/**
+ * Chat-composer and landing rows of a listing ask main again when they install
+ * with the rows around them. Every other document is written right after these
+ * checks, so they ask main.
+ */
+function checksBeforeDispatch(
+  document: DraftDocument,
+  { queue, stillCurrent }: HostDocumentApplyContext,
+): Pick<ListingRowContext, "admitted" | "stillCurrent"> {
+  if (
+    queue === null ||
+    (document.kind !== "chat-composer" && document.kind !== "landing")
+  )
+    return { admitted: null, stillCurrent };
+  return { admitted: queue.admitted, stillCurrent: queue.stillHeld };
 }
 
 async function applyHeldHostDocument(
@@ -1656,7 +1694,8 @@ async function applyHeldHostDocument(
   const applySeq = cloudIngestSeq;
   if (queue !== null && applyWaitsAcrossTask(document))
     queue.composerInstalls.install();
-  if (rejectRetiredDraftDocument(document)) return false;
+  const admitted = queue === null ? null : queue.admitted;
+  if (rejectRetiredDraftDocument(document, admitted)) return false;
   if (composerDraftWriteIsRetired(document.draftId)) {
     await retrySubmittedDraftDelete(document.draftId);
     return false;
@@ -1669,11 +1708,12 @@ async function applyHeldHostDocument(
   if (prefetched === "abandoned") return false;
   // A stash row WAS converted into a landing draft, so its hashes are rooted.
   if (prefetched === "ingested") return true;
+  const last = checksBeforeDispatch(document, context);
   if (
-    applyWasAbandoned(stillCurrent, document) ||
+    applyWasAbandoned(last.stillCurrent, document) ||
     sessionOwner === null ||
     currentDraftBlobOwnerId() !== sessionOwner ||
-    rejectRetiredDraftDocument(document)
+    rejectRetiredDraftDocument(document, last.admitted)
   ) {
     return false;
   }
@@ -1711,7 +1751,7 @@ async function installComposerHostDocument(
   }
   const taken = queue.composerInstalls.wait(
     document,
-    stillCurrent,
+    queue.stillHeld,
     sessionOwner,
   );
   queue.queued();
@@ -1722,17 +1762,18 @@ async function installComposerHostDocument(
 function installLandingHostDocument(
   document: Extract<DraftDocument, { kind: "landing" }>,
   stillCurrent: () => boolean,
-  onQueued: (() => void) | null,
+  queue: ApplyQueue | null,
 ): Promise<boolean> {
   const { promise, resolve, reject } = Promise.withResolvers<boolean>();
   landingTurnRows.push({
     document,
-    stillCurrent,
+    stillHeld: queue === null ? () => true : queue.stillHeld,
+    stillCurrent: queue === null ? stillCurrent : queue.stillCurrent,
     settle: resolve,
     fail: reject,
   });
   scheduleLandingApplyTurn();
-  onQueued?.();
+  queue?.queued();
   return promise;
 }
 
@@ -1756,18 +1797,37 @@ function installLandingTurn(rows: ReadonlyArray<WaitingLandingRow>): void {
       else row.settle(result.taken);
     });
   };
+  const answers = new Map<() => boolean, boolean>();
+  const isCurrent = ({ stillHeld, stillCurrent }: WaitingLandingRow) => {
+    if (!stillHeld()) return false;
+    const answer = answers.get(stillCurrent) ?? stillCurrent();
+    answers.set(stillCurrent, answer);
+    return answer;
+  };
+  // Read for the plain rows alone: their write asks again, and a successor
+  // follows writes of this turn.
+  const admitted = listedDraftsAllowedToRestore(
+    rows.flatMap(({ document }) =>
+      document.supersedes === null ? [document.draftId] : [],
+    ),
+  );
   for (const row of rows) {
     try {
       // The owner first: the retirement check binds deletes to the current
       // account. Re-checked after the turn: a delete routed meanwhile retired it.
       if (
-        applyWasAbandoned(row.stillCurrent, row.document) ||
-        rejectRetiredDraftDocument(row.document)
+        applyWasAbandoned(() => isCurrent(row), row.document) ||
+        rejectRetiredDraftDocument(
+          row.document,
+          row.document.supersedes === null ? admitted : null,
+        )
       ) {
         row.settle(false);
       } else if (row.document.supersedes === null) {
         plain.push(row);
       } else {
+        // The rows after these writes ask again.
+        answers.clear();
         installPlain();
         row.settle(
           installLandingSuccessor(row.document, row.document.supersedes),

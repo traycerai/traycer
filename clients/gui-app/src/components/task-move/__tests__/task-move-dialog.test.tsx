@@ -11,7 +11,13 @@ import {
   useTaskMoveDialogStore,
 } from "@/stores/task-move/task-move-dialog-store";
 import type { MoveInputs } from "@/lib/task-move/task-move-overview";
+import {
+  buildPreMoveSetup,
+  type DestinationSecretsRead,
+} from "@/lib/task-move/task-move-dependencies";
 import { INPUTS } from "@/lib/task-move/__tests__/task-move-fixtures";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { TaskMoveSetupDetailsView } from "../task-move-views";
 
 const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
@@ -557,6 +563,61 @@ describe("task move review", () => {
     expect(await screen.findByTestId("task-move-setup-details")).toBeTruthy();
     await waitFor(() =>
       expect(harness.refreshDestinationSetup).toHaveBeenCalled(),
+    );
+  });
+});
+
+describe("the setup details of a move", () => {
+  function details(destinationSecrets: DestinationSecretsRead): string {
+    const bot = { chatId: "a", title: "Alpha", appearance: null };
+    render(
+      <Dialog open>
+        <DialogContent>
+          <TaskMoveSetupDetailsView
+            breadcrumbLabel="Move to Acme"
+            destinationLabel="Acme"
+            setup={buildPreMoveSetup({
+              movingBots: [bot],
+              sourceFactsByChatId: new Map([
+                ["a", { requestedSecrets: ["STRIPE_KEY"], mcpServers: [] }],
+              ]),
+              bindingImpacts: [],
+              destination: {
+                label: "Acme",
+                kind: "team",
+                canEdit: true,
+                transportReadOnly: false,
+                targetHost: { label: "MacBook", sandbox: false },
+                secretsReachComputers: true,
+              },
+              destinationSecrets,
+              destinationConnectors: {
+                services: { status: "ok", services: [] },
+                servers: { status: "ok", servers: [] },
+              },
+            })}
+            rechecking={false}
+            focusCrumb={false}
+            onBack={vi.fn()}
+            onCheckAgain={vi.fn()}
+            onOpenConnectors={vi.fn()}
+          />
+        </DialogContent>
+      </Dialog>,
+    );
+    return screen.getByTestId("task-move-setup-details").textContent;
+  }
+
+  it("says that everything is configured only once the destination's secrets are read", () => {
+    const configured = "Everything moving bots use is configured in Acme.";
+    const reading = details({ status: "loading" });
+    expect(reading).toContain("Checking the setup in Acme…");
+    expect(reading).not.toContain(configured);
+    cleanup();
+
+    const names = new Set(["STRIPE_KEY"]);
+    expect(details({ status: "ok", names, computerNames: names })).toContain(
+      configured,
     );
   });
 });

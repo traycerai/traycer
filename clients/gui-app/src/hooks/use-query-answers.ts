@@ -20,8 +20,7 @@ export function answeredSince(now: QueryAnswers, asked: QueryAnswers): boolean {
 /**
  * The entry's answers, counted in the render that reads its data, so the two
  * are the same answer. The data alone would not re-render on an answer that
- * changes nothing, which structural sharing hands back as the same data. A
- * read's other steps draw nothing: many rows can each count the same entry.
+ * changes nothing, which structural sharing hands back as the same data.
  */
 export function useQueryAnswers(queryKey: QueryKey): QueryAnswers & {
   /**
@@ -34,33 +33,20 @@ export function useQueryAnswers(queryKey: QueryKey): QueryAnswers & {
   const queries = useQueryClient();
   // Hashed by the client so it is spelled the way the cache files the entry.
   const entryHash = queries.defaultQueryOptions({ queryKey }).queryHash;
-  const answersNow = useCallback(
-    () => queries.getQueryCache().get(entryHash)?.state.dataUpdateCount ?? 0,
-    [queries, entryHash],
-  );
-  const failuresNow = useCallback(
-    () => queries.getQueryCache().get(entryHash)?.state.errorUpdateCount ?? 0,
-    [queries, entryHash],
-  );
   const subscribe = useCallback(
     (onChange: () => void) => {
       const notify = notifyManager.batchCalls(onChange);
-      let answered = answersNow();
-      let failed = failuresNow();
       return queries.getQueryCache().subscribe((event) => {
-        if (event.query.queryHash !== entryHash) return;
-        // A notice of any other step can arrive late, after the next answer,
-        // and would draw that answer's count before its data is drawn.
-        if (answered === answersNow() && failed === failuresNow()) return;
-        answered = answersNow();
-        failed = failuresNow();
-        notify();
+        if (event.query.queryHash === entryHash) notify();
       });
     },
-    [queries, entryHash, answersNow, failuresNow],
+    [queries, entryHash],
   );
-  const answers = useSyncExternalStore(subscribe, answersNow, answersNow);
-  const failures = useSyncExternalStore(subscribe, failuresNow, failuresNow);
+  const read = useCallback(
+    () => queries.getQueryCache().get(entryHash)?.state,
+    [queries, entryHash],
+  );
+  const entry = useSyncExternalStore(subscribe, read, read);
   const ask = useCallback(
     async (reread: () => Promise<unknown>): Promise<QueryAnswers> => {
       // A read in flight may carry a list from before the question, so it is
@@ -68,10 +54,11 @@ export function useQueryAnswers(queryKey: QueryKey): QueryAnswers & {
       // so the counts are taken once the cancel has settled. A count cannot
       // tie, or run backward with the clock, the way a Date.now() stamp can.
       await queries.getQueryCache().get(entryHash)?.cancel({ revert: true });
+      const asked = queries.getQueryCache().get(entryHash)?.state;
       const question = {
         entryHash,
-        answers: answersNow(),
-        failures: failuresNow(),
+        answers: asked?.dataUpdateCount ?? 0,
+        failures: asked?.errorUpdateCount ?? 0,
       };
       const settled = Promise.withResolvers<void>();
       const stop = queries.getQueryCache().subscribe(({ query }) => {
@@ -87,7 +74,12 @@ export function useQueryAnswers(queryKey: QueryKey): QueryAnswers & {
       await Promise.race([reread(), settled.promise]).finally(stop);
       return question;
     },
-    [queries, entryHash, answersNow, failuresNow],
+    [queries, entryHash],
   );
-  return { entryHash, answers, failures, ask };
+  return {
+    entryHash,
+    answers: entry?.dataUpdateCount ?? 0,
+    failures: entry?.errorUpdateCount ?? 0,
+    ask,
+  };
 }
