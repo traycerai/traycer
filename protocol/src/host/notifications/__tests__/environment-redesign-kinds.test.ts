@@ -158,9 +158,10 @@ describe("visibility of the five environments-redesign kinds", () => {
       }
       // `notification.hooks.removed` is origin-store only from list @2.5 /
       // feed @1.7, `feedback.drafted` arrives at list @2.6 / feed @1.8 /
-      // cloudFeed @1.7, and `request.opened` at list @2.7 / feed @1.11 /
-      // cloudFeed @1.10. Retirement notices (@1.8) and collaboration notices
-      // (@1.9) are cloud-only, as are `a2a.review.decided` (cloudFeed @1.11) and `a2a.review.pending` (cloudFeed @1.12) and the task move kinds (cloudFeed @1.13) and the sandbox setup kinds (cloudFeed @1.14) and `connector.approved` (cloudFeed @1.15), and `bot.told` arrives at list @2.8 / feed @1.12 / cloudFeed @1.15, so these older cloud buckets and every local
+      // cloudFeed @1.7, `request.opened` at list @2.7 / feed @1.11 /
+      // cloudFeed @1.10, and `bot.service` and `bot.told` at list @2.8 / feed @1.12 /
+      // cloudFeed @1.15. Retirement notices (@1.8) and collaboration notices
+      // (@1.9) are cloud-only, as are `a2a.review.decided` (cloudFeed @1.11) and `a2a.review.pending` (cloudFeed @1.12) and the task move kinds (cloudFeed @1.13) and the sandbox setup kinds (cloudFeed @1.14), so these older cloud buckets and every local
       // read still hide them.
       expect(
         hidden.filter(
@@ -175,6 +176,7 @@ describe("visibility of the five environments-redesign kinds", () => {
             kind !== "task.move.ended" &&
             kind !== "setup.image.failed" &&
             kind !== "setup.proposal.sent" &&
+            kind !== "bot.service" &&
             kind !== "bot.told" &&
             kind !== "connector.approved",
         ),

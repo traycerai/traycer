@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useHostBinding } from "@/lib/host";
@@ -9,6 +9,10 @@ import type {
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import {
+  noteAskedSleep,
+  sleepWasAsked,
+} from "@/stores/chats/asked-chat-sleeps";
 import {
   heldMessageForChat,
   pendingSendSurfaceKey,
@@ -45,37 +49,64 @@ export function useHeldChatMessage(
   return starting ? "starting" : "waiting";
 }
 
+/**
+ * Why a chat starts its sandbox with no message to hold: Send pressed while a
+ * file waits for it, or the box in use, which asks once in a sleep and leaves
+ * a start that failed to Send and Resume.
+ */
+export type ChatSandboxStartCause = "send" | "use";
+
 export interface ChatSandboxStart {
   /** Whether this window asked the sandbox to start and has no answer yet. */
   readonly asked: boolean;
-  /** Starts the sandbox with no message to hold. */
-  readonly start: () => void;
+  readonly start: (cause: ChatSandboxStartCause) => void;
 }
 
 export function useChatSandboxStart(
+  chat: { readonly epicId: string; readonly chatId: string },
   state: ChatSandboxState,
   held: HeldChatMessage,
 ): ChatSandboxStart {
+  const { epicId, chatId } = chat;
   const sandbox = state.kind === "resting" ? state.sandbox : null;
   const hostId = sandbox?.hostId ?? null;
   const operation = useSandboxOperation(sandbox?.id ?? "");
   const queryClient = useQueryClient();
   const binding = useHostBinding();
   const [startingHostId, setStartingHostId] = useState<string | null>(null);
-  const start = useCallback(() => {
-    if (hostId === null) return;
-    setStartingHostId(hostId);
-    void startSandboxWake(queryClient, binding, hostId, "send").finally(() =>
-      setStartingHostId((current) => (current === hostId ? null : current)),
-    );
-  }, [binding, hostId, queryClient]);
+  const start = useCallback(
+    (cause: ChatSandboxStartCause) => {
+      if (sandbox === null) return;
+      const sleeping = { epicId, chatId };
+      if (
+        cause === "use" &&
+        (sandbox.frozen || sleepWasAsked(sleeping, sandbox))
+      )
+        return;
+      noteAskedSleep(sleeping, sandbox);
+      setStartingHostId(sandbox.hostId);
+      void startSandboxWake(
+        queryClient,
+        binding,
+        sandbox.hostId,
+        cause === "send" ? "send" : null,
+      ).finally(() =>
+        setStartingHostId((current) =>
+          current === sandbox.hostId ? null : current,
+        ),
+      );
+    },
+    [binding, chatId, epicId, queryClient, sandbox],
+  );
   const pressed =
     operation?.kind === "pending" &&
     (operation.verb === "start" || operation.verb === "resume");
-  return {
-    asked:
-      hostId !== null &&
-      (held === "starting" || pressed || startingHostId === hostId),
-    start,
-  };
+  const asked =
+    hostId !== null &&
+    (held === "starting" || pressed || startingHostId === hostId);
+  // A message or a button asked. If that start fails, the box does not repeat it.
+  useEffect(() => {
+    if (asked && sandbox !== null) noteAskedSleep({ epicId, chatId }, sandbox);
+  }, [asked, chatId, epicId, sandbox]);
+  return { asked, start };
 }

@@ -1,9 +1,11 @@
 import { KEY, PUSH_SCHEMA } from "./bot-settings-dialog-channels-support";
-import { fireEvent, screen, within } from "@testing-library/react";
-import type { UserEvent } from "@testing-library/user-event";
+import { screen, within } from "@testing-library/react";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
-import { binding } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  binding,
+  buttonOf,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 
 export const GITHUB_DESCRIPTOR: ConnectorTriggerDescriptor = {
   provider: "github",
@@ -63,21 +65,12 @@ export const SENTRY_NEW_ISSUE_DESCRIPTOR: ConnectorTriggerDescriptor = {
 };
 
 /** The open trigger form's own Save. */
-export function formSaveButton(): HTMLElement {
+export function formSaveButton(): HTMLButtonElement {
   const form = screen.getByRole("group", {
     name: /^(New|Edit) .+ trigger$/,
   });
-  return within(form).getByRole("button", { name: /^Save/ });
+  return buttonOf(within(form).getByRole("button", { name: /^Save/ }));
 }
 
 export const G1_ROW = githubBinding("g1", "G1");
 export const G2_ROW = githubBinding("g2", "G2");
-
-export async function chooseScope(
-  user: UserEvent,
-  scope: HTMLElement,
-  optionName: string,
-): Promise<void> {
-  fireEvent.keyDown(scope, { key: "ArrowDown" });
-  await user.click(await screen.findByRole("option", { name: optionName }));
-}

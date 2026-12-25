@@ -116,6 +116,8 @@ export interface BotRowProbe {
   }>;
   /** What `?settings-triggers=projects-held` answers for the projects. */
   readonly answerProjects: (outcome: "listed" | "failed" | null) => void;
+  /** Answers the channel writes `settings-slow-writes` holds. */
+  readonly releaseWrites: () => void;
   /** Retitles the surface's bot (`?surface`) in the open task's store, while it is drawn. */
   readonly renameSurfaceBot: (title: string) => void;
   readonly reset: () => void;
@@ -1125,6 +1127,11 @@ const TRIGGER_WORLD =
         },
         viewerId: VIEWER_ID,
       });
+/** The Slack rules as the server holds them: the dialog sends each change. */
+let slackBindings: ConnectorBindingDetails[] = SLACK_BINDINGS;
+/** `&settings-slow-writes` holds each channel write until the probe lets it go. */
+const SETTINGS_SLOW_WRITES = PARAMS.has("settings-slow-writes");
+const heldWrites: Array<() => void> = [];
 
 type MentionFixtureRequest = Extract<
   BotConnectorSettingsRequest,
@@ -1256,10 +1263,23 @@ function connectorAnswer(
         kind: "ok",
         answer: {
           op: request.op,
-          bindings: SETTINGS_CHANNELS === null ? [] : SLACK_BINDINGS,
+          bindings: SETTINGS_CHANNELS === null ? [] : slackBindings,
           supportsPause: true,
         },
       };
+    case "bindings.create":
+    case "bindings.update": {
+      const stored: ConnectorBindingDetails = {
+        ...request.binding,
+        paused: false,
+        origin: "manual",
+      };
+      slackBindings = [
+        ...slackBindings.filter((binding) => binding.id !== stored.id),
+        stored,
+      ];
+      return { kind: "ok", answer: { op: request.op, binding: stored } };
+    }
     case "options.list":
       return {
         kind: "ok",
@@ -1312,6 +1332,11 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
     const sentry = TRIGGER_WORLD?.answer(request) ?? null;
     if (sentry !== null) return sentry;
     const answer = connectorAnswer(request);
+    if (SETTINGS_SLOW_WRITES && request.op === "channels.update") {
+      return new Promise((resolve) => {
+        heldWrites.push(() => resolve(answer));
+      });
+    }
     if (request.op !== "mention-name.check") return Promise.resolve(answer);
     // A real check takes longer than a frame, and a frame is when Chrome
     // drops the focus of the input that turned off for it.
@@ -1447,6 +1472,9 @@ function buildProbe(): BotRowProbe {
     connectorOperations: () => [...connectorOperations],
     countRequests: () => TRIGGER_WORLD?.countRequests() ?? [],
     answerProjects: (outcome) => TRIGGER_WORLD?.answerProjects(outcome),
+    releaseWrites: () => {
+      for (const release of heldWrites.splice(0)) release();
+    },
     renameSurfaceBot: (title) => {
       SESSION.store.setState((state) => {
         if (!Object.hasOwn(state.chats.byId, SURFACE_BOT_ID)) return state;

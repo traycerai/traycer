@@ -57,6 +57,11 @@ export interface BotMentionsForm {
   readonly writes: readonly BotSettingsFieldWrite[];
   readonly retry: () => void;
   readonly discard: () => void;
+  /**
+   * Puts the stored values back after a write that did not land. A refused
+   * name stays in its field, beside the reason.
+   */
+  readonly revert: () => void;
   readonly refreshNames: () => Promise<void>;
   readonly leave: (next: () => void) => void;
   readonly show: (service: MentionService) => void;
@@ -267,13 +272,27 @@ export function useBotMentions(
   const refresh = () =>
     refreshBotConnectorReads(client, botConnectorReadsOf(viewer, bot));
 
+  function keepChanges(keep: (change: MentionDraft) => boolean) {
+    update((current) => ({
+      ...current,
+      changes: new Map([...current.changes].filter(([, item]) => keep(item))),
+    }));
+  }
   function close(next: () => void) {
     update((current) => ({ ...current, open: null }));
+    // "Only in" left with no place picked is no choice.
+    keepChanges(
+      (change) => change.state !== "narrowed" || change.scopes.length > 0,
+    );
     next();
   }
   function leave(next: () => void) {
     if (names.lostTarget || (!names.editing && !names.pending)) close(next);
-    else
+    else if (!names.pending && names.editing?.error) {
+      // It was refused and the reason is shown: leaving drops it.
+      names.giveUp();
+      close(next);
+    } else
       void names.accept().then((ok) => {
         if (ok) close(next);
       });
@@ -392,17 +411,17 @@ export function useBotMentions(
     saveBlocked:
       names.pending ||
       names.lostTarget ||
-      (writes.length > 0 && (!editable || unavailable)),
+      // After a failed read the writes go through and answer that they failed.
+      (writes.length > 0 && !failed && (!editable || unavailable)),
     retry: () => void refresh(),
     refreshNames: refreshMentions,
     discard: () => {
       names.discardUnavailable();
-      update((current) => ({
-        ...current,
-        changes: new Map(
-          [...current.changes].filter(([, item]) => valid(item)),
-        ),
-      }));
+      keepChanges(valid);
+    },
+    revert: () => {
+      names.revert();
+      keepChanges(() => false);
     },
     leave,
     toggle,

@@ -1433,6 +1433,7 @@ describe("a service that takes only a key", () => {
       service: "Square",
       name: "Square",
       url: "https://mcp.squareup.com/sse",
+      signIn: null,
     });
     expect(formTitle(form)).toBe("Add Square");
     expect(submit(form).form.errors.key).toBe("Paste the key");
@@ -1767,6 +1768,11 @@ describe("a program's path", () => {
     "C:/Users/sam1234/acme.exe",
     `/srv/${HEX_ID.slice(0, 12)}/acme-mcp`,
   ];
+
+  it("is a command on a lowercase drive, with its arguments", () => {
+    const line = "c:\\tools\\acme-mcp.exe --stdio";
+    expect(pasted(line).target).toEqual({ kind: "command" });
+  });
 
   it.each(PATHS)("is a command on a new form: %s", (path) => {
     for (const form of [pasted(path), typed(openAddForm(SERVICES), path)]) {

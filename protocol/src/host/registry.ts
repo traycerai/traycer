@@ -9,8 +9,8 @@ import {
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
-  CHAT_SUBSCRIBE_CONNECTOR_LINE_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
@@ -953,6 +953,7 @@ import {
   chatFeedbackDraftDecideV10,
   chatFeedbackDraftPreviewV10,
 } from "@traycer/protocol/host/chat/feedback-draft";
+import { chatConnectorPostV10 } from "@traycer/protocol/host/chat/connector-post";
 import { chatConnectorProposalV10 } from "@traycer/protocol/host/chat/connector-proposal";
 import { chatTriggerProposalV10 } from "@traycer/protocol/host/chat/trigger-proposal";
 import {
@@ -11960,6 +11961,21 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  // Try again and ✕ under a post that did not go out. A host without it draws
+  // no such line.
+  "chat.connectorPost": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: chatConnectorPostV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   "chat.connectorProposal": {
     1: {
       latestMinor: 0,
@@ -13714,7 +13730,7 @@ const HOST_RPC_NOTIFICATION_METHODS = {
           upgradeFromPreviousVersion: hostNotificationsListUpgradeV26ToV27,
           responseGrowthProjectionGated: true,
         },
-        // 2.8 adds `bot.told` under the same projection gate.
+        // 2.8 adds `bot.service` and `bot.told` under the same projection gate.
         8: {
           contract: hostNotificationsListV28,
           upgradeFromPreviousVersion: hostNotificationsListUpgradeV27ToV28,
@@ -16994,7 +17010,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION: HostStreamNotifica
           10: { contract: hostNotificationsFeedSubscribeV110 },
           // @1.11 widens the entry union with `request.opened`.
           11: { contract: hostNotificationsFeedSubscribeV111 },
-          // @1.12 widens the entry union with `bot.told`.
+          // @1.12 widens the entry union with `bot.service` and `bot.told`.
           12: { contract: hostNotificationsFeedSubscribeV112 },
         },
       },
@@ -17070,7 +17086,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         13: { contract: hostNotificationsCloudFeedSubscribeV113 },
         // `@1.14`: `setup.image.failed` and `setup.proposal.sent`.
         14: { contract: hostNotificationsCloudFeedSubscribeV114 },
-        // `@1.15`: `bot.told` and `connector.approved`.
+        // `@1.15`: `bot.service`, `bot.told` and `connector.approved`.
         15: { contract: hostNotificationsCloudFeedSubscribeV115 },
       },
     },
@@ -18278,7 +18294,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_CONNECTOR_LINE_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -18584,8 +18600,8 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         [CHAT_SUBSCRIBE_SECRET_SAVED_MINOR]: {
           contract: chatSubscribeV170,
         },
-        // @1.71: what a bot's connectors do, in its chat (`connectorLine` and `answersEvent` stripped, `connector_line.stamped` dropped below).
-        [CHAT_SUBSCRIBE_CONNECTOR_LINE_MINOR]: {
+        // @1.71: a tool call's `connectorPost`, `connectorLine` and `answersEvent`, and an approval's line (stripped below).
+        [CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR]: {
           contract: chatSubscribeV171,
         },
       },

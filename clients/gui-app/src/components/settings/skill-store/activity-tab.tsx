@@ -34,11 +34,11 @@ import {
   viewOfDecision,
   whatHappened,
   type ActivityPeriod,
+  type PullRequestHappening,
   type SkillRun,
 } from "@/lib/skill-store/skill-activity";
 import type {
   Author,
-  PullRequestEvent,
   SkillActivity,
   SkillDecision,
 } from "@/lib/skill-store/skill-store-answers";
@@ -71,8 +71,8 @@ const NEVER_SEEN = Number.NEGATIVE_INFINITY;
 /**
  * The Activity tab: a row for each thing that happened over the chosen period,
  * newest first: a change to a skill of the environment, whoever made it, one an
- * admin accepted or declined, and a pull request raised, merged or closed. A dot
- * marks a row that is new to the person.
+ * admin accepted or declined, and a pull request raised, changed, merged or
+ * closed. A dot marks a row that is new to the person.
  */
 export function ActivityTab(props: {
   readonly environment: SkillsPickEnvironment;
@@ -129,7 +129,7 @@ export function ActivityTab(props: {
       );
     return (
       <PullRequestRow
-        key={`${each.event.url}:${each.event.kind}`}
+        key={`${each.event.url}:${each.event.kind}:${String(each.at)}`}
         {...row}
         event={each.event}
         opens={
@@ -418,10 +418,10 @@ function ViewButton(props: { readonly onPress: () => void }): ReactNode {
   );
 }
 
-/** One pull request raised, merged or closed; View opens it on GitHub. */
+/** One pull request raised, changed by another agent, merged or closed; View opens it on GitHub. */
 function PullRequestRow(props: {
   readonly rowIndex: number;
-  readonly event: PullRequestEvent;
+  readonly event: PullRequestHappening;
   readonly isNew: boolean;
   readonly opens: OpenOverList | null;
   readonly onOpen: (selection: OpenOverList) => void;
@@ -445,7 +445,8 @@ function PullRequestRow(props: {
         <Who
           author={event.by}
           // Whoever proposed it also raised it. Who merged or closed it is not
-          // known, and the name alone would say that they did.
+          // known, and the name alone would say that they did, or that who changed
+          // it had raised it.
           lead={{ words: "Proposed by", stays: event.kind !== "raised" }}
           hover={null}
         />

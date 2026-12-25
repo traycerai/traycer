@@ -837,6 +837,7 @@ const HOST_KIND_GLYPHS: Record<
   "interview.requested": NEUTRAL_BELL,
   "feedback.drafted": NEUTRAL_BELL,
   "request.opened": NEUTRAL_BELL,
+  "bot.service": NEUTRAL_BELL,
   "workspace.operation.failed": FAILED_CHAT,
   // Only reachable for an `info` row: the severity branches above already
   // claim every `done`/`failure`/`needs_action` host-operation row, and the

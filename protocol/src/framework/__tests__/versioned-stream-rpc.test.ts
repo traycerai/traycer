@@ -158,6 +158,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // @1.65 a steer with other settings ends the turn; the active turn names `midTurnSettings`;
     // @1.66 forwards on any port from 1; @1.67 a Codex chat's goal; @1.68 a waiting trigger card;
     // @1.69 the delivery's sender, @1.70 a secret request answered by the app's save.
+    // @1.71 a tool call's post, quiet line and answered message.
     expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(71);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
@@ -184,8 +185,8 @@ describe("validateVersionedStreamRpcRegistry", () => {
     expect(
       hostStreamRpcRegistry["notifications.subscribe"][1].latestMinor,
     ).toBe(2);
-    // The host feed's @1.9 carries copy deltas, @1.10 per-severity summaries
-    // @1.11 `request.opened` and @1.12 `bot.told`; cloudFeed @1.15 adds `bot.told` and `connector.approved`, @1.14 adds `setup.image.failed` and `setup.proposal.sent`, @1.13 adds the two task move kinds, @1.12 `a2a.review.pending`, @1.11 `a2a.review.decided`, @1.10 `request.opened`, @1.9
+    // The host feed's @1.9 carries copy deltas, @1.10 per-severity summaries,
+    // @1.11 `request.opened` and @1.12 `bot.service` and `bot.told`; cloudFeed @1.15 adds those two and `connector.approved`, @1.14 adds `setup.image.failed` and `setup.proposal.sent`, @1.13 adds the two task move kinds, @1.12 `a2a.review.pending`, @1.11 `a2a.review.decided`, @1.10 `request.opened`, @1.9
     // collaboration notices, @1.8 its read-only retirement widening and @1.7
     // its feedback-only widening.
     expect(

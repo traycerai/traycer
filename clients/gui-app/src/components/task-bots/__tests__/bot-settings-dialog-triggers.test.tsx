@@ -12,8 +12,9 @@ import {
   dialogState,
   openDialog,
   openDialogAtTab,
-  saveButton,
+  saveTriggersButton,
   setupDialogChannelsHooks,
+  writesSettled,
 } from "./bot-settings-dialog-channels-support";
 import {
   GITHUB_DESCRIPTOR,
@@ -48,6 +49,7 @@ import {
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   closeBotSettings,
+  openBotConfirm,
   openBotSettings,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
@@ -338,7 +340,7 @@ describe("the bot settings dialog's Triggers section", () => {
     ["serves no descriptors route", { kind: "not_found" }],
     ["refuses the descriptors read", { kind: "forbidden" }],
   ] as const)(
-    "offers no provider fields when the server %s, and Save writes none",
+    "offers no provider fields and no Save when the server %s, and writes nothing",
     async (_name, failure) => {
       const server = createServer({
         channels: [DISABLED_SLACK],
@@ -353,9 +355,6 @@ describe("the bot settings dialog's Triggers section", () => {
       await waitFor(() => {
         expect(opsOf(server, "descriptors.list").length).toBeGreaterThan(0);
       });
-      await waitFor(() => {
-        expect(saveButton().disabled).toBe(false);
-      });
       expect(
         within(dialog).queryByTestId("bot-trigger-service-linear"),
       ).toBeNull();
@@ -363,11 +362,11 @@ describe("the bot settings dialog's Triggers section", () => {
       expect(
         within(dialog).queryByRole("textbox", { name: "Branch" }),
       ).toBeNull();
-      await user.click(saveButton());
+      expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+      // Nothing is held: the window closes without asking.
+      await user.keyboard("{Escape}");
 
-      await waitFor(() => {
-        expect(useBotSettingsDialogStore.getState().target).toBeNull();
-      });
+      expect(useBotSettingsDialogStore.getState().target).toBeNull();
       expect(opsOf(server, "bindings.update")).toHaveLength(0);
       expect(opsOf(server, "bindings.create")).toHaveLength(0);
       expect(opsOf(server, "bindings.remove")).toHaveLength(0);
@@ -388,6 +387,7 @@ describe("the bot settings dialog's Triggers section", () => {
     const branch = await within(dialog).findByRole("textbox", {
       name: "Branch",
     });
+    expect(formSaveButton().disabled).toBe(true);
     fireEvent.change(branch, { target: { value: "release" } });
     await user.click(formSaveButton());
 
@@ -396,6 +396,7 @@ describe("the bot settings dialog's Triggers section", () => {
         within(dialog).queryByRole("group", { name: "Edit Linear trigger" }),
       ).toBeNull();
     });
+    expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
     expect(opsOf(server, "descriptors.list").length).toBeGreaterThan(0);
     expect(opsOf(server, "bindings.update")).toEqual([
       {
@@ -435,7 +436,7 @@ describe("the bot settings dialog's Triggers section", () => {
     expect(within(linear).getByText("Push")).toBeTruthy();
     expect(
       within(linear)
-        .getByRole("button", { name: "Edit" })
+        .getByRole("button", { name: "Edit repo:1" })
         .hasAttribute("disabled"),
     ).toBe(true);
     expect(
@@ -446,14 +447,11 @@ describe("the bot settings dialog's Triggers section", () => {
     ).toBeTruthy();
     expect(within(dialog).getByText("GitHub")).toBeTruthy();
     expect(within(dialog).getByText("octocat")).toBeTruthy();
-    await waitFor(() => {
-      expect(saveButton().disabled).toBe(false);
-    });
-    await user.click(saveButton());
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    // Nothing is held: the window closes without asking.
+    await user.keyboard("{Escape}");
 
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
     expect(opsOf(server, "bindings.remove")).toHaveLength(0);
     expect(opsOf(server, "bindings.update")).toHaveLength(0);
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
@@ -476,14 +474,11 @@ describe("the bot settings dialog's Triggers section", () => {
       within(dialog).queryByTestId("bot-trigger-service-linear"),
     ).toBeNull();
     expect(within(dialog).queryByText("Linear")).toBeNull();
-    await waitFor(() => {
-      expect(saveButton().disabled).toBe(false);
-    });
-    await user.click(saveButton());
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    // Nothing is held: the window closes without asking.
+    await user.keyboard("{Escape}");
 
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
     expect(opsOf(server, "bindings.remove")).toHaveLength(0);
     expect(opsOf(server, "bindings.update")).toHaveLength(0);
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
@@ -519,15 +514,16 @@ describe("the bot settings dialog's Triggers section", () => {
     openDialogAtTab(server, OWNER_ID, false, "triggers");
 
     const dialog = await screen.findByRole("dialog");
-    await editTriggerService(user, dialog, "linear");
-    await editTriggerService(user, dialog, "jira");
-    const linear = await within(dialog).findByTestId(
-      "bot-trigger-param-lt1-push-branch",
+    const linearService = await within(dialog).findByTestId(
+      "bot-trigger-service-linear",
     );
+    await user.click(
+      await within(linearService).findByRole("switch", { name: /^Pause / }),
+    );
+    await editTriggerService(user, dialog, "jira");
     const jira = await within(dialog).findByTestId(
       "bot-trigger-param-jt1-push-branch",
     );
-    fireEvent.change(linear, { target: { value: "release" } });
     fireEvent.change(jira, { target: { value: "held" } });
     server.state.optionsClosed = ["J1"];
     await act(async () => {
@@ -536,36 +532,27 @@ describe("the bot settings dialog's Triggers section", () => {
       });
     });
 
+    await within(dialog).findByTestId("bot-trigger-connectors-jira");
+    expect(
+      within(dialog).queryByTestId("bot-trigger-param-jt1-push-branch"),
+    ).toBeNull();
     await waitFor(() => {
-      expect(triggerInput("bot-trigger-param-jt1-push-branch").disabled).toBe(
-        true,
-      );
+      expect(saveTriggersButton().disabled).toBe(false);
     });
-    expect(triggerInput("bot-trigger-param-jt1-push-branch").value).toBe(
-      "held",
-    );
-    expect(triggerInput("bot-trigger-param-lt1-push-branch").value).toBe(
-      "release",
-    );
-    await user.click(saveButton());
+    await user.click(saveTriggersButton());
 
     expect(
       await screen.findByText("Couldn't save Triggers. Save again to retry."),
     ).toBeTruthy();
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
-    expect(opsOf(server, "bindings.update")).toEqual([
+    expect(opsOf(server, "bindings.state")).toMatchObject([
       {
-        op: "bindings.update",
-        binding: {
-          ...LINEAR_ROW,
-          triggers: [{ kind: "push", parameters: { branch: "release" } }],
-        },
+        op: "bindings.state",
+        write: { ...KEY, bindingId: "lt1", paused: true },
       },
     ]);
-    expect(triggerInput("bot-trigger-param-jt1-push-branch").value).toBe(
-      "held",
-    );
+    expect(opsOf(server, "bindings.update")).toEqual([]);
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
     expect(opsOf(server, "bindings.remove")).toHaveLength(0);
 
@@ -579,29 +566,28 @@ describe("the bot settings dialog's Triggers section", () => {
       expect(triggerInput("bot-trigger-param-jt1-push-branch").disabled).toBe(
         false,
       );
-      expect(saveButton().disabled).toBe(false);
+      expect(formSaveButton().disabled).toBe(false);
     });
     expect(triggerInput("bot-trigger-param-jt1-push-branch").value).toBe(
       "held",
     );
-    await user.click(saveButton());
+    await user.click(formSaveButton());
 
     await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+      expect(opsOf(server, "bindings.update")).toHaveLength(1);
     });
-    expect(opsOf(server, "bindings.update")).toHaveLength(2);
-    expect(opsOf(server, "bindings.update")[0]).toMatchObject({
-      op: "bindings.update",
-      binding: { id: "lt1", installKey: "L1" },
-    });
-    expect(opsOf(server, "bindings.update")[1]).toMatchObject({
-      op: "bindings.update",
-      binding: {
-        id: "jt1",
-        installKey: "J1",
-        triggers: [{ kind: "push", parameters: { branch: "held" } }],
+    await writesSettled();
+    expect(opsOf(server, "bindings.state")).toHaveLength(1);
+    expect(opsOf(server, "bindings.update")).toMatchObject([
+      {
+        op: "bindings.update",
+        binding: {
+          id: "jt1",
+          installKey: "J1",
+          triggers: [{ kind: "push", parameters: { branch: "held" } }],
+        },
       },
-    });
+    ]);
   });
 
   it("does not close a reopened dialog when an older save answers", async () => {
@@ -678,10 +664,9 @@ describe("the bot settings dialog's Triggers section", () => {
     dialogState.secondBot = true;
     host.methods.add("epic.setChatArchived");
     const server = createServer({ channels: [DISABLED_SLACK], bindings: [] });
-    const user = userEvent.setup();
     openDialogAtTab(server, OWNER_ID, false, "triggers");
 
-    await openArchiveConfirm(user);
+    await openArchiveConfirm();
     act(() => {
       openBotSettings(EPIC_ID, BOT_ID, null, null);
     });
@@ -700,7 +685,7 @@ describe("the bot settings dialog's Triggers section", () => {
     const user = userEvent.setup();
     openDialog(server, OWNER_ID, false);
 
-    await user.click(await openArchiveConfirm(user));
+    await user.click(await openArchiveConfirm());
     await waitFor(() => {
       expect(host.archived).toEqual([BOT_ID]);
     });
@@ -839,21 +824,29 @@ async function saveWithHeldAnswer(
   });
   fireEvent.change(branch, { target: { value: "old" } });
   await waitFor(() => {
-    expect(saveButton().disabled).toBe(false);
+    expect(saveTriggersButton().disabled).toBe(false);
   });
-  await user.click(saveButton());
+  await user.click(saveTriggersButton());
   await waitFor(() => {
     expect(opsOf(server, "bindings.update")).toHaveLength(1);
   });
   return { server, held };
 }
 
-/** Presses Archive bot; answers the confirm's action button. */
-async function openArchiveConfirm(user: UserEvent): Promise<HTMLElement> {
-  const archiveBot = await screen.findByRole("button", { name: "Archive bot" });
-  await waitFor(() => {
-    expect(archiveBot).toHaveProperty("disabled", false);
+/** Opens Archive bot's confirm; answers the confirm's action button. */
+async function openArchiveConfirm(): Promise<HTMLElement> {
+  act(() => {
+    openBotConfirm({
+      taskId: EPIC_ID,
+      botChatId: BOT_ID,
+      view: "archive",
+      opener: null,
+      releaseAnchor: null,
+    });
   });
-  await user.click(archiveBot);
-  return screen.findByRole("button", { name: "Archive" });
+  const archive = await screen.findByRole("button", { name: "Archive" });
+  await waitFor(() => {
+    expect(archive).toHaveProperty("disabled", false);
+  });
+  return archive;
 }

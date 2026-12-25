@@ -36,7 +36,7 @@ import {
 import { chatSchema } from "@traycer/protocol/persistence/epic/chat";
 import {
   approvalBlockSchema,
-  approvalBlockSchemaPreConnectorLine,
+  approvalBlockSchemaPreOutsideConversations,
   approvalBlockSchemaPreRequest,
   artifactOperationBlockSchema,
   artifactOperationBlockSchemaPreHtml,
@@ -51,6 +51,7 @@ import {
   fileChangeBlockSchema,
   fileChangeBlockSchemaPreRequest,
   interviewBlockSchema,
+  interviewBlockSchemaPreOutsideConversations,
   planBlockSchema,
   planSourceSchema,
   providerNoticeMetadataSchema,
@@ -58,6 +59,7 @@ import {
   steerBlockSchema,
   subAgentBlockSchema,
   textBlockSchema,
+  textBlockSchemaPreOutsideConversations,
   textBlockSchemaPreExternalReply,
   todoBlockSchema,
   toolCallBlockSchema,
@@ -66,8 +68,8 @@ import {
   toolCallBlockSchemaPreNextSteps,
   toolCallBlockSchemaPreSkillChange,
   toolCallBlockSchemaPreTriggerProposal,
-  toolCallBlockSchemaPreConnectorLine,
   toolCallBlockSchemaPreDeferredTriggerProposal,
+  toolCallBlockSchemaPreOutsideConversations,
   toolCallBlockSchemaPreFeedbackOrigin,
   toolCallBlockSchemaPreRemoteShell,
   toolCallBlockSchemaPreQuotedPerson,
@@ -156,6 +158,12 @@ export const openTextBlockSchema = lazySchema(() =>
 );
 export type OpenTextBlock = z.infer<typeof openTextBlockSchema>;
 
+const openTextBlockSchemaPreOutsideConversations = lazySchema(() =>
+  textBlockSchemaPreOutsideConversations.extend({
+    providerNotice: openProviderNoticeMetadataSchema.nullable().default(null),
+  }),
+);
+
 export const openTextBlockSchemaPreExternalReply = lazySchema(() =>
   textBlockSchemaPreExternalReply.extend({
     providerNotice: openProviderNoticeMetadataSchema.nullable().default(null),
@@ -199,7 +207,7 @@ export const openContentBlockSchemaPreHtml = lazySchema(() =>
     compactionBlockSchemaPreNotApplied,
     autonomousResumeBlockSchemaPreConversationMessage,
     openSteerBlockSchema,
-    interviewBlockSchema,
+    interviewBlockSchemaPreOutsideConversations,
     artifactOperationBlockSchemaPreHtml,
   ]),
 );
@@ -219,7 +227,7 @@ export const openContentBlockSchemaPreArtifact = lazySchema(() =>
     compactionBlockSchemaPreNotApplied,
     autonomousResumeBlockSchemaPreConversationMessage,
     openSteerBlockSchema,
-    interviewBlockSchema,
+    interviewBlockSchemaPreOutsideConversations,
     artifactOperationBlockSchema,
   ]),
 );
@@ -239,7 +247,7 @@ export const openContentBlockSchemaPreNotApplied = lazySchema(() =>
     compactionBlockSchemaPreNotApplied,
     autonomousResumeBlockSchemaPreConversationMessage,
     openSteerBlockSchema,
-    interviewBlockSchema,
+    interviewBlockSchemaPreOutsideConversations,
     artifactOperationBlockSchema,
   ]),
 );
@@ -260,7 +268,7 @@ export const openContentBlockSchemaPreFeedbackOrigin = lazySchema(() =>
     compactionBlockSchema,
     autonomousResumeBlockSchemaPreCodexGoal,
     openSteerBlockSchema,
-    interviewBlockSchema,
+    interviewBlockSchemaPreOutsideConversations,
     artifactOperationBlockSchema,
   ]),
 );
@@ -291,7 +299,18 @@ const openBlockOptionsAfterApproval = [
   compactionBlockSchema,
   autonomousResumeBlockSchemaPreCodexGoal,
   openSteerBlockSchema,
-  interviewBlockSchema,
+  interviewBlockSchemaPreOutsideConversations,
+  artifactOperationBlockSchema,
+] as const;
+/** The members after the approval that `1.67` through `1.70` ship: no answered message on a question. */
+const openBlockOptionsAfterApprovalPreOutsideConversations = [
+  todoBlockSchema,
+  openPlanBlockSchema,
+  errorBlockSchema,
+  compactionBlockSchema,
+  autonomousResumeBlockSchema,
+  openSteerBlockSchema,
+  interviewBlockSchemaPreOutsideConversations,
   artifactOperationBlockSchema,
 ] as const;
 const openBlockOptionsAfterApprovalLive = [
@@ -365,83 +384,83 @@ const openContentBlockSchemaPreExternalReply = lazySchema(() =>
     ...openBlockOptionsBeforeToolCall,
     toolCallBlockSchemaPreExternalReply,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchemaPreConnectorLine,
+    approvalBlockSchemaPreOutsideConversations,
     ...openBlockOptionsAfterApproval,
   ]),
 );
 const openContentBlockSchemaPreConnectorProposal = lazySchema(() =>
   z.discriminatedUnion("type", [
-    openTextBlockSchema,
+    openTextBlockSchemaPreOutsideConversations,
     reasoningBlockSchema,
     toolCallBlockSchemaPreConnectorProposal,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchemaPreConnectorLine,
+    approvalBlockSchemaPreOutsideConversations,
     ...openBlockOptionsAfterApproval,
   ]),
 );
 /** Open blocks `chat.subscribe@1.58` ships: the connector proposal, no next steps. */
 const openContentBlockSchemaPreNextSteps = lazySchema(() =>
   z.discriminatedUnion("type", [
-    openTextBlockSchema,
+    openTextBlockSchemaPreOutsideConversations,
     reasoningBlockSchema,
     toolCallBlockSchemaPreNextSteps,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchemaPreConnectorLine,
+    approvalBlockSchemaPreOutsideConversations,
     ...openBlockOptionsAfterApproval,
   ]),
 );
 /** Open blocks `chat.subscribe@1.59` and `@1.60` ship: the next steps, no skill change. */
 const openContentBlockSchemaPreSkillChange = lazySchema(() =>
   z.discriminatedUnion("type", [
-    openTextBlockSchema,
+    openTextBlockSchemaPreOutsideConversations,
     reasoningBlockSchema,
     toolCallBlockSchemaPreSkillChange,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchemaPreConnectorLine,
+    approvalBlockSchemaPreOutsideConversations,
     ...openBlockOptionsAfterApproval,
   ]),
 );
 /** Frozen for chat.subscribe 1.61. */
 const openContentBlockSchemaPreTriggerProposal = lazySchema(() =>
   z.discriminatedUnion("type", [
-    openTextBlockSchema,
+    openTextBlockSchemaPreOutsideConversations,
     reasoningBlockSchema,
     toolCallBlockSchemaPreTriggerProposal,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchemaPreConnectorLine,
+    approvalBlockSchemaPreOutsideConversations,
     ...openBlockOptionsAfterApproval,
   ]),
 );
 /** Open blocks `chat.subscribe@1.62` through `@1.66` ship: no Codex goal on a resume trigger. */
 const openContentBlockSchemaPreCodexGoal = lazySchema(() =>
   z.discriminatedUnion("type", [
-    openTextBlockSchema,
+    openTextBlockSchemaPreOutsideConversations,
     reasoningBlockSchema,
     toolCallBlockSchemaPreDeferredTriggerProposal,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchemaPreConnectorLine,
+    approvalBlockSchemaPreOutsideConversations,
     ...openBlockOptionsAfterApproval,
   ]),
 );
 const openContentBlockSchemaPreDeferredTriggerProposal = lazySchema(() =>
   z.discriminatedUnion("type", [
-    openTextBlockSchema,
+    openTextBlockSchemaPreOutsideConversations,
     reasoningBlockSchema,
     toolCallBlockSchemaPreDeferredTriggerProposal,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchemaPreConnectorLine,
-    ...openBlockOptionsAfterApprovalLive,
+    approvalBlockSchemaPreOutsideConversations,
+    ...openBlockOptionsAfterApprovalPreOutsideConversations,
   ]),
 );
-/** Open blocks `chat.subscribe@1.68` through `@1.70` ship: no `connectorLine`, no `answersEvent`. */
-const openContentBlockSchemaPreConnectorLine = lazySchema(() =>
+/** Open blocks `chat.subscribe@1.68` through `@1.70` ship: no post, line or answered message on a tool call. */
+const openContentBlockSchemaPreOutsideConversations = lazySchema(() =>
   z.discriminatedUnion("type", [
-    openTextBlockSchema,
+    openTextBlockSchemaPreOutsideConversations,
     reasoningBlockSchema,
-    toolCallBlockSchemaPreConnectorLine,
+    toolCallBlockSchemaPreOutsideConversations,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchemaPreConnectorLine,
-    ...openBlockOptionsAfterApprovalLive,
+    approvalBlockSchemaPreOutsideConversations,
+    ...openBlockOptionsAfterApprovalPreOutsideConversations,
   ]),
 );
 export const openContentBlockSchema = lazySchema(() =>
@@ -476,7 +495,7 @@ const openContentBlockSchemaPreConversationImages = lazySchema(() =>
     compactionBlockSchema,
     autonomousResumeBlockSchemaPreConversationImages,
     openSteerBlockSchema,
-    interviewBlockSchema,
+    interviewBlockSchemaPreOutsideConversations,
     artifactOperationBlockSchema,
   ]),
 );
@@ -500,7 +519,7 @@ export const openContentBlockSchemaPreConversationMessage = lazySchema(() =>
     compactionBlockSchema,
     autonomousResumeBlockSchemaPreConversationMessage,
     openSteerBlockSchema,
-    interviewBlockSchema,
+    interviewBlockSchemaPreOutsideConversations,
     artifactOperationBlockSchema,
   ]),
 );
@@ -521,7 +540,7 @@ export const openContentBlockSchemaPreFeedbackDraft = lazySchema(() =>
     compactionBlockSchema,
     autonomousResumeBlockSchemaPreConversationMessage,
     openSteerBlockSchema,
-    interviewBlockSchema,
+    interviewBlockSchemaPreOutsideConversations,
     artifactOperationBlockSchema,
   ]),
 );
@@ -547,7 +566,7 @@ export const openContentBlockSchemaPreDelivery = lazySchema(() =>
     compactionBlockSchemaPreNotApplied,
     autonomousResumeBlockSchemaPreConversationMessage,
     openSteerBlockSchema,
-    interviewBlockSchema,
+    interviewBlockSchemaPreOutsideConversations,
     artifactOperationBlockSchemaPreHtml,
   ]),
 );
@@ -845,11 +864,11 @@ export const openMessageSchemaPreDeferredTriggerProposal = lazySchema(() =>
   ]),
 );
 /** The open rows `chat.subscribe@1.68` through `@1.70` ship. */
-export const openMessageSchemaPreConnectorLine = lazySchema(() =>
+export const openMessageSchemaPreOutsideConversations = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchema,
     openAssistantMessageSchema.extend({
-      blocks: z.array(openContentBlockSchemaPreConnectorLine),
+      blocks: z.array(openContentBlockSchemaPreOutsideConversations),
     }),
   ]),
 );

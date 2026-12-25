@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { savedLandingSends } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/saved-landing-sends";
 import {
   DesktopStateTestAuthSession,
   DesktopStateTestMain,
@@ -275,8 +276,7 @@ it("retains a durable slot refusal until its descendant row is saved and its acc
     token: null,
   });
   await main.flush();
-  const path = join(main.directory, "landing-sends.json");
-  expect(await readFile(path, "utf8")).toContain('"returned":"slot"');
+  expect(savedLandingSends(main.directory)).toContain('"returned":"slot"');
   expect(sends.view().deliveries).toEqual([]);
   await sends.close();
   await main.quit();
@@ -296,7 +296,7 @@ it("retains a durable slot refusal until its descendant row is saved and its acc
   );
   harness.retirements = active;
   expect(active.view().deliveries).toEqual([]);
-  expect(await readFile(path, "utf8")).toContain('"returned":"slot"');
+  expect(savedLandingSends(main.directory)).toContain('"returned":"slot"');
 
   restarted.setSignedIn("account-b", "b@example.test");
   const unrelated = await openRenderer(restarted, active, "w2");
@@ -304,7 +304,7 @@ it("retains a durable slot refusal until its descendant row is saved and its acc
     unrelated.composer.readComposerDraftSnapshot(address).draftId,
   ).toBeNull();
   expect(active.view().deliveries).toEqual([]);
-  const row = await readFile(path, "utf8");
+  const row = savedLandingSends(main.directory);
   expect(row).toContain(messageId);
   expect(row).toContain("fix the login bug");
 
@@ -316,5 +316,5 @@ it("retains a durable slot refusal until its descendant row is saved and its acc
     MESSAGE_CONTENT,
   );
   expect(active.view().deliveries).toHaveLength(1);
-  expect(await readFile(path, "utf8")).not.toContain(messageId);
+  expect(savedLandingSends(main.directory)).not.toContain(messageId);
 });

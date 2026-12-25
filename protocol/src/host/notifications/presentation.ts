@@ -133,6 +133,11 @@ export function formatKnownHostNotificationPresentation(
         title,
         body: `${agentContext} • ${agentRequestStatus(entry.resolvedAt, known)}`,
       };
+    case "bot.service":
+      return {
+        title,
+        body: `${agentContext} • ${botServiceStatus(entry.resolvedAt, known)}`,
+      };
     case "host.operation.finished":
       return hostOperationFinishedPresentation(entry.outcome, common, known);
     // Host-composed title, agent-authored reason as the context. The reason is
@@ -991,6 +996,7 @@ export function hostOperationKnownCopy(
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
     // The browser park row's copy is composed above from the entry itself, not
     // from the payload arm: `reason` is the body's context, never a title.
@@ -1105,6 +1111,19 @@ function agentRequestStatus(
   );
 }
 
+function botServiceStatus(
+  resolvedAt: number | null,
+  known: HostNotificationKnownPayload | null,
+): string {
+  if (resolvedAt !== null) return "Answering again";
+  if (known?.kind !== "bot_service") return "Needs you";
+  if (known.cause === "credits") return "Out of credits";
+  const account = nonEmptyTitle(known.account);
+  return account === null
+    ? "Its sign-in ran out"
+    : `Sign-in to ${account} ran out`;
+}
+
 function knownPresentationContext(
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
@@ -1142,6 +1161,7 @@ function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
       return payload.taskTitle;
     case "worktree_deletion":
@@ -1199,6 +1219,7 @@ function knownAgentName(payload: HostNotificationKnownPayload): string | null {
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
@@ -1250,6 +1271,7 @@ function knownChatTitle(payload: HostNotificationKnownPayload): string | null {
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
       return payload.chatTitle;
     case "chat":
@@ -1314,6 +1336,7 @@ function knownStoppedReason(
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
@@ -1373,6 +1396,7 @@ function knownProviderId(
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
@@ -1451,6 +1475,7 @@ function knownUnverified(payload: HostNotificationKnownPayload): boolean {
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
@@ -1512,6 +1537,7 @@ function knownAgentStoppedPending(
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
