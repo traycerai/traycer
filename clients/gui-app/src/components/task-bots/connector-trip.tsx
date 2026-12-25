@@ -145,7 +145,7 @@ export function ConnectorTrip(props: {
   const name = connectorCatalogueName(catalogueId) ?? catalogueId;
   const page = useServicePage(props.hostId, catalogueId, name);
   const { environmentId, service } = page;
-  const environments = useEnvironmentListQuery(true);
+  const environments = useEnvironmentListQuery("at-once");
   const environment = environments.data?.environments.find(
     (entry) => entry.environmentId === environmentId,
   );
@@ -241,7 +241,8 @@ export function ConnectorTrip(props: {
       page.attempt?.state.kind === "failed" ? page.attempt.phase : null;
     props.onUnderWay({ environmentId: id, catalogueId });
   });
-  const ready = known || unknowable;
+  // While the list is read again, the failure is the last read's.
+  const ready = known || (unknowable && !environments.isFetching);
   const opened = useRef(false);
   useEffect(() => {
     if (!ready) return;

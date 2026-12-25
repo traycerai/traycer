@@ -221,7 +221,11 @@ function useTranscriptPlacement(
   const catalogueKnown = connectorCatalogueName(catalogueId) !== null;
   const asked =
     live && !dismissed && catalogueKnown && hostId !== null && client !== null;
-  const placement = useHostOwnEnvironment(client, hostId, asked);
+  const placement = useHostOwnEnvironment(
+    client,
+    hostId,
+    asked ? "at-once" : false,
+  );
   return proposalPlacementRead(asked, placement);
 }
 
@@ -375,7 +379,9 @@ function proposalPlacement(input: {
   return {
     environment,
     environmentId,
-    listEnabled: input.authorized && environmentId !== null,
+    // The card waits for this list, so one shown again asks for it at once.
+    listRead:
+      input.authorized && environmentId !== null ? ("at-once" as const) : false,
   };
 }
 
@@ -761,13 +767,13 @@ function LiveCard(
     props.catalogueId,
     props.environmentResolver,
   );
-  const { environment, environmentId, listEnabled } = proposalPlacement({
+  const { environment, environmentId, listRead } = proposalPlacement({
     livePlacement,
     placed,
     injected,
     authorized,
   });
-  const environments = useEnvironmentListQuery(listEnabled);
+  const environments = useEnvironmentListQuery(listRead);
   const connectorServices = useConnectorServices(environmentId);
   const services = useServicesSinceEnded(
     props.ended,

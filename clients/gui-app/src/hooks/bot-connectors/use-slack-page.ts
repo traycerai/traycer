@@ -61,7 +61,7 @@ export interface SlackPage {
 /** Slack's own page, opened from a bot's row and followed there. */
 export function useSlackPage(hostId: string, botChatId: string): SlackPage {
   const client = useHostClientForHostId(hostId);
-  const { environmentId } = useHostOwnEnvironment(client, hostId, true);
+  const { environmentId } = useHostOwnEnvironment(client, hostId, "at-once");
   const services = useConnectorServices(environmentId);
   const read = useRenderedConnectorServicesRead(services.answer);
   const row = services.data?.connectors.find(
