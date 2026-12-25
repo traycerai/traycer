@@ -6,8 +6,8 @@
  * launches that predate the listener. Capacitor can report a launch through
  * both paths and return it again when the WebView is recreated.
  *
- * Connector returns and the address of Webhook share this one launch read.
- * Each has its own `LinkTaker`.
+ * Connector returns, chat links and the address of Webhook share this one
+ * launch read. Each has its own `LinkTaker`.
  * Sign-in input is parsed by the shared `parseLinkLoginInput`, never by
  * hand: it already owns every accepted payload shape, and it is what makes a
  * non-payload URL fall out silently. That silence is deliberate — this flow is
@@ -45,7 +45,7 @@ export interface AppPluginSlice {
 
 /** Takes the addresses that are its own, and says whether it did. */
 export interface LinkTaker {
-  offer(url: string): boolean;
+  offer(url: string, arrival: "launch" | "open"): boolean;
 }
 
 /**
@@ -80,15 +80,16 @@ export class MobileLinkLoginDeepLinks implements ILinkLoginDeepLinkSource {
    * one sign-in shortcut, and the scan-in-app and typed-code paths are both
    * untouched.
    */
-  start(others: LinkTaker | null): void {
+  start(others: readonly LinkTaker[]): void {
     if (this.started) return;
     this.started = true;
-    const route = (url: string): void => {
-      if (!others?.offer(url)) this.offer(url);
+    const route = (url: string, arrival: "launch" | "open"): void => {
+      if (others.some((taker) => taker.offer(url, arrival))) return;
+      this.offer(url);
     };
     void this.plugin
       .addListener("appUrlOpen", (event) => {
-        route(event.url);
+        route(event.url, "open");
       })
       .catch(() => {
         console.warn("[mobile] appUrlOpen listener failed");
@@ -97,7 +98,7 @@ export class MobileLinkLoginDeepLinks implements ILinkLoginDeepLinkSource {
       .getLaunchUrl()
       .then((launch) => {
         if (launch !== undefined) {
-          route(launch.url);
+          route(launch.url, "launch");
         }
       })
       .catch(() => {

@@ -98,6 +98,10 @@ function isOn(row: HTMLElement): string | null {
   return within(row).getByRole("switch").getAttribute("aria-checked");
 }
 
+function closeWindow(user: UserEvent): Promise<void> {
+  return user.click(screen.getByRole("button", { name: "Close" }));
+}
+
 async function settled(): Promise<void> {
   await waitFor(() => {
     expect(dialogState.queryClient.isMutating()).toBe(0);
@@ -289,13 +293,13 @@ describe("a webhook's text", () => {
     expect(server.state.webhooks.webhooks[0].instruction).toBe("Mine");
   });
 
-  /** The dialog's Save, apart from the one in the webhook's row. */
-  function dialogSave(row: HTMLElement): HTMLButtonElement {
-    const [dialog] = screen
+  /** The Save of the other triggers, apart from the one in the webhook's row. */
+  function triggersSave(row: HTMLElement): HTMLButtonElement {
+    const [save] = screen
       .getAllByRole("button", { name: "Save" })
       .filter((button) => !row.contains(button));
-    if (!(dialog instanceof HTMLButtonElement)) throw new Error("Save");
-    return dialog;
+    if (!(save instanceof HTMLButtonElement)) throw new Error("Save");
+    return save;
   }
 
   /** Types in Alerts, open beside Backups. */
@@ -335,13 +339,7 @@ describe("a webhook's text", () => {
         await user.keyboard("{Escape}");
       },
     ],
-    [
-      "the dialog's Cancel",
-      (user) => {
-        const buttons = screen.getAllByRole("button", { name: "Cancel" });
-        return user.click(buttons[buttons.length - 1]);
-      },
-    ],
+    ["the window's X", (user) => closeWindow(user)],
   ];
 
   it.each(LEAVES)(
@@ -372,7 +370,7 @@ describe("a webhook's text", () => {
       ctrlKey: false,
     });
 
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await closeWindow(user);
 
     const question = await screen.findByTestId("confirm-destructive-dialog");
     await user.click(within(question).getByRole("button", { name: "Discard" }));
@@ -405,7 +403,7 @@ describe("a webhook's text", () => {
     expect(off("Ask in chat")).toBe(false);
   });
 
-  it("leaves a row usable during the dialog's own Save, and asks before that Save closes the settings", async () => {
+  it("leaves a row usable while the other triggers save, with what was typed in it", async () => {
     const held = deferred();
     const server = createServer({
       channels: [],
@@ -424,9 +422,9 @@ describe("a webhook's text", () => {
     fireEvent.change(textbox(row, "What to do"), {
       target: { value: "Half typed" },
     });
-    await waitFor(() => expect(dialogSave(row).disabled).toBe(false));
+    await waitFor(() => expect(triggersSave(row).disabled).toBe(false));
 
-    await user.click(dialogSave(row));
+    await user.click(triggersSave(row));
     await waitFor(() =>
       expect(opsOf(server, "bindings.update")).toHaveLength(1),
     );
@@ -436,8 +434,8 @@ describe("a webhook's text", () => {
     );
     expect(textbox(row, "What to do").readOnly).toBe(false);
     held.resolve();
-    const question = await screen.findByTestId("confirm-destructive-dialog");
-    expect(within(question).getByText("Discard changes?")).not.toBeNull();
+    await settled();
+    expect(textbox(row, "What to do").value).toBe("Half typed");
     expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
   });
 });
@@ -579,7 +577,7 @@ describe("when the edit right is lost while the settings are open", () => {
     const back = await rowNamed("Alerts");
     expect(textbox(back, "What to do").value).toBe(ALERTS.instruction);
     expect(within(back).queryByRole("button", { name: "Save" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await closeWindow(user);
     expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
     expect(useBotSettingsDialogStore.getState().target).toBeNull();
   });

@@ -112,7 +112,7 @@ describe("MobileLinkLoginDeepLinks", () => {
   it("replays a cold-start launch URL to a subscriber that arrives later", async () => {
     const app = fakeApp(PAYLOAD);
     const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-    deepLinks.start(null);
+    deepLinks.start([]);
     await app.launchRead;
 
     // The GUI mounts only now - after the host runtime has booted.
@@ -125,7 +125,7 @@ describe("MobileLinkLoginDeepLinks", () => {
   it("delivers a warm open straight to the subscriber", async () => {
     const app = fakeApp(undefined);
     const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-    deepLinks.start(null);
+    deepLinks.start([]);
     await app.launchRead;
     const received: string[] = [];
     deepLinks.onLinkLoginCode((delivery) => received.push(delivery.code));
@@ -138,7 +138,7 @@ describe("MobileLinkLoginDeepLinks", () => {
   it("still accepts the superseded traycer:// payload", async () => {
     const app = fakeApp(`traycer://link-login?code=${CODE}`);
     const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-    deepLinks.start(null);
+    deepLinks.start([]);
     await app.launchRead;
     const received: string[] = [];
     deepLinks.onLinkLoginCode((delivery) => received.push(delivery.code));
@@ -152,7 +152,7 @@ describe("MobileLinkLoginDeepLinks", () => {
     // a sign-in that was working.
     const app = fakeApp(PAYLOAD);
     const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-    deepLinks.start(null);
+    deepLinks.start([]);
     await app.launchRead;
     const received: string[] = [];
     deepLinks.onLinkLoginCode((delivery) => received.push(delivery.code));
@@ -165,7 +165,7 @@ describe("MobileLinkLoginDeepLinks", () => {
   it("drops every URL that is not a link-login payload, silently", async () => {
     const app = fakeApp(undefined);
     const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-    deepLinks.start(null);
+    deepLinks.start([]);
     await app.launchRead;
     const received: string[] = [];
     deepLinks.onLinkLoginCode((delivery) => received.push(delivery.code));
@@ -183,7 +183,7 @@ describe("MobileLinkLoginDeepLinks", () => {
   it("keeps only the newest code while nothing is subscribed", async () => {
     const app = fakeApp(undefined);
     const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-    deepLinks.start(null);
+    deepLinks.start([]);
     await app.launchRead;
 
     app.open(PAYLOAD);
@@ -207,7 +207,7 @@ describe("MobileLinkLoginDeepLinks", () => {
     try {
       const app = fakeApp(undefined);
       const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-      deepLinks.start(null);
+      deepLinks.start([]);
       await app.launchRead;
       const received: string[] = [];
       deepLinks.onLinkLoginCode((delivery) => received.push(delivery.code));
@@ -231,7 +231,7 @@ describe("MobileLinkLoginDeepLinks", () => {
     try {
       const app = fakeApp(undefined);
       const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-      deepLinks.start(null);
+      deepLinks.start([]);
       await app.launchRead;
       const received: LinkLoginDeepLinkDelivery[] = [];
       deepLinks.onLinkLoginCode((delivery) => received.push(delivery));
@@ -253,7 +253,7 @@ describe("MobileLinkLoginDeepLinks", () => {
   it("stops delivering to a disposed subscriber", async () => {
     const app = fakeApp(undefined);
     const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-    deepLinks.start(null);
+    deepLinks.start([]);
     await app.launchRead;
     const handler = vi.fn();
     const subscription = deepLinks.onLinkLoginCode(handler);
@@ -276,12 +276,57 @@ describe("MobileLinkLoginDeepLinks", () => {
     const deepLinks = new MobileLinkLoginDeepLinks(failing);
 
     try {
-      expect(() => deepLinks.start(null)).not.toThrow();
+      expect(() => deepLinks.start([])).not.toThrow();
       await bothWarnings.promise;
       expect(warn).toHaveBeenCalledTimes(2);
     } finally {
       warn.mockRestore();
     }
+  });
+
+  describe("other takers of an address", () => {
+    it("offers it to each in order, with how it arrived, until one takes it", async () => {
+      const launched = "traycer://fake/launched";
+      const opened = "traycer://fake/opened";
+      const app = fakeApp(launched);
+      const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
+      const offers: Array<[string, string, string]> = [];
+      const taker = (name: string, takes: boolean) => ({
+        offer: (url: string, arrival: "launch" | "open"): boolean => {
+          offers.push([name, url, arrival]);
+          return takes;
+        },
+      });
+
+      deepLinks.start([
+        taker("first", false),
+        taker("second", true),
+        taker("third", true),
+      ]);
+      await app.launchRead;
+      app.open(opened);
+
+      expect(offers).toEqual([
+        ["first", launched, "launch"],
+        ["second", launched, "launch"],
+        ["first", opened, "open"],
+        ["second", opened, "open"],
+      ]);
+    });
+
+    it("keeps a taken address from sign-in, and passes it one nobody took", async () => {
+      const app = fakeApp(PAYLOAD);
+      const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
+      const received: string[] = [];
+      deepLinks.onLinkLoginCode((delivery) => received.push(delivery.code));
+
+      deepLinks.start([{ offer: (url) => url === PAYLOAD }]);
+      await app.launchRead;
+      app.open(PAYLOAD);
+      app.open("https://traycer.ai/link?code=22222-33333");
+
+      expect(received).toEqual(["2222233333"]);
+    });
   });
 
   describe("connector return integration", () => {
@@ -294,7 +339,7 @@ describe("MobileLinkLoginDeepLinks", () => {
       const hasReturnScheme = vi.fn(() => registration.promise);
       const received: unknown[] = [];
 
-      deepLinks.start(returns);
+      deepLinks.start([returns]);
       const returned = returns.onConnectorReturn((delivery) =>
         received.push(delivery),
       );
@@ -330,7 +375,7 @@ describe("MobileLinkLoginDeepLinks", () => {
           received.push(delivery),
         );
 
-        deepLinks.start(returns);
+        deepLinks.start([returns]);
         if (openFirst) app.open(url);
         await app.launchRead;
         if (!openFirst) app.open(url);
@@ -348,7 +393,7 @@ describe("MobileLinkLoginDeepLinks", () => {
         hasReturnScheme: async () => ({ registered: true }),
       });
 
-      deepLinks.start(returns);
+      deepLinks.start([returns]);
       await app.launchRead;
       const received: unknown[] = [];
       const subscription = returns.onConnectorReturn((delivery) =>
@@ -370,7 +415,7 @@ describe("MobileLinkLoginDeepLinks", () => {
       const subscription = returns.onConnectorReturn((delivery) =>
         received.push(delivery),
       );
-      deepLinks.start(returns);
+      deepLinks.start([returns]);
       await app.launchRead;
 
       app.open(connectorReturnUrl(0x11));
@@ -459,7 +504,7 @@ describe("MobileLinkLoginDeepLinks", () => {
       const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
       try {
         returns.onConnectorReturn(connectorHandler);
-        deepLinks.start(returns);
+        deepLinks.start([returns]);
         await app.launchRead;
         deepLinks.onLinkLoginCode(codeHandler);
 
@@ -497,7 +542,7 @@ describe("MobileLinkLoginDeepLinks", () => {
       firstReturns.onConnectorReturn(firstReceive);
       const firstApp = fakeApp(undefined);
       const firstDeepLinks = new MobileLinkLoginDeepLinks(firstApp.plugin);
-      firstDeepLinks.start(firstReturns);
+      firstDeepLinks.start([firstReturns]);
       await firstApp.launchRead;
       firstApp.open(repeatedUrl);
       await firstWrite.promise;
@@ -521,7 +566,7 @@ describe("MobileLinkLoginDeepLinks", () => {
       );
       const restartedReceive = vi.fn();
       restartedReturns.onConnectorReturn(restartedReceive);
-      relaunchedDeepLinks.start(restartedReturns);
+      relaunchedDeepLinks.start([restartedReturns]);
       const registration = restartedReturns.checkRegistration({
         hasReturnScheme: async () => ({ registered: true }),
       });
@@ -548,7 +593,7 @@ describe("MobileLinkLoginDeepLinks", () => {
       });
       const app = fakeApp(undefined);
       const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-      deepLinks.start(returns);
+      deepLinks.start([returns]);
       await app.launchRead;
       app.open(connectorReturnUrl(0x41));
       expect(connectorHistory.write).not.toHaveBeenCalled();

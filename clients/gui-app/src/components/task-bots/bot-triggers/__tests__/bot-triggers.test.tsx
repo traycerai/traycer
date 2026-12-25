@@ -53,6 +53,7 @@ import {
   chooseOption,
   githubCards,
   saveButton,
+  nothingCanBeSent,
   branchInput,
   isChecked,
   branchValue,
@@ -479,15 +480,19 @@ describe("Triggers reads", () => {
       });
       await waitFor(() => {
         expect(
-          isChecked(
-            screen.getByTestId("bot-trigger-kind-new-sentry-issue.resolved"),
-          ),
-        ).toBe(false);
+          screen.queryByRole("group", { name: "New Sentry trigger" }),
+        ).toBeNull();
       });
+      const next = await openService("Sentry");
       expect(
-        screen.getByRole("combobox", { name: "Scope" }).textContent,
+        isChecked(
+          screen.getByTestId("bot-trigger-kind-new-sentry-issue.resolved"),
+        ),
+      ).toBe(false);
+      expect(
+        within(next).getByRole("combobox", { name: "Scope" }).textContent,
       ).toContain("All projects");
-      expect(saveButton().disabled).toBe(true);
+      expect(nothingCanBeSent()).toBe(true);
     },
   );
 
@@ -538,7 +543,7 @@ describe("Triggers reads", () => {
         name: "Connect GitHub (acme-org)",
       }).textContent,
     ).toContain("Connect");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
 
     expect(
       controlDisabled(screen.getByTestId("bot-trigger-kind-g2-binding-push")),
@@ -859,7 +864,7 @@ describe("Add by hand", () => {
 
     expect(isChecked(push)).toBe(false);
     expect(screen.getAllByRole("group", { name: /^New / })).toEqual([github]);
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
   });
 
   it.each([
@@ -972,7 +977,7 @@ describe("Add by hand", () => {
     });
     await user.click(event);
     expect(saveGateText()).toBe("blocked");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
 
     await user.click(event);
     expect(saveGateText()).toBe("open");
@@ -1020,7 +1025,7 @@ describe("Add by hand", () => {
         screen.queryByRole("combobox", { name: "Scope" })?.textContent,
       ).toBe(picker);
       expect(saveGateText()).toBe("blocked");
-      expect(saveButton().disabled).toBe(true);
+      expect(nothingCanBeSent()).toBe(true);
     },
   );
 
@@ -1046,7 +1051,7 @@ describe("Add by hand", () => {
 
     await waitFor(() => expect(scope.textContent).toBe(shown));
     expect(saveGateText()).toBe("open");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(only(server, "bindings.create")).toHaveLength(0);
   });
 
@@ -1081,7 +1086,7 @@ describe("Triggers reconnect", () => {
     ).toBe(true);
     expect(screen.getByRole("button", { name: "Connect Linear" })).toBeTruthy();
     expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(only(server, "options.list")).toHaveLength(0);
     expect(only(server, "bindings.create")).toHaveLength(0);
 
@@ -1296,7 +1301,7 @@ describe("Triggers reconnect", () => {
     await waitFor(() => {
       expect(only(server, "bindings.list")).toHaveLength(2);
     });
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(only(server, "bindings.update")).toHaveLength(0);
     expect(
       controlDisabled(
@@ -1347,7 +1352,7 @@ describe("Triggers reconnect", () => {
     await scopeLoaded("Linear");
     openCombobox("Scope");
     chooseOption("Repo One");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     await user.click(screen.getByRole("checkbox", { name: "Push" }));
     fireEvent.change(branchInput(), { target: { value: "main" } });
     expect(saveButton().disabled).toBe(false);
@@ -1356,10 +1361,10 @@ describe("Triggers reconnect", () => {
 
     expect(saveGateText()).toBe("open");
     await scopeLoaded("Linear");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     openCombobox("Scope");
     chooseOption("Repo One");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     await user.click(screen.getByRole("checkbox", { name: "Push" }));
     fireEvent.change(branchInput(), { target: { value: "main" } });
     expect(saveButton().disabled).toBe(false);

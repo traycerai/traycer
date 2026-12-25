@@ -17,6 +17,7 @@ import {
   toolCallBlock,
   transcripts,
 } from "./chat-subscribe-frame-fixtures";
+import { STAMPS } from "./outside-conversations-fixtures";
 
 const ENVELOPE = { hasBinaryPayload: false, epicId: "e", chatId: "c" } as const;
 const AT_171 = { major: 1, minor: 71 } as const;
@@ -141,6 +142,59 @@ describe("a webhook card below chat.subscribe@1.71", () => {
       expect(event).toHaveProperty("blockId", "hook-1");
     },
   );
+});
+
+describe("a chat with a webhook card and a post to a chat service", () => {
+  const bothRow = () =>
+    assistantRow([
+      toolCallBlock("hook-1", { webhook: STAMP }),
+      toolCallBlock("post-1", STAMPS),
+    ]);
+  const bothOnCompletion: ProjectedChatSubscribeServerFrame = {
+    kind: "blockDelta",
+    ...ENVELOPE,
+    event: { ...eventOf(completion(STAMP)), ...STAMPS },
+  };
+
+  it("arrives whole on 1.71", () => {
+    for (const frame of [liveSnapshot(bothRow()), rangeFrame(bothRow())]) {
+      const [blocks] = transcripts(
+        chatSubscribeV171.serverFrameSchema.parse(
+          projectChatServerFrameForVersion(frame, AT_171),
+        ),
+      );
+      expect(blocks).toMatchObject([
+        { blockId: "hook-1", webhook: STAMP },
+        { blockId: "post-1", ...STAMPS },
+      ]);
+    }
+    expect(
+      eventOf(
+        chatSubscribeV171.serverFrameSchema.parse(
+          projectChatServerFrameForVersion(bothOnCompletion, AT_171),
+        ),
+      ),
+    ).toMatchObject({ webhook: STAMP, ...STAMPS });
+  });
+
+  it("arrives on 1.70 as the post's tool call alone, with none of either's fields", () => {
+    const at170 = { major: 1, minor: 70 };
+    const { connectorPost, connectorLine, answersEvent, ...plain } =
+      toolCallBlock("post-1", STAMPS);
+    for (const frame of [liveSnapshot(bothRow()), rangeFrame(bothRow())]) {
+      const projected = projectChatServerFrameForVersion(frame, at170);
+      expect(transcripts(projected)).toEqual([[plain]]);
+      expect(
+        chatSubscribeV170.serverFrameSchema.safeParse(projected).success,
+      ).toBe(true);
+    }
+
+    const delta = projectChatServerFrameForVersion(bothOnCompletion, at170);
+    expect(delta).toEqual(completion(undefined));
+    expect(chatSubscribeV170.serverFrameSchema.safeParse(delta).success).toBe(
+      true,
+    );
+  });
 });
 
 describe("chat.subscribe@1.70's own schema", () => {

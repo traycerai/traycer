@@ -776,8 +776,8 @@ function Harness(props: MountOptions) {
       <BotTriggersSection
         controller={controller}
         bot={props.bot}
-        saveMode="button"
         webhooks={null}
+        onLeave={(close) => close()}
         projectOff={() => false}
         onConnectors={props.onConnectors}
       />
@@ -868,10 +868,23 @@ export async function githubCards(): Promise<
   return [first, second];
 }
 
+/**
+ * A button that sends the held trigger writes: the section's "Save" for a
+ * changed trigger, else a new trigger's "Add". Each sends them all.
+ */
 export function saveButton(): HTMLButtonElement {
-  const element = screen.getByRole("button", { name: "Save" });
+  const element =
+    screen.queryByRole("button", { name: "Save" }) ??
+    screen.getAllByRole("button", { name: "Add" })[0];
   if (!(element instanceof HTMLButtonElement)) throw new Error("Save");
   return element;
+}
+
+/** No "Add" or "Save" that is drawn can be pressed. */
+export function nothingCanBeSent(): boolean {
+  return screen
+    .queryAllByRole("button", { name: /^(Add|Save)$/ })
+    .every((button) => button.hasAttribute("disabled"));
 }
 
 export function namedInput(name: string): HTMLInputElement {

@@ -1,4 +1,5 @@
 import { bindDesktopAccountRetirement } from "../desktop-state/desktop-account-retirement";
+import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
 import { observeHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
@@ -410,6 +411,9 @@ interface BootState {
   // drained once the window phase exposes a renderer. Coalesced - the signal is
   // a payload-free nudge, so repeated cold-start arrivals collapse.
   pendingAuthReturnSignal: boolean;
+  /** The newest chat link that arrived before `openChatLink` was set. */
+  pendingChatLink: ChatLink | null;
+  openChatLink: ((link: ChatLink) => void) | null;
   bridge: RunnerIpcBridge | null;
 }
 
@@ -496,6 +500,8 @@ async function runTestStartupPhases(
     connectorReturns: new ConnectorReturnInbox(),
     webhookLinks: new WebhookLinkInbox(),
     pendingAuthReturnSignal: false,
+    pendingChatLink: null,
+    openChatLink: null,
     bridge: null,
   };
   testHooks.runPreReady();
@@ -521,6 +527,8 @@ async function runProductionStartupPhases(): Promise<DeferredStartupPlan> {
     connectorReturns: new ConnectorReturnInbox(),
     webhookLinks: new WebhookLinkInbox(),
     pendingAuthReturnSignal: false,
+    pendingChatLink: null,
+    openChatLink: null,
     bridge: null,
   };
 
@@ -689,6 +697,10 @@ export function runPreReady(state: BootState): void {
   registerDeepLinkHandling(
     () => deliverAuthReturnSignal(state),
     (delivery) => state.connectorReturns.receive(delivery),
+    (link) => {
+      if (state.openChatLink === null) state.pendingChatLink = link;
+      else state.openChatLink(link);
+    },
     () => state.webhookLinks.receive(),
   );
 }
@@ -2003,7 +2015,7 @@ function wireAppLifecycle(
   services: LifecycleServices,
   authorizeWindowTeardown: () => void,
 ): void {
-  const reopenForLink = (): void => {
+  const reopenWindow = (): void => {
     if (services.quitState.isQuitting()) return;
     if (services.windowRegistry.records().length === 0) {
       openWindowWithoutLiveWindow(services);
@@ -2018,13 +2030,24 @@ function wireAppLifecycle(
   state.connectorReturns.install(
     services.bridge,
     services.windowRegistry,
-    reopenForLink,
+    reopenWindow,
   );
   state.webhookLinks.install(
     services.bridge,
     services.windowRegistry,
-    reopenForLink,
+    reopenWindow,
   );
+  const openChatLink = (link: ChatLink): void => {
+    services.bridge.deliverChatLink(link);
+    if (services.windowRegistry.windowIdsByRecency().length === 0) {
+      reopenWindow();
+    }
+  };
+  state.openChatLink = openChatLink;
+  if (state.pendingChatLink !== null) {
+    openChatLink(state.pendingChatLink);
+    state.pendingChatLink = null;
+  }
 
   app.on("window-all-closed", () => {
     // macOS: keep the app alive so the dock / tray stays responsive.

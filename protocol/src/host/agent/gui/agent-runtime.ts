@@ -67,6 +67,11 @@ import {
   canCarryDeferredTrigger,
   deferredTriggerProposalStampSchema,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
+import {
+  answersEventSchema,
+  connectorLineSchema,
+  connectorPostStampSchema,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 
 export {
   agentFailureSchema,
@@ -488,12 +493,19 @@ const baseRuntimeEventFields = {
   parentBlockId: lazySchema(() => z.string().nullish()),
 } as const;
 
-export const textDeltaEventSchema = lazySchema(() =>
+/** The text delta `chat.subscribe@1.13` through `@1.70` ship. */
+export const textDeltaEventSchemaPreOutsideConversations = lazySchema(() =>
   z.object({
     ...baseRuntimeEventFields,
     type: z.literal("text.delta"),
     delta: z.string(),
     browserSession: browserSessionReferenceSchema.optional(),
+  }),
+);
+export const textDeltaEventSchema = lazySchema(() =>
+  textDeltaEventSchemaPreOutsideConversations.extend({
+    /** The outside message this text answers. One delta of a block is enough. */
+    answersEvent: answersEventSchema.optional().catch(undefined),
   }),
 );
 export type TextDeltaEvent = z.infer<typeof textDeltaEventSchema>;
@@ -682,11 +694,33 @@ export const toolCallCompletedEventSchemaPreDeferredTriggerProposal =
     }),
   );
 
-/** The event `chat.subscribe@1.68` through `@1.70` ship. */
-export const toolCallCompletedEventSchemaPreV171 = lazySchema(() =>
+/** Tool-call completion on `chat.subscribe@1.68` through `@1.70`: no webhook card, and nothing of a conversation outside Traycer beyond the reply stamp. */
+export const toolCallCompletedEventSchemaPreOutsideConversations = lazySchema(
+  () =>
+    toolCallCompletedEventSchemaPreDeferredTriggerProposal
+      .extend({
+        deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
+      })
+      .refine(
+        (value) =>
+          value.deferredTriggerProposal === undefined ||
+          canCarryDeferredTrigger(value),
+        "Expected a standalone deferred trigger proposal",
+      ),
+);
+
+export const toolCallCompletedEventSchema = lazySchema(() =>
   toolCallCompletedEventSchemaPreDeferredTriggerProposal
     .extend({
       deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
+      // What the call did in a conversation outside Traycer, host-stamped
+      // (`chat.subscribe@1.71`). Optional for the same reason as
+      // `quotedPersonMessage`.
+      connectorPost: connectorPostStampSchema.optional().catch(undefined),
+      connectorLine: connectorLineSchema.optional().catch(undefined),
+      answersEvent: answersEventSchema.optional().catch(undefined),
+      // The webhook this host-written card is about (`chat.subscribe@1.71`).
+      webhook: webhookStampSchema.optional(),
     })
     .refine(
       (value) =>
@@ -694,13 +728,6 @@ export const toolCallCompletedEventSchemaPreV171 = lazySchema(() =>
         canCarryDeferredTrigger(value),
       "Expected a standalone deferred trigger proposal",
     ),
-);
-
-export const toolCallCompletedEventSchema = lazySchema(() =>
-  toolCallCompletedEventSchemaPreV171.safeExtend({
-    /** The webhook this host-written card is about. */
-    webhook: webhookStampSchema.optional(),
-  }),
 );
 // Frozen through chat.subscribe@1.30.
 export const toolCallCompletedEventSchemaPreArtifact = lazySchema(() =>
@@ -1162,16 +1189,24 @@ const steerSubmittedEventSchemaPreReasonix = lazySchema(() =>
   }),
 );
 
+/** The question `chat.subscribe@1.7` through `@1.70` ship. */
+export const interviewRequestedEventSchemaPreOutsideConversations = lazySchema(
+  () =>
+    z.object({
+      ...baseRuntimeEventFields,
+      type: z.literal("interview.requested"),
+      toolName: z.string(),
+      title: z.string().optional(),
+      description: z.string().optional(),
+      questions: z.array(runtimeInterviewQuestionSchema),
+      input: z.unknown().optional(),
+      metadata: z.record(z.string(), z.unknown()).optional(),
+    }),
+);
 export const interviewRequestedEventSchema = lazySchema(() =>
-  z.object({
-    ...baseRuntimeEventFields,
-    type: z.literal("interview.requested"),
-    toolName: z.string(),
-    title: z.string().optional(),
-    description: z.string().optional(),
-    questions: z.array(runtimeInterviewQuestionSchema),
-    input: z.unknown().optional(),
-    metadata: z.record(z.string(), z.unknown()).optional(),
+  interviewRequestedEventSchemaPreOutsideConversations.extend({
+    /** The outside message this question is about. */
+    answersEvent: answersEventSchema.optional().catch(undefined),
   }),
 );
 export type InterviewRequestedEvent = z.infer<
@@ -2242,9 +2277,20 @@ function runtimeEventOptions<
   A extends
     | typeof artifactOperationEventSchema
     | typeof artifactOperationEventSchemaPreHtml,
->(toolCallCompleted: T, artifactOperation: A) {
+  D extends
+    | typeof textDeltaEventSchema
+    | typeof textDeltaEventSchemaPreOutsideConversations,
+  Q extends
+    | typeof interviewRequestedEventSchema
+    | typeof interviewRequestedEventSchemaPreOutsideConversations,
+>(
+  toolCallCompleted: T,
+  artifactOperation: A,
+  textDelta: D,
+  interviewRequested: Q,
+) {
   return [
-    textDeltaEventSchema,
+    textDelta,
     textCompletedEventSchema,
     reasoningDeltaEventSchema,
     reasoningCompletedEventSchema,
@@ -2261,7 +2307,7 @@ function runtimeEventOptions<
     compactionStartedEventSchema,
     compactionCompletedEventSchema,
     compactionErroredEventSchema,
-    interviewRequestedEventSchema,
+    interviewRequested,
     interviewResolvedEventSchema,
     interviewErroredEventSchema,
     subAgentStartedEventSchema,
@@ -2292,6 +2338,8 @@ export const runtimeEventSchemaV12 = lazySchema(() =>
     runtimeEventOptions(
       toolCallCompletedEventSchema,
       artifactOperationEventSchemaPreHtml,
+      textDeltaEventSchemaPreOutsideConversations,
+      interviewRequestedEventSchemaPreOutsideConversations,
     ),
   ),
 );
@@ -2300,9 +2348,20 @@ function runtimeEvents<
   T extends
     | typeof toolCallCompletedEventSchema
     | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal,
->(toolCallCompleted: T) {
+  D extends
+    | typeof textDeltaEventSchema
+    | typeof textDeltaEventSchemaPreOutsideConversations,
+  Q extends
+    | typeof interviewRequestedEventSchema
+    | typeof interviewRequestedEventSchemaPreOutsideConversations,
+>(toolCallCompleted: T, textDelta: D, interviewRequested: Q) {
   return [
-    ...runtimeEventOptions(toolCallCompleted, artifactOperationEventSchema),
+    ...runtimeEventOptions(
+      toolCallCompleted,
+      artifactOperationEventSchema,
+      textDelta,
+      interviewRequested,
+    ),
     workflowStartedEventSchema,
     workflowProgressEventSchema,
     workflowCompletedEventSchema,
@@ -2315,12 +2374,20 @@ function runtimeEvents<
 export const runtimeEventSchemaPreSandboxSetupProposal = lazySchema(() =>
   z.discriminatedUnion(
     "type",
-    runtimeEvents(toolCallCompletedEventSchemaPreSandboxSetupProposal),
+    runtimeEvents(
+      toolCallCompletedEventSchemaPreSandboxSetupProposal,
+      textDeltaEventSchemaPreOutsideConversations,
+      interviewRequestedEventSchemaPreOutsideConversations,
+    ),
   ),
 );
 export const runtimeEventSchema = lazySchema(() =>
   z.discriminatedUnion("type", [
-    ...runtimeEvents(toolCallCompletedEventSchema),
+    ...runtimeEvents(
+      toolCallCompletedEventSchema,
+      textDeltaEventSchema,
+      interviewRequestedEventSchema,
+    ),
     requestStampedEventSchema,
   ]),
 );
@@ -2335,7 +2402,7 @@ export type RuntimeEvent = z.infer<typeof runtimeEventSchema>;
 // event must not silently join a line that has shipped peers.
 export const runtimeEventSchemaPreDisplayFacts = lazySchema(() =>
   z.discriminatedUnion("type", [
-    textDeltaEventSchema,
+    textDeltaEventSchemaPreOutsideConversations,
     textCompletedEventSchema,
     reasoningDeltaEventSchema,
     reasoningCompletedEventSchema,
@@ -2352,7 +2419,7 @@ export const runtimeEventSchemaPreDisplayFacts = lazySchema(() =>
     compactionStartedEventSchema,
     compactionCompletedEventSchema,
     compactionErroredEventSchemaPreNotApplied,
-    interviewRequestedEventSchema,
+    interviewRequestedEventSchemaPreOutsideConversations,
     interviewResolvedEventSchema,
     interviewErroredEventSchema,
     subAgentStartedEventSchema,
@@ -2389,7 +2456,7 @@ export const runtimeEventSchemaPreDisplayFacts = lazySchema(() =>
 // for the reason `runtimeEventSchemaPreImage` gives.
 export const runtimeEventSchemaPreMcpApp = lazySchema(() =>
   z.discriminatedUnion("type", [
-    textDeltaEventSchema,
+    textDeltaEventSchemaPreOutsideConversations,
     textCompletedEventSchema,
     reasoningDeltaEventSchema,
     reasoningCompletedEventSchema,
@@ -2406,7 +2473,7 @@ export const runtimeEventSchemaPreMcpApp = lazySchema(() =>
     compactionStartedEventSchema,
     compactionCompletedEventSchema,
     compactionErroredEventSchemaPreNotApplied,
-    interviewRequestedEventSchema,
+    interviewRequestedEventSchemaPreOutsideConversations,
     interviewResolvedEventSchema,
     interviewErroredEventSchema,
     subAgentStartedEventSchema,
@@ -2459,7 +2526,7 @@ export const runtimeEventSchemaPreBrowser = lazySchema(() =>
     compactionStartedEventSchema,
     compactionCompletedEventSchema,
     compactionErroredEventSchemaPreNotApplied,
-    interviewRequestedEventSchema,
+    interviewRequestedEventSchemaPreOutsideConversations,
     interviewResolvedEventSchema,
     interviewErroredEventSchema,
     subAgentStartedEventSchema,
@@ -2696,7 +2763,7 @@ export const runtimeEventSchemaPreFallback = lazySchema(() =>
     compactionStartedEventSchema,
     compactionCompletedEventSchema,
     compactionErroredEventSchemaPreNotApplied,
-    interviewRequestedEventSchema,
+    interviewRequestedEventSchemaPreOutsideConversations,
     interviewResolvedEventSchema,
     interviewErroredEventSchema,
     subAgentStartedEventSchema,

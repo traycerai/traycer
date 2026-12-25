@@ -44,7 +44,7 @@ type ConnectedSlackApp = Extract<
 
 /**
  * A bot's own Slack app: all of its row to the right of the mark and name.
- * The switch applies at once; the editor's Save has no part in it.
+ * The switch applies at once.
  */
 export function SlackAppChannel(props: {
   readonly slackApp: BotSlackApp;

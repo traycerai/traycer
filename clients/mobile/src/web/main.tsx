@@ -58,6 +58,7 @@ import { attachBuildAndPhoneDetails, sentryInitOptions } from "../sentry";
 import { MobileDeviceDescriber } from "../device-describer";
 import { MobileFileSave, supportsDirectDownload } from "../file-save";
 import { MobileLinkCodeScanner } from "../link-code-scanner";
+import { MobileChatLinks } from "../chat-links";
 import { MobileLinkLoginDeepLinks } from "../link-login-deep-links";
 import { MobileWebhookLinks } from "../webhook-links";
 import { MobileHaptics, TouchFeedback } from "../haptics";
@@ -335,11 +336,17 @@ function bootstrap(): void {
   const webhookLinks = Capacitor.isNativePlatform()
     ? new MobileWebhookLinks(config.returnScheme)
     : null;
-  linkLoginDeepLinks?.start({
-    offer: (url) =>
-      webhookLinks?.offer(url) === true ||
-      connectorReturns?.offer(url) === true,
-  });
+  const chatLinks =
+    pushRegistration === null
+      ? null
+      : new MobileChatLinks(config.returnScheme, (link) =>
+          pushRegistration.emitClick(link),
+        );
+  linkLoginDeepLinks?.start(
+    [webhookLinks, chatLinks, connectorReturns].filter(
+      (taker) => taker !== null,
+    ),
+  );
   // The probe gates connector returns only. Sign-in and mounting the GUI
   // must still work if the native bridge never answers.
   void connectorReturns?.checkRegistration(AuthSession);

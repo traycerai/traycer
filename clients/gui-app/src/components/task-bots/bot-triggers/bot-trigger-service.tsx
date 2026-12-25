@@ -374,7 +374,43 @@ function NewTrigger(props: {
           rest.controller.setNewTriggers(rest.draftKey, triggers)
         }
       />
+      <TriggerSaveButton
+        controller={rest.controller}
+        label="Add"
+        onSaved={() => rest.controller.setAdding(null)}
+      />
     </div>
+  );
+}
+
+/** Sends the trigger edits. */
+export function TriggerSaveButton(props: {
+  readonly controller: BotTriggersController;
+  readonly label: "Add" | "Save";
+  readonly onSaved: (() => void) | null;
+}) {
+  const { controller, onSaved } = props;
+  return (
+    <Button
+      type="button"
+      size="sm"
+      className="self-end"
+      disabled={!controller.canSave || controller.saving}
+      onClick={() => {
+        void controller.save().then((result) => {
+          if (result === "saved") onSaved?.();
+        });
+      }}
+    >
+      {props.label}
+      {controller.saving ? (
+        <AgentSpinningDots
+          className="ml-1"
+          testId="bot-triggers-save-spinner"
+          variant={undefined}
+        />
+      ) : null}
+    </Button>
   );
 }
 

@@ -5,7 +5,10 @@ import type {
   ConnectorBindingDetails,
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
-import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
+import {
+  BotTriggerService,
+  TriggerSaveButton,
+} from "@/components/task-bots/bot-triggers/bot-trigger-service";
 import { TriggerServiceList } from "@/components/task-bots/bot-triggers/trigger-service-list";
 import {
   BotWebhookRequests,
@@ -17,7 +20,9 @@ import type { BotWebhooksForm } from "@/components/task-bots/bot-triggers/webhoo
 import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { bindingDirty } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
+  hasNewDraftEdit,
   serviceDraftKey,
   type BotTriggersController,
   type PickedTriggerService,
@@ -28,9 +33,10 @@ export function BotTriggersSection(props: {
   readonly controller: BotTriggersController;
   /** Null for a bot the server does not know. */
   readonly webhooks: BotWebhooksForm | null;
+  /** Asks to close the settings with `close`, for a chat a webhook leads to. */
+  readonly onLeave: (close: () => void) => void;
   readonly bot: ConnectorBotKey | null;
   readonly sandboxRemoved?: boolean;
-  readonly saveMode: "button" | "none";
   /** Whether a trigger's GitLab project is off the Connectors list. */
   readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
   readonly onConnectors: (provider: ConnectorProviderId) => void;
@@ -40,12 +46,24 @@ export function BotTriggersSection(props: {
   const sandboxRemoved = props.sandboxRemoved === true;
   const bot = props.bot;
   const justPicked = useRef<string | null>(null);
-  const showSave = props.saveMode === "button" && controller.phase === "ready";
+  const changed = controller.bindings.some((binding) =>
+    controller.drafts.some(
+      (draft) => draft.bindingId === binding.id && bindingDirty(draft, binding),
+    ),
+  );
+  const onlyAdding =
+    !changed && Object.values(controller.newDrafts).some(hasNewDraftEdit);
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
   if (webhooks !== null && webhooks.requestsOf !== null) {
-    return <BotWebhookRequests form={webhooks} webhook={webhooks.requestsOf} />;
+    return (
+      <BotWebhookRequests
+        form={webhooks}
+        webhook={webhooks.requestsOf}
+        onLeave={props.onLeave}
+      />
+    );
   }
   return (
     <section
@@ -94,7 +112,7 @@ export function BotTriggersSection(props: {
       {webhooks === null ? null : (
         <>
           <WebhookAddFailure form={webhooks} />
-          <BotWebhooks form={webhooks} />
+          <BotWebhooks form={webhooks} onLeave={props.onLeave} />
         </>
       )}
       {bot !== null
@@ -118,40 +136,19 @@ export function BotTriggersSection(props: {
             />
           ))
         : null}
-      {showSave ? <SaveTriggers controller={controller} /> : null}
-    </section>
-  );
-}
-
-function SaveTriggers(props: { readonly controller: BotTriggersController }) {
-  const { controller } = props;
-  return (
-    <>
       {controller.saveFailed ? (
         <p className="text-ui-xs text-destructive">
-          Couldn't save Triggers. Save again to retry.
+          Couldn't save Triggers. {onlyAdding ? "Add" : "Save"} again to retry.
         </p>
       ) : null}
-      <Button
-        type="button"
-        size="sm"
-        disabled={!controller.canSave || controller.saving}
-        data-testid="bot-triggers-save"
-        onClick={() => {
-          void controller.save();
-        }}
-      >
-        {controller.saving ? (
-          <AgentSpinningDots
-            className={undefined}
-            testId="bot-triggers-save-spinner"
-            variant={undefined}
-            tone="inherit"
-          />
-        ) : null}
-        Save
-      </Button>
-    </>
+      {changed ? (
+        <TriggerSaveButton
+          controller={controller}
+          label="Save"
+          onSaved={null}
+        />
+      ) : null}
+    </section>
   );
 }
 

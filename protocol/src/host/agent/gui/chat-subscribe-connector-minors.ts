@@ -62,9 +62,19 @@ export const CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR = 69;
 export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
 
 /**
- * What the connectors add to a tool call block and to its
- * `tool_call.completed`, each an optional key:
- * - `webhook`: the card of a webhook the bot asked for or showed. The host
- *   writes it on a block of its own, so a line below is sent no such block.
+ * Conversations outside Traycer in a bot's own chat. A message from one names
+ * its place, says what happened there (`note`), carries what a trigger brought
+ * (`event`) and whether the work on it is over (`ended`). A tool call carries
+ * the post it made (`connectorPost`), its quiet line (`connectorLine`) and the
+ * message it answers (`answersEvent`), which the bot's own text and a question
+ * carry too. A permission request carries the change it is for (`change`,
+ * `listening`), and a proposal card whether it adds the bot itself (`channel`),
+ * who gets the events (`to`) and why it is asked for (`heldBecause`). Below it
+ * the host deletes the three keys on blocks; an older reader drops the others
+ * itself.
+ *
+ * A tool call may also be the card of a webhook the bot asked for or showed
+ * (`webhook`). The host writes it on a block of its own, so a line below is
+ * sent no such block.
  */
-export const CHAT_SUBSCRIBE_CONNECTOR_CARDS_MINOR = 71;
+export const CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR = 71;

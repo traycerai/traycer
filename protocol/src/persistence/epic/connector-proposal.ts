@@ -5,12 +5,27 @@ import {
 import { z } from "zod";
 import { triggerInstallSnapshotSchema } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { connectorReceiverSchema } from "@traycer/protocol/persistence/epic/outside-conversation";
 
 export const connectorProposalStampSchema = lazySchema(() =>
   z.object({
     catalogueId: z.string().min(1).max(128),
     reason: z.string().min(1).max(300),
     dismissed: z.boolean(),
+    /**
+     * The proposal is to add this bot itself to the service, so the card is the
+     * bot's row there. `asked` until the bot is in it; `added` keeps the name
+     * people see there and the link that opens it, for the closed card. Absent:
+     * a proposal to connect the service.
+     */
+    channel: z
+      .object({
+        state: z.enum(["asked", "added"]),
+        name: z.string().nullable(),
+        url: z.string().nullable(),
+      })
+      .optional()
+      .catch(undefined),
   }),
 );
 
@@ -24,6 +39,20 @@ export const triggerProposalStampSchema = lazySchema(() =>
     ...triggerProposalInputSchema.shape,
     installSnapshot: triggerInstallSnapshotSchema,
     dismissed: z.boolean(),
+    /** Who would get its events: `bot`, or a worker or thread. Absent: not said. */
+    to: z
+      .union([z.literal("bot"), connectorReceiverSchema])
+      .optional()
+      .catch(undefined),
+    /**
+     * Why a person has to answer: one stopped this trigger before (`paused`,
+     * `turned_down`), or the bot may not set up triggers in this service by
+     * itself yet (`allow`).
+     */
+    heldBecause: z
+      .enum(["paused", "turned_down", "allow"])
+      .optional()
+      .catch(undefined),
   }),
 );
 export type TriggerProposalStamp = z.infer<typeof triggerProposalStampSchema>;
@@ -68,6 +97,8 @@ export function canCarryDeferredTrigger(
     value.feedbackDraftOrigin === undefined &&
     value.nextSteps === undefined &&
     value.externalReply === undefined &&
+    value.connectorPost === undefined &&
+    value.connectorLine === undefined &&
     value.quotedPersonMessage === undefined &&
     value.personReaction === undefined
   );

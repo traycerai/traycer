@@ -97,12 +97,10 @@ export type BotTriggerSaveResult =
   | "unavailable"
   | "idle";
 
-/** One field's write on the bot settings Save; answers whether it landed. */
+/** One field's write in the Edit bot window; answers whether it landed. */
 export type BotSettingsFieldWrite = {
   readonly field: string;
   readonly write: () => Promise<boolean>;
-  /** Called after the Save's last write. */
-  readonly reread: () => Promise<void>;
 };
 
 const TRIGGERS_FIELD = "Triggers";
@@ -119,10 +117,11 @@ export type BotTriggersController = {
   readonly drafts: readonly ExistingBindingDraft[];
   readonly newDrafts: Readonly<Record<string, NewTriggerDraft>>;
   readonly saving: boolean;
+  /** An edit has not been sent, whether or not it can be yet. */
+  readonly held: boolean;
   readonly canSave: boolean;
   /**
-   * Save closes the settings dialog. Keep it off while an edit is incomplete
-   * or waiting on a read.
+   * An edit is incomplete or waiting on a read.
    */
   readonly saveBlocked: boolean;
   readonly discardUnavailableEdits: (() => void) | null;
@@ -305,8 +304,8 @@ export function useBotTriggers(input: {
   const update = (change: (current: Held) => Held): void => {
     setHeld((current) => change(ownsHeld(current, stamp, viewer.client)));
   };
-  const save = (): Promise<BotTriggerSaveResult> =>
-    runSave({
+  const save = async (): Promise<BotTriggerSaveResult> => {
+    const result = await runSave({
       savingRef,
       saveOwnerRef,
       saveGenerationRef,
@@ -329,6 +328,9 @@ export function useBotTriggers(input: {
       now,
       newId,
     });
+    void rereadGitlabProjects(queryClient, draft);
+    return result;
+  };
 
   return {
     phase: read.phase,
@@ -347,6 +349,7 @@ export function useBotTriggers(input: {
     drafts: shown,
     newDrafts: read.phase === "ready" ? draft.newDrafts : {},
     saving,
+    held: holdsEdit(draft, read.owned),
     canSave,
     saveBlocked,
     discardUnavailableEdits,
@@ -362,7 +365,6 @@ export function useBotTriggers(input: {
           {
             field: TRIGGERS_FIELD,
             write: async () => (await save()) === "saved",
-            reread: () => rereadGitlabProjects(queryClient, draft),
           },
         ]
       : [],
@@ -807,18 +809,24 @@ function sectionSaveState(input: {
   ) {
     return { canSave: !input.saving, saveBlocked: false };
   }
-  // A failed options read can hide a checked event before a scope was chosen.
-  const saveBlocked =
+  return { canSave: false, saveBlocked: holdsEdit(held, ready ? owned : []) };
+}
+
+/** A row that is not listed may still take its edit, so the edit counts. */
+function holdsEdit(
+  held: Held,
+  listed: readonly ConnectorBindingDetails[],
+): boolean {
+  return (
     Object.values(held.newDrafts).some(hasNewDraftEdit) ||
     Object.entries(held.touches).some(([id, touch]) => {
-      if (!ready) return true;
-      const binding = owned.find((row) => row.id === id);
+      const binding = listed.find((row) => row.id === id);
       return (
         binding === undefined ||
         bindingDirty(applyBindingTouch(binding, touch), binding)
       );
-    });
-  return { canSave: false, saveBlocked };
+    })
+  );
 }
 
 function unavailableRecovery(input: {
@@ -1198,10 +1206,7 @@ async function settleWritten(
   mine: () => boolean,
 ): Promise<void> {
   const landed = outcome === "saved" || outcome === "partial";
-  if (mine()) {
-    if (landed) input.setSaveFailed(false);
-    else if (outcome !== "idle") input.setSaveFailed(true);
-  }
+  if (mine() && outcome !== "idle") input.setSaveFailed(outcome !== "saved");
   if ((landed && mine()) || target.cacheBehind.current) {
     await refreshBindings(target);
   }

@@ -250,6 +250,42 @@ function withSkillChange(change: ToolCallSkillChange | undefined): {
   return change === undefined ? {} : { skillChange: change };
 }
 
+type OutsideStamps = Pick<
+  Extract<RuntimeEvent, { type: "tool_call.completed" }>,
+  "connectorPost" | "connectorLine" | "answersEvent"
+>;
+
+/** The outside message a block answers, only when there is one. */
+function withAnswersEvent(
+  answersEvent: OutsideStamps["answersEvent"],
+): Pick<OutsideStamps, "answersEvent"> {
+  return answersEvent === undefined ? {} : { answersEvent };
+}
+
+/**
+ * What the call did in a conversation outside Traycer: each key only when there
+ * is one. A `checking` that arrives after its post was confirmed changes
+ * nothing.
+ */
+function withOutsideStamps(
+  stamps: OutsideStamps,
+  known: OutsideStamps["connectorPost"],
+): OutsideStamps {
+  const late =
+    known?.status === "posted" &&
+    stamps.connectorPost?.status === "checking" &&
+    known.sendId === stamps.connectorPost.sendId;
+  return {
+    ...(stamps.connectorPost === undefined || late
+      ? {}
+      : { connectorPost: stamps.connectorPost }),
+    ...(stamps.connectorLine === undefined
+      ? {}
+      : { connectorLine: stamps.connectorLine }),
+    ...withAnswersEvent(stamps.answersEvent),
+  };
+}
+
 // THE single rule for how a turn's terminal outcome maps to the status its
 // still-open action blocks adopt. Every layer that has to finalize in-flight
 // blocks (this accumulator, the host's `finishActiveTurn` belt, the GUI
@@ -992,6 +1028,7 @@ function reduceEvent(
           ...(event.browserSession === undefined
             ? {}
             : { browserSession: event.browserSession }),
+          ...withAnswersEvent(event.answersEvent),
           timestamp: event.timestamp,
         };
         return replaceBlock(blocks, event.blockId, updated);
@@ -1008,6 +1045,7 @@ function reduceEvent(
           ...(event.browserSession === undefined
             ? {}
             : { browserSession: event.browserSession }),
+          ...withAnswersEvent(event.answersEvent),
           providerNotice: null,
         },
       ];
@@ -1239,6 +1277,7 @@ function reduceEvent(
           ),
           ...withNextSteps(event.nextSteps ?? existing.nextSteps),
           ...withSkillChange(event.skillChange ?? existing.skillChange),
+          ...withOutsideStamps(event, existing.connectorPost),
           ...(event.externalReply === undefined
             ? {}
             : {
@@ -1300,6 +1339,7 @@ function reduceEvent(
           ...withPersonReaction(event.personReaction),
           ...withNextSteps(event.nextSteps),
           ...withSkillChange(event.skillChange),
+          ...withOutsideStamps(event, undefined),
           ...(event.externalReply === undefined
             ? {}
             : { externalReply: event.externalReply }),
@@ -1789,13 +1829,15 @@ function reduceEvent(
                 ? [...event.questions]
                 : existing.questions,
             metadata: existing.metadata ?? nullableMetadata(event.metadata),
+            ...withAnswersEvent(existing.answersEvent ?? event.answersEvent),
           };
           const framingUnchanged =
             enriched.toolName === existing.toolName &&
             enriched.title === existing.title &&
             enriched.description === existing.description &&
             enriched.questions === existing.questions &&
-            enriched.metadata === existing.metadata;
+            enriched.metadata === existing.metadata &&
+            enriched.answersEvent === existing.answersEvent;
           return framingUnchanged
             ? blocks
             : replaceBlock(blocks, event.blockId, enriched);
@@ -1809,6 +1851,7 @@ function reduceEvent(
           questions: [...event.questions],
           metadata: event.metadata ?? existing.metadata,
           timestamp: event.timestamp,
+          ...withAnswersEvent(event.answersEvent),
         };
         return replaceBlock(blocks, event.blockId, updated);
       }
@@ -1825,6 +1868,7 @@ function reduceEvent(
           description: nullableString(event.description),
           questions: [...event.questions],
           metadata: nullableMetadata(event.metadata),
+          ...withAnswersEvent(event.answersEvent),
         },
       ];
     }

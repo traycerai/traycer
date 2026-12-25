@@ -51,6 +51,7 @@ import {
   openCombobox,
   chooseOption,
   saveButton,
+  nothingCanBeSent,
   branchInput,
   isChecked,
   branchValue,
@@ -87,7 +88,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     await waitFor(() => {
       expect(branchInput().value).toBe("main");
     });
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(saveGateText()).toBe("open");
     expect(only(server, "bindings.update")).toHaveLength(0);
   });
@@ -188,7 +189,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
 
     rerender(BASE);
     await scopeLoaded("Linear");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(
       screen.getByRole("combobox", { name: "Scope" }).textContent,
     ).not.toContain("Repo One");
@@ -285,7 +286,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
       true,
     );
     expect(screen.getByTestId("bot-trigger-connectors-linear")).toBeTruthy();
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(only(server, "bindings.update")).toHaveLength(0);
     expect(only(server, "options.list").at(-1)?.query.cursor).toBe("next");
 
@@ -309,7 +310,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     fireEvent.change(branchInput(), { target: { value: "topic" } });
     fireEvent.change(branchInput(), { target: { value: "main" } });
     expect(branchInput().value).toBe("main");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
 
     server.state.bindings = [
       {
@@ -325,7 +326,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     await waitFor(() => {
       expect(branchInput().value).toBe("dev");
     });
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(only(server, "bindings.update")).toHaveLength(0);
   });
 
@@ -339,7 +340,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     expect(isChecked(screen.getByTestId("bot-trigger-kind-b1-push"))).toBe(
       true,
     );
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
 
     server.state.bindings = [
       {
@@ -358,7 +359,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     expect(isChecked(screen.getByTestId("bot-trigger-kind-b1-push"))).toBe(
       true,
     );
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(only(server, "bindings.update")).toHaveLength(0);
   });
 
@@ -380,7 +381,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     expect(
       within(service).queryByRole("button", { name: "Remove" }),
     ).toBeNull();
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(saveGateText()).toBe("open");
     expect(only(server, "bindings.update")).toHaveLength(0);
   });
@@ -727,7 +728,7 @@ describe("Triggers page, save, and conflict races", () => {
     await waitFor(() => {
       expect(branchInput().value).toBe("main");
     });
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(only(server, "bindings.update")).toHaveLength(1);
     expect(only(server, "bindings.create")).toHaveLength(0);
   });
@@ -829,7 +830,7 @@ describe("Triggers page, save, and conflict races", () => {
       screen.queryByText("Couldn't save Triggers. Save again to retry."),
     ).toBeNull();
     expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
   });
 
   it("keeps a new edit when an older save retires after the same sign-in returns", async () => {

@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { ChevronRight, Webhook } from "lucide-react";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
 import type { BotWebhooksForm } from "@/components/task-bots/bot-triggers/webhook/use-bot-webhooks-form";
 import { webhookOutcomeOf } from "@/components/task-bots/bot-triggers/webhook/use-webhook-actions";
@@ -27,8 +28,14 @@ import { computerNameFromLabel } from "@/lib/host/host-name";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 
+/** Closes the settings with `close`, once nothing unsaved is lost by it. */
+type LeaveSettings = (close: () => void) => void;
+
 /** The bot's webhooks among its triggers. */
-export function BotWebhooks(props: { readonly form: BotWebhooksForm }) {
+export function BotWebhooks(props: {
+  readonly form: BotWebhooksForm;
+  readonly onLeave: LeaveSettings;
+}) {
   const { form } = props;
   const list = useRef<HTMLDivElement | null>(null);
   const host = useHostDirectoryEntry(form.hostId);
@@ -42,6 +49,7 @@ export function BotWebhooks(props: { readonly form: BotWebhooksForm }) {
           webhook={webhook}
           computer={computer}
           form={form}
+          onLeave={props.onLeave}
           focusList={() =>
             list.current?.closest<HTMLElement>('[role="tabpanel"]')?.focus()
           }
@@ -82,12 +90,18 @@ function BotWebhook(props: {
   readonly webhook: ConnectorWebhook;
   readonly computer: string | null;
   readonly form: BotWebhooksForm;
+  readonly onLeave: LeaveSettings;
   readonly focusList: () => void;
 }) {
-  const { form } = props;
-  const receiver = useWebhookReceiver(form, props.webhook.receiverChatId);
+  const { onLeave, ...row } = props;
+  const { form } = row;
+  const receiver = useWebhookReceiver(
+    form.bot,
+    props.webhook.receiverChatId,
+    onLeave,
+  );
   return form.canEdit ? (
-    <WebhookRow {...props} receiver={receiver} />
+    <WebhookRow {...row} receiver={receiver} />
   ) : (
     <WebhookViewerRow
       webhook={props.webhook}
@@ -99,10 +113,10 @@ function BotWebhook(props: {
 
 /** Who gets a webhook's requests, where that is a worker or a thread the person has. */
 function useWebhookReceiver(
-  form: BotWebhooksForm,
+  bot: ConnectorBotKey,
   chatId: string | null,
+  onLeave: LeaveSettings,
 ): WebhookReceiver | null {
-  const { bot } = form;
   const name = useEpicStore((state) =>
     chatId === null || chatId === bot.botChatId
       ? null
@@ -112,7 +126,7 @@ function useWebhookReceiver(
   return {
     name,
     onOpen: () =>
-      form.leave(() => {
+      onLeave(() => {
         if (openTaskChat(bot.taskId, chatId, null)) closeBotSettings();
       }),
   };
@@ -122,6 +136,7 @@ function useWebhookReceiver(
 export function BotWebhookRequests(props: {
   readonly form: BotWebhooksForm;
   readonly webhook: ConnectorWebhook;
+  readonly onLeave: LeaveSettings;
 }) {
   const { form, webhook } = props;
   const { bot } = form;
@@ -133,14 +148,15 @@ export function BotWebhookRequests(props: {
   );
   const requestJump = useChatTranscriptJumpStore((state) => state.requestJump);
   const chats = useEpicStore((state) => state.chats.byId);
-  const openLanding = ({ chatId, messageId }: WebhookLanding): void => {
-    const hostId = chatRow(chats, chatId)?.hostId ?? form.hostId;
-    if (!openTaskChat(bot.taskId, chatId, null)) return;
-    if (messageId !== null) {
-      requestJump(hostId, chatId, { kind: "message", messageId });
-    }
-    closeBotSettings();
-  };
+  const openLanding = ({ chatId, messageId }: WebhookLanding): void =>
+    props.onLeave(() => {
+      const hostId = chatRow(chats, chatId)?.hostId ?? form.hostId;
+      if (!openTaskChat(bot.taskId, chatId, null)) return;
+      if (messageId !== null) {
+        requestJump(hostId, chatId, { kind: "message", messageId });
+      }
+      closeBotSettings();
+    });
   return (
     <WebhookRecentRequests
       name={webhook.name}

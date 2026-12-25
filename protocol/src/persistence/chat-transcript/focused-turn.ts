@@ -2,6 +2,7 @@ import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/
 import { codexRetryVisibility } from "@traycer/protocol/host/agent/gui/retry-feedback";
 import { PERMISSION_WAITING_REASON_OPENING } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
+  drawsRequestCard,
   focusedSandboxCard,
   isUncheckedCommandNoticeId,
   sliceBlockIndicesHomedToCards,
@@ -323,9 +324,9 @@ function sliceModelOf(
           }
           break;
         case "text":
-          if (block.type === "text" && block.externalReply !== undefined) {
-            wholeRow = true;
-          }
+          if (block.type !== "text") break;
+          if (block.externalReply !== undefined) wholeRow = true;
+          else if (block.answersEvent !== undefined) drawnIds.push(segment.id);
           break;
         case "command":
         case "reasoning":
@@ -384,10 +385,7 @@ type ToolCallBlock = Extract<OpenContentBlock, { readonly type: "tool_call" }>;
 
 /** `projectToolSegment`: a top-level call the bots view draws. */
 function toolDraws(block: ToolCallBlock): boolean {
-  const request = block.request ?? null;
-  if (request !== null && (request.input !== null || request.secret !== null)) {
-    return true;
-  }
+  if (drawsRequestCard(block)) return true;
   const message = personMessageOf(block);
   if (message !== null) return message.reached;
   return liftedToolCard(block);
@@ -395,11 +393,14 @@ function toolDraws(block: ToolCallBlock): boolean {
 
 /** A host card that survives the removal of a subagent's private work. */
 function liftedToolCard(block: ToolCallBlock): boolean {
-  if ((block.artifact ?? null) !== null || block.skillChange !== undefined)
+  if (
+    (block.artifact ?? null) !== null ||
+    block.skillChange !== undefined ||
+    block.connectorPost !== undefined ||
+    block.connectorLine !== undefined
+  )
     return true;
-  const request = block.request ?? null;
-  if (request !== null && (request.input !== null || request.secret !== null))
-    return false;
+  if (drawsRequestCard(block)) return false;
   return (
     (block.agentMessageSend ?? null) === null &&
     (block.webhook !== undefined ||
@@ -414,8 +415,9 @@ function liftedToolCard(block: ToolCallBlock): boolean {
 /**
  * `nestedKeptCalls`: what a card shows the person of its children, at any
  * depth: a call to the person (as `projectToolSegment` decides it) and a
- * call stamped with an artifact, a skill change, a proposal or a created
- * sandbox, or one that answered a dashboard request with a preview.
+ * call stamped with an artifact, a skill change, a proposal, a webhook card, a
+ * created sandbox or a post or quiet line of a conversation outside Traycer, or
+ * one that answered a dashboard request with a preview.
  */
 function liftedIds(children: readonly FocusedSegment[]): readonly string[] {
   return children.flatMap((child) => {

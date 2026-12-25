@@ -1,4 +1,8 @@
 import {
+  parseChatLink,
+  type ChatLink,
+} from "@traycer-clients/shared/platform/chat-link";
+import {
   parseConnectorReturn,
   type ConnectorReturnDelivery,
 } from "@traycer-clients/shared/platform/connector-return";
@@ -97,12 +101,13 @@ export function connectorReturnScheme(): string | null {
  * The protocol registration is unchanged from the redirect era; only the
  * handler is demoted. A `traycer://auth/callback` deep link fires the
  * payload-free `AuthReturnSignalHandler` (focus + poll-nudge); it parses no
- * payload and drives no exchange. Connector returns use a separate handler,
- * and so does the address that opens Settings at Webhook.
+ * payload and drives no exchange. Connector returns, chat links and the
+ * address that opens Settings at Webhook each use a separate handler.
  */
 export function registerDeepLinkHandling(
   handler: AuthReturnSignalHandler,
   onConnectorReturn: (delivery: ConnectorReturnDelivery) => void,
+  onChatLink: (link: ChatLink) => void,
   onWebhookLink: () => void,
 ): void {
   if (process.defaultApp) {
@@ -119,6 +124,11 @@ export function registerDeepLinkHandling(
     if (isAuthCallbackUri(uri)) {
       log.info("[deep-link] auth return signal - nudging the device poll");
       handler();
+      return;
+    }
+    const link = parseChatLink(uri, PROTOCOL_SCHEME);
+    if (link !== null) {
+      onChatLink(link);
       return;
     }
     if (isWebhookConnectorLink(uri, PROTOCOL_SCHEME)) {
