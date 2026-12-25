@@ -583,17 +583,21 @@ function retryRefusedChats(epicId: string): void {
       state.fatalClose !== null
     )
       continue;
-    try {
-      state.retry();
-    } catch (cause) {
-      // The session is back in its closed state, where the tile offers a
-      // retry. The other chats, and the task's own update, go on.
-      appLogger.warn("[chat-session] retry after the task loaded failed", {
-        epicId,
-        chatId: handle.chatId,
-        error: describeLogError(cause),
-      });
-    }
+    askRefusedChatAgain(handle);
+  }
+}
+
+function askRefusedChatAgain(handle: ChatSessionStoreHandle): void {
+  try {
+    handle.store.getState().retry();
+  } catch (cause) {
+    // The session is back in its closed state, where the tile offers a retry.
+    // The other chats, and whatever asked, go on.
+    appLogger.warn("[chat-session] asking a refused chat again failed", {
+      epicId: handle.epicId,
+      chatId: handle.chatId,
+      error: describeLogError(cause),
+    });
   }
 }
 
@@ -1286,8 +1290,9 @@ function selectChatSessionRoute(input: {
   if (heldOnPool && !(owner === "ready" && ownerProven && !holdOwnerReturn)) {
     return { usePool: true, nextPhase: "pool" };
   }
+  // Keeps the phase, so a refusal for good brings back the host's own screen.
   if (input.hostCannotOpen && phase !== "no-copy")
-    return { usePool: true, nextPhase: "pool" };
+    return { usePool: true, nextPhase: phase };
   return { usePool: false, nextPhase: ownerProven ? "owner" : phase };
 }
 
@@ -1430,8 +1435,7 @@ export function reopenRefusedChat(chat: {
       handle.servingHostId !== chat.hostId
     )
       continue;
-    const state = handle.store.getState();
-    if (hostRefusesChat(state)) state.retry();
+    if (hostRefusesChat(handle.store.getState())) askRefusedChatAgain(handle);
   }
 }
 

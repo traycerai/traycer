@@ -16,6 +16,7 @@ import {
   TEAM_CREATOR_CHAT_SOURCE,
   answerHydrate,
   clickSend,
+  closeStreamForGood,
   draftOf,
   listSaysDropped,
   mountRestoredOnThePool,
@@ -70,6 +71,34 @@ describe("a message held for a chat its host cannot open now", () => {
       expect(pendingRows()).toHaveLength(1);
       expect(composerDraftIsEmpty(CHAT_ADDRESS)).toBe(true);
       expect(toast.getToasts()).toHaveLength(0);
+    },
+  );
+
+  it.each(SANDBOXES)(
+    "gives back a message held for the dropped chat when $host has just woken and then refuses it for good",
+    async (hostCase) => {
+      runsOn(hostCase);
+      justWoke();
+      await mountTaggedOnThePool(POOL_VIEWER_ACCESS, hostCase.source);
+      putInComposer(FIRST_TEXT);
+      clickSend();
+      await answerHydrate(0);
+      await waitFor(() => expect(streams).toHaveLength(2));
+      refuseForNow(streams[1], "CHAT_OPEN_FAILED");
+      await settleLegendList();
+      expect(pendingRows()).toHaveLength(1);
+
+      closeStreamForGood(streams[1], "CHAT_OPEN_FAILED");
+      await waitFor(() => expect(pendingRows()).toHaveLength(0));
+      await settleLegendList();
+
+      expect(
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
+      ).toEqual(draftOf(FIRST_TEXT));
+      expect(toast.getToasts()).toHaveLength(1);
+      expect(retainedToasts()).toHaveLength(0);
+      expect(streams.flatMap(sendFramesOf)).toEqual([]);
     },
   );
 

@@ -3,6 +3,7 @@ import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport
 import {
   disposeAllChatSessions,
   getChatSessionRegistry,
+  reopenRefusedChat,
 } from "@/lib/registries/chat-session-registry";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
@@ -32,19 +33,28 @@ interface ChatOnScreen {
   readonly refuse: () => void;
 }
 
-/** A chat a tile holds, whose streams the test answers. */
+/**
+ * A chat a tile holds, whose streams the test answers: under the chat's own
+ * address, or under one tile's.
+ */
 function holdChat(
-  chatId: string,
+  address: string | { chatId: string; tileInstanceId: string },
   dial: (attempt: number) => void,
 ): ChatOnScreen {
   const opened: ChatStreamCallbacks[] = [];
   let attempt = 0;
   getChatSessionRegistry().acquire(
-    { epicId: EPIC_ID, chatId, hostId: HOST_ID, scopeKey: "scope" },
+    {
+      epicId: EPIC_ID,
+      hostId: HOST_ID,
+      scopeKey: "scope",
+      ...(typeof address === "string" ? { chatId: address } : address),
+    },
     (epicId, id) =>
       createChatSessionStore({
         environment: CHAT_STORE_TEST_ENVIRONMENT,
         hostId: HOST_ID,
+        servingHostId: HOST_ID,
         epicId,
         chatId: id,
         userId: null,
@@ -222,6 +232,22 @@ describe("a chat refused while its task could not be opened", () => {
     chat.refuse();
 
     lanes.serve(laneTask({}));
+
+    expect(broken.opened).toHaveLength(1);
+    expect(chat.opened).toHaveLength(2);
+  });
+});
+
+describe("a chat asked for again after its host refused it", () => {
+  it("asks the other sessions of the chat when one cannot be dialled, without throwing", () => {
+    const broken = holdChat("chat-1", (attempt) => {
+      if (attempt > 1) throw new Error("no transport");
+    });
+    const chat = holdChat({ chatId: "chat-1", tileInstanceId: "tile" }, dials);
+    broken.refuse();
+    chat.refuse();
+
+    reopenRefusedChat({ epicId: EPIC_ID, chatId: "chat-1", hostId: HOST_ID });
 
     expect(broken.opened).toHaveLength(1);
     expect(chat.opened).toHaveLength(2);

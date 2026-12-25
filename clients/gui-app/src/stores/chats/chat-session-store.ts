@@ -1766,7 +1766,7 @@ export interface PreSnapshotRetryEvidence {
   /**
    * The host's own code and reason from the most recent attempt that carried
    * them - an attempt that carries none leaves the last pair standing rather
-   * than erasing it.
+   * than erasing it. A close for good erases it.
    *
    * Both transports publish a retryable close's details as the `retryCause`
    * of the `reconnecting` transition it causes - a host's `CHAT_OPEN_FAILED`,
@@ -16489,7 +16489,14 @@ export function createChatSessionStoreWithNotificationDependencies(
           // have their own surface - a terminal `closed` carries
           // `fatalClose`, and `open`/`connecting` are attempts still in
           // flight.
+          //
+          // A close for good is the host's newer answer: what it said on the
+          // refusals before it no longer holds, their count does.
+          const fatalClose = resolveFatalClose();
           const resolvePreSnapshotRetries = () => {
+            if (fatalClose !== null && state.preSnapshotRetries !== null) {
+              return { ...state.preSnapshotRetries, code: null, reason: null };
+            }
             if (
               state.snapshotLoaded ||
               status !== "reconnecting" ||
@@ -16525,7 +16532,7 @@ export function createChatSessionStoreWithNotificationDependencies(
               resolveQueuePauseReasonProtocolSupported(),
             managedCommandsOpenOnly: resolveManagedCommandsOpenOnly(),
             historyFactProtocolSupported: resolveHistoryFactProtocolSupported(),
-            fatalClose: resolveFatalClose(),
+            fatalClose,
             poolStreamHandshake: poolHandshake ?? state.poolStreamHandshake,
             poolCopyRefusal: keepsPoolCopyRefusal
               ? state.poolCopyRefusal

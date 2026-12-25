@@ -1,6 +1,6 @@
 import "./chat-tile-evicted-send-stubs";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import {
   hostDirectoryTestState,
@@ -25,6 +25,9 @@ import {
   runsOn,
   justWoke,
   mountRefused,
+  mountAskingItsHost,
+  POOL_VIEWER_ACCESS,
+  refuseForNow,
 } from "./chat-tile-evicted-send-support";
 
 /**
@@ -37,6 +40,46 @@ import {
 const OWN_COMPUTER = "own-computer";
 const HOST_ONLY_TEXT = "Only the host has this";
 const CLOSED_BOX = /can't open this bot right now/;
+
+/** The host closes the chat for good, with `code`. */
+function closeForGoodWith(
+  stream: (typeof streams)[number],
+  code: string,
+): void {
+  act(() => {
+    stream.callbacks.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        details: {
+          code,
+          reason: `${code}: test host close`,
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: false,
+        },
+        signInVerdict: null,
+      },
+      null,
+      null,
+    );
+  });
+}
+
+/** What the tile reads and offers, without the loading spinner's frames. */
+function screenNow(): {
+  readonly text: string;
+  readonly buttons: readonly string[];
+  readonly boxes: number;
+} {
+  return {
+    text: document.body.textContent.replace(/[\u2800-\u28ff]/g, ""),
+    buttons: screen
+      .queryAllByRole("button")
+      .map((button) => button.getAttribute("aria-label") ?? button.textContent),
+    boxes: screen.queryAllByTestId("composer-editor").length,
+  };
+}
 
 beforeAll(settleEvictedSendHostTier);
 
@@ -128,4 +171,57 @@ describe("a chat its running host cannot open now", () => {
       expect(streams.flatMap(sendFramesOf)).toEqual([]);
     },
   );
+
+  it.each(["CHAT_STORE_UNUSABLE", "CHAT_SET_ASIDE", "CHAT_NOT_VISIBLE"])(
+    "gives the tile back to the host's own screen when the host then closes it for good with %s",
+    async (code) => {
+      await mountAskingItsHost(TEAM_CREATOR_CHAT_SOURCE, null);
+      closeForGoodWith(streams[0], code);
+      await settleLegendList();
+      const neverRefused = screenNow();
+      teardownEvictedSendFixture();
+      resetEvictedSendFixture();
+      hostDirectoryTestState.listAnswers = true;
+
+      await mountRefused(TEAM_CREATOR_CHAT_SOURCE, null);
+      expect(screen.getByText(CLOSED_BOX)).not.toBeNull();
+      closeForGoodWith(streams[0], code);
+      await settleLegendList();
+
+      expect(screen.queryByText(CLOSED_BOX)).toBeNull();
+      expect(screenNow()).toEqual(neverRefused);
+    },
+  );
+
+  it("stays with the host when the person presses Try again on its final screen, until it refuses for now again", async () => {
+    await mountRefused(TEAM_CREATOR_CHAT_SOURCE, null);
+    closeForGoodWith(streams[0], "CHAT_STORE_UNUSABLE");
+    await settleLegendList();
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await settleLegendList();
+
+    expect(streams).toHaveLength(3);
+    expect(screen.queryByText("An earlier message")).toBeNull();
+    expect(screen.queryByText(CLOSED_BOX)).toBeNull();
+    expect(document.body.textContent).not.toContain(
+      "Connecting to Traycer cloud",
+    );
+
+    refuseForNow(streams[2], "CHAT_OPEN_FAILED");
+    await waitFor(() => expect(streams).toHaveLength(4));
+    openStream(
+      streams[3],
+      {
+        ...POOL_VIEWER_ACCESS,
+        ownerUserId: TEAM_CREATOR_CHAT_SOURCE.ownerUserId,
+      },
+      undefined,
+      TEAM_CREATOR_CHAT_SOURCE.ownerUserId,
+    );
+    await settleLegendList();
+
+    expect(screen.getByText("An earlier message")).not.toBeNull();
+    expect(screen.getByText(CLOSED_BOX)).not.toBeNull();
+  });
 });
