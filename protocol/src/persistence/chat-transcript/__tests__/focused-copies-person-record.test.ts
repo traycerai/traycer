@@ -795,6 +795,7 @@ describe("focused-copies external person records", () => {
         sender: { displayName: "Ana", provider: "linear", standing: "member" },
         replyable: true,
         late: true,
+        before: "PRIVATE-B",
         fromCreator: true,
         textAuthor: { displayName: "Mallory", standing: "outside" },
         writer: {
