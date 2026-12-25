@@ -19,6 +19,7 @@ import {
   STAMP,
   LATER,
   PUSH_DESCRIPTOR,
+  PUSH_WITH_MENTION_DESCRIPTOR,
   LINEAR,
   GITHUB,
   GITHUB_G2,
@@ -36,6 +37,7 @@ import {
   mount,
   renderTriggers,
   choosePlace,
+  editName,
   openEdit,
   placeControl,
   saveButton,
@@ -53,6 +55,8 @@ vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
   useCollaboratorDisplayName: (_taskId: string, userId: string | null) =>
     userId === "user-1" ? "Priya Shah" : null,
 }));
+
+const MENTION = { kind: "mention", parameters: {} };
 
 beforeEach(startTriggersTest);
 afterEach(endTriggersTest);
@@ -480,26 +484,56 @@ describe("Triggers write answers", () => {
     expect(Object.hasOwn(second.binding, "environmentId")).toBe(false);
   });
 
-  it("does not write a row the reread no longer has", async () => {
-    const server = createServer({ bindings: [MAIN_ONLY] });
-    const user = userEvent.setup();
-    mount(server, BASE);
-    await openEdit(user, "Repo One");
-    fireEvent.change(branchInput(), { target: { value: "release" } });
-    server.state.bindings = [];
-    server.state.writeFailure = { kind: "stale" };
+  it.each([
+    {
+      name: "another window removed",
+      descriptor: PUSH_DESCRIPTOR,
+      triggers: MAIN_ONLY.triggers,
+      left: [],
+    },
+    {
+      name: "another window removed, and whose mentions stayed",
+      descriptor: PUSH_WITH_MENTION_DESCRIPTOR,
+      triggers: [...MAIN_ONLY.triggers, MENTION],
+      left: [{ ...MAIN_ONLY, triggers: [MENTION], updatedAt: LATER }],
+    },
+  ])(
+    "adds the edit of a trigger $name as a new one, so what the person typed isn't lost",
+    async ({ descriptor, triggers, left }) => {
+      const server = createServer({ bindings: [{ ...MAIN_ONLY, triggers }] });
+      const user = userEvent.setup();
+      mount(server, { ...BASE, services: [{ ...LINEAR, descriptor }] });
+      await openEdit(user, "Repo One");
+      fireEvent.change(branchInput(), { target: { value: "release" } });
+      server.state.bindings = left;
+      server.state.writeFailure = { kind: "stale" };
 
-    await user.click(saveButton());
+      await user.click(saveButton());
 
-    await waitFor(() => {
-      expect(only(server, "bindings.list")).toHaveLength(2);
-    });
-    expect(screen.queryByTestId("bot-trigger-remove-b1")).toBeNull();
-    expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
-    expect(only(server, "bindings.update")).toHaveLength(1);
-    expect(only(server, "bindings.create")).toHaveLength(0);
-  });
+      const form = await screen.findByRole("group", {
+        name: "New Linear trigger",
+      });
+      expect(await within(form).findByText("Couldn't save")).toBeTruthy();
+      expect(branchInput().value).toBe("release");
+      expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+      expect(document.activeElement).toBe(form);
+      expect(only(server, "bindings.create")).toHaveLength(0);
+
+      server.state.writeFailure = null;
+      await waitFor(() => expect(saveButton().disabled).toBe(false));
+      await user.click(saveButton());
+
+      await screen.findByRole("button", { name: editName("Repo One") });
+      expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
+      expect(single(only(server, "bindings.create")).binding).toMatchObject({
+        provider: "linear",
+        installKey: "L1",
+        scopeKey: "repo:1",
+        triggers: [{ kind: "push", parameters: { branch: "release" } }],
+      });
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    },
+  );
 
   it("keeps the edit and reads nothing again when the write is unavailable", async () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
