@@ -591,8 +591,8 @@ function isProposalCard(segment: ToolSegment): boolean {
 
 /**
  * A card the host wrote itself rather than a call the agent made: a proposal
- * or a changed skill (whose card is the change's only mark), or past events
- * the person can have the bot try. None folds into "Used N tools".
+ * or a changed skill (whose card is the change's only mark), or a list
+ * of past events. None folds into "Used N tools".
  */
 function isHostMadeCard(segment: ToolSegment): boolean {
   return (

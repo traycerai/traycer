@@ -1,7 +1,10 @@
 import type { ExternalEvent } from "@/components/chat/external-sender-label";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
-import type { PastEvents } from "@/components/chat/segments/past-events";
+import type {
+  PastEvents,
+  WaitedEvents,
+} from "@/components/chat/segments/past-events";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
 export const INCIDENT: ExternalEvent = {
@@ -74,8 +77,44 @@ export function recentIncidents(now: number): PastEvents {
   };
 }
 
-/** The bot's call that offers `past`, as its row holds it. */
-export function offerSegment(id: string, past: PastEvents): MessageSegment {
+/** What came in between 02:10 and 08:05 of the day `now` is on. */
+export function waitedIncidents(now: number): WaitedEvents {
+  const at = (hour: number, minute: number) =>
+    new Date(now).setHours(hour, minute, 0, 0);
+  const incident = (id: string, title: string, place: string) => ({
+    id,
+    title,
+    place,
+    url: `https://acme.pagerduty.com/incidents/${id}`,
+  });
+  return {
+    kind: "waited",
+    provider: "pagerduty",
+    events: [
+      {
+        ...incident("Q4GATE", "Mobile gateway timeouts", "mobile-gateway"),
+        at: at(2, 31),
+        resolvedAt: at(2, 50),
+      },
+      {
+        ...incident("Q5SEARCH", "Search latency above 2 s", "search"),
+        at: at(4, 12),
+        resolvedAt: at(4, 40),
+      },
+      {
+        ...incident("Q6RETRY", "Payments webhook retries", "payments"),
+        at: at(7, 48),
+        resolvedAt: null,
+      },
+    ],
+  };
+}
+
+/** The bot's call that lists `past`, as its row holds it. */
+export function offerSegment(
+  id: string,
+  past: PastEvents | WaitedEvents,
+): MessageSegment {
   return {
     ...sendTool(id, ""),
     toolName: "mcp__traycer_a2a__traycer_pagerduty_read",

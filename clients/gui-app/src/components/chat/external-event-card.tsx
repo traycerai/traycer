@@ -163,7 +163,6 @@ export function IncidentsCard(props: {
   readonly incidents: CourierIncidents;
 }): ReactNode {
   const { messageId, provider, incidents } = props;
-  const openLink = useOpenLink();
   const service = connectorHeaderLabel(connectorProviderLabel(provider));
   return (
     <EventCardFrame label={`${service} incidents`} time={null}>
@@ -171,45 +170,68 @@ export function IncidentsCard(props: {
         data-chat-find-unit={chatFindMessageContentUnitId(messageId)}
         className="flex min-w-0 flex-col gap-2.5"
       >
-        {incidents.shown.map((incident) => {
-          const url = httpsUrl(incident.url);
-          return (
-            <div
-              key={incident.messageId}
-              className="flex min-w-0 items-center gap-2.5 not-first:border-t not-first:border-border not-first:pt-2.5"
-            >
-              <ConnectorMarkImage
-                id={provider}
-                className="size-5 shrink-0"
-                fallback={null}
-              />
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <EventTitle title={incident.title} />
-                <div className="text-ui-xs wrap-anywhere text-muted-foreground">
-                  {incident.facts}
-                </div>
-              </div>
-              {url === null ? null : (
-                <Button
-                  type="button"
-                  size="icon-sm-touch"
-                  variant="ghost"
-                  aria-label={`Open ${incident.title} in ${service}`}
-                  onClick={(press) => void openLink(url, "markdown", press)}
-                >
-                  <ArrowUpRight aria-hidden />
-                </Button>
-              )}
-            </div>
-          );
-        })}
+        {incidents.shown.map((incident) => (
+          <EventRow
+            key={incident.messageId}
+            provider={provider}
+            lines={incident}
+            url={incident.url}
+            findUnitId={null}
+          />
+        ))}
         <div className="text-ui-xs text-muted-foreground">{incidents.more}</div>
       </div>
     </EventCardFrame>
   );
 }
 
-function EventCardFrame(props: {
+/** One event of a list, under the line of the one before it. */
+export function EventRow(props: {
+  readonly provider: string;
+  readonly lines: ExternalEventLines;
+  readonly url: string | null;
+  /** Where Find counts the title alone, or null inside the list's own place. */
+  readonly findUnitId: string | null;
+}): ReactNode {
+  const { provider, findUnitId } = props;
+  const { title, facts } = props.lines;
+  const openLink = useOpenLink();
+  const url = httpsUrl(props.url);
+  const service = connectorHeaderLabel(connectorProviderLabel(provider));
+  return (
+    <div className="flex min-w-0 items-center gap-2.5 not-first:border-t not-first:border-border not-first:pt-2.5">
+      <ConnectorMarkImage
+        id={provider}
+        className="size-5 shrink-0"
+        fallback={null}
+      />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div data-chat-find-unit={findUnitId ?? undefined}>
+          <EventTitle title={title} />
+        </div>
+        <div
+          data-find-skip={findUnitId === null ? undefined : ""}
+          className="text-ui-xs wrap-anywhere text-muted-foreground"
+        >
+          {facts}
+        </div>
+      </div>
+      {url === null ? null : (
+        <Button
+          type="button"
+          size="icon-sm-touch"
+          variant="ghost"
+          aria-label={`Open ${title} in ${service}`}
+          onClick={(press) => void openLink(url, "markdown", press)}
+        >
+          <ArrowUpRight aria-hidden />
+        </Button>
+      )}
+    </div>
+  );
+}
+
+export function EventCardFrame(props: {
   readonly label: string;
   readonly time: CourierBubbleTime | null;
   readonly children: ReactNode;

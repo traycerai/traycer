@@ -1122,6 +1122,29 @@ describe("focused-copies cards", () => {
     expect(openApprovalCopy(block).connectorLine).toBeUndefined();
   });
 
+  it("keeps the events that waited for a computer, with their known keys", () => {
+    const { provider, level: _level, ...tried } = TRIED_INCIDENT;
+    const event = { ...tried, resolvedAt: tried.at + 1_140_000 };
+    const line = {
+      kind: "waited" as const,
+      provider,
+      events: [event, { ...event, id: "Q2OPEN", resolvedAt: null }],
+    };
+    const block = {
+      ...parseApproval({
+        blockId: "ap-waited",
+        connectorLine: line,
+        decision: { approved: true, reason: null },
+      }),
+      connectorLine: {
+        ...line,
+        events: line.events.map((one) => ({ ...one, later: "x" })),
+      },
+    };
+
+    expect(decidedApprovalCopy(block).connectorLine).toStrictEqual(line);
+  });
+
   it("keeps the past events a call offers, with their known keys", () => {
     const { provider, ...event } = TRIED_INCIDENT;
     const line = { kind: "recent" as const, provider, events: [event] };

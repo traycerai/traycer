@@ -26,6 +26,7 @@ import {
 } from "./segments/request-shell";
 import { pastEventsOf } from "./segments/past-events";
 import { PastEventsCard } from "./segments/past-events-card";
+import { WaitedEventsCard } from "./segments/waited-events-card";
 import { RequestQuestionCard } from "./segments/request-question-card";
 import { RequestSecretCard } from "./segments/request-secret-card";
 import {
@@ -2171,6 +2172,8 @@ export function AssistantSegment({
           />
         );
       const past = pastEventsOf(segment);
+      if (past?.kind === "waited")
+        return <WaitedEventsCard blockId={segment.id} waited={past} />;
       if (past !== null)
         return (
           <PastEventsCard
