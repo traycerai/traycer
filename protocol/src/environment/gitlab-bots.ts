@@ -82,7 +82,7 @@ function responseSchema(reader: boolean) {
       count: z.number().int().nonnegative(),
       connected: z
         .array(object({ id: projectId, label }))
-        .max(GITLAB_BOT_CONNECTED_LIMIT),
+        .max(reader ? Infinity : GITLAB_BOT_CONNECTED_LIMIT),
     }),
   });
   const bot = object({
@@ -90,7 +90,8 @@ function responseSchema(reader: boolean) {
     /** With `ending` the first of `names`, as the rename splits it. */
     base: z.string(),
     ending: z.string(),
-    version: z.uuid(),
+    /** Null before the bot has an account, and there is nothing to rename. */
+    version: z.uuid().nullable(),
     /** At most one for each root group or project. The row shows the first. */
     names: z.array(
       object({

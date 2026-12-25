@@ -30,6 +30,7 @@ function projectsSchema(reader: boolean) {
     return reader ? z.object(shape) : z.strictObject(shape);
   }
   const trouble = { id: projectId, name: projectName };
+  const troubleLimit = reader ? Infinity : GITLAB_PROJECT_TROUBLE_LIMIT;
   return object({
     all: z.boolean(),
     count,
@@ -48,13 +49,10 @@ function projectsSchema(reader: boolean) {
             : gitlabProjectRefusalSchema,
         }),
       )
-      .max(GITLAB_PROJECT_TROUBLE_LIMIT)
+      .max(troubleLimit)
       .optional(),
     /** GitLab switched their webhooks off. */
-    stopped: z
-      .array(object(trouble))
-      .max(GITLAB_PROJECT_TROUBLE_LIMIT)
-      .optional(),
+    stopped: z.array(object(trouble)).max(troubleLimit).optional(),
     /** Set when there are more projects than one connection covers. */
     left: object({ total: count, connected: count }).nullable().optional(),
     /** The GitLab username that connected it. */
@@ -296,9 +294,15 @@ export type GitlabProjectsLeftResponse = z.infer<
   typeof gitlabProjectsLeftResponseSchema
 >;
 
-/** The caller's own GitLab account in this environment. Null when not linked. */
+/**
+ * The caller's own GitLab account in this environment. `username` is null
+ * where they linked none, and on a link made before links kept the name.
+ */
 export const gitlabLinkResponseSchema = lazySchema(() =>
-  z.strictObject({ username: z.string().min(1).nullable() }),
+  z.strictObject({
+    linked: z.boolean(),
+    username: z.string().min(1).nullable(),
+  }),
 );
 export const gitlabLinkResponseReaderSchema = lazySchema(() =>
   gitlabLinkResponseSchema.strip(),

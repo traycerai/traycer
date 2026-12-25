@@ -404,15 +404,11 @@ export type BotConnectorSettingsAnswer =
       readonly op: "descriptors.list";
       readonly descriptors: ConnectorTriggerDescriptors;
     }
-  | {
-      readonly op:
-        | "gitlab.get"
-        | "gitlab.add"
-        | "gitlab.rename"
-        | "gitlab.mentions"
-        | "gitlab.remove";
-      readonly gitlab: GitlabBotResponse;
-    }
+  | { readonly op: "gitlab.get"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.add"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.rename"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.mentions"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.remove"; readonly gitlab: GitlabBotResponse }
   | { readonly op: "webhook.get"; readonly webhook: BotWebhook | null }
   | { readonly op: "webhook.create"; readonly webhook: IssuedBotWebhook }
   | { readonly op: "webhook.remove" };
