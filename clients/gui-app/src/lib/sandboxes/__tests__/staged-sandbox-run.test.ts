@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
 import { HostRuntimeProvider, hostRpcRegistry } from "@/lib/host";
 import { createAppQueryClient } from "@/lib/query-client";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
@@ -5089,6 +5090,7 @@ describe("a setup draft's own stage once its draft is gone", () => {
         ownerId: DRAFT_ID,
         claimsSend: true,
         chooseAnotherHostLabel: "Use This computer",
+        onChooseModel: undefined,
       });
       return createElement(
         "div",
@@ -5598,6 +5600,59 @@ describe("runStagedSandbox just after a wake", () => {
     expect(inWindow(refreshesAt)).toBeGreaterThan(0);
     expect(inWindow(refreshesAt)).toBeLessThanOrEqual(10_000 / 2_000);
   });
+
+  it.each([
+    { window: "visible", readMs: 0, reads: 107, pauses: [16, 82, 8] },
+    { window: "visible", readMs: 700, reads: 47, pauses: [11, 29, 6] },
+    { window: "hidden", readMs: 700, reads: 31, pauses: [11, 0, 19] },
+  ])(
+    "waits for settings of 60 s with $reads reads of $readMs ms in a $window window: every 500 ms until 45 s after awake, but only while it is seen",
+    async ({ window: shown, readMs, reads, pauses: expected }) => {
+      setDesktopWindowOnScreen(shown === "visible");
+      onTestFinished(() => setDesktopWindowOnScreen(true));
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const built = harness({ lists: [ready()] }, true);
+      const { auth, clock, deps } = built;
+      const list = auth.listSandboxes.bind(auth);
+      const listReads = vi
+        .spyOn(auth, "listSandboxes")
+        .mockImplementation(() => {
+          clock.now += readMs;
+          return list();
+        });
+      let settingsReads = 0;
+
+      const pauses = await pausesOfRun(
+        built,
+        {
+          ...deps,
+          readSettings: () => {
+            settingsReads += 1;
+            const { stepAt } = stageOf();
+            const applied = clock.now - (stepAt ?? clock.now) >= 60_000;
+            return Promise.resolve({
+              ...LEGACY_READY_SETTINGS,
+              receivedRevision: applied
+                ? LEGACY_READY_SETTINGS.receivedRevision
+                : null,
+            });
+          },
+        },
+        () => false,
+      );
+
+      const taken = (ms: number) => pauses.filter((pause) => pause.ms === ms);
+      expect(stageOf().phase).toBe("handoff");
+      expect(
+        [taken(250), taken(500), taken(2_000)].map((of) => of.length),
+      ).toEqual(expected);
+      expect(
+        taken(500).every((pause) => (pause.applyingFor ?? 0) < 45_000),
+      ).toBe(true);
+      expect(listReads).toHaveBeenCalledTimes(reads);
+      expect(settingsReads).toBe(reads);
+    },
+  );
 
   it("shares one list read and one 250 ms pause between two held messages for a sandbox", async () => {
     const built = harness({ lists: [unreported()] }, true);

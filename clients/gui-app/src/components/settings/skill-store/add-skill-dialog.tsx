@@ -107,6 +107,9 @@ function unreadableRepositoryMessage(
   return "Traycer can't see this repository. If it is private, ask an admin to connect it.";
 }
 
+/** The list for a skill in use, Activity for one that is a pull request, and Settings for a repository that brought none yet. */
+type AddedShownOn = "skills" | "activity" | "settings";
+
 /**
  * Add skill: a skill folder, a .zip or a SKILL.md dropped or chosen, or the
  * skills of a GitHub repository, followed or imported.
@@ -120,8 +123,8 @@ export function AddSkillDialog(props: {
    * looks up at once to import more of; null to start with nothing given.
    */
   readonly repository: string | null;
-  /** What was added shows on this tab: in the list once it is in use, in Activity while it is a pull request. */
-  readonly onAdded: (shownOn: "skills" | "activity") => void;
+  /** What was added shows on this tab. */
+  readonly onAdded: (shownOn: AddedShownOn) => void;
   readonly onClose: () => void;
 }): ReactNode {
   const { environment, bot } = props;
@@ -258,7 +261,7 @@ export function AddSkillDialog(props: {
             />
           </div>
         ) : null}
-        <GithubFeedback connection={github} relink={null} />
+        <GithubFeedback connection={github} />
       </DialogContent>
     </Dialog>
   );
@@ -363,7 +366,7 @@ interface AddWrites {
  */
 function useAddWrites(props: {
   readonly environmentId: string;
-  readonly onAdded: (shownOn: "skills" | "activity") => void;
+  readonly onAdded: (shownOn: AddedShownOn) => void;
   readonly onClose: () => void;
 }): AddWrites {
   const { environmentId } = props;
@@ -435,7 +438,9 @@ function useAddWrites(props: {
         onSettled: (result) => {
           if (result === undefined) return;
           const { sourceId } = result;
-          showAdded(sourceId === null ? [] : skillsOfRepository(sourceId));
+          if (input.bringsSkills)
+            showAdded(sourceId === null ? [] : skillsOfRepository(sourceId));
+          else props.onAdded("settings");
           props.onClose();
         },
       });

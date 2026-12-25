@@ -6,6 +6,10 @@
 // analytics or logs.
 
 import {
+  chatLinkSchema,
+  type ChatLink,
+} from "@traycer-clients/shared/platform/chat-link";
+import {
   parseNotificationPayload,
   type NotificationPayload,
 } from "@/lib/notifications/payload";
@@ -80,6 +84,7 @@ export function feedIdFromEnvelopeFeed(
 export type ParsedNotificationActivationPayload =
   | { readonly kind: "v1"; readonly envelope: NotificationActivationEnvelopeV1 }
   | { readonly kind: "legacy"; readonly payload: NotificationPayload }
+  | { readonly kind: "chatLink"; readonly link: ChatLink }
   | { readonly kind: "unknown" };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -151,7 +156,8 @@ function parseChimeEventType(value: unknown): NotificationChimeEventType {
 /**
  * Parses a native-notification click payload. Accepts the versioned V1
  * envelope first (route + feed correlation + nullable origin host), falls
- * back to a legacy raw route payload with no feed identity, and reports
+ * back to a legacy raw route payload with no feed identity, then to a chat
+ * link the shell delivers over the same channel, and reports
  * `unknown` for anything unrecognized so the caller can fall back to opening
  * the center rather than silently dropping the click.
  */
@@ -164,5 +170,7 @@ export function parseNotificationActivationPayload(
   }
   const legacy = parseNotificationPayload(value);
   if (legacy !== null) return { kind: "legacy", payload: legacy };
+  const link = chatLinkSchema.safeParse(value);
+  if (link.success) return { kind: "chatLink", link: link.data };
   return { kind: "unknown" };
 }

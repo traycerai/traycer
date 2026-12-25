@@ -240,7 +240,11 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // verbatim.
 // 1.26 carries the host's optional trigger proposal on a tool block.
 // 1.27 adds the optional deferred trigger sibling. Preserve raw blocks on republish.
-export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 27 } as const;
+// 1.28 carries a bot's conversations outside Traycer: the place, note, event,
+// end and writer of an external message, and a tool call's post, quiet line and
+// answered message. No reader floor, for 1.19's reason: an external message
+// keeps 1.22's floor, and its new keys are optional.
+export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 28 } as const;
 
 export type ChatSyncSchemaVersion = typeof CHAT_SYNC_SCHEMA_VERSION;
 

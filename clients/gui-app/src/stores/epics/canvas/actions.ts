@@ -2370,6 +2370,24 @@ export function updateSnapshotDiffTilePayload(
   );
 }
 
+/** Turns a dashboard tile to a tab of the dashboard; `null` is its first. */
+export function showDashboardTileTab(
+  state: EpicCanvasState,
+  tileId: string,
+  dashboardTabId: string | null,
+): EpicCanvasState {
+  return updateTilesWhere(
+    state,
+    (ref) => ref.id === tileId && ref.type === "dashboard",
+    (ref) => {
+      if (ref.type !== "dashboard") return ref;
+      return ref.dashboardTabId === dashboardTabId
+        ? ref
+        : { ...ref, dashboardTabId };
+    },
+  );
+}
+
 /** Two office cameras that say the same thing, `null` (unframed) included. */
 function sameOfficeCamera(
   a: CommGraphTileCamera | null,

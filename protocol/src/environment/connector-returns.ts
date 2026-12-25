@@ -118,9 +118,18 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       githubLinkId: z.uuid().optional(),
       /** Asks the server to go on to the events approval in the same browser. */
       continueTo: z.literal("events").optional(),
+      /** The bot whose Add started this. A person who cancels in Slack ends that
+       * bot's wait too. Send it once the server has answered that the bot waits:
+       * an older sign-in service refuses it. */
+      botChatId: z.string().min(1).max(255).optional(),
     })
     .refine((selection) => {
       const { catalogueId, part, offer, actionSnapshot, serverId } = selection;
+      if (
+        selection.botChatId !== undefined &&
+        (catalogueId !== "slack" || part === "person" || part === "tools")
+      )
+        return false;
       if (catalogueId === "github") {
         return (
           (part === "events" ||
@@ -135,10 +144,18 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       }
       if (
         selection.selectionVersion !== undefined ||
-        selection.githubLinkId !== undefined ||
-        part === "person"
+        selection.githubLinkId !== undefined
       )
         return false;
+      if (part === "person") {
+        // Slack's own page says who a person is in the connected workspace.
+        return (
+          catalogueId === "slack" &&
+          serverId === null &&
+          offer.events === "connected" &&
+          actionSnapshot.install !== null
+        );
+      }
       const combined =
         catalogueId === "slack" &&
         offer.tools !== null &&
@@ -373,6 +390,10 @@ function resultSchema(reader: boolean) {
       linkedLogin: login,
       signedInLogin: login,
       accountLogin: login,
+      /** What an admin opens to approve Traycer, for a person to send on. */
+      approvalUrl: reader
+        ? httpsUrl.optional().catch(undefined)
+        : httpsUrl.optional(),
     }).refine((value) => reader || validGithubRefusal(value.code, value)),
     object({
       kind: z.literal("connected"),
@@ -454,8 +475,161 @@ export type ConnectorReturnEnvelope = z.infer<
   typeof connectorReturnEnvelopeSchema
 >;
 
+/** Why a connection was refused, as the return page says it. */
+export const connectorReturnCauseSchema = lazySchema(() =>
+  z.enum([
+    /** The service said no and gave no better reason. */
+    "service_refused",
+    /** The person's role in the service can't add apps. */
+    "service_permission",
+    "service_down",
+    /** The person can't change connectors in this environment. */
+    "no_access",
+    /** This account of the service belongs to another Traycer account. */
+    "other_account",
+    /** Another environment has this workspace. */
+    "taken",
+    /** Traycer failed. */
+    "internal",
+  ]),
+);
+export type ConnectorReturnCause = z.infer<typeof connectorReturnCauseSchema>;
+
+/**
+ * What the browser that came back from a service is told. Only the return page
+ * reads these answers. No app or host does.
+ *
+ * The names, the cause and the reference are only shown. An authn that predates
+ * them leaves them out, and none is named for an attempt opened from a copied
+ * link. The reader drops one it can't read: a label must never cost the person
+ * the receipt beside it.
+ */
+function browserAnswerShapes(reader: boolean) {
+  function object<T extends z.ZodRawShape>(shape: T) {
+    return reader ? z.object(shape) : z.strictObject(shape);
+  }
+  function shown<T extends z.ZodType>(schema: T) {
+    return reader ? schema.optional().catch(undefined) : schema.optional();
+  }
+  const label = z.string().min(1).nullable();
+  const names = {
+    /** The workspace, account, site or organization approved. */
+    workspaceLabel: shown(label),
+    environmentName: shown(label),
+    /** A custom connector's own name. */
+    connectorName: shown(label),
+    catalogueId: shown(label),
+  };
+  /**
+   * For `<scheme>://connector/retry#<attemptId>`, which has the app start the
+   * attempt again. Only for the browser bound to the attempt, and only when the
+   * app that started it understands the link.
+   */
+  const retry = shown(
+    object({ scheme, attemptId: connectorReturnAttemptIdSchema }),
+  );
+  const refused = object({
+    kind: z.literal("refused"),
+    code: refusalKey,
+    reason: shown(refusalKey.nullable()),
+    cause: shown(connectorReturnCauseSchema.nullable()),
+    /** What a person quotes to support, such as `7F3A-91C2`. */
+    reference: shown(z.string().regex(/^[0-9A-F]{4}-[0-9A-F]{4}$/)),
+    /** Where the service's own admin can approve Traycer. */
+    approvalUrl: shown(httpsUrl),
+    message: z.string().optional(),
+    /** The way back to the app. Only for the browser bound to the attempt. */
+    scheme: scheme.nullable().optional(),
+    attemptId: connectorReturnAttemptIdSchema.optional(),
+    receipt: proofBytes.optional(),
+    retry,
+    ...names,
+  });
+  return { object, label, names, retry, refused };
+}
+
+function receiveAnswerSchema(reader: boolean) {
+  const { object, names, retry, refused } = browserAnswerShapes(reader);
+  return z.discriminatedUnion("kind", [
+    object({ kind: z.literal("continue"), url: httpsUrl }),
+    object({
+      kind: z.literal("return"),
+      scheme: scheme.nullable(),
+      attemptId: connectorReturnAttemptIdSchema,
+      receipt: proofBytes,
+      code: manualCode,
+      expiresAtMs,
+      copied: z.boolean(),
+      /** The project list could not be read, so every project is connected. */
+      projects: z.null().optional(),
+      message: z.string().optional(),
+      retry,
+      ...names,
+    }),
+    object({
+      kind: z.literal("choose-projects"),
+      attemptId: connectorReturnAttemptIdSchema,
+      projects: object({
+        items: z.array(object({ id: z.string(), name: z.string() })).min(1),
+        more: z.boolean(),
+      }),
+      expiresAtMs,
+      retry,
+      ...names,
+    }),
+    refused,
+  ]);
+}
+/** `POST /api/connector-returns/receive`, and `projects` after a choice. */
+export const connectorReturnReceiveAnswerSchema = lazySchema(() =>
+  receiveAnswerSchema(false),
+);
+export const connectorReturnReceiveAnswerReaderSchema = lazySchema(() =>
+  receiveAnswerSchema(true),
+);
+export type ConnectorReturnReceiveAnswer = z.infer<
+  typeof connectorReturnReceiveAnswerSchema
+>;
+
+export const connectorReturnOutcomeBodySchema = lazySchema(() =>
+  z.strictObject({ attemptId: connectorReturnAttemptIdSchema }),
+);
+function outcomeAnswerSchema(reader: boolean) {
+  const { object, label, retry, refused } = browserAnswerShapes(reader);
+  return z.discriminatedUnion("kind", [
+    object({
+      kind: z.enum([
+        "waiting",
+        "pending",
+        "choose",
+        "next",
+        "linked",
+        "awaiting_approval",
+        /** Nothing is known of the return any more. It may have connected. */
+        "unknown",
+      ]),
+    }),
+    object({ kind: z.literal("cancelled"), retry }),
+    object({ kind: z.literal("connected"), workspaceLabel: label }),
+    refused,
+  ]);
+}
+/** `POST /api/connector-returns/outcome`: how the bound browser's attempt stands. */
+export const connectorReturnOutcomeAnswerSchema = lazySchema(() =>
+  outcomeAnswerSchema(false),
+);
+export const connectorReturnOutcomeAnswerReaderSchema = lazySchema(() =>
+  outcomeAnswerSchema(true),
+);
+export type ConnectorReturnOutcomeAnswer = z.infer<
+  typeof connectorReturnOutcomeAnswerSchema
+>;
+
 const destinations = {
-  slack: { origin: "https://slack.com", path: /^\/oauth\/v2\/authorize$/ },
+  slack: {
+    origin: "https://slack.com",
+    path: /^\/(?:oauth\/v2|openid\/connect)\/authorize$/,
+  },
   discord: { origin: "https://discord.com", path: /^\/oauth2\/authorize$/ },
   linear: { origin: "https://linear.app", path: /^\/oauth\/authorize$/ },
   gitlab: { origin: "https://gitlab.com", path: /^\/oauth\/authorize$/ },

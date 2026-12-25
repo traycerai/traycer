@@ -4,7 +4,6 @@ import {
   type SandboxSetupBuild,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import type { SandboxSetupAnswer } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
-import { formatRelativeTimestamp } from "@/lib/relative-time";
 import type {
   SandboxSetupOs,
   SandboxSetupSettings,
@@ -139,12 +138,4 @@ export function setupBuildOutcome(build: SandboxSetupBuild): SetupBuildOutcome {
           return "failed";
       }
   }
-}
-
-/** A time inside a sentence: "built just now", "built 4h ago", "built Mar 5". */
-export function relativeTimeInSentence(at: number, now: number): string {
-  const label = formatRelativeTimestamp(at, now);
-  return label === "Just now" || label === "Yesterday"
-    ? label.toLowerCase()
-    : label;
 }
