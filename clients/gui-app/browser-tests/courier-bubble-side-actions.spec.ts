@@ -1145,6 +1145,33 @@ test.describe("the hover area, desktop 1280x900", () => {
     expect(selected).toContain("Bot one: done.");
   });
 
+  test("a link dragged out of a bubble keeps the actions until it is dropped, and they show again as the pointer comes straight back", async ({
+    page,
+  }) => {
+    await openSide(page, "&extra=1");
+    const subject = await subjectOf(page, "Linked: read");
+    const link = await boxOf(subject.bubble.getByRole("link"));
+    const onLink = {
+      x: (link.left + link.right) / 2,
+      y: (link.top + link.bottom) / 2,
+    };
+    await page.mouse.move(onLink.x, onLink.y);
+    await expectActionsShown(subject.actions);
+
+    await page.mouse.down();
+    await page.mouse.move(onLink.x + 30, onLink.y + 6, { steps: 4 });
+    await nextFrames(page, 20);
+    expect(await hiddenNow(subject.actions)).toBe("1|auto");
+
+    // Dropped with no move of the pointer after it.
+    await page.mouse.move(1, 1, { steps: 4 });
+    await page.mouse.up();
+    await expectHidden(subject.actions);
+
+    await page.mouse.move(onLink.x, onLink.y);
+    await expectActionsShown(subject.actions);
+  });
+
   test("clicking the empty side does not hit the actions strip or set a reply", async ({
     page,
   }) => {

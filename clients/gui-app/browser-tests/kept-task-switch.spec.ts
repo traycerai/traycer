@@ -37,6 +37,9 @@ import {
 const RECORD = '[data-testid^="stable-tile-surface-record-"]';
 const BOX = '[data-chat-composer] [contenteditable="true"]';
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
+const CAPSULE = '[data-testid="courier-bubble-line"]';
+/** The window's first pixel, which no chat reaches. */
+const OFF_THE_CHAT: readonly [number, number] = [0, 0];
 /** Subpixel layout only: two layouts of one box can round a top differently. */
 const HELD_PX = 1;
 /**
@@ -44,6 +47,8 @@ const HELD_PX = 1;
  * boxes however a task is hidden.
  */
 const RESTYLED_BY_THE_CARET = 60;
+/** What the pointer's own row draws for it: the capsule, its keys, the outline. */
+const RESTYLED_BY_THE_POINTER = 60;
 
 interface Task {
   /** The number the task's tab answers to. */
@@ -66,7 +71,7 @@ let tileCrashes: readonly string[] = [];
 function reply(name: string): string {
   return Array.from(
     { length: 60 },
-    (_unused, i) => `${name} paragraph ${String(i + 1)} of the answer.`,
+    (_unused, i) => `${name} paragraph ${String(i + 1)} *of* the **answer**.`,
   ).join("\n\n");
 }
 
@@ -609,44 +614,105 @@ test("a task whose message box gained a queued message while hidden comes back a
 });
 
 test("a switch between two tasks made on the Start Page restyles next to nothing in their chats", async () => {
-  await movePointer(0, 0);
+  await movePointer(...OFF_THE_CHAT);
   const [inSecond, inFirst] = await restyledInChats();
   expect(inSecond).toBeLessThan(RESTYLED_IN_CHATS + RESTYLED_BY_THE_CARET);
   expect(inFirst).toBeLessThan(RESTYLED_IN_CHATS + RESTYLED_BY_THE_CARET);
 });
 
-test("with the pointer on a bubble a switch restyles what the pointer alone does, and next to nothing else in the chats", async () => {
-  const { x, y, width, height } = await boxOf(first.scroller);
-  const onBubble = [x + width / 3, y + height / 2] as const;
-  const pointerAlone = async (
-    task: Task,
-  ): Promise<{ readonly leaves: number; readonly enters: number }> => {
+test("the pointer coming onto a long answer or leaving it, and a switch under it, restyle next to nothing in the chats", async () => {
+  const onBubble = await placeOnBubble();
+  for (const task of [second, first]) {
     await show(task);
-    await movePointer(...onBubble);
+    await movePointer(...OFF_THE_CHAT);
+    const enters = await restyledDuring(keys, () => movePointer(...onBubble));
     await expect(
-      task.record.locator("[data-courier-bubble]:hover"),
-    ).toHaveCount(1);
-    return {
-      leaves: await restyledDuring(keys, () => movePointer(0, 0)),
-      enters: await restyledDuring(keys, () => movePointer(...onBubble)),
-    };
-  };
-  const inTheSecond = await pointerAlone(second);
-  const inTheFirst = await pointerAlone(first);
+      task.record.locator("[data-courier-row-box]:hover").locator(CAPSULE),
+    ).toHaveCSS("opacity", "1");
+    const leaves = await restyledDuring(keys, () =>
+      movePointer(...OFF_THE_CHAT),
+    );
+    expect(enters).toBeLessThan(RESTYLED_BY_THE_POINTER);
+    expect(leaves).toBeLessThan(RESTYLED_BY_THE_POINTER);
+  }
+  await movePointer(...onBubble);
+  const most =
+    RESTYLED_IN_CHATS + RESTYLED_BY_THE_CARET + 2 * RESTYLED_BY_THE_POINTER;
   const [toSecond, toFirst] = await restyledInChats();
-  expect(toSecond).toBeLessThan(
-    inTheFirst.leaves +
-      inTheSecond.enters +
-      RESTYLED_IN_CHATS +
-      RESTYLED_BY_THE_CARET,
-  );
-  expect(toFirst).toBeLessThan(
-    inTheSecond.leaves +
-      inTheFirst.enters +
-      RESTYLED_IN_CHATS +
-      RESTYLED_BY_THE_CARET,
-  );
+  expect(toSecond).toBeLessThan(most);
+  expect(toFirst).toBeLessThan(most);
 });
+
+test("a task shown again has a bubble's actions ready where the pointer is, and no others, in every painted frame", async () => {
+  const onBubble = await placeOnBubble();
+  for (const [left, back] of [
+    [onBubble, OFF_THE_CHAT],
+    [onBubble, onBubble],
+    [OFF_THE_CHAT, onBubble],
+  ] as const) {
+    await show(first);
+    await movePointer(...left);
+    await show(second);
+    await movePointer(...back);
+    await recordReadyActions(first);
+    await show(first);
+    await nextFrames(page, 20);
+    const frames = await page.evaluate<readonly ReadyActions[]>(
+      "window.__readyActions",
+    );
+    expect(frames.length).toBeGreaterThan(5);
+    for (const frame of frames) expect(frame.ready).toEqual(frame.pointedAt);
+    expect(frames.at(-1)?.ready).toHaveLength(back === onBubble ? 1 : 0);
+  }
+});
+
+/** A place on the long answer, the same in both tasks. */
+async function placeOnBubble(): Promise<readonly [number, number]> {
+  await show(first);
+  const { x, y, width, height } = await boxOf(first.scroller);
+  return [x + width / 3, y + height / 2];
+}
+
+interface ReadyActions {
+  /** The rows whose actions a click would reach. */
+  readonly ready: readonly string[];
+  /** The rows the browser has the pointer on. */
+  readonly pointedAt: readonly string[];
+}
+
+/** Reads the task's rows in every frame that paints it, from now on. */
+async function recordReadyActions(task: Task): Promise<void> {
+  await task.record.evaluate((record, capsule) => {
+    const frames: ReadyActions[] = [];
+    Reflect.set(window, "__readyActions", frames);
+    const rowsWhere = (holds: (row: HTMLElement) => boolean): string[] =>
+      Array.from(
+        record.querySelectorAll<HTMLElement>("[data-courier-row-box]"),
+      ).flatMap((row) => (holds(row) ? [row.textContent.slice(0, 40)] : []));
+    const read = (): void => {
+      if (record.getAttribute("aria-hidden") === "true") return;
+      frames.push({
+        ready: rowsWhere((row) => {
+          const key = row.querySelector(`${capsule} button`);
+          return key !== null && getComputedStyle(key).pointerEvents === "auto";
+        }),
+        pointedAt: rowsWhere(
+          (row) => row.matches(":hover") && row.querySelector(capsule) !== null,
+        ),
+      });
+    };
+    const tick = (): void => {
+      if (Reflect.get(window, "__readyActions") !== frames) return;
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        read();
+      });
+      observer.observe(document.documentElement);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }, CAPSULE);
+}
 
 /** Moves the pointer there and waits until what it changed has been painted. */
 async function movePointer(x: number, y: number): Promise<void> {
