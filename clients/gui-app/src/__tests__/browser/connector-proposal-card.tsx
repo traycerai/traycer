@@ -41,6 +41,8 @@ import { createPageQueryClient } from "./page-query-client";
 
 type ProposalScene =
   | "chat-1"
+  | "chat-reading"
+  | "chat-reading-ended"
   | "chat-waiting"
   | "chat-trouble"
   | "chat-code"
@@ -59,6 +61,8 @@ interface ProposalCardProbe {
   readonly ready: boolean;
   readonly show: (scene: ProposalScene) => Promise<void>;
   readonly answer: (operation: string, answer: AttemptAnswer) => void;
+  /** Answers the list a "chat-reading" scene waits for. */
+  readonly release: () => void;
   readonly opened: () => readonly string[];
 }
 
@@ -85,6 +89,9 @@ interface SceneState {
   readonly role: "editor" | "viewer";
   readonly revision: number;
 }
+
+/** The read that says whether there is something to connect. */
+const LIST_READ = "GET connector-services";
 
 function catalogueOf(scene: ProposalScene): string {
   if (scene.startsWith("linear-")) return "linear";
@@ -119,6 +126,13 @@ function buildWorld(scene: ProposalScene): {
       break;
     case "chat-viewer":
       role = "viewer";
+      break;
+    case "chat-reading":
+      world.hold(LIST_READ);
+      break;
+    case "chat-reading-ended":
+      world.endSentryApproval("Acme", 0);
+      world.hold(LIST_READ);
       break;
     case "chat-2":
       world.connect("sentry", "Acme", 1);
@@ -311,6 +325,7 @@ export function ConnectorProposalFixture(): ReactNode {
         await queryClient.invalidateQueries();
       },
       answer: (operation, answer) => active.world.answer(operation, answer),
+      release: () => active.world.release(),
       opened: () => [...opened],
     };
     return () => {

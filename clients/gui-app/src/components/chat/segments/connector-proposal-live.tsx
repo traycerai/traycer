@@ -78,6 +78,7 @@ import {
 import { proposalFindUnitId } from "./proposal-card-text";
 import type { RenderProposalRequest } from "./request-shell";
 import { ConnectorProposalApproval } from "./connector-proposal-approval";
+import type { Offer } from "./answer-offer";
 import { ConnectorProposalCard } from "./connector-proposal-card";
 import { ConnectorProposalViewer } from "./connector-proposal-viewer";
 import {
@@ -509,6 +510,18 @@ function proposalWaiting(input: ProposalWait): boolean {
   return input.active || proposalWaitsFor(input) !== null;
 }
 
+/** Whether the card has a Connect: until its reads are in, it may. */
+function connectOffer(
+  view: ProposalCardView,
+  environment: ProposalEnvironmentRead,
+  services: ProposalServicesRead,
+): Offer {
+  if (view.kind === "connect") return "ready";
+  return environment.kind === "pending" || services.kind === "pending"
+    ? "waiting"
+    : "gone";
+}
+
 /** What stands under the card's title. */
 function ProposalStanding(
   props: ProposalWait &
@@ -892,7 +905,7 @@ function LiveCard(
       waiting={proposalWaiting(wait)}
       connected={presentation.connected}
       dismissed={false}
-      showConnect={view.kind === "connect"}
+      connectOffer={connectOffer(view, environment, services)}
       showDismiss={reader === "answer"}
       reconnect={view.kind === "connect" ? view.reconnect : false}
       connectDisabled={connectDisabled}
