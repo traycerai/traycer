@@ -205,7 +205,7 @@ export async function listSecrets(
 /**
  * One live secret as a request for a name reads it: the variables it gives
  * programs, the sandboxes that hold it and the sites it may go to. An older
- * server leaves the access fields out.
+ * server leaves the variables or the access fields out.
  */
 const secretHoldingSchema = lazySchema(() =>
   z.object({
@@ -214,7 +214,7 @@ const secretHoldingSchema = lazySchema(() =>
     kind: z.string().min(1),
     protocol: z.string().min(1),
     hosts: z.array(z.string()),
-    variables: z.array(z.object({ name: z.string().min(1) })),
+    variables: z.array(z.object({ name: z.string().min(1) })).default([]),
     currentVersionId: z.string().min(1),
     heldBy: z.array(z.object({ hostId: z.string().min(1) })),
     accessMode: z.string().optional(),

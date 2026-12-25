@@ -3,6 +3,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   Attachment,
   BrowserTabMentionAttachment,
+  EntityMentionAttachment,
   GithubMentionAttachment,
   ImageAttachment,
   MentionAttachment,
@@ -266,6 +267,20 @@ export function mentionAttrsFromAttachment(
       path: mention.path,
       label: mention.label,
       description: mention.description,
+    };
+  }
+
+  if (mention.contextType === "dashboard-request") {
+    return {
+      contextType: "dashboard-request",
+      id: mention.requestId,
+      path: mention.path,
+      label: mention.label,
+      description: mention.description,
+      epicId: mention.epicId,
+      tabId: mention.tabId,
+      widgetId: mention.widgetId,
+      copyOf: mention.copyOf,
     };
   }
 
@@ -627,9 +642,7 @@ function literalTextInlineNodes(text: string): JsonContent[] {
   });
 }
 
-function entityMentionId(
-  mention: Extract<MentionAttachment, { readonly epicId: string }>,
-): string {
+function entityMentionId(mention: EntityMentionAttachment): string {
   if (mention.contextType === "epic") return mention.epicId;
   if (mention.contextType === "chat") return mention.chatId ?? mention.path;
   if (mention.contextType === "terminal") {
@@ -700,13 +713,14 @@ function mentionKey(mention: MentionAttachment): string {
     "epicId" in mention ? mention.epicId : "",
     "artifactId" in mention ? (mention.artifactId ?? "") : "",
     "chatId" in mention ? (mention.chatId ?? "") : "",
+    "requestId" in mention ? mention.requestId : "",
   ].join("\x1f");
 }
 
 function isEntityMentionAttachment(
   mention: MentionAttachment,
-): mention is Extract<MentionAttachment, { readonly epicId: string }> {
-  return "epicId" in mention;
+): mention is EntityMentionAttachment {
+  return "epicId" in mention && mention.contextType !== "dashboard-request";
 }
 
 function isGithubMentionAttachment(

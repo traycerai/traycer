@@ -24,6 +24,7 @@ function renderCard(input: {
 }) {
   return render(
     <TriggerProposalCard
+      blockId="proposal-block"
       proposal={PROPOSAL}
       eventLabel="Issue created"
       status={input.status ?? null}
@@ -71,6 +72,7 @@ describe("TriggerProposalCard", () => {
 
     view.rerender(
       <TriggerProposalCard
+        blockId="proposal-block"
         proposal={PROPOSAL}
         eventLabel="Issue created"
         status={null}
@@ -95,6 +97,7 @@ describe("TriggerProposalCard", () => {
 
     view.rerender(
       <TriggerProposalCard
+        blockId="proposal-block"
         proposal={PROPOSAL}
         eventLabel="Issue created"
         status="Trigger added"
@@ -141,6 +144,7 @@ describe("TriggerProposalCard", () => {
 
     render(
       <TriggerProposalCard
+        blockId="proposal-block"
         proposal={proposal}
         eventLabel="Issue updated"
         status={null}

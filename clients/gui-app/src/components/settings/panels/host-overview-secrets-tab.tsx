@@ -13,6 +13,7 @@ import {
   readHostVariables,
   type HostVariables,
 } from "@traycer-clients/shared/environment/configuration-hosts";
+import type { ListedSecret } from "@traycer-clients/shared/environment/configuration-secrets";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import { SandboxSecretsPanel } from "@/components/hosts/sandbox-card";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
@@ -28,6 +29,11 @@ import {
   useEnvironmentCloudOwnRead,
 } from "@/hooks/environment/use-environment-cloud";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
+import { useEnvironmentSecretsReachComputers } from "@/hooks/environment/team/use-environment-secret-access";
+import {
+  secretNotOnComputerLine,
+  secretSandboxesOnlyLine,
+} from "@/lib/sandboxes/secrets-page-copy";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 
 export function HostOverviewComputerInventory(props: {
@@ -132,6 +138,9 @@ function InventoryNames({
 }): ReactNode {
   const client = useQueryClient();
   const begin = useEnvironmentCloudOperation();
+  const reach = useEnvironmentSecretsReachComputers(environmentId);
+  // Until the server gives secrets to computers, nothing here speaks of it.
+  const report = reach ? tellingReport(host.computerSecrets) : null;
   const method = "environment.secrets.list";
   // A shared revision change invalidates both lists before the next render.
   // Keep this gate local to Overview, including refetches and queued retries.
@@ -168,9 +177,11 @@ function InventoryNames({
     <div className="flex min-w-0 flex-col gap-4 text-ui-sm wrap-anywhere">
       <section className="flex flex-col gap-2" aria-label="Secret names">
         <h3 className="font-medium">Secret names</h3>
-        <p className="text-muted-foreground">
-          Viewing these names doesn’t grant this host access.
-        </p>
+        {report === null ? (
+          <p className="text-muted-foreground">
+            Viewing these names doesn’t grant this host access.
+          </p>
+        ) : null}
         {live.length === 0 ? (
           <p className="text-muted-foreground">No secrets listed.</p>
         ) : (
@@ -184,6 +195,9 @@ function InventoryNames({
                     {secret.variables.join(", ")}
                   </span>
                 ) : null}
+                {report === null ? null : (
+                  <NotOnComputerLine secret={secret} report={report} />
+                )}
               </li>
             ))}
           </ul>
@@ -206,6 +220,37 @@ function InventoryNames({
         )}
       </section>
     </div>
+  );
+}
+
+/** A computer that holds no secrets and names none it lacks tells nothing of them. */
+function tellingReport(
+  report: HostVariables["computerSecrets"],
+): HostVariables["computerSecrets"] {
+  return report?.set === null && report.missing.length === 0 ? null : report;
+}
+
+/** Why this computer doesn't have a secret; nothing for one it has. */
+function NotOnComputerLine(props: {
+  readonly secret: ListedSecret;
+  readonly report: NonNullable<HostVariables["computerSecrets"]>;
+}): ReactNode {
+  const { secretId, computerRelease } = props.secret;
+  const lacked = props.report.missing.find(
+    (missing) => missing.secretId === secretId,
+  );
+  let line: string | null = null;
+  if (lacked !== undefined) line = secretNotOnComputerLine(lacked.code);
+  else if (computerRelease !== undefined) {
+    line = secretSandboxesOnlyLine(computerRelease);
+  }
+  return line === null ? null : (
+    <span
+      className="text-ui-xs text-muted-foreground"
+      data-testid="secret-not-on-computer"
+    >
+      {line}
+    </span>
   );
 }
 

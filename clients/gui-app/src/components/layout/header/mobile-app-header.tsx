@@ -111,7 +111,8 @@ export function MobileAppHeader(): ReactNode {
           {stripForm === "hidden" ? (
             <>
               <MobileSidebarButton />
-              {/* The hidden sidebar's own bell draws here. */}
+              {/* The hidden sidebar's own bell draws here, unless the open
+                  Duo's rail holds it. */}
               <div ref={setNotificationSlot} className="contents" />
             </>
           ) : (
