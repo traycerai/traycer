@@ -5410,6 +5410,10 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "type": "null"
                                                     }
                                                   ]
+                                                },
+                                                "forkedWithoutAnswer": {
+                                                  "type": "boolean",
+                                                  "const": true
                                                 }
                                               },
                                               "required": [
