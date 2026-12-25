@@ -122,18 +122,25 @@ export function foldOutsideExchanges(input: {
   const drawn: TranscriptListRow[] = [];
   const closedOver = new Map<string, string>();
   let group: Exchange[] = [];
-  const closeGroup = (beforeDivider: boolean): void => {
+  const closeGroup = (next: Exchange | null): void => {
     if (group.length > 0) {
       // The rules of the divider that follows an open issue close it.
-      const closingRule = !(beforeDivider && group[0].issue);
-      drawGroup({ group, closingRule, openEvents }, drawn, closedOver);
+      const closingLine = group[0].issue ? next : null;
+      const closingRule = closingLine === null;
+      const endsAtLine =
+        closingLine !== null && openEvents.has(closingLine.event.model.id);
+      drawGroup(
+        { group, closingRule, endsAtLine, openEvents },
+        drawn,
+        closedOver,
+      );
     }
     group = [];
   };
   for (const [index, row] of rows.entries()) {
     const owner = owners[index];
     if (owner === null || !folding.has(owner)) {
-      closeGroup(false);
+      closeGroup(null);
       drawn.push(row);
       continue;
     }
@@ -145,11 +152,11 @@ export function foldOutsideExchanges(input: {
         keptOpen.has(owner.event.model.id) ||
         !sharesDivider(last, owner))
     ) {
-      closeGroup(true);
+      closeGroup(owner);
     }
     group.push(owner);
   }
-  closeGroup(false);
+  closeGroup(null);
   return {
     rows: drawn,
     closedOver,
@@ -482,6 +489,8 @@ function drawGroup(
     readonly group: ReadonlyArray<Exchange>;
     /** Whether a rule closes the group when it is open. */
     readonly closingRule: boolean;
+    /** Whether the line of the next open fold does. */
+    readonly endsAtLine: boolean;
     readonly openEvents: ReadonlySet<string>;
   },
   drawn: TranscriptListRow[],
@@ -506,7 +515,10 @@ function drawGroup(
     sentAt: group.flatMap(({ items }) => items.flatMap(sendTimes)),
   };
   if (!open) {
-    drawn.push({ ...rows[0], outsideFold: { head, end: false } });
+    drawn.push({
+      ...rows[0],
+      outsideFold: { head, end: false, endsAtLine: false },
+    });
     for (const { event, items } of group) {
       for (const { key } of [event, ...items]) {
         closedOver.set(key, event.model.id);
@@ -516,10 +528,15 @@ function drawGroup(
   }
   for (const [index, row] of rows.entries()) {
     const first = index === 0;
-    const end = closingRule && index === rows.length - 1;
+    const last = index === rows.length - 1;
+    const end = last && closingRule;
+    const endsAtLine = last && input.endsAtLine;
     drawn.push(
-      first || end
-        ? { ...row, outsideFold: { head: first ? head : null, end } }
+      first || end || endsAtLine
+        ? {
+            ...row,
+            outsideFold: { head: first ? head : null, end, endsAtLine },
+          }
         : row,
     );
   }

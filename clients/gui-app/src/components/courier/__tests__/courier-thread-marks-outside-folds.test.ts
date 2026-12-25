@@ -66,6 +66,7 @@ function divider(
       sentAt,
     },
     end: false,
+    endsAtLine: false,
   };
 }
 
@@ -97,7 +98,7 @@ describe("courierThreadMarks around an outside fold", () => {
   it("starts a new run after the last row of an open fold", () => {
     const marks = marksOf([
       row("message", outside(1, null), divider("message-1", true, [])),
-      row("answer", bubble(2), { head: null, end: true }),
+      row("answer", bubble(2), { head: null, end: true, endsAtLine: false }),
       row("after", bubble(3), null),
     ]);
 
@@ -177,7 +178,7 @@ describe("courierThreadMarks around an outside fold", () => {
 
     const marks = marksOf([
       row("message", outside(1, null), divider("message-1", true, [])),
-      part("answer", 0, { head: null, end: true }),
+      part("answer", 0, { head: null, end: true, endsAtLine: false }),
       part("after", 1, null),
     ]);
 

@@ -315,6 +315,10 @@ import {
 import { waitingOutsideEvents } from "@/components/courier/courier-outside-folds";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
 import { outsideFoldOpenId } from "@/components/courier/outside-fold-open";
+import {
+  linesHeightFrom,
+  newlyLinedRows,
+} from "@/components/courier/new-fold-lines";
 import { useFoldedOutsideRows } from "@/components/courier/use-folded-outside-rows";
 import {
   createCourierOmittedRowMemory,
@@ -4925,6 +4929,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // visibility handoff through `readIntactConcealedGeometry`.
   const lastVisibleScrollTopRef = useRef<number | null>(null);
   const wasSurfaceVisibleRef = useRef(visible);
+  const lastVisibleRowsRef = useRef(chatRows);
   // The scroll node's raw geometry at the moment it was concealed, or `null`
   // when the hide had already collapsed it (a `display:none` top-level tab;
   // `readIntactConcealedGeometry` says how that is read). A retained in-pane
@@ -7558,8 +7563,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (
       keptInPlace: boolean,
       concealed: ConcealedScrollGeometry | null,
+      lined: ReadonlySet<string>,
     ): boolean => {
-      if (restorePersistencePendingRef.current) return false;
+      // A line that came in over an issue meanwhile moved what stands under it.
+      if (lined.size > 0 || restorePersistencePendingRef.current) return false;
       if (keptInPlace) return true;
 
       const node = chatTimelineRef.current?.getScrollableNode();
@@ -7836,7 +7843,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     ) {
       return;
     }
-    if (showsUndisturbedList(keptInPlace, concealed)) return;
+    const lined = newlyLinedRows(
+      lastVisibleRowsRef.current,
+      chatRowsRef.current,
+    );
+    if (showsUndisturbedList(keptInPlace, concealed, lined)) return;
     const replay = restoreChatTabState(
       identity,
       chatRowsRef.current.map((row) => row.key),
@@ -7865,9 +7876,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       pendingMeasuredFreeRestoreRef.current = null;
       reconcileInvalidTimelineLanding();
     };
+    const newLines = linesHeightFrom({
+      anchorKey: replay.anchorMessageId,
+      lined,
+      rows: chatRowsRef.current,
+      list: chatTimelineRef.current,
+    });
     const issued = restorePersistedTimelineLocation(
       replay.anchorMessageId,
-      replay.offset,
+      replay.offset - newLines,
       {
         reading: null,
         courierBodyInset: savedCourierBodyInsetFor(
@@ -7900,6 +7917,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     suspendScrollRequestLandingForCollapse,
     visible,
   ]);
+  // After the effect above, which compares with the rows the tab was left on.
+  useLayoutEffect(() => {
+    if (visible) lastVisibleRowsRef.current = chatRows;
+  }, [chatRows, visible]);
 
   useLayoutEffect(() => {
     const recovery = navigationRestoreRecoveryRef.current;

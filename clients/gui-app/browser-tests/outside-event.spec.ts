@@ -436,7 +436,48 @@ for (const width of WIDTHS) {
       await scrollUpTo(page, toggle(page, READ));
       await expectFold(page, READ, true);
     });
+
+    test(`a card in view keeps its place after the tab was left, ${hidden}, ${String(width)}`, async ({
+      page,
+    }) => {
+      await open(page, width, "scene=reading");
+      const button = page
+        .getByRole("button", { name: "Open in Sentry" })
+        .first();
+      await scrollUpTo(page, button);
+      const before = await top(button);
+
+      await hideChat(page, hidden);
+      await nextMessage(page);
+      await hideChat(page, null);
+      await expect(toggle(page, READ)).toBeVisible();
+      expect(Math.abs((await top(button)) - before)).toBeLessThanOrEqual(1);
+    });
   }
+
+  test(`the card under an answer's end keeps its place as a third issue arrives, ${String(width)}`, async ({
+    page,
+  }) => {
+    await open(page, width, "scene=reading");
+    await nextMessage(page);
+    await nextMessage(page);
+    await scrollUpTo(page, page.getByText(`${READ}, paragraph 24.`));
+    const card = page.getByTestId("external-event").last();
+    await expect(card).toBeInViewport({ ratio: 1 });
+    const before = await top(card);
+    const seen = (await paragraphsInView(page)).filter((line) =>
+      line.startsWith(NEXT),
+    );
+
+    await nextMessage(page);
+    await expect(toggle(page, NEXT)).toBeVisible();
+    expect(Math.abs((await top(card)) - before)).toBeLessThanOrEqual(1);
+    // The line comes in between them, so only what stands under it can stay.
+    expect(
+      (await paragraphsInView(page)).filter((line) => line.startsWith(NEXT)),
+    ).toEqual(seen);
+    await saveShot(page, `reading-between-${String(width)}.png`);
+  });
 
   test(`an issue left behind folds as another arrives, ${String(width)}`, async ({
     page,
