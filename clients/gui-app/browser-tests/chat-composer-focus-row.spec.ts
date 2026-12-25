@@ -347,7 +347,7 @@ test.describe("the mention and slash menus over the row", () => {
   }
 
   for (const trigger of ["@", "/"]) {
-    test(`the ${trigger} menu ends above the row while three result rows fit above it, leaving the query in view`, async ({
+    test(`the ${trigger} menu ends above the row while two result rows fit above it, leaving the query in view`, async ({
       page,
     }) => {
       // The Pro Max's 208 keyboard leaves 232.
@@ -358,20 +358,92 @@ test.describe("the mention and slash menus over the row", () => {
     });
   }
 
-  test("the @ menu runs over the row, down to the keyboard, where fewer than three result rows fit above it", async ({
+  test("the @ menu runs over the row, down to the keyboard, where fewer than two result rows fit above it", async ({
     page,
   }) => {
-    // A 298 keyboard leaves 142: under 100 above the row.
+    // A 298 keyboard leaves 142: under 90 above the row.
     await openMenu(page, 298, "@");
     const menu = await boxOf(page.locator(MENU));
     const row = await boxOf(page.locator(ROW));
     expect(menu.y + menu.height).toBeGreaterThan(row.y);
     expect(menu.y + menu.height).toBeLessThanOrEqual(440 - 298 + 0.5);
     const list = await boxOf(page.locator(`${MENU} [role="listbox"]`));
-    const third = await boxOf(page.locator(`${MENU} [role="option"]`).nth(2));
-    expect(third.y + third.height).toBeLessThanOrEqual(
+    const second = await boxOf(page.locator(`${MENU} [role="option"]`).nth(1));
+    expect(second.y + second.height).toBeLessThanOrEqual(
       list.y + list.height + 0.5,
     );
+  });
+
+  test.describe("on the iPhone 17", () => {
+    test.use({ viewport: { width: 874, height: 402 } });
+
+    test("the @ menu ends above the row with two rows of 44 in view", async ({
+      page,
+    }) => {
+      // Its 208 keyboard leaves 194: two rows fit above the row, not three.
+      await openMenu(page, 208, "@");
+      const menu = await boxOf(page.locator(MENU));
+      const row = await boxOf(page.locator(ROW));
+      expect(menu.y + menu.height).toBeLessThanOrEqual(row.y + 0.5);
+      const list = await boxOf(page.locator(`${MENU} [role="listbox"]`));
+      const options = page.locator(`${MENU} [role="option"]`);
+      for (const index of [0, 1]) {
+        const option = await boxOf(options.nth(index));
+        expect(option.height).toBeGreaterThanOrEqual(44);
+        expect(option.y + option.height).toBeLessThanOrEqual(
+          list.y + list.height + 0.5,
+        );
+      }
+    });
+  });
+});
+
+// Off the one row the typed line is in the card, under a list that opens above.
+test.describe("the @ menu over the line being typed", () => {
+  const MENU = '[data-slot="composer-menu"]';
+
+  /** Types "@" and reads where the list ends and the typed line begins. */
+  async function typeMention(
+    page: Page,
+  ): Promise<{ readonly menuEnd: number; readonly lineTop: number }> {
+    await openComposer(page, "");
+    await page.locator(EDITOR).click();
+    await page.keyboard.type("@");
+    // The three categories this fixture has to list.
+    await expect(page.locator(`${MENU} [role="option"]`)).toHaveCount(3);
+    await nextFrames(page, 2);
+    const menu = await boxOf(page.locator(MENU));
+    const line = await boxOf(page.locator(`${EDITOR} p`));
+    return { menuEnd: menu.y + menu.height, lineTop: line.y };
+  }
+
+  test.describe("on a phone", () => {
+    // 250 leaves about 135 above the typed line, between the gutters: room for
+    // the header and two rows of 44, not for all three.
+    test.use({ viewport: { width: 412, height: 250 }, isMobile: true });
+
+    test("ends above the line, with two rows in view", async ({ page }) => {
+      const { menuEnd, lineTop } = await typeMention(page);
+      expect(menuEnd).toBeLessThanOrEqual(lineTop + 0.5);
+      const list = await boxOf(page.locator(`${MENU} [role="listbox"]`));
+      const second = await boxOf(
+        page.locator(`${MENU} [role="option"]`).nth(1),
+      );
+      expect(second.y + second.height).toBeLessThanOrEqual(
+        list.y + list.height + 0.5,
+      );
+    });
+  });
+
+  test.describe("on a desktop", () => {
+    // 210 leaves about 95 there: room for the header and two of its shorter
+    // rows, not for all three.
+    test.use({ viewport: { width: 900, height: 210 }, hasTouch: false });
+
+    test("keeps its place, over the line", async ({ page }) => {
+      const { menuEnd, lineTop } = await typeMention(page);
+      expect(menuEnd).toBeGreaterThan(lineTop);
+    });
   });
 });
 
