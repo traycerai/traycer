@@ -6,10 +6,14 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { makeMessageAt } from "./chat-message-fixtures";
 import {
+  BOT,
   cleanUpOldHistoryEnvironment,
+  EPIC_ID,
   installOldHistoryEnvironment,
   mount,
   mountWithFind,
@@ -24,6 +28,7 @@ beforeEach(installOldHistoryEnvironment);
 
 afterEach(() => {
   cleanup();
+  useThreadReadStore.setState({ byChatId: {} });
   cleanUpOldHistoryEnvironment();
 });
 
@@ -56,7 +61,15 @@ const ROWS: readonly ChatMessage[] = [
     ...makeMessageAt(1, "assistant", 110),
     id: "assistant:turn-1",
     completedAt: 111,
-    segments: [sendTool("send-1", ANSWER)],
+    segments: [
+      {
+        id: "own-words",
+        kind: "text",
+        markdown: ANSWER,
+        isStreaming: false,
+        answersEvent: { messageId: "message-0" },
+      },
+    ],
   },
 ];
 
@@ -98,6 +111,39 @@ const UNANSWERED: readonly ChatMessage[] = [
         answersEvent: { messageId: "message-0" },
       },
     ],
+  },
+];
+
+const TOLD = "The plum deploy needs your sign-off.";
+
+/** The bot only heard the message, and wrote to the person about it. */
+const HEARD_AND_TOLD: readonly ChatMessage[] = [
+  {
+    ...userRow(0, QUESTION, 100),
+    externalMessage: {
+      sender: { displayName: "Priya Shah", provider: "slack" },
+      replyable: true,
+      late: false,
+      place: {
+        id: "C-eng",
+        name: "#eng",
+        kind: "public",
+        shared: false,
+        thread: null,
+        threadTitle: null,
+        message: "vendor-3",
+        asked: false,
+        url: null,
+        botsInARow: null,
+      },
+      ended: true,
+    },
+  },
+  {
+    ...makeMessageAt(1, "assistant", 110),
+    id: "assistant:turn-1",
+    completedAt: 111,
+    segments: [{ ...sendTool("told", TOLD), startedAt: 110 }],
   },
 ];
 
@@ -159,6 +205,35 @@ describe("finished outside exchanges in the list", () => {
     expect(rowOf("assistant:turn-1")).not.toBeNull();
   });
 
+  it("leaves an unread message to the person in full, under the New line", async () => {
+    const mounted = mount({ ...scene(null, HEARD_AND_TOLD), visible: false });
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("expected open task store");
+    handle.store.setState((state) => ({
+      chats: {
+        ...state.chats,
+        byId: {
+          ...state.chats.byId,
+          [BOT]: { ...state.chats.byId[BOT], updatedAt: 200 },
+        },
+      },
+    }));
+    useThreadReadStore.setState({
+      byChatId: { [BOT]: { lastSeenAt: 105 } },
+    });
+    mounted.update({ courierSkin: false });
+    await settle();
+    mounted.update({ courierSkin: true, visible: true });
+    await settle();
+
+    expect(screen.queryByTestId("outside-fold")).toBeNull();
+    expect(
+      screen
+        .getByText("New", { exact: true })
+        .compareDocumentPosition(screen.getByText(TOLD)),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
   it("opens the fold over a word find matches inside it", async () => {
     const { adapter } = mountWithFind(scene(null, ROWS));
     await settle();
@@ -187,5 +262,63 @@ describe("finished outside exchanges in the list", () => {
     await settle();
 
     expect(adapter().getSnapshot()).toMatchObject({ current: 1, total: 1 });
+  });
+});
+
+/** A turn holding one post that carried no text, such as a service's own blocks. */
+function textlessPost(files: ReadonlyArray<string>): readonly ChatMessage[] {
+  return [
+    userRow(0, "Tell the channel", 90),
+    {
+      ...makeMessageAt(1, "assistant", 100),
+      id: "assistant:turn-1",
+      completedAt: 101,
+      segments: [
+        {
+          ...sendTool("quiet-post", ""),
+          toolName: "traycer_post",
+          agentMessageSend: null,
+          connectorPost: {
+            sendId: "send-1",
+            provider: "slack",
+            place: { id: "C-eng", name: "#eng", kind: "public" },
+            thread: null,
+            status: "posted",
+            cause: null,
+            reason: null,
+            dismissed: false,
+            text: null,
+            files: [...files],
+            url: null,
+          },
+        },
+      ],
+    },
+  ];
+}
+
+function bubbleBox(): Element | null {
+  return (
+    rowOf("assistant:turn-1")?.querySelector("[data-courier-bubble-box]") ??
+    null
+  );
+}
+
+describe("a post with no text in a bot's conversation", () => {
+  it("draws only its line, which a jump still finds", async () => {
+    mount(scene(null, textlessPost([])));
+    await settle();
+
+    const anchor = document.querySelector('[data-block-id="quiet-post"]');
+    expect(anchor?.textContent).toBe("Sent to #eng");
+    expect(bubbleBox()).toBeNull();
+  });
+
+  it("draws the files it carried in a bubble, with the line", async () => {
+    mount(scene(null, textlessPost(["plum-report.pdf"])));
+    await settle();
+
+    expect(bubbleBox()?.textContent).toContain("plum-report.pdf");
+    expect(screen.getByText("Sent to #eng")).toBeTruthy();
   });
 });

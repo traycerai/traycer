@@ -14,13 +14,16 @@ export const OUTSIDE_EPIC_ID = "epic-outside";
 export const OUTSIDE_BOT_ID = "bot-reviewer";
 
 /** `ui` in the chat tile of the bot Reviewer, over its task's real store. */
-export function renderInBotChat(ui: ReactNode): RenderResult {
+export function renderInBotChat(ui: ReactNode): RenderResult & {
+  /** `next` in the same tile, for a `rerender`. */
+  readonly again: (next: ReactNode) => ReactNode;
+} {
   warmEpic(OUTSIDE_EPIC_ID, [
     chatProjection(OUTSIDE_BOT_ID, { title: "Reviewer", chatKind: "bot" }),
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(OUTSIDE_EPIC_ID);
   if (handle === null) throw new Error("the task is not warm");
-  return render(
+  const tile = (inner: ReactNode): ReactNode => (
     <EpicSessionContext value={handle}>
       <ChatTileSessionContext
         value={{
@@ -29,8 +32,9 @@ export function renderInBotChat(ui: ReactNode): RenderResult {
           hostId: "host-a",
         }}
       >
-        {ui}
+        {inner}
       </ChatTileSessionContext>
-    </EpicSessionContext>,
+    </EpicSessionContext>
   );
+  return { ...render(tile(ui)), again: tile };
 }

@@ -3257,14 +3257,38 @@ describe("<UserMessageBody /> a message from a place outside", () => {
     },
     {
       note: { kind: "edited" },
-      place: { ...PLACE, name: "" },
-      line: "Priya Shah edited a message",
+      place: { ...PLACE, name: "", kind: "private" },
+      line: "Priya Shah edited a message in a private channel",
       words: true,
     },
     {
+      note: { kind: "added" },
+      place: { ...PLACE, name: "", kind: "private" },
+      line: "Priya Shah added the bot to a private channel",
+      words: false,
+    },
+    {
       note: { kind: "level", level: "everything" },
-      place: { ...PLACE, name: "" },
-      line: "Priya Shah set a place to Everything",
+      place: { ...PLACE, name: "", kind: "group" },
+      line: "Priya Shah set a group message to Everything",
+      words: false,
+    },
+    {
+      note: { kind: "given_back", level: null },
+      place: { ...PLACE, name: "", kind: "private" },
+      line: "A private channel is the bot’s again",
+      words: false,
+    },
+    {
+      note: { kind: "given_back", level: null },
+      place: { ...PLACE, name: "ops team" },
+      line: "ops team is the bot’s again",
+      words: false,
+    },
+    {
+      note: { kind: "level", level: "everything" },
+      place: { ...PLACE, thread: "thread-1", threadTitle: null },
+      line: "Priya Shah set a thread in #eng to Everything",
       words: false,
     },
   ])("says $line", ({ note, place, line, words }) => {

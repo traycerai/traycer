@@ -134,8 +134,20 @@ describe("ConnectorPostMark", () => {
     {
       cause: "place_archived" as const,
       reason: null,
-      line: "That channel is archived",
+      line: "A channel is archived",
       place: { ...POSTED.place, name: "" },
+    },
+    {
+      cause: "place_archived" as const,
+      reason: null,
+      line: "A private channel is archived",
+      place: { ...POSTED.place, name: "", kind: "private" },
+    },
+    {
+      cause: "not_in_place" as const,
+      reason: null,
+      line: "Not in a private channel. Add Reviewer there in Slack.",
+      place: { ...POSTED.place, name: "", kind: "private" },
     },
   ])("says why a post failed: $line", ({ cause, reason, line, place }) => {
     renderInBotChat(
@@ -268,6 +280,127 @@ describe("ConnectorPostMark, on a post that did not go out", () => {
     else render(mark("no_answer", canEdit));
 
     expect(buttonNames()).toEqual([]);
+  });
+
+  /** A computer whose answers to the presses are held until given. */
+  function heldAnswers() {
+    const held: PromiseWithResolvers<ChatConnectorPostResponse>[] = [];
+    const messenger = computer({
+      "chat.connectorPost": () => {
+        const answer = Promise.withResolvers<ChatConnectorPostResponse>();
+        held.push(answer);
+        return answer.promise;
+      },
+    });
+    takesPresses();
+    return { messenger, held };
+  }
+
+  const buttonsDisabled = () =>
+    screen.getAllByRole("button").map((each) => each.hasAttribute("disabled"));
+
+  async function answerWith(
+    answer: PromiseWithResolvers<ChatConnectorPostResponse>,
+    response: ChatConnectorPostResponse,
+  ): Promise<void> {
+    await act(async () => {
+      answer.resolve(response);
+      await answer.promise;
+    });
+  }
+
+  it("makes one call for two presses before a redraw", async () => {
+    const { messenger } = heldAnswers();
+    renderInBotChat(mark("no_answer", true));
+    const retry = screen.getByRole("button", { name: "Try again" });
+
+    act(() => {
+      retry.click();
+      retry.click();
+    });
+
+    await waitFor(() => {
+      expect(buttonsDisabled()).toEqual([true, true]);
+    });
+    expect(messenger.calls).toHaveLength(1);
+  });
+
+  it("holds both buttons after an answer the chat does not show yet, until the post changes", async () => {
+    const { messenger, held } = heldAnswers();
+    const view = renderInBotChat(mark("no_answer", true));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => {
+      expect(held).toHaveLength(1);
+    });
+
+    await answerWith(held[0], {
+      kind: "post",
+      post: { ...FAILED, status: "checking", cause: null },
+    });
+    await waitFor(() => {
+      expect(queryClient.isMutating()).toBe(0);
+    });
+    expect(buttonsDisabled()).toEqual([true, true]);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(messenger.calls).toHaveLength(1);
+
+    view.rerender(view.again(mark("not_in_place", true)));
+    await waitFor(() => {
+      expect(buttonsDisabled()).toEqual([false, false]);
+    });
+  });
+
+  it.each<{
+    readonly after: string;
+    readonly response: ChatConnectorPostResponse;
+  }>([
+    {
+      after: "an error answer",
+      response: { kind: "error", code: "not-allowed" },
+    },
+    {
+      after: "an answer with the post shown",
+      response: { kind: "post", post: FAILED },
+    },
+  ])("takes a press again after $after", async ({ response }) => {
+    const { messenger, held } = heldAnswers();
+    renderInBotChat(mark("no_answer", true));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => {
+      expect(held).toHaveLength(1);
+    });
+
+    await answerWith(held[0], response);
+    await waitFor(() => {
+      expect(buttonsDisabled()).toEqual([false, false]);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => {
+      expect(messenger.calls).toHaveLength(2);
+    });
+  });
+
+  it("takes a press again after a failed call", async () => {
+    const { messenger, held } = heldAnswers();
+    renderInBotChat(mark("no_answer", true));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => {
+      expect(held).toHaveLength(1);
+    });
+
+    await act(async () => {
+      held[0].reject(new Error("the computer is gone"));
+      await expect(held[0].promise).rejects.toThrow();
+    });
+    await waitFor(() => {
+      expect(buttonsDisabled()).toEqual([false, false]);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => {
+      expect(messenger.calls).toHaveLength(2);
+    });
   });
 
   it.each([

@@ -49,7 +49,20 @@ describe("ConnectorPlaceLine", () => {
     {
       what: "a thread whose first message is empty",
       line: { ...LINE, thread: "thread-1", threadTitle: "" },
-      words: "#sentry-alerts → Sentry triage",
+      words: "A thread in #sentry-alerts → Sentry triage",
+    },
+    {
+      what: "a channel named in lower case",
+      line: { ...LINE, place: { ...LINE.place, name: "ops team" } },
+      words: "ops team → Sentry triage",
+    },
+    {
+      what: "a private channel without a name",
+      line: {
+        ...LINE,
+        place: { ...LINE.place, name: "", kind: "private" as const },
+      },
+      words: "A private channel → Sentry triage",
     },
     {
       what: "a worker without a name",

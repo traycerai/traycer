@@ -42,6 +42,7 @@ import { givenPlace } from "@/stores/task-bots/__tests__/given-place-fixture";
 /** The routes `BotPlaces` reads: the task's services, and a service's places. */
 class PlacesServer implements BotConnectorSettingsClient {
   placeReads = 0;
+  serviceReads = 0;
   service: ChatService = SLACK_SERVICE;
   /** Null: a server without the list. */
   places: ConnectorPlacesResponse | null = null;
@@ -70,6 +71,7 @@ class PlacesServer implements BotConnectorSettingsClient {
     }
     if (request.op !== "chat-services.task")
       return Promise.resolve({ kind: "not_found" });
+    this.serviceReads += 1;
     return Promise.resolve({
       kind: "ok",
       answer: {
@@ -146,8 +148,8 @@ function receivers(): ReadonlyArray<string> {
     .map((given) => given.receiverChatId);
 }
 
-async function botTurn(running: boolean): Promise<void> {
-  const agents = running ? [BOT.botChatId] : [];
+async function turnOf(chatId: string, running: boolean): Promise<void> {
+  const agents = running ? [chatId] : [];
   act(() => {
     __setAgentActivityStateForTests(
       { [BOT.taskId]: { working: agents, turn: agents } },
@@ -221,11 +223,37 @@ describe("BotPlaces", () => {
     await answered();
 
     server.places = GIVEN;
-    await botTurn(true);
+    await turnOf(BOT.botChatId, true);
     expect(server.placeReads).toBe(1);
 
-    await botTurn(false);
+    await turnOf(BOT.botChatId, false);
     expect(server.placeReads).toBe(2);
     expect(result.current).toBe("slack");
+  });
+
+  it("reads the services again after a bot's turn, and the places of its first one", async () => {
+    server.service = { ...SLACK_SERVICE, channels: 0, threads: 0 };
+    server.places = GIVEN;
+    const { result } = openTask("triage");
+    await answered();
+    await turnOf(BOT.botChatId, true);
+    expect([server.serviceReads, server.placeReads]).toEqual([1, 0]);
+
+    server.service = SLACK_SERVICE;
+    await turnOf(BOT.botChatId, false);
+
+    expect([server.serviceReads, server.placeReads]).toEqual([2, 1]);
+    expect(result.current).toBe("slack");
+  });
+
+  it("reads nothing when a worker's turn ends", async () => {
+    server.places = GIVEN;
+    openTask("triage");
+    await answered();
+
+    await turnOf("triage", true);
+    await turnOf("triage", false);
+
+    expect([server.serviceReads, server.placeReads]).toEqual([1, 1]);
   });
 });

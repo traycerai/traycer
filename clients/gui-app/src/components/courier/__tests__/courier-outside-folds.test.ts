@@ -11,6 +11,7 @@ import {
   foldOutsideExchanges,
   type FoldedOutsideRows,
 } from "@/components/courier/courier-outside-folds";
+import { courierThreadMarks } from "@/components/courier/courier-thread-marks";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import {
@@ -211,10 +212,27 @@ function reply(
   };
 }
 
+/** The bot's own words, which it sent nowhere, on `event` or naming none. */
+function words(
+  blockId: string,
+  at: number,
+  event: string | null,
+): ContentBlock {
+  return {
+    type: "text",
+    blockId,
+    status: "completed",
+    timestamp: at,
+    text: blockId,
+    providerNotice: null,
+    ...(event === null ? {} : { answersEvent: { messageId: event } }),
+  };
+}
+
 function post(
   blockId: string,
   at: number,
-  event: string,
+  event: string | null,
   stamp: Pick<PostStamp, "status" | "cause" | "dismissed">,
 ): ToolCallBlock {
   return {
@@ -231,11 +249,15 @@ function post(
       url: null,
       ...stamp,
     },
-    answersEvent: { messageId: event },
+    ...(event === null ? {} : { answersEvent: { messageId: event } }),
   };
 }
 
-function posted(blockId: string, at: number, event: string): ToolCallBlock {
+function posted(
+  blockId: string,
+  at: number,
+  event: string | null,
+): ToolCallBlock {
   return post(blockId, at, event, {
     status: "posted",
     cause: null,
@@ -330,13 +352,13 @@ function shape(rows: ReadonlyArray<TranscriptListRow>): ReadonlyArray<string> {
 const ONE = "Priya Shah · #eng · 1";
 
 describe("foldOutsideExchanges: one exchange", () => {
-  const messages = (ended: boolean): ReadonlyArray<Message> => [
-    outsideRow({ ...priya("ask", DAY_ONE), ended }),
-    turn("t1", DAY_ONE + 1, [reply("answer", DAY_ONE + 1, "ask")]),
+  const messages: ReadonlyArray<Message> = [
+    outsideRow(priya("ask", DAY_ONE)),
+    turn("t1", DAY_ONE + 1, [words("answer", DAY_ONE + 1, "ask")]),
   ];
 
   it("closes a finished one into a divider over the message and the answer", () => {
-    const drawn = draw(messages(true), [], asListed);
+    const drawn = draw(messages, [], asListed);
 
     expect(shape(drawn.rows)).toEqual([`ask [${ONE}]`]);
     expect([...drawn.closedOver]).toEqual([
@@ -357,14 +379,22 @@ describe("foldOutsideExchanges: one exchange", () => {
   });
 
   it("leaves one that has not ended in full", () => {
-    const drawn = draw(messages(false), [], asListed);
+    // Its own words are not drawn until the message has ended.
+    const drawn = draw(
+      [
+        outsideRow({ ...priya("ask", DAY_ONE), ended: false }),
+        turn("t1", DAY_ONE + 1, [posted("answer", DAY_ONE + 1, "ask")]),
+      ],
+      [],
+      asListed,
+    );
 
     expect(drawn.rows).toBe(drawn.listed);
     expect(shape(drawn.rows)).toEqual(["ask", "assistant:t1"]);
   });
 
   it("draws an opened one in full between its head and its end", () => {
-    const drawn = draw(messages(true), ["ask"], asListed);
+    const drawn = draw(messages, ["ask"], asListed);
 
     expect(shape(drawn.rows)).toEqual([`ask (${ONE})`, "assistant:t1 end"]);
     expect(drawn.closedOver.size).toBe(0);
@@ -376,10 +406,10 @@ describe("foldOutsideExchanges: a shared divider", () => {
   const first = priya("first", DAY_ONE);
   const second = priya("second", DAY_ONE + 10);
   const firstTurn = turn("t1", DAY_ONE + 1, [
-    reply("a1", DAY_ONE + 1, "first"),
+    words("a1", DAY_ONE + 1, "first"),
   ]);
   const secondTurn = (at: number): AssistantRow =>
-    turn("t2", at + 1, [reply("a2", at + 1, "second")]);
+    turn("t2", at + 1, [words("a2", at + 1, "second")]);
 
   it("stands for two finished ones of one writer and place on one day", () => {
     const drawn = draw(
@@ -483,7 +513,7 @@ describe("foldOutsideExchanges: a note beside a message", () => {
   };
   const ask = [
     outsideRow(priya("ask", DAY_ONE)),
-    turn("t1", DAY_ONE + 1, [reply("a1", DAY_ONE + 1, "ask")]),
+    turn("t1", DAY_ONE + 1, [words("a1", DAY_ONE + 1, "ask")]),
   ];
 
   it("leaves a note the bot did nothing with out of the count", () => {
@@ -498,7 +528,7 @@ describe("foldOutsideExchanges: a note beside a message", () => {
       [
         ...ask,
         outsideRow(reaction),
-        turn("t2", reaction.at + 1, [reply("a2", reaction.at + 1, "thumbs")]),
+        turn("t2", reaction.at + 1, [words("a2", reaction.at + 1, "thumbs")]),
       ],
       [],
       asListed,
@@ -529,7 +559,7 @@ describe("foldOutsideExchanges: what waits for the person", () => {
     dismissed: false,
   };
   const exchange = (
-    block: ToolCallBlock,
+    block: ContentBlock,
     asked: boolean,
   ): ReadonlyArray<Message> => [
     outsideRow({
@@ -599,6 +629,11 @@ describe("foldOutsideExchanges: what waits for the person", () => {
       block: posted("unasked", at, "ask"),
       asked: false,
     },
+    {
+      holds: "a message to the person, on a message the bot only heard",
+      block: reply("note-to-person", at, "ask"),
+      asked: false,
+    },
   ])("keeps an exchange with $holds in full", ({ block, asked }) => {
     const drawn = draw(exchange(block, asked), [], asListed);
 
@@ -628,14 +663,89 @@ describe("foldOutsideExchanges: what waits for the person", () => {
       asked: true,
     },
     {
-      holds: "no post, on a message the bot only heard",
-      block: reply("note-to-person", at, "ask"),
+      holds: "the bot's own words, on a message the bot only heard",
+      block: words("kept-to-itself", at, "ask"),
       asked: false,
     },
   ])("folds an exchange with $holds", ({ block, asked }) => {
     const drawn = draw(exchange(block, asked), [], asListed);
 
     expect(shape(drawn.rows)).toEqual([`ask [${ONE}]`]);
+  });
+});
+
+describe("foldOutsideExchanges: a message the bot sent the person", () => {
+  const at = DAY_ONE + 1;
+
+  it("keeps an asked exchange in full beside its post", () => {
+    const drawn = draw(
+      [
+        outsideRow(priya("ask", DAY_ONE)),
+        turn("t1", at, [
+          posted("sent", at, "ask"),
+          reply("note-to-person", at + 1, "ask"),
+        ]),
+      ],
+      [],
+      asListed,
+    );
+
+    expect(drawn.rows).toBe(drawn.listed);
+    expect(drawn.hiddenRowIds.size).toBe(0);
+  });
+
+  it("shares no divider between the alerts before and after it", () => {
+    const alert = (id: string, sent: number) =>
+      outsideRow({ ...priya(id, sent), place: { ...ALERTS, asked: false } });
+    const drawn = draw(
+      [
+        alert("before", DAY_ONE),
+        turn("t1", DAY_ONE + 1, [words("w1", DAY_ONE + 1, "before")]),
+        alert("told", DAY_ONE + 2),
+        turn("t2", DAY_ONE + 3, [reply("note", DAY_ONE + 3, "told")]),
+        alert("after", DAY_ONE + 4),
+        turn("t3", DAY_ONE + 5, [words("w3", DAY_ONE + 5, "after")]),
+      ],
+      [],
+      asListed,
+    );
+    const label = "Priya Shah · #sentry-alerts · 1";
+
+    expect(shape(drawn.rows)).toEqual([
+      `before [${label}]`,
+      "told",
+      "assistant:t2",
+      `after [${label}]`,
+    ]);
+  });
+
+  it("counts it under the New line when it is unread", () => {
+    const drawn = draw(
+      [
+        outsideRow({
+          ...priya("heard", DAY_ONE),
+          place: { ...ENG, asked: false },
+        }),
+        turn("t1", at, [reply("note-to-person", at, "heard")]),
+      ],
+      [],
+      asListed,
+    );
+
+    const marks = courierThreadMarks(drawn.rows, {
+      now: DAY_TWO,
+      unseen: { after: DAY_ONE, upTo: DAY_TWO },
+      greetedAt: null,
+      group: false,
+      authors: null,
+      viewerUserId: null,
+      ownerUserId: null,
+    });
+
+    expect({ from: marks.unreadFrom, count: marks.unreadCount }).toEqual({
+      from: "assistant:t1",
+      count: 1,
+    });
   });
 });
 
@@ -690,8 +800,8 @@ describe("foldOutsideExchanges: a turn that answered several messages", () => {
       outsideRow(priya("ask", DAY_ONE)),
       outsideRow(omar),
       turn("t1", DAY_ONE + 2, [
-        reply("to-priya", DAY_ONE + 2, "ask"),
-        reply("to-omar", DAY_ONE + 3, "omar-ask"),
+        words("to-priya", DAY_ONE + 2, "ask"),
+        words("to-omar", DAY_ONE + 3, "omar-ask"),
       ]),
     ];
 
@@ -709,7 +819,7 @@ describe("foldOutsideExchanges: a turn that answered several messages", () => {
     const drawn = draw(
       [
         outsideRow(priya("ask", DAY_ONE)),
-        turn("t1", DAY_ONE + 1, [reply("unnamed", DAY_ONE + 1, null)]),
+        turn("t1", DAY_ONE + 1, [posted("unnamed", DAY_ONE + 1, null)]),
       ],
       ["ask"],
       asListed,
@@ -724,9 +834,9 @@ describe("foldOutsideExchanges: a turn that answered several messages", () => {
         outsideRow(priya("ask", DAY_ONE)),
         outsideRow(priya("more", DAY_ONE + 1)),
         turn("t1", DAY_ONE + 2, [
-          reply("to-ask", DAY_ONE + 2, "ask"),
-          reply("unnamed", DAY_ONE + 3, null),
-          reply("to-more", DAY_ONE + 4, "more"),
+          posted("to-ask", DAY_ONE + 2, "ask"),
+          posted("unnamed", DAY_ONE + 3, null),
+          posted("to-more", DAY_ONE + 4, "more"),
         ]),
       ],
       ["ask"],
@@ -734,11 +844,10 @@ describe("foldOutsideExchanges: a turn that answered several messages", () => {
     );
 
     expect(shape(drawn.rows)).toEqual([
-      "ask (Priya Shah · #eng · 2)",
+      `ask (${ONE})`,
       "assistant:t1#0",
-      "assistant:t1#1",
-      "more",
-      "assistant:t1#2 end",
+      "assistant:t1#1 end",
+      `more [${ONE}]`,
     ]);
   });
 
@@ -747,7 +856,7 @@ describe("foldOutsideExchanges: a turn that answered several messages", () => {
       [
         outsideRow(priya("ask", DAY_ONE)),
         ownerRow("mine", DAY_ONE + 1),
-        turn("t1", DAY_ONE + 2, [reply("unnamed", DAY_ONE + 2, null)]),
+        turn("t1", DAY_ONE + 2, [posted("unnamed", DAY_ONE + 2, null)]),
       ],
       [],
       asListed,
