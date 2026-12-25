@@ -1,6 +1,6 @@
 import { SampleSceneProvider } from "@/components/sample-workspace/sample-scene-provider";
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { Outlet, useRouterState } from "@tanstack/react-router";
 import { HostTrayCommandListener } from "@/components/layout/bridges/host-tray-command-listener";
 import { HostUnresponsivePrompt } from "@/components/layout/bridges/host-unresponsive-prompt";
@@ -57,6 +57,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { VisibleScreenPublisher } from "@/components/layout/bridges/visible-screen-publisher";
 import { standaloneScreenOf } from "@/lib/visible-screen";
+import { releaseTaskPageWarmUp } from "@/lib/warm-route-chunks";
 
 export function RootComponent() {
   const authStatus = useAuthStore((state) => state.status);
@@ -96,6 +97,7 @@ export function RootComponent() {
   // answer too, and outside HostReadyGate like the bridges below. Self-gated
   // on the shell capability, so every other shell attaches nothing.
   useStatusBarTapScrollToTop();
+  useEffect(releaseTaskPageWarmUp, []);
 
   return (
     <>

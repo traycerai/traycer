@@ -27,8 +27,20 @@ import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
  * The phone warms only its epic list at first idle. Waiting for the first
  * route render delays a restored task without improving first paint. Settings,
  * History and draft surfaces stay off the phone warm-up list.
+ *
+ * On the desktop the first idle moment can come before the window has drawn
+ * anything, and code that is here by then is drawn in the same commit as the
+ * tabs. The task page is large enough to hold them back, so whatever brings it
+ * waits for `releaseTaskPageWarmUp`. A restored task's own tab asks for the
+ * page in that commit's effects, ahead of this.
  */
 let warmed = false;
+const taskPageWarmUp = Promise.withResolvers<void>();
+
+/** The window has drawn its first screen: its tabs, sign-in or the tour. */
+export function releaseTaskPageWarmUp(): void {
+  taskPageWarmUp.resolve();
+}
 
 export interface RouteChunkWarmer {
   /**
@@ -103,6 +115,12 @@ const DESKTOP_ONLY_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
   },
 ];
 
+/** The warmed modules that are the task page, or import it. */
+const TASK_PAGE_MODULES: ReadonlySet<string> = new Set([
+  "@/components/epic-tabs/epic-surface",
+  "@/components/home/landing-draft-surface",
+]);
+
 export function routeChunkWarmers(
   mobileApp: boolean,
 ): ReadonlyArray<RouteChunkWarmer> {
@@ -116,7 +134,18 @@ export function warmRouteChunks(): void {
   whenIdle(() => {
     if (warmed) return;
     warmed = true;
-    warm(routeChunkWarmers(isMobileApp()));
+    const mobileApp = isMobileApp();
+    const warmers = routeChunkWarmers(mobileApp);
+    if (mobileApp) {
+      warm(warmers);
+      return;
+    }
+    warm(warmers.filter(({ module }) => !TASK_PAGE_MODULES.has(module)));
+    void taskPageWarmUp.promise.then(() => {
+      whenIdle(() => {
+        warm(warmers.filter(({ module }) => TASK_PAGE_MODULES.has(module)));
+      });
+    });
   });
 }
 
