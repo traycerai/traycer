@@ -174,8 +174,11 @@ async function openWith(messages: readonly Message[]): Promise<void> {
   await settleLegendList();
 }
 
-/** The turn each skills line or row of workers is in and what it says, from the top. */
-function skillsLines(): ReadonlyArray<readonly [string | undefined, string]> {
+/** The turn a skills line or row of workers is in, and what it says. */
+type LineInTurn = readonly [string | undefined, string];
+
+/** Every such line of the chat, from the top. */
+function skillsLines(): readonly LineInTurn[] {
   return Array.from(
     document.querySelectorAll<HTMLElement>(
       "[data-courier-skill-line], [data-worker-skills-line]",
@@ -188,9 +191,7 @@ function skillsLines(): ReadonlyArray<readonly [string | undefined, string]> {
 }
 
 /** The chat says `lines`, and still does once everything it read is drawn. */
-async function expectSkillsLines(
-  lines: ReturnType<typeof skillsLines>,
-): Promise<void> {
+async function expectSkillsLines(lines: readonly LineInTurn[]): Promise<void> {
   await waitFor(() => expect(skillsLines()).toEqual(lines));
   await settleLegendList();
   expect(skillsLines()).toEqual(lines);
@@ -231,7 +232,7 @@ describe("a bot's accept of a proposed skill change, in its chat", () => {
       {
         readonly by: Author;
         readonly before: () => void;
-        readonly lines: ReturnType<typeof skillsLines>;
+        readonly lines: readonly LineInTurn[];
       },
     ]
   >([
