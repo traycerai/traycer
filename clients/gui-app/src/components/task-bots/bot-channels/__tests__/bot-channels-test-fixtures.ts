@@ -190,7 +190,9 @@ interface ServerState extends PlacesState {
   channels: BotChannel[];
   bindings: Array<
     ConnectorBindingWrite &
-      Partial<Pick<ConnectorBindingDetails, "paused" | "origin">>
+      Partial<
+        Pick<ConnectorBindingDetails, "paused" | "origin" | "receiverChatId">
+      >
   >;
   supportsPause: boolean;
   options: Array<{ key: string; label: string }>;

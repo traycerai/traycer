@@ -80,7 +80,11 @@ import "@/index.css";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { createPageQueryClient } from "./page-query-client";
 import { pagerDutyTriggerAnswers } from "./pagerduty-trigger-world";
-import { signInTriggerRunner, triggerFormWorld } from "./trigger-form-world";
+import {
+  signInTriggerRunner,
+  TRIGGER_RECEIVER_ID,
+  triggerFormWorld,
+} from "./trigger-form-world";
 
 /**
  * THE TASK PANEL'S BOT ROW, in real Chrome with real mouse and keyboard input.
@@ -1266,6 +1270,21 @@ const PAGERDUTY_ANSWER =
         viewerId: VIEWER_ID,
       })
     : null;
+if (TRIGGER_WORLD !== null && SETTINGS_TRIGGERS === "received")
+  SESSION.store.setState((state) => ({
+    chats: {
+      allIds: [...state.chats.allIds, TRIGGER_RECEIVER_ID],
+      byId: {
+        ...state.chats.byId,
+        [TRIGGER_RECEIVER_ID]: chatProjection(TRIGGER_RECEIVER_ID, {
+          title: TRIGGER_WORLD.receiverName,
+          parentId: IDLE_BOT_ID,
+          hostId: HOST_ID,
+          userId: OWNER_ID,
+        }),
+      },
+    },
+  }));
 /** The Slack rules as the server holds them: the dialog sends each change. */
 let slackBindings: ConnectorBindingDetails[] = SLACK_BINDINGS;
 /** `&settings-slow-writes` holds each channel write until the probe lets it go. */

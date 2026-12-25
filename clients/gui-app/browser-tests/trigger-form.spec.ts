@@ -477,6 +477,32 @@ for (const size of [WIDE, PHONE]) {
       await expect(list.getByRole("option", { name: /^api/ })).toBeVisible();
     });
 
+    test("who gets a trigger's events", async ({ page }, info) => {
+      const dialog = await openTriggers(page, size, "received");
+      const receiver = dialog.getByRole("button", { name: "Sentry triage" });
+      await expect(receiver).toBeVisible();
+      await shoot(page, info, `${prefix}-receiver`);
+      await expectInside(dialog.getByTestId("bot-trigger-service-sentry"));
+      if (size.touch) await expectTouchHeights(receiver);
+    });
+
+    test("a receiver's 120-character name stays in its row", async ({
+      page,
+    }, info) => {
+      if (size.touch) await page.setViewportSize({ width: 320, height: 640 });
+      const dialog = await openTriggers(
+        page,
+        size,
+        "received&settings-triggers-long",
+      );
+      const receiver = dialog.getByRole("button", { name: /^payments-recon/ });
+      await expect(receiver).toBeVisible();
+      await shoot(page, info, `${prefix}-receiver-long`);
+      await expectInside(dialog.getByTestId("bot-trigger-service-sentry"));
+      await expectWhole(receiver);
+      if (size.touch) await expectTouchHeights(receiver);
+    });
+
     test("names of 120 characters stay in their boxes", async ({ page }) => {
       const form = await openNewForm(
         page,

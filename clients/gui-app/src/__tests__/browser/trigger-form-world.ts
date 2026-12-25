@@ -15,9 +15,12 @@ import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/c
  * `rules-failed` (both only after the list's first read), `rules-unsent`,
  * `rules-same-name` (two alerts of one name, in two projects),
  * `counting` (only All projects and the first project ever get a number),
- * `save-failed`, `stored` and `many-projects`. `&settings-triggers-long` gives
- * a project and a rule 120-character names.
+ * `save-failed`, `stored`, `received` (stored, and its events go to
+ * {@link TRIGGER_RECEIVER_ID}) and `many-projects`. `&settings-triggers-long`
+ * gives a project, a rule and the receiver 120-character names.
  */
+
+export const TRIGGER_RECEIVER_ID = "trigger-receiver";
 
 const INSTALL_KEY = "55555555-5555-4555-8555-555555555555";
 const ENVIRONMENT_ID = "77777777-7777-4777-8777-777777777777";
@@ -221,6 +224,7 @@ export function triggerFormWorld(input: {
     updatedAt: STAMP,
     paused: false,
     origin: "manual",
+    receiverChatId: scene === "received" ? TRIGGER_RECEIVER_ID : null,
   };
 
   const options = (
@@ -268,6 +272,7 @@ export function triggerFormWorld(input: {
   };
 
   return {
+    receiverName: long ? LONG_NAME.slice(0, 120) : "Sentry triage",
     countRequests: () => [...countRequests],
     /** Settles the held reads of the projects, and each later one; null holds them. */
     answerProjects(outcome: "listed" | "failed" | null): void {
@@ -295,7 +300,8 @@ export function triggerFormWorld(input: {
             kind: "ok",
             answer: {
               op: request.op,
-              bindings: scene === "stored" ? [stored] : [],
+              bindings:
+                scene === "stored" || scene === "received" ? [stored] : [],
               supportsPause: true,
             },
           });

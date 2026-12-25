@@ -4,6 +4,7 @@ import type {
 } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
 import { PROJECT_OFF_NOTE } from "@/components/task-bots/bot-channels/mention-model";
+import { TriggerReceiver } from "@/components/task-bots/bot-triggers/trigger-receiver";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -131,6 +132,7 @@ function TriggerSummary({
         trigger.kind,
     );
   const origin = binding.origin === "chat" ? "From chat" : "By hand";
+  const receiverChatId = binding.receiverChatId ?? null;
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
       <span className="truncate text-ui-sm font-medium">{label}</span>
@@ -141,6 +143,9 @@ function TriggerSummary({
               {line}
             </span>
           ))}
+      {receiverChatId === null ? null : (
+        <TriggerReceiver taskId={binding.taskId} chatId={receiverChatId} />
+      )}
       <span className="text-ui-xs text-muted-foreground">
         {author === null ? origin : `${origin} · ${author}`}
       </span>
