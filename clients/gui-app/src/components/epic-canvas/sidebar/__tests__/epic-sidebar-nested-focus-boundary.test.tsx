@@ -472,6 +472,11 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
 // (the bulk-delete boundary batches through it deliberately - see file
 // header), backed by the real `closeTab` reducer against `canvasByTabId` so
 // `getCurrentNestedFocusTarget` in production code computes a real result.
+// An embedded page's frame follows the real canvas store, which stands in here.
+vi.mock("@/components/sandbox/sandbox-frame", () => ({
+  SandboxFrame: () => null,
+}));
+
 vi.mock("@/stores/epics/canvas/store", () => ({
   trackOpenedCanvasTile: testState.trackOpenedCanvasTile,
   findOpenArtifactInTab: (tabId: string, nodeId: string) => {
