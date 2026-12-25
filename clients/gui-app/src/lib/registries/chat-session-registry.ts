@@ -587,9 +587,10 @@ function retryRefusedChats(epicId: string): void {
   }
 }
 
-function askRefusedChatAgain(handle: ChatSessionStoreHandle): void {
+function askRefusedChatAgain(handle: ChatSessionStoreHandle): boolean {
   try {
     handle.store.getState().retry();
+    return true;
   } catch (cause) {
     // The session is back in its closed state, where the tile offers a retry.
     // The other chats, and whatever asked, go on.
@@ -598,6 +599,7 @@ function askRefusedChatAgain(handle: ChatSessionStoreHandle): void {
       chatId: handle.chatId,
       error: describeLogError(cause),
     });
+    return false;
   }
 }
 
@@ -1311,16 +1313,18 @@ function selectChatSessionRoute(input: {
   // A chat its host refuses for good has the host's own screen.
   const refusedForGood =
     phase === "refused" && !ownerProven && ownerVerdict !== "unproven";
-  const returns = ownerProven ? !holdOwnerReturn : refusedForGood;
-  if (heldOnPool && !(owner === "ready" && returns)) {
+  const returns = ownerProven
+    ? owner === "ready" && !holdOwnerReturn
+    : refusedForGood && ownerAnswerStands(phase, owner);
+  if (heldOnPool && !returns) {
     const refused =
       phase === "refused" && owner !== "offline" && owner !== "dropped";
     return { usePool: true, nextPhase: refused ? "refused" : "pool" };
   }
+  if (refusedForGood) return { usePool: false, nextPhase: "owner" };
   if (input.hostCannotOpen && phase !== "no-copy")
     return { usePool: true, nextPhase: "refused" };
-  if (ownerProven) return { usePool: false, nextPhase: "owner" };
-  return { usePool: false, nextPhase: refusedForGood ? "owner" : phase };
+  return { usePool: false, nextPhase: ownerProven ? "owner" : phase };
 }
 
 function holdsPoolView(phase: ChatRoutePhase, owner: ChatPeerState): boolean {
@@ -1455,7 +1459,8 @@ export function reopenRefusedChat(chat: {
   readonly epicId: string;
   readonly chatId: string;
   readonly hostId: string;
-}): void {
+}): boolean {
+  let ok = true;
   for (const handle of registry.listHandles()) {
     if (
       handle.epicId !== chat.epicId ||
@@ -1463,8 +1468,13 @@ export function reopenRefusedChat(chat: {
       handle.servingHostId !== chat.hostId
     )
       continue;
-    if (hostRefusesChat(handle.store.getState())) askRefusedChatAgain(handle);
+    if (
+      hostRefusesChat(handle.store.getState()) &&
+      !askRefusedChatAgain(handle)
+    )
+      ok = false;
   }
+  return ok;
 }
 
 function hostRefusesChat(state: ChatSessionState): boolean {

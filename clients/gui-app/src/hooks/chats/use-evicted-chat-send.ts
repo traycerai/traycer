@@ -277,6 +277,14 @@ export function useEvictedChatSend(input: {
     return unsubscribe;
   }, [auth, hasParked, retireEndedOrigins]);
 
+  const handBackParked = useCallback((): void => {
+    const sends = parkedRef.current;
+    if (sends.length === 0) return;
+    takenRef.current.clear();
+    replaceParked([]);
+    for (const failed of sends) failSend({ epicId, chatId }, failed);
+  }, [chatId, epicId, replaceParked]);
+
   const refuse = useCallback(() => {
     setAskFirst(true);
   }, []);
@@ -303,6 +311,11 @@ export function useEvictedChatSend(input: {
         {
           onSuccess: () => {
             if (parkedRef.current[0] !== send || !send.onOriginSignIn()) return;
+            // What the host refused before it had the chat again.
+            if (!reopenRefusedChat({ epicId, chatId, hostId })) {
+              handBackParked();
+              return;
+            }
             if (releaseHoldRef.current === null) {
               releaseHoldRef.current = holdChatOnItsHost({
                 hostId,
@@ -311,8 +324,6 @@ export function useEvictedChatSend(input: {
               });
             }
             setAskFirst(false);
-            // What the host refused before it had the chat again.
-            reopenRefusedChat({ epicId, chatId, hostId });
             setReady(true);
           },
           onError: (error) => {
@@ -336,6 +347,7 @@ export function useEvictedChatSend(input: {
       auth,
       chatId,
       epicId,
+      handBackParked,
       hostId,
       hydrate,
       refuse,
@@ -386,14 +398,6 @@ export function useEvictedChatSend(input: {
     },
     [chatId, epicId, replaceParked, retireEndedOrigins],
   );
-
-  const handBackParked = useCallback((): void => {
-    const sends = parkedRef.current;
-    if (sends.length === 0) return;
-    takenRef.current.clear();
-    replaceParked([]);
-    for (const failed of sends) failSend({ epicId, chatId }, failed);
-  }, [chatId, epicId, replaceParked]);
 
   // The host has the chat's records again and still refuses to open it.
   const refused = ready && hostRefuses;

@@ -24,7 +24,6 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { ChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -60,7 +59,6 @@ import {
 } from "@/components/share-on-x/sent-messages";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { resetFocusedComposerControlsForTests } from "@/lib/commands/composer-controls-registry";
-import { PoolArmClient } from "@/hooks/environment/__tests__/arm-pool-test-support";
 import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
 import {
   __getChatSessionRegistryForTests,
@@ -599,41 +597,6 @@ function chatStarterRecord(
   };
 }
 
-export function cloudChatSummary(input: {
-  readonly taskId: string;
-  readonly chatId: string;
-  readonly ownerUserId: string;
-  readonly ownerHostId: string;
-  readonly creatorUserId: string | null | undefined;
-}): CloudChatSummary {
-  const summary = {
-    identity: {
-      taskId: input.taskId,
-      chatId: input.chatId,
-      ownerUserId: input.ownerUserId,
-    },
-    ownerHostId: input.ownerHostId,
-    createdAt: 1,
-    visibility:
-      input.ownerUserId === SAVED_CREATOR_USER_ID
-        ? ("private" as const)
-        : ("task" as const),
-    title: CHAT_ARTIFACT.name,
-    isTitleEditedByUser: false,
-    parentChatId: null,
-    isArchived: false,
-    runSettingsSummary: null,
-    metadataUpdatedAt: 1,
-    headSha256: null,
-    publishedAt: null,
-    throughRecordSeq: null,
-    isOwnedByViewer: input.ownerUserId === SAVED_CREATOR_USER_ID,
-  } satisfies Omit<CloudChatSummary, "creatorUserId">;
-  return input.creatorUserId === undefined
-    ? summary
-    : { ...summary, creatorUserId: input.creatorUserId };
-}
-
 const AT_REST: ChatServing = {
   ownerHostId: HOST_ID,
   state: "at-rest",
@@ -1127,23 +1090,6 @@ export function imageRootHeld(): boolean {
 export function textInContent(content: JsonContent): string {
   if (content.type === "text") return content.text ?? "";
   return content.content?.map(textInContent).join("") ?? "";
-}
-
-/** The pool's arm for the chats of the viewer's team, which has not answered. */
-export function publishTeamChatArm(): PoolArmClient {
-  const client = new PoolArmClient();
-  publishEnvironmentArmScope(
-    {
-      poolHostId: poolEntry.hostId,
-      client,
-      viewerId: SAVED_CREATOR_USER_ID,
-      environmentIds: [TEAM_ENVIRONMENT_OWNER_ID],
-      environmentIdByTeamId: new Map([["team-1", TEAM_ENVIRONMENT_OWNER_ID]]),
-      supported: new Set(["environment.chats.subscribe"]),
-    },
-    false,
-  );
-  return client;
 }
 
 export function settleEvictedSendHostTier(): void {
