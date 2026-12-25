@@ -4404,12 +4404,11 @@ function userRowSenderFields(
   message: OpenUserMessage,
   ctx: RenderedMessagesDisplayContext,
 ): Pick<ChatMessageModel, "senderLabel" | "senderAvatarUrl" | "senderUserId"> {
-  const userId = ctx.resolveUserSenderId?.(message.sender) ?? null;
   if (message.message.kind !== "external") {
     return {
       senderLabel: ctx.resolveUserSenderLabel(message.sender),
       ...senderAvatarField(ctx.resolveUserSenderAvatarUrl(message.sender)),
-      ...senderUserIdField(userId),
+      ...senderUserIdField(ctx.resolveUserSenderId?.(message.sender) ?? null),
     };
   }
   const { sender } = message.message;
@@ -4417,7 +4416,9 @@ function userRowSenderFields(
   return {
     senderLabel: name,
     ...senderUserIdField(
-      userId === null ? null : `outside:${sender.accountId ?? name}`,
+      ctx.resolveUserSenderId === undefined
+        ? null
+        : `outside:${sender.accountId ?? name}`,
     ),
   };
 }

@@ -481,6 +481,27 @@ function rowsOf(
   return renderHook(() => useRenderedMessages(input, display)).result.current;
 }
 
+function ownChatBy(userId: string): void {
+  const store = __getOpenEpicRegistryForTests().peek(EPIC_ID)?.store;
+  if (store === undefined) throw new Error("the task is not warm");
+  act(() => {
+    store.setState(({ chats }) => ({
+      chats: {
+        ...chats,
+        byId: { ...chats.byId, [BOT]: { ...chats.byId[BOT], userId } },
+      },
+    }));
+  });
+}
+
+function displayColumnOf(id: string): HTMLElement {
+  const column = rowOfMessage(id).querySelector<HTMLElement>(
+    "[data-user-message-display]",
+  );
+  if (column === null) throw new Error(`column ${id} is not drawn`);
+  return column;
+}
+
 describe("messages from outside, in a bot's thread", () => {
   it("gives each writer their own face and names them once on a team's computer", async () => {
     mount(
@@ -503,6 +524,49 @@ describe("messages from outside, in a bot's thread", () => {
     expect(screen.queryByText("Teammate")).toBeNull();
   });
 
+  it("draws outside writers on the other side with their own faces in a chat the viewer owns, separate from the viewer's own messages", async () => {
+    mount(
+      scene(
+        null,
+        rowsOf([
+          sentBy(VIEWER_ID, "mine-before", 1),
+          sentFromOutside(VIEWER_ID, "Dan Kim", 2),
+          sentFromOutside(VIEWER_ID, "Eve Moss", 3),
+          sentBy(VIEWER_ID, "mine-after", 4),
+        ]),
+      ),
+    );
+    ownChatBy(VIEWER_ID);
+    await settle();
+
+    for (const [id, initials] of [
+      ["Dan Kim", "DK"],
+      ["Eve Moss", "EM"],
+    ] as const) {
+      const row = rowOfMessage(id);
+      expect(
+        row.querySelector('[data-courier-author="person"]'),
+      ).not.toBeNull();
+      expect(within(row).getByTestId("person-avatar").textContent).toBe(
+        initials,
+      );
+      expect(within(row).getAllByText(id)).toHaveLength(1);
+      const column = displayColumnOf(id);
+      expect(column.classList.contains("items-start")).toBe(true);
+      expect(column.classList.contains("items-end")).toBe(false);
+    }
+
+    for (const id of ["mine-before", "mine-after"]) {
+      const row = rowOfMessage(id);
+      expect(row.querySelector("[data-courier-author]")).toBeNull();
+      expect(within(row).queryByTestId("person-avatar")).toBeNull();
+      const column = displayColumnOf(id);
+      expect(column.classList.contains("items-end")).toBe(true);
+      expect(column.classList.contains("items-start")).toBe(false);
+    }
+    expect(screen.queryByText("Teammate")).toBeNull();
+  });
+
   it.each(["env_team", VIEWER_ID])(
     "names the writer in a reply's quote where the chat's owner is %s",
     (ownerUserId) => {
@@ -516,19 +580,6 @@ describe("messages from outside, in a bot's thread", () => {
 });
 
 describe("an answer to the bot's request, in a chat the viewer does not own", () => {
-  function ownChatBy(userId: string): void {
-    const store = __getOpenEpicRegistryForTests().peek(EPIC_ID)?.store;
-    if (store === undefined) throw new Error("the task is not warm");
-    act(() => {
-      store.setState(({ chats }) => ({
-        chats: {
-          ...chats,
-          byId: { ...chats.byId, [BOT]: { ...chats.byId[BOT], userId } },
-        },
-      }));
-    });
-  }
-
   it("sits on the left as another person's when the owner gave it, and as the viewer's once the owner is their team", async () => {
     const approval = {
       id: "approval",
