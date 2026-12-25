@@ -216,6 +216,29 @@ for (const width of [320, 390, 768, 1280]) {
   });
 }
 
+for (const scene of ["teamsAsked", "teamsFullAsked", "teamsSignInEnded"]) {
+  test(`nothing scrolls sideways at 320 px with ${scene}`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 900 });
+    await open(page, scene);
+    await expect(buttonIn(page, "teams", "Copy request")).toBeVisible();
+
+    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+  });
+}
+
+test("focus goes to the open part's tab when Teams' request is cancelled", async ({
+  page,
+}) => {
+  await open(page, "teamsAsked");
+
+  await buttonIn(page, "teams", "Cancel request").press("Enter");
+
+  // Teams' tile is in the part that is not open, so focus waits on the tab.
+  await expect(
+    page.getByRole("tab", { name: /^Your connectors/ }),
+  ).toBeFocused();
+});
+
 /** Sentry's row in each of its states, with the buttons that row must show. */
 const SENTRY_SCENES = [
   {

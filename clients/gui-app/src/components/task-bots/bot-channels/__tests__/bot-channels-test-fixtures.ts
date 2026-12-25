@@ -1,4 +1,9 @@
-import { act, render, screen } from "@testing-library/react";
+import {
+  act,
+  render,
+  screen,
+  type MatcherFunction,
+} from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { QueryClient } from "@tanstack/react-query";
 import { createElement, Fragment, type ReactNode } from "react";
@@ -30,6 +35,10 @@ import {
 } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
+import type {
+  TeamsAppChoices,
+  TeamsAppState,
+} from "@traycer/protocol/environment/connector-teams-app";
 import type {
   ChatService,
   ChatServiceWrite,
@@ -191,6 +200,8 @@ export function storedPicture(
 
 interface ServerState extends PlacesState {
   channels: BotChannel[];
+  /** Undefined is a server that doesn't say. */
+  mayChange: boolean | undefined;
   bindings: Array<
     ConnectorBindingWrite &
       Partial<Pick<ConnectorBindingDetails, "paused" | "origin">>
@@ -224,6 +235,8 @@ interface ServerState extends PlacesState {
   bindingCreateAnswerLost: boolean;
   audienceFailure: BotConnectorSettingsFailure | null;
   audienceUpdateFailure: BotConnectorSettingsFailure | null;
+  /** Holds the channels read until it settles. */
+  channelsGate: Promise<void> | null;
   /** Holds the bindings read until it settles. */
   bindingsGate: Promise<void> | null;
   /** Options that differ by the scope kind asked for. */
@@ -319,6 +332,22 @@ interface ServerState extends PlacesState {
   onSlackAppDisconnect:
     | ((installKey: string) => SlackAppState | BotConnectorSettingsResult)
     | null;
+  teamsApp: TeamsAppState;
+  /** The environment the answer carries; null only for `unavailable`. */
+  teamsEnvironmentId: string;
+  teamsBotAddress: string | null;
+  teamsAppFailure: BotConnectorSettingsFailure | null;
+  teamsChoices: TeamsAppChoices;
+  teamsChoicesFailure: BotConnectorSettingsFailure | null;
+  teamsAppGetGate: Promise<void> | null;
+  /** Holds each write about the bot's Teams app until it settles. */
+  teamsWriteGate: Promise<void> | null;
+  /** The state a write leaves, or its failure. Unset, a write changes nothing. */
+  onTeamsWrite:
+    | ((
+        request: TeamsWriteRequest,
+      ) => TeamsAppState | BotConnectorSettingsResult)
+    | null;
   /** What `chat-services.list` answers. Null: a server without the route. */
   chatServices: readonly ChatService[] | null;
   chatServicesGate: Promise<void> | null;
@@ -327,6 +356,11 @@ interface ServerState extends PlacesState {
   /** Runs for each chat-services.update and names the page to open, if any. */
   onChatServiceUpdate: ((write: ChatServiceWrite) => string | null) | null;
 }
+
+export type TeamsWriteRequest = Extract<
+  BotConnectorSettingsRequest,
+  { op: "teams-app.teams" | "teams-app.submit" | "teams-app.disconnect" }
+>;
 
 /**
  * The sign-in the fake clients answer for: the session moves on every change
@@ -626,7 +660,11 @@ function answerRead(
       return (
         state.channelsFailure ?? {
           kind: "ok",
-          answer: { op: "channels.list", channels: state.channels },
+          answer: {
+            op: "channels.list",
+            channels: state.channels,
+            mayChange: state.mayChange,
+          },
         }
       );
     case "bindings.list":
@@ -1084,6 +1122,52 @@ function answerSlackApp(
   };
 }
 
+type TeamsRequest =
+  | TeamsWriteRequest
+  | Extract<
+      BotConnectorSettingsRequest,
+      { op: "teams-app.get" | "teams-app.choices" }
+    >;
+
+function isTeamsAppRequest(
+  request: BotConnectorSettingsRequest,
+): request is TeamsRequest {
+  return request.op.startsWith("teams-app.");
+}
+
+function answerTeamsApp(
+  state: ServerState,
+  request: TeamsRequest,
+): BotConnectorSettingsResult {
+  if (request.op === "teams-app.choices") {
+    return (
+      state.teamsChoicesFailure ?? {
+        kind: "ok",
+        answer: { op: request.op, choices: state.teamsChoices },
+      }
+    );
+  }
+  if (request.op === "teams-app.get") {
+    if (state.teamsAppFailure !== null) return state.teamsAppFailure;
+  } else if (state.onTeamsWrite !== null) {
+    const written = state.onTeamsWrite(request);
+    if ("kind" in written) return written;
+    state.teamsApp = written;
+  }
+  return {
+    kind: "ok",
+    answer: {
+      op: request.op,
+      teamsApp: state.teamsApp,
+      environmentId:
+        state.teamsApp.state === "unavailable"
+          ? null
+          : state.teamsEnvironmentId,
+      botAddress: state.teamsBotAddress,
+    },
+  };
+}
+
 /** A Slack that has nothing to say beyond the channel list. */
 export function slackService(overrides: Partial<ChatService>): ChatService {
   return {
@@ -1144,6 +1228,7 @@ function answerSettings(
   ) {
     return answerSlackApp(state, request);
   }
+  if (isTeamsAppRequest(request)) return answerTeamsApp(state, request);
   if (
     request.op === "chat-services.list" ||
     request.op === "chat-services.update"
@@ -1178,6 +1263,7 @@ export function createServer(init: Partial<ServerState>): Server {
     peopleFailure: null,
     personRemoveFailure: null,
     channelsFailure: null,
+    mayChange: undefined,
     channelUpdateFailure: null,
     bindingsFailure: null,
     bindingUpdateFailure: null,
@@ -1185,6 +1271,7 @@ export function createServer(init: Partial<ServerState>): Server {
     bindingCreateAnswerLost: false,
     audienceFailure: null,
     audienceUpdateFailure: null,
+    channelsGate: null,
     bindingsGate: null,
     optionsGate: null,
     optionsClosed: [],
@@ -1247,6 +1334,15 @@ export function createServer(init: Partial<ServerState>): Server {
     slackAppDisconnectGate: null,
     onSlackAppConnect: null,
     onSlackAppDisconnect: null,
+    teamsApp: { state: "unavailable" },
+    teamsEnvironmentId: "env-0",
+    teamsBotAddress: null,
+    teamsAppFailure: null,
+    teamsChoices: { ofName: null, choices: [] },
+    teamsChoicesFailure: null,
+    teamsAppGetGate: null,
+    teamsWriteGate: null,
+    onTeamsWrite: null,
     chatServices: null,
     chatServicesGate: null,
     chatServiceUpdateFailure: null,
@@ -1266,6 +1362,11 @@ export function createServer(init: Partial<ServerState>): Server {
     requests.push(request);
     const webhook = answerWebhookRequest(state.webhooks, request);
     if (webhook !== null) return webhook;
+    if (request.op === "channels.list") {
+      const asked = answer(request);
+      if (state.channelsGate !== null) await state.channelsGate;
+      return asked;
+    }
     if (request.op === "bindings.list") {
       // The answer is what the server held when the read was asked.
       const asked = answer(request);
@@ -1291,10 +1392,7 @@ export function createServer(init: Partial<ServerState>): Server {
       await state.bindingUpdateGate;
       return committed;
     }
-    const gate =
-      request.op === "places.update"
-        ? state.placeUpdateGate
-        : gateFor(state, request);
+    const gate = gateFor(state, request);
     if (gate !== null) await gate;
     if (request.op === "bindings.remove") {
       state.removalAnsweredAt = requests.length;
@@ -1339,6 +1437,10 @@ function gateFor(
       return state.descriptorsGate;
     case "options.list":
       return state.optionsGate;
+    case "bindings.create":
+      return state.bindingCreateGate;
+    case "places.update":
+      return state.placeUpdateGate;
     case "channels.claim":
       return state.claimGate;
     case "channels.update":
@@ -1350,16 +1452,35 @@ function gateFor(
     case "bindings.remove":
     case "people.remove":
       return state.removeGate;
+    case "mention-name.get":
+      return state.nameReadGate;
+    case "mention-name.check":
+      return state.nameCheckGate;
+    default:
+      return appGate(state, request);
+  }
+}
+
+/** The gates of the bot's own Slack and Teams apps. */
+function appGate(
+  state: ServerState,
+  request: BotConnectorSettingsRequest,
+): Promise<void> | null {
+  switch (request.op) {
     case "slack-app.get":
       return state.slackAppGetGate;
     case "slack-app.connect":
       return state.slackAppConnectGate;
     case "slack-app.disconnect":
       return state.slackAppDisconnectGate;
-    case "mention-name.get":
-      return state.nameReadGate;
-    case "mention-name.check":
-      return state.nameCheckGate;
+    case "teams-app.get":
+      return state.teamsAppGetGate;
+    case "teams-app.teams":
+    case "teams-app.submit":
+    case "teams-app.disconnect":
+      return state.teamsWriteGate;
+    case "places.update":
+      return state.placeUpdateGate;
     default:
       return otherGate(state, request);
   }
@@ -1390,6 +1511,8 @@ export interface HarnessOptions {
   readonly botName: string;
   readonly canEdit: boolean;
   readonly saving: boolean;
+  readonly botDescription: string | null;
+  readonly onRename: () => void;
   readonly sandboxRemoved?: boolean;
   readonly onConnect?: (
     provider: BotChannelProvider | ConnectorMentionChoice["provider"],
@@ -1397,13 +1520,15 @@ export interface HarnessOptions {
   ) => void;
 }
 
-interface Mounted {
+export interface Mounted {
   readonly queryClient: QueryClient;
   readonly runnerHost: MockRunnerHost;
   /** Renders again under another bot, options or server, in the same app. */
   readonly rerender: (options: HarnessOptions, server: Server) => void;
   /** Unmounts the dialog surface while a press is still in flight. */
   readonly unmount: () => void;
+  /** Mounts it again after `unmount`, with what the app has read since. */
+  readonly reopen: () => void;
 }
 
 /** Answers every picture request as a server without the picture routes does. */
@@ -1446,10 +1571,12 @@ function mountUnder(
     hasLocalHost: undefined,
     traycerCli: undefined,
   });
-  const view = render(
-    createElement(HarnessTree, { queryClient, server, options, runnerHost }),
-    { wrapper },
-  );
+  const open = () =>
+    render(
+      createElement(HarnessTree, { queryClient, server, options, runnerHost }),
+      { wrapper },
+    );
+  const view = open();
   return {
     queryClient,
     runnerHost,
@@ -1465,6 +1592,7 @@ function mountUnder(
       );
     },
     unmount: () => view.unmount(),
+    reopen: () => void open(),
   };
 }
 
@@ -1475,12 +1603,20 @@ export const EDITABLE: HarnessOptions = {
   botName: "Triage Bot",
   canEdit: true,
   saving: false,
+  botDescription: null,
+  onRename: () => undefined,
 };
 
 /** The Channels section once the channels read has answered, not while it spins. */
 export async function sectionLoaded(): Promise<HTMLElement> {
   await screen.findByText("channels loaded");
   return screen.getByRole("region", { name: "Channels" });
+}
+
+/** Finds a service's line, whose name and the rest are drawn apart. */
+export function statusLine(line: string): MatcherFunction {
+  return (_, element) =>
+    element?.getAttribute("role") === "status" && element.textContent === line;
 }
 
 export function pendingFields(): string | null {

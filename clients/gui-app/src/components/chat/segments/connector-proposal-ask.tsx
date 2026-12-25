@@ -121,6 +121,7 @@ export function ConnectorProposalTeammate(props: {
         look="card"
         message={message}
         shown
+        label={COPY.copyMessage}
         describedBy={undefined}
       />
     </ProposalAsk>

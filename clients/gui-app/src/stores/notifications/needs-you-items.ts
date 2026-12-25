@@ -33,10 +33,15 @@ export type FiledNeedsYouReason =
 
 /**
  * What a chat is waiting on the person for. A bot whose service refused its
- * permissions, or that somebody removed there, has no notification: the server
- * says so.
+ * permissions, that somebody removed there, or that an administrator approved
+ * or turned down has no notification: the server says so.
  */
-export type NeedsYouReason = FiledNeedsYouReason | "permissions" | "removed";
+export type NeedsYouReason =
+  | FiledNeedsYouReason
+  | "permissions"
+  | "removed"
+  | "approved"
+  | "turned_down";
 
 /**
  * One agent prompt waiting on the person: the Notifications drawer's Needs you group, its

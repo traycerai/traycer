@@ -203,7 +203,9 @@ export function TryIncidentButton(props: {
       variant={variant}
       className={className}
       disabled={disabled}
-      onClick={() => leave(() => draft(bot, TRY_AN_INCIDENT))}
+      onClick={(event) =>
+        leave(() => draft(bot, TRY_AN_INCIDENT), event.currentTarget)
+      }
     >
       Try an incident
     </Button>

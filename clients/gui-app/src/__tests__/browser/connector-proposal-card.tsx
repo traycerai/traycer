@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   ConnectorAttemptRecord,
   ConnectorReturnDelivery,
@@ -416,6 +417,10 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     },
   });
 
+/** One for the page's life: a new one restarts the runtime, sign-in included. */
+const fetchNoHosts: RemoteHostFetcher = () =>
+  Promise.resolve({ kind: "hosts", entries: [] });
+
 const queryClient = createPageQueryClient();
 const signedIn = base.signInFixture();
 useAuthStore.setState({
@@ -515,7 +520,7 @@ export function ConnectorProposalFixture(): ReactNode {
           messengerFactory={messengerFactory}
           invalidator={null}
           requestId={null}
-          remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
+          remoteFetcher={fetchNoHosts}
           fallback={null}
         >
           <TooltipProvider>

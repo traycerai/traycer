@@ -43,6 +43,7 @@ const ATTEMPT: ReturnView = {
   workspace: null,
   approvedPlace: null,
   asksForEvents: false,
+  teamsApproval: null,
 };
 
 function failedAttempt(code: string): ReturnView {

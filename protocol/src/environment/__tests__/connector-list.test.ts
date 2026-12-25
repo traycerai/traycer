@@ -38,7 +38,7 @@ const SENTRY: Connector = { ...SLACK, catalogueId: "sentry", name: "Sentry" };
 const TEAMS: Connector = {
   ...SLACK,
   catalogueId: "teams",
-  name: "Microsoft Teams",
+  name: "Teams",
 };
 const DISCORD: Connector = {
   ...SLACK,
@@ -138,9 +138,7 @@ const CASES: ReadonlyArray<
   [
     failure("connector_account_taken", {}),
     TEAMS,
-    retriable(
-      "This Microsoft Teams organization is connected in another environment",
-    ),
+    retriable("This Teams organization is connected in another environment"),
   ],
   [
     failure("connector_account_taken", {}),
@@ -161,6 +159,11 @@ const CASES: ReadonlyArray<
     failure("connector_account_mismatch", {}),
     SLACK,
     retriable("Choose the workspace that is already connected"),
+  ],
+  [
+    failure("connector_account_mismatch", {}),
+    TEAMS,
+    retriable("Sign in with the organization that's connected"),
   ],
   [
     failure("connector_link_unavailable", {}),

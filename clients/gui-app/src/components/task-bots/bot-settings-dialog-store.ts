@@ -91,6 +91,8 @@ export interface BotSettingsTarget {
   readonly triggersOn: TriggersOpening | null;
   /** The service whose "Listening in" opens with Channels, until it has. */
   readonly listening?: ConnectorProviderId;
+  /** The list of teams to add the bot with opens with Channels, until it has. */
+  readonly pickTeams?: true;
   /** The service that Channels starts adding the bot to, until it has. */
   readonly adding?: ConnectorProviderId;
   readonly webhook?: BotWebhookOpening;
@@ -152,24 +154,6 @@ export function openUsageBotSettings(
   return requestUsage({ bot, initialTab, adding: null, opener });
 }
 
-/**
- * The bot's Channels, adding it to `provider` as they open. As with
- * `openUsageBotSettings` its task may still be opening. Null when settings are
- * open already.
- */
-export function openBotAdding(
-  bot: ConnectorUsageBot,
-  provider: ConnectorProviderId,
-): PendingUsage | null {
-  const request = {
-    bot,
-    initialTab: "channels",
-    adding: provider,
-    opener: null,
-  } as const;
-  return requestUsage(request) ? request : null;
-}
-
 /** {@link openBotWebhook} for a bot whose task may still be opening. */
 export function openUsageBotWebhook(
   bot: ConnectorBotKey,
@@ -179,10 +163,28 @@ export function openUsageBotWebhook(
   return requestUsage({
     bot,
     initialTab: "triggers",
-    adding: null,
     webhook,
+    adding: null,
     opener,
   });
+}
+
+/**
+ * The bot's Channels, adding it to `provider` as they open. As with
+ * `openUsageBotSettings` its task may still be opening. Null when settings are
+ * open already.
+ */
+export function openBotAdding(
+  bot: ConnectorBotKey,
+  provider: ConnectorProviderId,
+): PendingUsage | null {
+  const request = {
+    bot,
+    initialTab: "channels",
+    adding: provider,
+    opener: null,
+  } as const;
+  return requestUsage(request) ? request : null;
 }
 
 /**
@@ -356,6 +358,56 @@ export function openBotOverSettings(request: {
   });
 }
 
+/** The bot's Channels, with what it hears in `provider` open beside them. */
+export function openBotListening(
+  taskId: string,
+  botChatId: string,
+  provider: ConnectorProviderId,
+  opener: HTMLElement,
+): void {
+  if (heldByAnother()) return;
+  openBotView({
+    taskId,
+    botChatId,
+    view: "settings",
+    initialTab: "channels",
+    listening: provider,
+    opener,
+    releaseAnchor: null,
+  });
+}
+
+/** Coming back to Channels later does not open the panel again. */
+export function settleBotListening(): void {
+  useBotSettingsDialogStore.setState(({ target }) => {
+    if (target?.listening === undefined) return {};
+    const { listening: _opened, ...rest } = target;
+    return { target: rest };
+  });
+}
+
+/** The bot's Channels, with the teams it can be added to beside its Teams row. */
+export function openBotTeamsList(taskId: string, botChatId: string): void {
+  openBotView({
+    taskId,
+    botChatId,
+    view: "settings",
+    initialTab: "channels",
+    pickTeams: true,
+    opener: null,
+    releaseAnchor: null,
+  });
+}
+
+/** Coming back to Channels later does not open the list again. */
+export function settleBotTeamsList(): void {
+  useBotSettingsDialogStore.setState(({ target }) => {
+    if (target?.pickTeams === undefined) return {};
+    const { pickTeams: _opened, ...rest } = target;
+    return { target: rest };
+  });
+}
+
 /** Opens Triggers at one webhook, at its recent requests, or adding one. */
 export function openBotWebhook(
   taskId: string,
@@ -388,34 +440,6 @@ export function takeBotWebhookOpening(webhook: BotWebhookOpening): boolean {
   return true;
 }
 
-/** The bot's Channels, with what it hears in `provider` open beside them. */
-export function openBotListening(
-  taskId: string,
-  botChatId: string,
-  provider: ConnectorProviderId,
-  opener: HTMLElement,
-): void {
-  if (heldByAnother()) return;
-  openBotView({
-    taskId,
-    botChatId,
-    view: "settings",
-    initialTab: "channels",
-    listening: provider,
-    opener,
-    releaseAnchor: null,
-  });
-}
-
-/** Coming back to Channels later does not open the panel again. */
-export function settleBotListening(): void {
-  useBotSettingsDialogStore.setState(({ target }) => {
-    if (target?.listening === undefined) return {};
-    const { listening: _opened, ...rest } = target;
-    return { target: rest };
-  });
-}
-
 /** Takes this opening off the screen, or brings it back. */
 export function setBotSettingsAside(opening: number, aside: boolean): void {
   useBotSettingsDialogStore.setState(({ target }) => {
@@ -442,6 +466,7 @@ export interface BotViewRequest {
   readonly initialTab?: "profile" | "channels" | "triggers";
   readonly triggersOn?: TriggersOpening | null;
   readonly listening?: ConnectorProviderId;
+  readonly pickTeams?: true;
   readonly adding?: ConnectorProviderId;
   readonly webhook?: BotWebhookOpening;
   readonly botOwnerKey?: string;
@@ -501,6 +526,7 @@ export function openBotView(request: BotViewRequest): void {
       ...(request.listening === undefined
         ? {}
         : { listening: request.listening }),
+      ...(request.pickTeams === undefined ? {} : { pickTeams: true }),
       ...(request.adding === undefined ? {} : { adding: request.adding }),
       opener,
       anchor: anchorLease(

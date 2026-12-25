@@ -1,7 +1,5 @@
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
 import { toast } from "sonner";
-import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import {
   usageBotKey,
@@ -14,26 +12,24 @@ import {
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { useEditableBots } from "@/hooks/bot-connectors/use-editable-bots-query";
 import {
   useAddTrigger,
   type NewTrigger,
 } from "@/hooks/bot-triggers/use-add-trigger";
 import { subscribeBotChoice } from "@/stores/settings/connectors-page-store";
-import {
-  AddToBotPicker,
-  type PickableBot,
-  type PickableBots,
-} from "./add-to-bot-picker";
+import { beginTeamsAdding } from "@/stores/task-bots/teams-adding-store";
+import { AddToBotPicker, type PickableBot } from "./add-to-bot-picker";
 import { triggersAtOnce, type AddingBots } from "./connector-added-bot";
 import { newBotMessage } from "./connector-list-model";
 import { ADD_TO_A_BOT } from "./mcp-skills-copy";
 import { useNewBotWindow } from "./new-bot-context";
+import { usePickableBots } from "./use-pickable-bots";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
 /**
- * Picks a bot and opens its triggers, or adds the one obvious trigger at once
- * where the service has one and the bot doesn't use it yet.
+ * Picks a bot and opens its triggers, or for Teams its channels. Where the
+ * service has one obvious trigger and the bot doesn't use it yet, it is added
+ * at once.
  */
 export function AddToBotButton(props: {
   /** The picker's, from `addToBotTitle`. */
@@ -57,7 +53,7 @@ export function AddToBotButton(props: {
   const [open, setOpen] = useState(false);
   /** This button, once a pick from it opened a bot. */
   const [pickedFrom, setPickedFrom] = useState<HTMLElement | null>(null);
-  const bots = pickable(useEditableBots(environmentId, open));
+  const bots = usePickableBots(environmentId, open);
   const add = useAddTrigger();
   const addAtOnce = async (
     bot: PickableBot,
@@ -80,7 +76,10 @@ export function AddToBotButton(props: {
       return;
     }
     setPickedFrom(button);
-    edit(bot, "triggers", button, triggersOn);
+    // A bot is added to Teams on its Channels, not by a trigger.
+    const teams = catalogueId === "teams";
+    if (teams) beginTeamsAdding(environmentId, bot);
+    edit(bot, teams ? "channels" : "triggers", button, triggersOn);
   };
   const busy = editing || add.isPending || props.held;
   const opening = pickedFrom !== null && opened?.opener === pickedFrom;
@@ -162,16 +161,4 @@ function triggerFor(
     installKey,
     triggers,
   };
-}
-
-function pickable(
-  read: UseQueryResult<readonly ConnectorEditableBot[]>,
-): PickableBots {
-  const bots = read.data ?? [];
-  if (bots.length > 0) return { kind: "ready", bots };
-  // An open picker acts on "none", so that may not be an old answer.
-  if (read.isPending || read.isFetching) return { kind: "loading" };
-  return read.isError
-    ? { kind: "failed", retry: () => void read.refetch() }
-    : { kind: "ready", bots };
 }

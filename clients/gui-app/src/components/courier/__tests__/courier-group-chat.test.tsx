@@ -824,6 +824,27 @@ describe("messages from outside, in a bot's thread", () => {
       ).toBe("Dan Kim");
     },
   );
+
+  it("does not count a webhook's request as a group chat, and quotes its webhook without a sender label", async () => {
+    const webhookRows = rowsOf([sentToWebhook("env_team", 120)]);
+    mount(
+      scene(null, [
+        userRow(0, "Is the deploy green?", 100),
+        bubbleRow(1, "Yes, it is green.", 110, false),
+        ...webhookRows,
+      ]),
+    );
+    await settle();
+
+    expect(document.querySelector(MASCOT)).toBeNull();
+    expect(useCourierGroupChatStore.getState().chatIds).not.toHaveProperty(BOT);
+    expect(
+      buildReplyQuoteIndex(
+        [{ ...webhookRows[0], senderLabel: null }],
+        null,
+      ).personAuthors.get("request"),
+    ).toBe("Alerts");
+  });
 });
 
 type OutsideSender = Extract<

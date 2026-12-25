@@ -10,6 +10,7 @@ import {
   type ConnectorReturnDelivery,
 } from "@traycer-clients/shared/platform/connector-return";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
+import type { TeamsConnection } from "@traycer/protocol/environment/connector-teams-app";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
@@ -21,6 +22,7 @@ import {
   ENVIRONMENT_ID,
   EVERY_INCIDENT,
   HOST_ID,
+  TEAMS_REQUEST,
   githubAccount,
   type AttemptAnswer,
 } from "./connector-list-world";
@@ -86,6 +88,21 @@ const ACME_FILES = {
   authType: "NO_AUTH",
 } as const;
 
+/** Bots with apps of their own in Teams, beside two other connectors. */
+function teams(connection: TeamsConnection): void {
+  world.connect("linear", "Acme", 3);
+  world.connect("slack", "Acme", 1);
+  world.teams = connection;
+}
+
+const TEAMS_CONNECTED = {
+  state: "connected",
+  access: "full",
+  organization: "acme.com",
+  fullAsked: null,
+  signIn: null,
+} as const;
+
 /** Sentry waits for Acme's admin. The link ends `hours` from now. */
 function askAdmin(reason: SentryWaitingReason, hours: number): void {
   world.connect("slack", "Acme", 1);
@@ -118,6 +135,19 @@ function listening(lastEvent: ConnectorUsageBot["lastEvent"]): void {
 
 /** What is connected, by the name the page's address gives. */
 const SCENES: Readonly<Record<string, () => void>> = {
+  teamsAsked: () =>
+    teams({ state: "asked", answer: "waiting", request: TEAMS_REQUEST }),
+  teamsFullAsked: () =>
+    teams({
+      ...TEAMS_CONNECTED,
+      access: "each",
+      fullAsked: { answer: "waiting", request: TEAMS_REQUEST },
+    }),
+  teamsSignInEnded: () =>
+    teams({
+      ...TEAMS_CONNECTED,
+      signIn: { reason: "ended", name: "Sam Lee", request: TEAMS_REQUEST },
+    }),
   empty: () => undefined,
   one: () => {
     world.connect("notion", null, 0);

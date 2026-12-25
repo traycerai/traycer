@@ -111,7 +111,11 @@ function ReceivedRows(props: {
               time={formatTimeOrDay(Date.parse(event.at), now)}
               onOpen={(chatId) => {
                 props.onOpened();
-                leave(() => openDelivery(taskId, chatId, event.deliveryId));
+                // The row that was pressed has gone with its list.
+                leave(
+                  () => openDelivery(taskId, chatId, event.deliveryId),
+                  null,
+                );
               }}
             />
           ))}

@@ -216,6 +216,7 @@ function usedBy(
     installKey: EVENTS_INSTALL_KEY,
     connectedBy,
     bots,
+    more: 0,
   };
 }
 

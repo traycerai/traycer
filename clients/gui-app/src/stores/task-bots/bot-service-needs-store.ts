@@ -1,5 +1,8 @@
 import { create } from "zustand";
-import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
+import type {
+  FiledNeedsYouReason,
+  NeedsYouReason,
+} from "@/stores/notifications/needs-you-items";
 
 /** A bot that a chat service keeps out until a person does something there. */
 export interface BotServiceNeed {
@@ -7,7 +10,7 @@ export interface BotServiceNeed {
   readonly chatId: string;
   /** The service, by its id in the catalogue. */
   readonly provider: string;
-  readonly reason: Extract<NeedsYouReason, "permissions" | "removed">;
+  readonly reason: Exclude<NeedsYouReason, FiledNeedsYouReason>;
 }
 
 /**

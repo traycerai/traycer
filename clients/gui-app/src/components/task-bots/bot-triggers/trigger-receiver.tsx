@@ -32,7 +32,12 @@ export function TriggerReceiver(props: {
         variant="plain-link"
         size="inline-xs-wrap"
         className="pointer-coarse:min-h-11"
-        onClick={() => leaveSettings(() => openTaskChat(taskId, chatId, null))}
+        onClick={(event) =>
+          leaveSettings(
+            () => openTaskChat(taskId, chatId, null),
+            event.currentTarget,
+          )
+        }
       >
         <span className="min-w-0 wrap-anywhere">{name}</span>
         <ChevronRight aria-hidden />

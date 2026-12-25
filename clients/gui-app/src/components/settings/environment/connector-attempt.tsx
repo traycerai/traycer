@@ -17,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useOpenLink } from "@/lib/links/open-link";
 import { ATTEMPT_LOOKS, type AttemptLook } from "./attempt-look";
-import { attemptPhase } from "./connector-attempt-status";
+import { attemptCancel, attemptPhase } from "./connector-attempt-status";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import {
   attemptFailure,
@@ -31,7 +31,6 @@ import {
   ConnectorStatus,
 } from "./connector-list-row";
 import {
-  canCancelReturn,
   dismissFailedReturn,
   returnActions,
   returnNotice,
@@ -52,6 +51,7 @@ export function CopyMessageButton(props: {
   readonly message: string;
   /** Whether the row also shows the message. */
   readonly shown: boolean;
+  readonly label: string;
   /** Names the account, where several lines have this button. */
   readonly describedBy: string | undefined;
 }): ReactNode {
@@ -70,7 +70,7 @@ export function CopyMessageButton(props: {
     >
       {copied ? <Check aria-hidden /> : null}
       {!copied && props.shown ? <Copy aria-hidden /> : null}
-      {copied ? COPY.copied : COPY.copyMessage}
+      {copied ? COPY.copied : props.label}
     </Button>
   );
 }
@@ -80,26 +80,18 @@ function CancelAttempt(props: {
   readonly look: AttemptLook;
 }): ReactNode {
   const { view, look } = props;
-  const phase = attemptPhase(view);
-  if (
-    phase === "failed" ||
-    phase === "connecting" ||
-    phase === "choosing" ||
-    phase === "cancel-failed" ||
-    (phase === "checking" && view.state.kind === "rereading")
-  )
-    return null;
-  const cancelling = phase === "cancelling";
+  const cancel = attemptCancel(view);
+  if (cancel === null) return null;
   return (
     <Button
       type="button"
       variant="ghost"
       {...ATTEMPT_LOOKS[look]}
-      disabled={cancelling || (phase === "checking" && !canCancelReturn(view))}
+      disabled={cancel === "waits"}
       onClick={returnActions(view).cancel}
     >
       {COPY.cancel}
-      {cancelling ? <MutedAgentSpinner /> : null}
+      {attemptPhase(view) === "cancelling" ? <MutedAgentSpinner /> : null}
     </Button>
   );
 }
@@ -109,8 +101,10 @@ export function TroubleMenu(props: {
   readonly view: ReturnView;
   readonly look: AttemptLook;
   readonly onEnterCode: () => void;
+  /** Copies a request to somebody else, where one can approve instead. */
+  readonly onCopyRequest: (() => void) | null;
 }): ReactNode {
-  const { view } = props;
+  const { view, onCopyRequest } = props;
   const actions = returnActions(view);
   const limited = view.busy || view.copyLimit;
   return (
@@ -130,6 +124,11 @@ export function TroubleMenu(props: {
         >
           {COPY.copyLink}
         </DropdownMenuItem>
+        {onCopyRequest === null ? null : (
+          <DropdownMenuItem onSelect={onCopyRequest}>
+            {COPY.copyRequest}
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem disabled={view.busy} onSelect={props.onEnterCode}>
           {COPY.enterCode}
         </DropdownMenuItem>
@@ -142,6 +141,7 @@ interface AttemptActionsProps {
   readonly view: ReturnView;
   readonly look: AttemptLook;
   readonly onEnterCode: () => void;
+  readonly onCopyRequest: (() => void) | null;
 }
 
 /** What can be done about an open attempt now. */
@@ -228,7 +228,12 @@ export function AttemptWaysOn(
       );
     case "waiting":
       return (
-        <TroubleMenu view={view} look={look} onEnterCode={props.onEnterCode} />
+        <TroubleMenu
+          view={view}
+          look={look}
+          onEnterCode={props.onEnterCode}
+          onCopyRequest={props.onCopyRequest}
+        />
       );
   }
 }
@@ -436,7 +441,9 @@ function useAttemptBots({ bots, catalogueId }: AttemptProps): {
 }
 
 /** A connector's row while it is being connected. */
-export function ConnectorAttempt(props: AttemptProps): ReactNode {
+export function ConnectorAttempt(
+  props: AttemptProps & { readonly onCopyRequest: (() => void) | null },
+): ReactNode {
   const { view, title, catalogueId } = props;
   const attempt = useAttempt(view, connectorShortName(catalogueId, title));
   const bots = useAttemptBots(props);
@@ -457,6 +464,7 @@ export function ConnectorAttempt(props: AttemptProps): ReactNode {
                 view={view}
                 look="row"
                 onEnterCode={attempt.enterCode}
+                onCopyRequest={props.onCopyRequest}
               />
             </>
           )
@@ -490,6 +498,7 @@ export function FailureActions({
           look={look}
           message={message}
           shown={note !== null}
+          label={COPY.copyMessage}
           describedBy={undefined}
         />
       )}
