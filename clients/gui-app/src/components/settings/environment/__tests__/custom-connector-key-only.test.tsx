@@ -62,12 +62,12 @@ describe("A service that takes only a key", () => {
     expect(await screen.findByText("Square connected")).toBeTruthy();
     expect(fake.saves().map(({ method, path }) => [method, path])).toEqual([
       ["POST", `${BASE}/mcp-servers`],
-      ["PUT", `${BASE}/items/mcp_server`],
     ]);
     expect(fake.saves()[0]?.body).toMatchObject({
       name: "square",
       url: SQUARE_URL,
       pat: KEY,
+      item: { key: "square" },
     });
   });
 
