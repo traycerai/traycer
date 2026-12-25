@@ -87,6 +87,7 @@ import {
   RestoredChatComposerSnapshot,
   ChatLowerDock,
   RestoredChatLiveVerdict,
+  type RestoredChatVerdict,
 } from "@/components/chat/composer/restored-chat-composer";
 import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
 import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
@@ -439,6 +440,7 @@ import { setupCardWindowsWithOwnedEvents } from "@/stores/chats/setup-card-rows"
 import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
 import { useChatOwnerCopyFacts } from "@/hooks/environment/use-team-environment-ownership";
 import { useChatOwnerAdmits } from "@/hooks/chats/use-chat-owner-admits";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEpicChatInitialPermissionMode } from "@/hooks/chats/use-epic-chat-initial-permission-mode";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { EVICTED_SEND_FAILED_MESSAGE } from "@/lib/chats/evicted-chat-refusal";
@@ -4263,12 +4265,12 @@ function useRestoredComposerForTile(input: {
   readonly view: {
     readonly handle: ChatSessionStoreHandle;
     readonly fatalClose: FatalErrorDetails | null;
+    readonly droppedChatBox: RestoredChatVerdict | null;
     readonly lower: {
       readonly runtime: ChatLowerRuntimeState;
       readonly access: {
         readonly isCopy: boolean;
         readonly messageInput: boolean;
-        readonly parksEvictedSend?: boolean;
       };
       readonly readOnlyReason: ChatReadOnlyReason | null;
     };
@@ -4286,9 +4288,7 @@ function useRestoredComposerForTile(input: {
   // A chat its host dropped has no session there until a message brings it
   // back, so its copy takes the draft.
   const draftHostId =
-    view.lower.access.parksEvictedSend === true
-      ? hostId
-      : view.handle.servingHostId;
+    view.droppedChatBox === null ? view.handle.servingHostId : hostId;
   const composerRuntime = useMemo(
     () =>
       composerRuntimeForTile({
@@ -4318,7 +4318,8 @@ function useRestoredComposerForTile(input: {
       <RestoredChatLiveVerdict
         tile={tile}
         hostId={restoredDraft.hostId}
-        parksSend={view.lower.access.parksEvictedSend === true}
+        draftHostId={draftHostId}
+        droppedChatBox={view.droppedChatBox}
         handle={view.handle}
         messageInput={view.lower.access.messageInput}
         isCopy={view.lower.access.isCopy}
@@ -4332,6 +4333,23 @@ function useRestoredComposerForTile(input: {
       restoredOwner !== null &&
       (restoredOwner.pending || restoredOwner.binding.hostId === draftHostId),
   };
+}
+
+/**
+ * What the message box over the copy of a chat its host dropped makes of a
+ * saved draft: it takes it, takes none, or stands once the reads of who may
+ * write have answered. `null` for a chat that nobody's message brings back.
+ */
+function droppedChatBoxOf(input: {
+  readonly parksSend: boolean;
+  readonly inputClosed: boolean;
+  readonly readsOnly: boolean;
+  readonly writersKnown: boolean;
+}): RestoredChatVerdict | null {
+  if (!input.parksSend) return null;
+  if (input.inputClosed) return "refused";
+  if (!input.readsOnly) return "writable";
+  return input.writersKnown ? "refused" : "pending";
 }
 
 function composerRuntimeForTile(input: {
@@ -6851,6 +6869,7 @@ function useChatTileSessionViewModel(
   // This only chooses local capture while the read-only pool serves the chat.
   // The host's fresh access verdict still decides whether a captured send goes.
   const ownerAdmitsViewer = useChatOwnerAdmits(state.chat?.userId, isAtRest);
+  const teamsKnown = useEnvironmentListQuery(isAtRest).data !== undefined;
   // An agent's chat takes no person's message. The copy says so in its verdict
   // to the chat's creator only, and names the kind to everyone.
   const isAgentChat = useStore(
@@ -8065,6 +8084,12 @@ function useChatTileSessionViewModel(
       transcript.snapshotLoaded &&
       (isCopy || chatHostId !== laneHostId || !viewPending),
     drawsOpening,
+    droppedChatBox: droppedChatBoxOf({
+      parksSend: evictedSend?.parks === true,
+      inputClosed,
+      readsOnly,
+      writersKnown: teamsKnown,
+    }),
     /** Loaded, or drawn as loaded from a new task's first message. */
     drawnLoaded: state.snapshotLoaded || drawsOpening,
     /** The bot is working: its turn runs, or its first message is on its way. */

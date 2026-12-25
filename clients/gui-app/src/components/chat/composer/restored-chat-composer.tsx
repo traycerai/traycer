@@ -730,9 +730,11 @@ function RestoredLowerRows(props: {
   return dockRows === null ? null : createPortal(children, dockRows);
 }
 
+export type RestoredChatVerdict = "pending" | "writable" | "refused";
+
 export function RestoredChatComposerSnapshot(props: {
   readonly tile: StartupChatTile;
-  readonly verdict: "pending" | "writable" | "refused";
+  readonly verdict: RestoredChatVerdict;
 }): null {
   const owner = use(RestoredComposerContext);
   const { verdict, tile } = props;
@@ -746,28 +748,23 @@ export function RestoredChatComposerSnapshot(props: {
 export function RestoredChatLiveVerdict(props: {
   readonly tile: StartupChatTile;
   readonly hostId: string;
+  /** The host whose chat takes the draft now. */
+  readonly draftHostId: string | undefined;
   readonly handle: ChatSessionStoreHandle;
-  /** The host dropped the chat, and a message sent on its copy brings it back. */
-  readonly parksSend: boolean;
+  /** What the box over a dropped chat's copy makes of the draft, else `null`. */
+  readonly droppedChatBox: RestoredChatVerdict | null;
   readonly isCopy: boolean;
   readonly readOnlyReason: ChatReadOnlyReason | null;
   readonly messageInput: boolean;
 }): ReactNode {
-  const {
-    handle,
-    hostId,
-    parksSend,
-    isCopy,
-    readOnlyReason,
-    messageInput,
-    tile,
-  } = props;
+  const { handle, droppedChatBox, isCopy, readOnlyReason, messageInput, tile } =
+    props;
   // Another host can show the chat without answering for this local draft.
-  const local = handle.servingHostId === hostId;
+  const local = props.draftHostId === props.hostId;
   const verdict = useStore(handle.store, (state) =>
     resolveRestoredChatLiveVerdict(state, {
       local,
-      parksSend,
+      droppedChatBox,
       isCopy,
       readOnlyReason,
       messageInput,
@@ -780,25 +777,23 @@ function resolveRestoredChatLiveVerdict(
   state: ChatSessionState,
   options: {
     readonly local: boolean;
-    readonly parksSend: boolean;
+    readonly droppedChatBox: RestoredChatVerdict | null;
     readonly isCopy: boolean;
     readonly readOnlyReason: ChatReadOnlyReason | null;
     readonly messageInput: boolean;
   },
-): "pending" | "writable" | "refused" {
+): RestoredChatVerdict {
   const accessVerdict = effectiveChatAccessVerdict(state);
   if (accessVerdict.kind === "inapplicable") return "refused";
-  if (options.parksSend) {
-    return options.messageInput && hasCurrentSnapshot(state)
-      ? "writable"
-      : "pending";
-  }
   if (!options.local) return "pending";
   if (state.fatalClose !== null) {
     return state.fatalClose.retryable === true ||
       state.fatalClose.restartIntent !== undefined
       ? "pending"
       : "refused";
+  }
+  if (options.droppedChatBox !== null) {
+    return hasCurrentSnapshot(state) ? options.droppedChatBox : "pending";
   }
   if (isTerminalAccessRefusal(accessVerdict)) return "refused";
   if (!hasCurrentSnapshot(state)) return "pending";
@@ -821,7 +816,7 @@ function isTerminalAccessRefusal(accessVerdict: ChatAccessVerdict): boolean {
 function restoredVerdictForSnapshotAccess(
   accessVerdict: ChatAccessVerdict,
   composerOpen: boolean,
-): "pending" | "writable" | "refused" {
+): RestoredChatVerdict {
   switch (accessVerdict.kind) {
     case "pending":
     case "unavailable":

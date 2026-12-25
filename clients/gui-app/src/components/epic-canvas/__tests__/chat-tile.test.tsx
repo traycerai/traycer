@@ -25784,13 +25784,13 @@ describe("<ChatTile />", () => {
           "somebody-else",
         );
         act(() => {
-          // Sends an earlier case's sign-in left for this window come back
-          // with the tile; only what this one holds counts.
-          usePendingSandboxSendStore.setState({ sends: {} });
           useComposerDraftStore
             .getState()
             .replaceDraft(CHAT_ADDRESS, PENDING_DRAFT_CONTENT, null);
         });
+        // A resume an earlier case's held message staged outlives the store's
+        // own reset, so only what this chat adds counts.
+        const staged = useStagedSandboxStore.getState().bySurface;
         const frame = chat.cloudFrame();
         await chat.emit(POOL_HOST_ID, {
           ...frame,
@@ -25805,7 +25805,7 @@ describe("<ChatTile />", () => {
         expect(screen.queryByTestId("composer-editor")).toBeNull();
         expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
         expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-        expect(useStagedSandboxStore.getState().bySurface).toEqual({});
+        expect(useStagedSandboxStore.getState().bySurface).toEqual(staged);
         expect(chatDraftPlainText()).toBe("pending message");
       });
 

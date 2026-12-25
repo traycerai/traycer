@@ -9,7 +9,10 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChatReadOnlyReason } from "@/components/epic-canvas/renderers/chat-read-only-reason-context";
 import { RestoredComposerContext } from "../restored-chat-composer-context";
-import { RestoredChatLiveVerdict } from "../restored-chat-composer";
+import {
+  RestoredChatLiveVerdict,
+  type RestoredChatVerdict,
+} from "../restored-chat-composer";
 import { HostedChatSurfaceContextBridge } from "@/components/epic-canvas/surface-host/hosted-chat-surface-context-bridge";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
@@ -60,7 +63,8 @@ const NODE = {
 };
 const HostChat = createContext<{
   handle: ChatSessionStoreHandle;
-  parksSend: boolean;
+  draftHostId: string | undefined;
+  droppedChatBox: RestoredChatVerdict | null;
   isCopy: boolean;
   readOnlyReason: ChatReadOnlyReason | null;
   messageInput: boolean;
@@ -193,16 +197,21 @@ function createHostedVerdictTree(isCopy: boolean) {
   return (
     handle: ChatSessionStoreHandle,
     reason: ChatReadOnlyReason | null,
-    dropped: { readonly messageInput: boolean } | null,
+    dropped: {
+      readonly box: RestoredChatVerdict;
+      readonly draftHostId: string;
+    } | null,
   ) => (
     <SelectedRestoredChatDraftContext value={binding}>
       <HostChat
         value={{
           handle,
-          parksSend: dropped !== null,
+          draftHostId:
+            dropped === null ? handle.servingHostId : dropped.draftHostId,
+          droppedChatBox: dropped === null ? null : dropped.box,
           isCopy,
           readOnlyReason: reason,
-          messageInput: dropped?.messageInput ?? reason === null,
+          messageInput: reason === null,
         }}
       >
         <StableTileSurfaceHost
@@ -389,18 +398,45 @@ it("keeps a pre-snapshot temporary refusal pending during reconnect until the ne
 });
 
 it.each([
-  { box: "open", messageInput: true, confirmed: 1 },
-  { box: "closed", messageInput: false, confirmed: 0 },
-])(
-  "settles the draft of a chat its host dropped on the cloud's current copy, with the message box $box",
-  async ({ messageInput, confirmed }) => {
+  {
+    does: "takes",
+    box: "writable",
+    draftHostId: TEST_HOST_ID,
+    confirmed: 1,
+    refused: false,
+  },
+  {
+    does: "refuses",
+    box: "refused",
+    draftHostId: TEST_HOST_ID,
+    confirmed: 0,
+    refused: true,
+  },
+  {
+    does: "does not settle",
+    box: "pending",
+    draftHostId: TEST_HOST_ID,
+    confirmed: 0,
+    refused: false,
+  },
+  {
+    does: "does not settle, for another host's chat,",
+    box: "writable",
+    draftHostId: "another-host",
+    confirmed: 0,
+    refused: false,
+  },
+] as const)(
+  "$does the draft of a chat its host dropped, on the cloud's current copy, with a box that is $box",
+  async ({ box, draftHostId, confirmed, refused }) => {
     const chat = createLegacyChatSessionHarness(IDENTITY);
     const copy = { ...chat.handle, servingHostId: "provisional-cloud" };
     const tree = createHostedVerdictTree(false);
     try {
-      render(tree(copy, null, { messageInput }));
+      render(tree(copy, null, { box, draftHostId }));
       const verdict = await screen.findByTestId("hosted-verdict");
       expect(confirmDraft).not.toHaveBeenCalled();
+      expect(verdict.dataset.refused).toBe("false");
 
       act(() =>
         emitLegacySnapshot(chat.callbacks(), IDENTITY, {
@@ -411,7 +447,7 @@ it.each([
       );
 
       expect(confirmDraft).toHaveBeenCalledTimes(confirmed);
-      expect(verdict.dataset.refused).toBe("false");
+      expect(verdict.dataset.refused).toBe(String(refused));
     } finally {
       chat.handle.dispose();
     }

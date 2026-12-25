@@ -70,6 +70,7 @@ import {
   observeSentMessages,
   openStream,
   openStreamInTurn,
+  openStreamWith,
   pendingRows,
   putInComposer,
   reconnectBetweenRenderAndEffectsHappened,
@@ -105,10 +106,6 @@ import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-reg
  * the composer and the transcript is the real code.
  */
 
-type SnapshotFrame = Parameters<
-  (typeof streams)[number]["callbacks"]["onSnapshot"]
->[0];
-
 const HOST_HAS_IT: ChatServing = {
   ownerHostId: HOST_ID,
   state: "live",
@@ -128,33 +125,6 @@ const HOST_ONLY_MESSAGE: SnapshotMessage = {
   timestamp: 2,
   sessionAnchor: null,
 };
-
-/** `openStream` whose snapshot differs from the fixture's by `differs`. */
-function openStreamWith(
-  stream: (typeof streams)[number],
-  differs: Partial<SnapshotFrame["snapshot"]>,
-  access: Parameters<typeof openStream>[1],
-  ownerUserId: string,
-): void {
-  const { callbacks } = stream;
-  openStream(
-    {
-      ...stream,
-      callbacks: {
-        ...callbacks,
-        onSnapshot: (frame) => {
-          callbacks.onSnapshot({
-            ...frame,
-            snapshot: { ...frame.snapshot, ...differs },
-          });
-        },
-      },
-    },
-    access,
-    undefined,
-    ownerUserId,
-  );
-}
 
 beforeAll(settleEvictedSendHostTier);
 
