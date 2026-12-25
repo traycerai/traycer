@@ -237,6 +237,12 @@ describe("the question before projects are taken off", () => {
       effect: "1 bot stops hearing this project.",
     },
     {
+      title: "one project without a name",
+      asked: { names: [null], bots: 1, stopsNew: false },
+      question: "Disconnect 1 project?",
+      effect: "1 bot stops hearing this project.",
+    },
+    {
       title: "one project of several bots",
       asked: { names: ["acme/docs"], bots: 3, stopsNew: false },
       question: "Disconnect acme/docs?",

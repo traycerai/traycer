@@ -41,6 +41,8 @@ import {
   RequestAnswerPlacementsContext,
   settledByPerson,
   useRequestAnswerDownLink,
+  useSettler,
+  type RequestSettler,
 } from "@/components/chat/segments/request-answer-links";
 import {
   requestTitle,
@@ -206,13 +208,21 @@ function OpenQuestionCard(props: {
   );
 }
 
-/** Who answered first, when someone else settled what this window was editing. */
-function preemptedBy(
-  by: ChatRequestSettlement["by"],
-  session: RequestSession<"input">,
+/**
+ * The person who settled a request. An owner on a team's computer can be any
+ * member, so the role names the owner only to a reader who isn't one.
+ */
+function settlerName(
+  settlement: ChatRequestSettlement,
+  session: Pick<RequestSession<ChatRequest["kind"]>, "isOwner" | "ownerName">,
+  settler: RequestSettler,
 ): string {
-  if (by !== "owner") return "A teammate";
-  if (session.isOwner) return "You";
+  if (settler === "viewer") return "You";
+  if (settler === "other" && settlement.byName !== undefined) {
+    return settlement.byName;
+  }
+  if (settlement.by !== "owner") return "A teammate";
+  if (session.isOwner) return settler === "other" ? "A teammate" : "You";
   return session.ownerName ?? "The chat owner";
 }
 
@@ -225,6 +235,7 @@ function useQuestionOutcome(
   session: RequestSession<"input">,
 ): { look: OutcomeLook; delivery: "queued" | "delivered" | null } {
   const look = outcomeLook(settlement.outcome);
+  const settler = useSettler(settlement);
   if (settlement.outcome !== "answered") return { look, delivery: null };
   // The transcript index can confirm delivery before the answer body loads.
   // A request disappearing from the queue alone can also mean it was dropped.
@@ -246,6 +257,7 @@ function useQuestionOutcome(
     look:
       settlement.by === "owner" &&
       session.isOwner &&
+      settler !== "other" &&
       settlement.byName === undefined
         ? look
         : { ...look, verdict: "Answered" },
@@ -269,6 +281,7 @@ function SettledQuestionCard(props: {
     session,
   );
   const answered = settlement.outcome === "answered";
+  const settler = useSettler(settlement);
   const preempted =
     session.draft !== null &&
     !session.draft.sent &&
@@ -290,14 +303,11 @@ function SettledQuestionCard(props: {
       actions={FROZEN_ACTIONS}
       footerOverride={
         delivery === "queued" ? (
-          <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-input pt-2">
-            <RequestWhy>
-              {session.running
-                ? "Your answer will be sent after this step."
-                : "Your answer is waiting for the agent."}
-            </RequestWhy>
-            <InterruptNow requestId={props.requestId} session={session} />
-          </div>
+          <QueuedAnswerFooter
+            requestId={props.requestId}
+            session={session}
+            theirs={settler === "other"}
+          />
         ) : null
       }
       settled={{
@@ -323,7 +333,7 @@ function SettledQuestionCard(props: {
             <>
               {preempted ? (
                 <RequestWhy>
-                  {`${preemptedBy(settlement.by, session)} answered this a moment ago. Your answer was not sent.`}
+                  {`${settlerName(settlement, session, settler)} answered this a moment ago. Your answer was not sent.`}
                 </RequestWhy>
               ) : null}
               <UndeliveredNotice
@@ -338,7 +348,7 @@ function SettledQuestionCard(props: {
           ) : null,
         },
         frozen,
-        outcomeLine: questionOutcomeLine(settlement, session),
+        outcomeLine: questionOutcomeLine(settlement, session, settler),
       }}
     />
   );
@@ -366,21 +376,15 @@ const FROZEN_ACTIONS: CardActions = {
 function questionOutcomeLine(
   settlement: ChatRequestSettlement,
   session: RequestSession<"input">,
+  settler: RequestSettler,
 ): string | null {
   if (settlement.outcome === "withdrawn") {
     return "The agent no longer needs an answer.";
   }
   if (settlement.outcome !== "skipped") return null;
-  switch (settlement.by) {
-    case "owner":
-      return session.isOwner
-        ? "You skipped it."
-        : `${session.ownerName ?? "The chat owner"} skipped it.`;
-    case "member":
-      return "A teammate skipped it.";
-    default:
-      return null;
-  }
+  return settledByPerson(settlement)
+    ? `${settlerName(settlement, session, settler)} skipped it.`
+    : null;
 }
 
 /**
@@ -459,11 +463,12 @@ export function SettledFacts(props: {
   >;
 }): ReactNode {
   const { settlement, session } = props;
+  const person = settlerName(settlement, session, useSettler(settlement));
   const decidedAt = useMessageTime(settlement.at);
   const toldAt = useMessageTime(session.toldAt ?? settlement.at);
   const role = {
-    owner: session.isOwner ? "You" : (session.ownerName ?? "The chat owner"),
-    member: "A teammate",
+    owner: person,
+    member: person,
     agent: "The agent",
     host: "Traycer",
   }[settlement.by];
@@ -504,6 +509,30 @@ export function UndeliveredNotice(props: {
         The agent gets this when it finishes its current step.
       </RequestWhy>
       <InterruptNow requestId={props.requestId} session={props.session} />
+    </div>
+  );
+}
+
+/** What an answer the agent has not received yet waits for. */
+function QueuedAnswerFooter(props: {
+  readonly requestId: string;
+  readonly session: InterruptSession;
+  readonly theirs: boolean;
+}): ReactNode {
+  const { requestId, session, theirs } = props;
+  if (theirs) {
+    return (
+      <UndeliveredNotice requestId={requestId} undelivered session={session} />
+    );
+  }
+  return (
+    <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-input pt-2">
+      <RequestWhy>
+        {session.running
+          ? "Your answer will be sent after this step."
+          : "Your answer is waiting for the agent."}
+      </RequestWhy>
+      <InterruptNow requestId={requestId} session={session} />
     </div>
   );
 }

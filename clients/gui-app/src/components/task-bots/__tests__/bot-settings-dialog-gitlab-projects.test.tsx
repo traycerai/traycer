@@ -217,38 +217,38 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
   });
 
-  it("reads a stored trigger's unlisted project as its number", async () => {
-    const server = createServer({
-      channels: [],
-      descriptors: [GITLAB_DESCRIPTOR],
-      bindings: [
-        {
-          ...stored({
-            id: "b1",
-            provider: "gitlab",
-            installKey: "GL1",
-            scopeKey: "project:42",
-            triggers: [{ kind: "issue.opened", parameters: {} }],
-          }),
-          ...KEY,
-        },
-      ],
-      options: [],
-    });
-    const user = userEvent.setup();
-    openDialog(server, OWNER_ID, false);
-    await openHandAuthoredTrigger(
-      user,
-      await screen.findByRole("dialog"),
-      "GitLab",
-    );
-    const card = within(await screen.findByRole("group", { name: "GitLab" }));
+  it.each([
+    { listed: "acme/web", scopeName: "acme/old-web", shown: "acme/web" },
+    { listed: null, scopeName: "acme/web", shown: "acme/web" },
+    { listed: "", scopeName: "acme/web", shown: "acme/web" },
+    { listed: null, scopeName: null, shown: "A project" },
+  ])(
+    "calls a stored trigger's project, listed as $listed and saved as $scopeName, $shown",
+    async ({ listed, scopeName, shown }) => {
+      const server = createServer({
+        channels: [],
+        descriptors: [GITLAB_DESCRIPTOR],
+        bindings: [{ ...gitlabTrigger("b1", "project:90224659"), scopeName }],
+        options:
+          listed === null ? [] : [{ key: "project:90224659", label: listed }],
+      });
+      const user = userEvent.setup();
+      openDialog(server, OWNER_ID, false);
+      await openHandAuthoredTrigger(
+        user,
+        await screen.findByRole("dialog"),
+        "GitLab",
+      );
+      const card = within(await screen.findByRole("group", { name: "GitLab" }));
 
-    expect(await card.findByText("Project 42")).toBeTruthy();
-    expect(card.queryByText("project:42")).toBeNull();
-  });
+      expect(
+        await card.findByRole("switch", { name: `Pause ${shown}` }),
+      ).toBeTruthy();
+      expect(card.queryByText(/90224659/u)).toBeNull();
+    },
+  );
 
-  it("reads a new trigger's nameless project as its number, one that left the list included", async () => {
+  it("shows no number for a new trigger's nameless project, one that left the list included", async () => {
     const server = createServer({
       channels: [],
       descriptors: [GITLAB_DESCRIPTOR],
@@ -266,14 +266,14 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     );
     const card = within(await screen.findByRole("group", { name: "GitLab" }));
     const scope = await card.findByRole("combobox", { name: "Scope" });
-    await chooseScope(user, scope, "Project 43");
+    await chooseScope(user, scope, "A project");
     await chooseScope(user, scope, "acme/web");
     await user.click(card.getByRole("checkbox", { name: "Issue opened" }));
 
     server.state.options = [{ key: "project:43", label: "" }];
     await dialogState.queryClient.invalidateQueries();
 
-    await waitFor(() => expect(scope.textContent).toBe("Project 44"));
+    await waitFor(() => expect(scope.textContent).toBe("A project"));
   });
 
   it("offers More instead of an empty notice when the first project is on the next page", async () => {
@@ -610,7 +610,7 @@ describe("a stored trigger on a GitLab project that is off the list", () => {
       descriptors: [TWO_EVENT_GITLAB, SENTRY_DESCRIPTOR],
       gitlab,
       bindings: [
-        gitlabTrigger("b1", "project:42"),
+        { ...gitlabTrigger("b1", "project:42"), scopeName: "acme/old" },
         gitlabTrigger("b2", "project:43"),
         gitlabTrigger("b3", "all"),
         {
@@ -636,7 +636,7 @@ describe("a stored trigger on a GitLab project that is off the list", () => {
     const shown = within(dialog).queryAllByText("Not connected");
     expect(shown).toHaveLength(notes);
     for (const note of shown)
-      expect(note.parentElement?.textContent).toContain("Project 42");
+      expect(note.parentElement?.textContent).toContain("acme/old");
   });
 
   it.each([

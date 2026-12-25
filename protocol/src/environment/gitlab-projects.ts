@@ -76,6 +76,9 @@ export type GitlabProjectsResponse = z.infer<
   typeof gitlabProjectsResponseSchema
 >;
 
+/** What a person is shown for a project whose name nobody can read. */
+export const UNNAMED_GITLAB_PROJECT = "A project";
+
 /** What a project is called where nobody can read its name. Never stored as one. */
 export function unnamedGitlabProject(id: string): string {
   return `Project ${id}`;

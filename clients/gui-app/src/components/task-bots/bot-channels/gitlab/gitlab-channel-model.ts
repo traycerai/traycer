@@ -209,6 +209,7 @@ export type GitlabView =
   | { readonly kind: "refused"; readonly line: string }
   | { readonly kind: "adding" }
   | { readonly kind: "failed"; readonly failure: GitlabFailure }
+  /** On GitLab, or kept off it only while GitLab has ended the access. */
   | {
       readonly kind: "on";
       readonly connection: GitlabConnection | null;
@@ -244,7 +245,8 @@ export function gitlabView(input: {
   if (!input.offered) return { kind: "none" };
   if (answer === undefined) return unreadView(input);
   const { bot, connection } = answer;
-  if (bot?.state === "on") return { kind: "on", connection, bot };
+  if (bot !== null && (bot.state === "on" || connection?.state === "ended"))
+    return { kind: "on", connection, bot };
   if (attempt !== null) return { kind: "attempt", attempt };
   if (adding || isGitlabAdding(bot)) return { kind: "adding" };
   if (bot !== null)
