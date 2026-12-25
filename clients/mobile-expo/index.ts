@@ -1,4 +1,11 @@
+import "./src/native/diagnostics/capture";
+import "./src/native/web-globals";
+import "./src/native/load-errors";
 import "./src/runtime";
+import "./src/native/reference-app";
+import "./src/native/image-cache";
 import { registerRootComponent } from "expo";
 import { App } from "./src/App";
+import "./src/native/diagnostics/steps";
+import "./src/native/account-left";
 registerRootComponent(App);

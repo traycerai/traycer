@@ -3,7 +3,24 @@
   "compilerOptions": {
     "strict": true,
     "paths": {
+      "@/components/chat/segments/use-request-session": [
+        "./src/ui/chat/segments/request-answer-id.ts"
+      ],
+      "@tanstack/react-query": [
+        "../gui-app/node_modules/@tanstack/react-query"
+      ],
+      "sonner": ["../gui-app/node_modules/sonner"],
+      "react-dom": ["../gui-app/node_modules/@types/react-dom"],
+      "react-dom/*": ["../gui-app/node_modules/@types/react-dom/*"],
+      "radix-ui": ["../gui-app/node_modules/radix-ui"],
+      "zustand": ["../gui-app/node_modules/zustand"],
+      "zustand/*": ["../gui-app/node_modules/zustand/*"],
+      "yjs": ["../gui-app/node_modules/yjs"],
+      "y-protocols/*": ["../gui-app/node_modules/y-protocols/*"],
+      "@tiptap/y-tiptap": ["../gui-app/node_modules/@tiptap/y-tiptap"],
+      "zod": ["../gui-app/node_modules/zod"],
       "@/*": ["../gui-app/src/*"],
+      "@traycer/html-source": ["../../packages/html-source/src/index.ts"],
       "@traycer-clients/shared/*": ["../shared/*"],
       "@traycer/protocol/utils/*": ["../../protocol/utils/*"],
       "@traycer/protocol/*": ["../../protocol/src/*"]
