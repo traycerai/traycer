@@ -72,6 +72,29 @@ function said(text: string, minute: number): Record<string, unknown> {
   };
 }
 
+function failed(id: string, minute: number): Record<string, unknown> {
+  return {
+    type: "error",
+    blockId: id,
+    status: "completed",
+    timestamp: at(minute),
+    message: "The provider is overloaded.",
+    recoverable: false,
+    code: "overloaded",
+  };
+}
+
+function repliedElsewhere(id: string, minute: number): Record<string, unknown> {
+  return {
+    type: "text",
+    blockId: id,
+    status: "completed",
+    timestamp: at(minute),
+    text: "Done.",
+    externalReply: { sendId: `send-${id}`, status: "posted" },
+  };
+}
+
 /** A message sent while the turn ran, which cuts the turn there. */
 function steered(id: string, minute: number): Record<string, unknown> {
   return {
@@ -232,6 +255,26 @@ describe("where a worker's skill change stands in the bot's chat", () => {
       ).toEqual(expected);
     },
   );
+
+  it.each([
+    ["the error a turn ended in", failed("last", 6)],
+    ["a reply the bot sent to another app", repliedElsewhere("last", 6)],
+  ])("stands before or after %s, by when it was made", (_what, last) => {
+    const turn = rowsOf(
+      [assistantRecord("one", at(2), [worked("read", 3), last])],
+      [],
+    );
+
+    expect(
+      standing(
+        laidInto(
+          turn,
+          [workerChange("notes", at(4)), workerChange("drafts", at(8))],
+          null,
+        ),
+      ),
+    ).toEqual([["read", "notes", "last", "drafts"]]);
+  });
 
   it("stands after the first of two messages sent with nothing between them", () => {
     const cut = rowsOf(
