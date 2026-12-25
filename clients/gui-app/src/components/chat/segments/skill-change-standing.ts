@@ -6,7 +6,14 @@ import {
   type SkillHistoryVersion,
 } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
+import type { SkillChangeWorker } from "@/stores/composer/chat-store";
 import type { SkillOpened } from "@/stores/tabs/settings-open-intent-store";
+
+/** One of the chat's workers behind a change, and when it made it. */
+export interface SkillWorker {
+  readonly worker: SkillChangeWorker;
+  readonly changedAt: number;
+}
 
 /** A change an agent's skill tool made: its stamp, and what that leaves out. */
 export interface AgentSkillChange extends ToolCallSkillChange {
@@ -16,6 +23,8 @@ export interface AgentSkillChange extends ToolCallSkillChange {
    * even for a decline.
    */
   readonly settles: boolean;
+  /** The worker that made it, where the line says who did; else `null`. */
+  readonly by: SkillWorker | null;
 }
 
 /**
@@ -66,6 +75,8 @@ export interface SkillChangeStanding {
    * or declining it: that change says what became of it, where both are shown.
    */
   readonly onlyDecides: boolean;
+  /** The version it accepted as it was; `null` for none, or while not known. */
+  readonly accepts: string | null;
 }
 
 /** Where a change stands before anything is read: what its stamp says. */
@@ -135,6 +146,7 @@ export function standingOf(
         : null,
     reviewable: false,
     onlyDecides: false,
+    accepts: null,
   };
   const entry = history?.versions.find(
     ({ version }) => version === change.version,
@@ -146,9 +158,15 @@ export function standingOf(
       listed,
       entry,
     );
+  const settled = entry?.settled;
   // A merge changed the skill itself, as any other update.
-  if (!change.settles || entry?.settled === null) return applied;
-  return { ...applied, outcome: decidedAs(entry), onlyDecides: true };
+  if (!change.settles || settled === null) return applied;
+  return {
+    ...applied,
+    outcome: decidedAs(settled),
+    onlyDecides: true,
+    accepts: settled?.took === "request" ? settled.request : null,
+  };
 }
 
 /** Where a change that waited stands, `applied` being where it does once it took effect. */
@@ -180,10 +198,10 @@ function proposalStanding(
     : { ...applied, outcome: "proposed" };
 }
 
-/** What a settling that merged nothing did, from its own version in History. */
+/** What a settling that merged nothing did, as History says once it holds it. */
 function decidedAs(
-  settling: SkillHistoryVersion | undefined,
+  settled: NonNullable<SkillHistoryVersion["settled"]> | undefined,
 ): SkillChangeOutcome {
-  if (settling === undefined) return "reviewed";
-  return settling.settled?.took === "nothing" ? "declining" : "applied";
+  if (settled === undefined) return "reviewed";
+  return settled.took === "nothing" ? "declining" : "applied";
 }

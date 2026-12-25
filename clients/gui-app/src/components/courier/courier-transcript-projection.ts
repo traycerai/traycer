@@ -1120,7 +1120,7 @@ function skillLine(
 ): ToolSegment {
   return timed(
     markCourierSkillChanges({ ...segment, skillChangeBy: undefined }, [
-      { ...agentSkillChange(segment, change), blockId: segment.id },
+      { ...agentSkillChange(segment, change, null), blockId: segment.id },
     ]),
     segment.startedAt,
   );

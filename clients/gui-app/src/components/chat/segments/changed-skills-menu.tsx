@@ -13,14 +13,13 @@ import {
   changedSkillTag,
   type ChangedSkill,
 } from "./changed-skills";
-import type { SkillHome } from "./skill-change-standing";
+import type {
+  SkillChangeStanding,
+  SkillHome,
+  SkillWorker,
+} from "./skill-change-standing";
 import { skillOpener } from "./use-skill-change-standings";
-import {
-  skillWorkersOf,
-  skillWorkersPhrase,
-  type SkillWorker,
-  type WorkerSkillSegment,
-} from "./worker-skills";
+import { skillWorkersPhrase, workersBehind } from "./worker-skills";
 
 /**
  * The skills a line counts, one entry each, which opens the skill at its
@@ -31,18 +30,24 @@ import {
  */
 export function ChangedSkillsMenu(props: {
   readonly skills: readonly ChangedSkill[];
-  /** The workers' changes the skills are of, or `null` for the bot's own. */
-  readonly byWorkers: readonly WorkerSkillSegment[] | null;
+  /** The changes the skills are of. */
+  readonly made: readonly SkillChangeStanding[];
   readonly home: SkillHome | null;
   readonly openAfterMenu: (open: () => void) => void;
 }): ReactNode {
-  const { skills, home } = props;
-  const byWorkers = props.byWorkers ?? [];
+  const { skills, made, home } = props;
   // The row names its only worker itself.
-  const namesWorkers = skillWorkersOf(byWorkers).length > 1;
-  const [openedWith] = useState(() => changedSkillsInOrder(skills));
+  const namesWorkers = workersBehind(made).length > 1;
   const [places, setPlaces] = useState(() =>
-    openedWith.map(({ skillId }) => skillId),
+    changedSkillsInOrder(skills).map(({ skillId }) => skillId),
+  );
+  const [waitedAtOpen] = useState(
+    () =>
+      new Set(
+        skills
+          .filter(({ outcome }) => outcome === "waiting")
+          .map(({ skillId }) => skillId),
+      ),
   );
   // `skills` has the newest first, and the newest goes last here.
   const arrived = skills
@@ -53,19 +58,12 @@ export function ChangedSkillsMenu(props: {
   const listed = places.flatMap(
     (skillId) => skills.find((skill) => skill.skillId === skillId) ?? [],
   );
-  const waitedAtOpen = new Set(
-    openedWith
-      .filter(({ outcome }) => outcome === "waiting")
-      .map(({ skillId }) => skillId),
-  );
   const waiting = listed.filter(({ skillId }) => waitedAtOpen.has(skillId));
   const others = listed.filter(({ skillId }) => !waitedAtOpen.has(skillId));
   const entryOf = (skill: ChangedSkill) => ({
     skill,
-    workers: skillWorkersOf(
-      byWorkers.filter(
-        ({ skillChange }) => skillChange.skillId === skill.skillId,
-      ),
+    workers: workersBehind(
+      made.filter(({ change }) => change.skillId === skill.skillId),
     ),
     namesWorkers,
     home,
