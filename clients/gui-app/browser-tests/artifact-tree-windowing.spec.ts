@@ -681,6 +681,38 @@ test("the lane-backed desktop panel keeps its DOM and range holds bounded while 
     .toBeGreaterThan(0);
 });
 
+test("under a finger the lane-backed panel spaces its rows, drawn or not, by their taller height", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await page.goto(`${fixture("artifact-tree-windowing")}?index&touch`);
+  await expect(page.getByTestId("epic-sidebar-item-a00000")).toBeVisible();
+  await nextFrames(page, 4);
+
+  const drawn = await region(page)
+    .locator("[data-row-key] > *")
+    .evaluateAll((rows) =>
+      rows
+        .map((row) => row.getBoundingClientRect())
+        .map(({ top, height }) => ({ top, height }))
+        .sort((first, second) => first.top - second.top),
+    );
+  const rowHeight = (44 * 15) / 16;
+  expect(drawn.length).toBeGreaterThan(10);
+  for (const [index, row] of drawn.entries()) {
+    expect(Math.abs(row.height - rowHeight)).toBeLessThanOrEqual(1);
+    const next = drawn.at(index + 1);
+    if (next === undefined) continue;
+    // Each row starts where the one above it ends.
+    expect(Math.abs(next.top - (row.top + row.height))).toBeLessThanOrEqual(
+      0.5,
+    );
+  }
+  // The list has room for all 24,000 artifacts at that height.
+  const list = await boxOf(region(page).locator('[role="tree"] > div'));
+  expect(list.height).toBeGreaterThanOrEqual(24_000 * rowHeight);
+});
+
 test("the lane-backed panel expands, sorts, reveals and selects without fetching every row", async ({
   page,
 }) => {
