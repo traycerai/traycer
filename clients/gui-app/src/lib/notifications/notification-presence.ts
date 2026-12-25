@@ -84,6 +84,7 @@ export function subscribeHostNotificationPresence(
     if (
       state.activeTabId !== previous.activeTabId ||
       state.canvasByTabId !== previous.canvasByTabId ||
+      state.modalCanvasByTabId !== previous.modalCanvasByTabId ||
       state.tabsById !== previous.tabsById
     ) {
       sendPresence();

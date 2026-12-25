@@ -32,6 +32,8 @@ import {
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicCanvas, useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { tileModalView } from "@/stores/epics/canvas/tile-modal";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 interface AssistantCanvasProps {
   readonly epicId: string;
@@ -48,6 +50,8 @@ export function AssistantCanvas(props: AssistantCanvasProps): ReactNode {
   const canvas = useEpicCanvas(tabId);
   const botChatId = useMaybeEpicStore(assistantBotChatId, null);
   const chat = assistantChatTile(canvas, botChatId);
+  const modal = useEpicCanvasStore((state) => state.modalCanvasByTabId[tabId]);
+  const shown = tileModalView(modal)?.tile ?? chat?.ref;
   const front = selectMobileTile(canvas);
   useBotChatInFront({
     epicId,
@@ -72,8 +76,8 @@ export function AssistantCanvas(props: AssistantCanvasProps): ReactNode {
           tileInstanceId={chat?.ref.instanceId ?? null}
         />
       ) : null}
-      {onPhone && chat !== null ? (
-        <PhoneSync epicId={epicId} chat={chat} />
+      {onPhone && shown !== undefined ? (
+        <PhoneSync epicId={epicId} tile={shown} />
       ) : null}
       <TileModalHost epicId={epicId} tabId={tabId} />
     </div>
@@ -129,10 +133,10 @@ function AssistantChat(props: {
 /** What a phone's tile view reports to the app's one sync indicator. */
 function PhoneSync(props: {
   readonly epicId: string;
-  readonly chat: MobileTileSelection;
+  readonly tile: EpicCanvasTileRef;
 }): null {
   usePublishTaskSync(props.epicId);
-  usePublishChatSync(props.epicId, props.chat.ref);
+  usePublishChatSync(props.epicId, props.tile);
   return null;
 }
 

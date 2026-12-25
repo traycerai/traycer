@@ -6,8 +6,8 @@ import type {
   ChatPlacementReceipt,
   DeferredChatFiling,
 } from "./chat-placement-authority";
-import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
+import { readAssistantChatTile } from "@/lib/bots-in-tasks/assistant-screen";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { readChatTileSurfaceOwner } from "./chat-tile-surface-owner";
 import { AGENT_OCCUPIED_ADDRESS_NOTICE } from "@/lib/chats/address-open-notices";
@@ -450,10 +450,10 @@ function drawableTiles(
   if (canvas === undefined || epicId !== readAssistantTaskId()) {
     return tabTiles(state, tabId);
   }
-  const front = selectMobileTile(canvas);
+  const chat = readAssistantChatTile(epicId, canvas);
   return tabTiles(state, tabId).filter(
     (tile) =>
-      tile.instanceId === front?.ref.instanceId ||
+      tile.instanceId === chat?.instanceId ||
       canvas.tilesByInstanceId[tile.instanceId] === undefined,
   );
 }

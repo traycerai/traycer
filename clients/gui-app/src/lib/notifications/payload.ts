@@ -22,6 +22,13 @@ import { preservedTileRecordIsLive } from "@/lib/commands/actions/history-naviga
 import { isOpenEpicChatPendingMove } from "@/lib/canvas/tile-open/open-tile";
 import { retireStaleTerminalTiles } from "@/lib/canvas/tile-open/retire-stale-terminal-tiles";
 import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
+import { closeTileModal } from "@/lib/canvas/close-tile-modal";
+import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
+import {
+  assistantChatRole,
+  type AssistantChatRole,
+} from "@/lib/bots-in-tasks/assistant-screen";
+import { tabTile } from "@/stores/epics/canvas/tile-modal";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import {
   findOpenArtifactInTab,
@@ -1049,10 +1056,7 @@ function routeTerminalNotification(
 ): void {
   const state = useEpicCanvasStore.getState();
   const tab = state.tabsById[payload.tabId];
-  const namedTile =
-    state.canvasByTabId[payload.tabId]?.tilesByInstanceId[
-      payload.tileInstanceId
-    ];
+  const namedTile = tabTile(state, payload.tabId, payload.tileInstanceId);
   const terminalOpen = namedTile?.type === "terminal";
   if (
     !terminalOpen &&
@@ -1403,7 +1407,9 @@ function routeChatOnTargetHost(
   if (
     chatId === undefined ||
     targetHostId === null ||
-    isOpenEpicChatPendingMove(payload.epicId, chatId, targetHostId)
+    isOpenEpicChatPendingMove(payload.epicId, chatId, targetHostId) ||
+    // The task's address asks for it instead, once its bot is known.
+    roleOnAssistantScreen(payload.epicId, chatId) === "unknown"
   )
     return false;
   const bystander = findOtherHostChatTile(payload.epicId, chatId);
@@ -1440,6 +1446,21 @@ function routeChatOnTargetHost(
   return true;
 }
 
+/** What a chat is on the assistant's screen; `null` in any other task. */
+function roleOnAssistantScreen(
+  epicId: string,
+  chatId: string,
+): AssistantChatRole | null {
+  if (epicId !== readAssistantTaskId()) return null;
+  const state = useEpicCanvasStore.getState();
+  const tabId = state.resolveTabIdForEpic(epicId);
+  return assistantChatRole(
+    epicId,
+    chatId,
+    tabId === null ? undefined : state.canvasByTabId[tabId],
+  );
+}
+
 /** An open chat or agent tile of `chatId` in this task, on any host. */
 function findOtherHostChatTile(
   epicId: string,
@@ -1474,6 +1495,10 @@ function routeOpenChatNotification(
   if (isOpenEpicChatPendingMove(payload.epicId, chatId, targetHostId)) {
     return false;
   }
+  // The assistant's canvas draws its bot's chat alone, so a tile of another
+  // chat there is not one to land on: the chat opens over the screen.
+  const role = roleOnAssistantScreen(payload.epicId, chatId);
+  if (role !== null && role !== "own") return false;
   const state = useEpicCanvasStore.getState();
   const preferredTabId = state.resolveTabIdForEpic(payload.epicId);
   const candidateTabIds = [
@@ -1541,6 +1566,7 @@ function routeOpenChatNotification(
     match = { tabId: closedMatch.tabId, ...restored };
   }
 
+  closeTileModal(match.tabId);
   const nestedFocus = state.prepareSetActiveTileTabFocusTarget(
     match.tabId,
     match.paneId,

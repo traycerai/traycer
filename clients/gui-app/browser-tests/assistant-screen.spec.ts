@@ -89,6 +89,8 @@ test("an artifact opens over the hosted chat, which keeps its place and draft", 
   // The reader's place is where the link is on screen: the list goes on
   // measuring its rows after a scroll, which changes the offset under it.
   const before = await topOf(link);
+  // The bare address opens nothing over the chat.
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 
   await link.click();
   await expect(
@@ -206,6 +208,40 @@ test("Escape closes the find bar of the modal first, and then the modal", async 
   await expect(screen.modal).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(screen.modal).toBeHidden();
+});
+
+test("a followed address opens the thing it names, and Close leaves the chat", async ({
+  page,
+}) => {
+  const screen = await openScreen(page, "?follow=plan");
+  await expect(
+    screen.modal.getByText("Release plan for Tuesday"),
+  ).toBeVisible();
+  await screen.modal.getByRole("button", { name: "Close" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(screen.chat).toBeVisible();
+});
+
+test.describe("in a short landscape window with side insets", () => {
+  test.use({ viewport: { width: 900, height: 420 } });
+
+  test("the modal stays inside them", async ({ page }) => {
+    const screen = await openScreen(page, "");
+    // Unequal, as a housing on one side leaves them: a box centred on the
+    // whole viewport would reach under the wider one.
+    await page.evaluate(() => {
+      const root = document.documentElement.style;
+      root.setProperty("--safe-area-inset-left", "60px");
+      root.setProperty("--safe-area-inset-right", "20px");
+    });
+    await openPlan(screen);
+    await expect
+      .poll(async () => {
+        const box = await screen.modal.boundingBox();
+        return box !== null && box.x >= 60 && box.x + box.width <= 880;
+      })
+      .toBe(true);
+  });
 });
 
 test("a changed file opens its diff in the modal", async ({ page }) => {

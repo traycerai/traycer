@@ -5,7 +5,14 @@
  */
 import "../../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import {
@@ -29,6 +36,10 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { unsentDraft } from "@/stores/comments/__tests__/anchored-draft-fixtures";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import {
+  SURFACE_SYNC_RANK,
+  useSurfaceSyncStore,
+} from "@/stores/sync/surface-sync-store";
 import {
   group,
   pane,
@@ -60,6 +71,13 @@ const BOT_CHAT: EpicCanvasTileRef = {
   hostId: TEST_HOST_ID,
   ownerUserId: USER_ID,
 };
+
+const viewport = vi.hoisted(() => ({ phone: false }));
+
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => viewport.phone,
+}));
 
 // The canvas's modules extend dnd-kit's sensors when they load, so the
 // module keeps its real exports and only the hooks are replaced.
@@ -118,6 +136,12 @@ function FakeBody(props: {
       <input aria-label={`field of ${tile.id}`} />
       <input
         aria-label={`own keys of ${tile.id}`}
+        onKeyDown={(event) => event.preventDefault()}
+      />
+      {/* An editor, which reports every Escape as used. */}
+      <input
+        aria-label={`editor of ${tile.id}`}
+        data-artifact-editor=""
         onKeyDown={(event) => event.preventDefault()}
       />
       <button type="button" onClick={() => openTile(here(SPEC_A), "user")}>
@@ -214,6 +238,13 @@ async function openModal(): Promise<void> {
   await press("Open spec A", screen.getByTestId(`body-${BOT_CHAT.id}`));
 }
 
+/** The chats whose streams the phone's sync indicator is told of. */
+function reportedChats(): ReadonlyArray<string> {
+  return Object.values(useSurfaceSyncStore.getState().entries)
+    .filter((entry) => entry.rank === SURFACE_SYNC_RANK.chat)
+    .map((entry) => entry.key);
+}
+
 /** Writes a comment, not sent, in the tile the modal shows. */
 function writeInModal(): void {
   const view = tileModalView(
@@ -236,6 +267,7 @@ function answerDiscardQuestion(discard: boolean) {
 }
 
 beforeEach(() => {
+  viewport.phone = false;
   useAnchoredDraftStore.getState().clearDrafts();
   useEpicCanvasStore.setState({
     tabsById: {},
@@ -357,6 +389,59 @@ describe("the assistant's canvas", () => {
     await userEvent.keyboard("{Escape}");
 
     expect(within(modal()).getByTestId(`body-${SPEC_A.id}`)).toBeTruthy();
+  });
+
+  it.each([
+    ["marked as composing", { isComposing: true }],
+    ["sent with the composing key code", { keyCode: 229 }],
+  ])(
+    "keeps the modal on an input method's Escape %s",
+    async (_name, composing) => {
+      renderCanvas(ASSISTANT_ID, ONE_CHAT);
+      await openModal();
+      const field = within(modal()).getByLabelText(`field of ${SPEC_A.id}`);
+      await userEvent.click(field);
+
+      fireEvent.keyDown(field, { key: "Escape", ...composing });
+
+      expect(within(modal()).getByTestId(`body-${SPEC_A.id}`)).toBeTruthy();
+    },
+  );
+
+  it("leaves an editor's Escape to a layer above the modal that took it, and closes on the next", async () => {
+    renderCanvas(ASSISTANT_ID, ONE_CHAT);
+    await openModal();
+    await userEvent.click(
+      within(modal()).getByLabelText(`editor of ${SPEC_A.id}`),
+    );
+    // Takes the press before it reaches the page, as an expanded artifact does.
+    const takeFirst = (event: KeyboardEvent): void => event.preventDefault();
+    window.addEventListener("keydown", takeFirst, {
+      capture: true,
+      once: true,
+    });
+    onTestFinished(() =>
+      window.removeEventListener("keydown", takeFirst, true),
+    );
+
+    await userEvent.keyboard("{Escape}");
+    expect(within(modal()).getByTestId(`body-${SPEC_A.id}`)).toBeTruthy();
+
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByTestId("tile-modal")).toBeNull();
+  });
+
+  it("reports the modal's tile to a phone's sync indicator, then the bot's chat once it closes", async () => {
+    viewport.phone = true;
+    renderCanvas(ASSISTANT_ID, ONE_CHAT);
+    const botChat = `chat:${TEST_HOST_ID}:${BOT_CHAT.id}`;
+    expect(reportedChats()).toEqual([botChat]);
+
+    await openModal();
+    expect(reportedChats()).toEqual([`chat:${TEST_HOST_ID}:${SPEC_A.id}`]);
+
+    await press("Close", modal());
+    expect(reportedChats()).toEqual([botChat]);
   });
 
   it("closes the modal when the bot's own chat is opened from it", async () => {

@@ -101,6 +101,13 @@ export interface TileOpenIntent {
    */
   readonly landsOnCanvas?: boolean;
   /**
+   * Set by the route for the tile its address asks for: a person followed a
+   * notification or a link to it. On a screen of one chat the open is theirs.
+   * `provenance` cannot say so, since a commit that claims the person retires
+   * the request the route is serving.
+   */
+  readonly followed?: boolean;
+  /**
    * Set by an open by address, to the owner the answer verified. A tile at
    * the address tagged with another owner is neither landed on nor opened
    * beside: such an open places nothing. The created ref stays untagged.

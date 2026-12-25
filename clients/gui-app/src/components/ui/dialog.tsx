@@ -2,6 +2,7 @@ import * as React from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 
 import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
+import { isImeComposingKeydown } from "@/lib/ime-composing-keydown";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { XIcon } from "lucide-react";
@@ -169,14 +170,6 @@ function findTopOverlayAbove(contentNode: HTMLElement): Element | null {
     }
   }
   return topOverlay;
-}
-
-function isImeComposingKeydown(event: KeyboardEvent): boolean {
-  return (
-    event.isComposing ||
-    // eslint-disable-next-line @typescript-eslint/no-deprecated -- Safari reports post-compositionend IME Escape with isComposing already false; only keyCode 229 marks it, and there is no non-deprecated spelling
-    event.keyCode === 229
-  );
 }
 
 function shouldDismissAfterCallerHandler(
@@ -481,7 +474,7 @@ function DialogOverlay({
  * itself as it mounts. Its overlays portal into it, so it does not clip.
  */
 const SCREEN_CONTENT_CLASS =
-  "group/dialog-content fixed inset-0 z-50 m-auto flex h-[88dvh] max-h-safe-dvh w-[92vw] max-w-safe-dvw flex-col rounded-xl bg-popover text-ui-sm text-popover-foreground shadow-xl ring-1 ring-foreground/10 duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 max-md:mt-safe-top max-md:mr-0 max-md:mb-0 max-md:ml-safe-left max-md:h-safe-dvh max-md:w-safe-dvw max-md:rounded-none max-md:ring-0";
+  "group/dialog-content fixed top-safe-top right-safe-right bottom-safe-bottom left-safe-left z-50 m-auto flex h-[88dvh] max-h-safe-dvh w-[92vw] max-w-safe-dvw flex-col rounded-xl bg-popover text-ui-sm text-popover-foreground shadow-xl ring-1 ring-foreground/10 duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 max-md:m-0 max-md:h-safe-dvh max-md:w-safe-dvw max-md:rounded-none max-md:ring-0";
 
 function DialogContent({
   ref,

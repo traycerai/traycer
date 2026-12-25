@@ -6,8 +6,14 @@ import {
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { EpicCanvasState } from "@/stores/epics/canvas/types";
+import {
+  useEpicCanvasStore,
+  type CanvasTiles,
+} from "@/stores/epics/canvas/store";
+import type {
+  EpicCanvasState,
+  EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
 import { newestSettledBotId } from "./newest-settled-bot";
 import { taskChatCensus, type TaskChatCensusState } from "./task-chat-census";
 
@@ -51,16 +57,53 @@ export function assistantChatTile(
     : null;
 }
 
-/** Whether `chatId` is the assistant's own bot, read outside React. */
-export function isAssistantBotChat(
+/**
+ * What a chat is on the assistant's screen: the one the screen is, another one,
+ * or not known while neither the task's records nor its canvas names its bot.
+ */
+export type AssistantChatRole = "own" | "other" | "unknown";
+
+/** The role of `chatId`, read outside React. */
+export function assistantChatRole(
   epicId: string,
   chatId: string,
+  canvas: EpicCanvasState | undefined,
+): AssistantChatRole {
+  const botChatId = readAssistantBotChatId(epicId);
+  if (botChatId !== null) return botChatId === chatId ? "own" : "other";
+  const held =
+    canvas === undefined ? null : assistantChatTile(canvas, botChatId);
+  if (held === null) return "unknown";
+  return tileChatId(held.ref) === chatId ? "own" : "other";
+}
+
+/** The one tile the assistant's canvas draws, read outside React. */
+export function readAssistantChatTile(
+  epicId: string,
   canvas: EpicCanvasState,
-): boolean {
+): EpicCanvasTileRef | null {
+  return assistantChatTile(canvas, readAssistantBotChatId(epicId))?.ref ?? null;
+}
+
+/**
+ * The canvas an open of chat `chatId` lands on: the tab's own, and on the
+ * assistant's screen its modal's for every chat but its bot's.
+ */
+export function canvasOfChat(
+  state: CanvasTiles,
+  tabId: string,
+  chatId: string,
+): EpicCanvasState | undefined {
+  const canvas = state.canvasByTabId[tabId];
+  const epicId = state.tabsById[tabId]?.epicId;
+  return epicId === undefined ||
+    epicId !== readAssistantTaskId() ||
+    assistantChatRole(epicId, chatId, canvas) === "own"
+    ? canvas
+    : state.modalCanvasByTabId[tabId];
+}
+
+function readAssistantBotChatId(epicId: string): string | null {
   const session = getOpenEpicRegistry().peek(epicId);
-  const botChatId =
-    session === null ? null : assistantBotChatId(session.store.getState());
-  if (botChatId !== null) return botChatId === chatId;
-  const held = assistantChatTile(canvas, null);
-  return held !== null && tileChatId(held.ref) === chatId;
+  return session === null ? null : assistantBotChatId(session.store.getState());
 }

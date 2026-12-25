@@ -1,6 +1,19 @@
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
   makeOpenableNodeRef,
@@ -405,5 +418,61 @@ describe("an open expectation while its tile is open", () => {
     closeTile(TAB, "inst-sibling");
 
     expect(readChatOpenExpectation(ADDRESS)).not.toBeNull();
+  });
+});
+
+describe("an open expectation on the assistant's screen", () => {
+  it("counts the bot's chat as drawn with another tile in front of it on the saved canvas", () => {
+    const userId = "user-1";
+    const assistantId = assistantTaskIdFor(userId);
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId, userName: "Person", email: "person@example.test" },
+        { userId, username: "Person" },
+        [],
+      );
+    const session = newEmptyEpicSessionForUser(assistantId, "host-1", userId);
+    session.handle.store.setState({
+      chats: {
+        allIds: [ADDRESS.chatId],
+        byId: {
+          [ADDRESS.chatId]: {
+            ...chatProjection(ADDRESS.chatId, {
+              userId,
+              hostId: ADDRESS.hostId,
+            }),
+            chatKind: "bot",
+          },
+        },
+      },
+    });
+    getOpenEpicRegistry().acquire(assistantId, () => session.handle);
+    onTestFinished(() => {
+      getOpenEpicRegistry().release(assistantId, "discard", null);
+      useAuthStore.getState().setSignedOut();
+    });
+    const store = useEpicCanvasStore.getState();
+    store.openEpicTabWithId(OTHER_TAB, assistantId, "Tracy");
+    store.openTileInTab(OTHER_TAB, chatTile("inst-bot", ADDRESS.hostId));
+    store.openTileInTab(
+      OTHER_TAB,
+      makeOpenableNodeRef({
+        id: "spec-1",
+        instanceId: "inst-spec",
+        type: "spec",
+        name: "Spec",
+        hostId: ADDRESS.hostId,
+      }),
+    );
+
+    // The chat's tile shows `owner-1`, so it stands in another owner's way.
+    expect(
+      installChatOpenExpectation(
+        { ...ADDRESS, epicId: assistantId },
+        { ...EXPECTED, ownerUserId: "owner-2" },
+        "agt-public-1",
+      ),
+    ).toEqual({ kind: "refused" });
   });
 });

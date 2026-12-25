@@ -60,6 +60,7 @@ import {
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import { createFixtureMessengerFactory } from "./chat-tree-fixture-session";
 import { bubbleReply } from "./courier-bubble-reply";
@@ -72,7 +73,8 @@ import "@/lib/theme-applier";
  * one working worker of it, and a markdown artifact; Tracy's chat has a changed
  * file. Only the host is fake: the chat streams, the lanes and the RPCs.
  *
- * `?savedSplit=1` restores a saved layout with a second tile beside the chat,
+ * `?follow=plan` starts on the task's address naming the plan, as a followed
+ * link does, `?savedSplit=1` restores a saved layout with a second tile beside the chat,
  * `?phone=1` is the installed phone app with its header, `?theme=dark` draws it
  * dark.
  */
@@ -647,17 +649,23 @@ export function Page(): ReactNode {
   );
 }
 
+const TASK_ADDRESS = `/epics/${EPIC_ID}/${TAB_ID}`;
+const FIRST_ENTRY =
+  PARAMS.get("follow") === "plan"
+    ? `${TASK_ADDRESS}?focusArtifactId=${ARTIFACT_ID}&focusedAt=1`
+    : TASK_ADDRESS;
 const rootRoute = createRootRoute({ component: Page });
 const router = createRouter({
   routeTree: rootRoute.addChildren([
     createRoute({
       getParentRoute: () => rootRoute,
       path: "/epics/$epicId/$tabId",
+      validateSearch: normalizeEpicFocusSearch,
       component: () => null,
     }),
   ]),
   history: createMemoryHistory({
-    initialEntries: [`/epics/${EPIC_ID}/${TAB_ID}`],
+    initialEntries: [FIRST_ENTRY],
   }),
 });
 const container = document.querySelector("#root");

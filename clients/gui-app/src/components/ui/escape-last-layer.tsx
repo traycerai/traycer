@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { DismissableLayer } from "radix-ui/internal";
+import { isImeComposingKeydown } from "@/lib/ime-composing-keydown";
 
 /** Menus of a message box, which close on Escape before anything around them. */
 const EDITOR_MENU = '[data-slot="composer-menu"]';
@@ -22,24 +23,29 @@ export function EscapeLastLayer(props: {
   const [mark, setMark] = useState<HTMLElement | null>(null);
   const dismiss = useEffectEvent(props.onDismiss);
   useEffect(() => {
-    let menuOpen = false;
+    // Whether something other than an editor has the press: a menu of its box,
+    // or a layer over the dialog, which takes a press before the page does.
+    let taken = false;
     const beforeContent = (event: KeyboardEvent): void => {
       if (event.key === "Escape") {
-        menuOpen = document.querySelector(EDITOR_MENU) !== null;
+        taken =
+          event.defaultPrevented ||
+          document.querySelector(EDITOR_MENU) !== null;
       }
     };
     const afterContent = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape" || event.isComposing) return;
+      if (event.key !== "Escape" || isImeComposingKeydown(event)) return;
       const unusedByEditor =
-        !menuOpen &&
+        !taken &&
         event.target instanceof Element &&
         event.target.matches(EDITOR);
       if (!event.defaultPrevented || unusedByEditor) dismiss();
     };
-    window.addEventListener("keydown", beforeContent, true);
+    const page = document.documentElement;
+    page.addEventListener("keydown", beforeContent, true);
     window.addEventListener("keydown", afterContent);
     return () => {
-      window.removeEventListener("keydown", beforeContent, true);
+      page.removeEventListener("keydown", beforeContent, true);
       window.removeEventListener("keydown", afterContent);
     };
   }, []);

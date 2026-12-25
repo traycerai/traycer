@@ -96,6 +96,7 @@ import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persist
 import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import {
   placeTileInModal,
+  tabCanvases,
   tabTile,
   tileModalView,
   type TabCanvases,
@@ -2340,6 +2341,10 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
                 state.canvasByTabId,
                 removed,
               ),
+              modalCanvasByTabId: withoutCanvasByTabIds(
+                state.modalCanvasByTabId,
+                removed,
+              ),
               closedTilePayloadsByTabId: withoutClosedTilePayloadsByTabIds(
                 state.closedTilePayloadsByTabId,
                 removed,
@@ -2870,6 +2875,10 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               tabsById: withoutTabIds(state.tabsById, removed),
               canvasByTabId: withoutCanvasByTabIds(
                 state.canvasByTabId,
+                removed,
+              ),
+              modalCanvasByTabId: withoutCanvasByTabIds(
+                state.modalCanvasByTabId,
                 removed,
               ),
               closedTilePayloadsByTabId: withoutClosedTilePayloadsByTabIds(
@@ -3453,11 +3462,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         setActiveTileTab: (tabId, paneId, tileTabId) => {
-          set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
+          set((state) => {
+            const update = isModalPane(state, tabId, paneId)
+              ? updateModalCanvas
+              : updateTabCanvas;
+            return update(state, tabId, (canvas) =>
               setActiveTileTabCanvas(canvas, paneId, tileTabId),
-            ),
-          );
+            );
+          });
         },
 
         prepareSetActiveTileTabFocusTarget: (tabId, paneId, tileTabId) => {
@@ -3844,14 +3856,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           }> = [];
           const state = get();
           Object.keys(state.tabsById).forEach((tabId) => {
-            const canvas = state.canvasByTabId[tabId];
-            if (canvas === undefined) return;
-            collectPanes(canvas.root).forEach((pane) => {
-              pane.tabInstanceIds.forEach((instanceId) => {
-                const tile = canvas.tilesByInstanceId[instanceId];
-                if (tile !== undefined && hostIds.has(tile.hostId)) {
-                  targets.push({ tabId, paneId: pane.id, instanceId });
-                }
+            tabCanvases(state, tabId).forEach((canvas) => {
+              collectPanes(canvas.root).forEach((pane) => {
+                pane.tabInstanceIds.forEach((instanceId) => {
+                  const tile = canvas.tilesByInstanceId[instanceId];
+                  if (tile !== undefined && hostIds.has(tile.hostId)) {
+                    targets.push({ tabId, paneId: pane.id, instanceId });
+                  }
+                });
               });
             });
           });

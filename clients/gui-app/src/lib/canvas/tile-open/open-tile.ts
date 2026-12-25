@@ -13,7 +13,7 @@ import {
   tileChatId,
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
-import { isAssistantBotChat } from "@/lib/bots-in-tasks/assistant-screen";
+import { assistantChatRole } from "@/lib/bots-in-tasks/assistant-screen";
 import { closeTileModal } from "@/lib/canvas/close-tile-modal";
 import { readMobileTwoTilesFit } from "@/hooks/ui/use-mobile-layout-form";
 import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -209,7 +209,7 @@ export function openTileExistingInstanceId(
   if (tabId === null) return null;
   const state = useEpicCanvasStore.getState();
   if (!state.openTabOrder.includes(tabId)) return null;
-  const { canvas } = openScreen(tabId, intent, "user");
+  const { canvas } = openScreen(tabId, intent, true);
   return openTileHit(intent, canvas)?.instanceId ?? null;
 }
 
@@ -220,7 +220,7 @@ export function openTileExistingInstanceId(
 function openScreen(
   tabId: string,
   intent: TileOpenIntent,
-  provenance: NestedFocusProvenance,
+  byPerson: boolean,
 ): { readonly canvas: EpicCanvasState; readonly oneChat: OneChatOpen | null } {
   const state = useEpicCanvasStore.getState();
   const canvas = state.canvasByTabId[tabId] ?? createEmptyCanvas();
@@ -228,7 +228,7 @@ function openScreen(
   if (epicId === undefined || epicId !== readAssistantTaskId()) {
     return { canvas, oneChat: null };
   }
-  const oneChat = oneChatOpen(epicId, intent.node, canvas, provenance);
+  const oneChat = oneChatOpen(epicId, intent.node, canvas, byPerson);
   return {
     canvas:
       oneChat === "modal"
@@ -242,11 +242,10 @@ function oneChatOpen(
   epicId: string,
   node: EpicCanvasTileRef,
   canvas: EpicCanvasState,
-  provenance: NestedFocusProvenance,
+  byPerson: boolean,
 ): OneChatOpen {
-  const byPerson = provenance === "user";
   const chatId = tileChatId(node);
-  if (chatId !== null && isAssistantBotChat(epicId, chatId, canvas)) {
+  if (chatId !== null && assistantChatRole(epicId, chatId, canvas) === "own") {
     return "chat";
   }
   // The installed mobile app draws a computer's browser itself. Anywhere else
@@ -316,7 +315,8 @@ function openTileThrough(
   // tabs on different hosts.
   maybeDedupeStaleMovedChat(epicId, tabId, intent);
   const latestStore = useEpicCanvasStore.getState();
-  const { canvas, oneChat } = openScreen(tabId, intent, options.provenance);
+  const byPerson = options.provenance === "user" || intent.followed === true;
+  const { canvas, oneChat } = openScreen(tabId, intent, byPerson);
   const plan = resolveTileOpen({
     intent,
     settings: useSettingsStore.getState().tilePlacement,
@@ -332,7 +332,7 @@ function openTileThrough(
   // from makes way for it too.
   if (
     (oneChat === "chat" || oneChat === "float") &&
-    options.provenance === "user" &&
+    byPerson &&
     !closeTileModal(tabId)
   ) {
     return null;
