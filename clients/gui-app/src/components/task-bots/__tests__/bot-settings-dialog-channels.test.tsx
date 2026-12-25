@@ -36,6 +36,7 @@ import {
   isChecked,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { GITLAB_EVENTS } from "@/components/task-bots/bot-channels/gitlab/__tests__/gitlab-test-support";
 import {
   openBotSettings,
   useBotSettingsDialogStore,
@@ -214,6 +215,36 @@ describe("the bot settings dialog's Channels section", () => {
     expect(opsOf(server, "channels.update")).toEqual([]);
     expect(opsOf(server, "bindings.update")).toEqual([]);
   });
+
+  // Connectors says who can connect the service.
+  it.each([
+    { name: "Slack", catalogueId: "slack" },
+    { name: "GitLab", catalogueId: "gitlab" },
+  ])(
+    "opens Connectors on $name for an owner who may not change connectors",
+    async ({ name, catalogueId }) => {
+      connectorVisit.calls.length = 0;
+      const server = createServer({
+        channels: [NOT_CONNECTED_SLACK],
+        descriptors: [GITLAB_EVENTS],
+        gitlab: { connection: null, bot: null },
+        mayChange: false,
+        canEditMentions: false,
+      });
+      openDialog(server, OWNER_ID, false);
+      const add = await screen.findByRole("button", { name: `Add to ${name}` });
+      await waitFor(() => expect(add).toHaveProperty("disabled", false));
+
+      await userEvent.setup().click(add);
+
+      expect(
+        await screen.findByTestId("connector-settings-visit"),
+      ).toBeTruthy();
+      expect(connectorVisit.calls.at(-1)?.intent).toMatchObject({
+        catalogueId,
+      });
+    },
+  );
 
   it("keeps a Profile draft while switching tabs, and Cancel puts it back with no writes", async () => {
     const server = createServer({ channels: [ENABLED_SLACK] });

@@ -92,6 +92,7 @@ async function setup({ startsForBot, role }: Setup) {
     channels: [],
     descriptors: [GITLAB_EVENTS],
     gitlab: NOT_CONNECTED,
+    mayChange: role !== "viewer",
   });
   const unconnected = {
     ...gitlabService({ tools: false, events: false, ended: false }),

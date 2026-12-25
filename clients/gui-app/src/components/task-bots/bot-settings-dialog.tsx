@@ -781,8 +781,8 @@ function ConnectorsKept(props: {
   const gitlab = useGitlabChannel({
     bot: channels.bot,
     hostId: props.hostId,
-    writable: channels.canEdit && !props.busy,
-    mayChange: mentions.canEdit,
+    writable: channels.editsBot && !props.busy,
+    mayChange: channels.canEdit && mentions.canEdit,
     sandboxRemoved,
     openConnectors: (connected) => props.connect("gitlab", connected),
   });
@@ -814,7 +814,8 @@ function ConnectorSections(props: {
 }): ReactNode {
   const { channels, triggers, webhooks, sandboxRemoved } = props.connectors;
   const { visit, connect, rows } = props;
-  const visitAllowed = channels.canEdit || triggers.canEdit;
+  // Connectors says who can connect a service to somebody who can't.
+  const visitAllowed = channels.editsBot;
   useEffect(() => {
     if (visit !== null && !visitAllowed) visit.onReturn(false);
   }, [visit, visitAllowed]);

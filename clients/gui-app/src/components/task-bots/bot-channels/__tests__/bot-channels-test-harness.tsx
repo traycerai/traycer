@@ -95,8 +95,8 @@ function Harness(props: HarnessOptions): ReactNode {
   const gitlab = useGitlabChannel({
     bot: form.bot,
     hostId: props.hostId,
-    writable: form.canEdit && !props.saving,
-    mayChange: mentions.canEdit,
+    writable: form.editsBot && !props.saving,
+    mayChange: form.canEdit && mentions.canEdit,
     sandboxRemoved: removed,
     openConnectors: (connected) => connect("gitlab", connected),
   });
