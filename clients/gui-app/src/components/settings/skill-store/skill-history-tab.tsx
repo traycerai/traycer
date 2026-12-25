@@ -44,12 +44,19 @@ import {
 } from "@/lib/skill-store/skill-store-words";
 import { AuthorPicture } from "./author-picture";
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
-import { shiftLine, useComparedChange } from "./skill-version-change";
+import {
+  shiftLine,
+  useComparedChange,
+  useComparedChangesReadAhead,
+} from "./skill-version-change";
 import { SkillVersionComparison } from "./skill-version-comparison";
 import { unavailableAria } from "./unavailable-aria";
 import { useViewerLock } from "./viewer-lock";
 
 const OPEN_IN_CHAT = "Open in chat";
+
+/** How many of the newest entries are read before one is chosen: about what the list shows without scrolling. */
+const ENTRIES_READ_AHEAD = 6;
 
 /**
  * A listed skill's History, with "Restore this version" on an entry the
@@ -141,6 +148,11 @@ export function SkillHistory(props: {
             entry.version === props.openedAt ||
             entry.request === props.openedAt,
         );
+  useComparedChangesReadAhead(
+    props.environmentId,
+    props.skillId,
+    drawn?.entries.slice(0, ENTRIES_READ_AHEAD) ?? [],
+  );
   // Once History has drawn the entry asked for, it is brought into view: on
   // a long History it may sit far below the newest.
   const openedVersion = opened?.version;
