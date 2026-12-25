@@ -352,7 +352,7 @@ export const runnerQueryKeys = {
   // platform bridge. Machine-local, so not host-scoped.
   logLevels: () => ["runner.logLevels"] as const,
   featureSettings: () => ["runner.featureSettings"] as const,
-  // Fonts installed on this machine (Settings → Appearance font pickers).
+  // Fonts installed on this machine (Settings → Customization font pickers).
   // Machine-local and effectively static for the session, so a single
   // static key suffices.
   installedFonts: () => ["runner.installedFonts"] as const,

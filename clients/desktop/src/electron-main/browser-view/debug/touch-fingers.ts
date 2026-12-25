@@ -77,6 +77,8 @@ export class TouchFingers {
    */
   landAnew(points: readonly DesktopTouchPoint[]): readonly DesktopTouchInput[] {
     const before = points.filter(({ id }) => this.down.has(id));
+    // A drag has taken them already, and Chromium lands all in one step.
+    if (before.length === 0) return this.take("touchStart", points);
     return [
       ...this.take("touchCancel", []),
       ...this.take("touchStart", before),

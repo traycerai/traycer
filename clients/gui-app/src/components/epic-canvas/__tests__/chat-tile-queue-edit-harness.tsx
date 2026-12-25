@@ -1,4 +1,6 @@
 /** The chat tile mounted on one queued message, for the `chat-tile-queue-edit-*` suites. */
+import { ChangeHostDialogMount } from "@/components/epic-canvas/renderers/change-host-dialog-mount";
+import { closeChangeHost } from "@/stores/chats/change-host-dialog-store";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { expect, onTestFinished, vi } from "vitest";
@@ -565,6 +567,7 @@ export function cleanUpQueueEditTileTest(): void {
   epicHarness.teardown();
   __getOpenEpicRegistryForTests().disposeAll();
   resetFocusedComposerControlsForTests();
+  closeChangeHost("tab-queue-edit-steer");
 }
 
 export function renderChatTile(): { rerender: () => void } {
@@ -635,9 +638,13 @@ function renderChatTileIn(
             {session === null ? (
               <TestEpicSessionWrapper epicId={EPIC_ID}>
                 {tile()}
+                <ChangeHostDialogMount tabId="tab-queue-edit-steer" />
               </TestEpicSessionWrapper>
             ) : (
-              <EpicSessionContext value={session}>{tile()}</EpicSessionContext>
+              <EpicSessionContext value={session}>
+                {tile()}
+                <ChangeHostDialogMount tabId="tab-queue-edit-steer" />
+              </EpicSessionContext>
             )}
           </TooltipProvider>
         </RunnerHostProvider>

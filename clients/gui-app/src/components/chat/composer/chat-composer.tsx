@@ -89,9 +89,11 @@ import { ComposerWorkspaceRow } from "@/components/home/composer/composer-worksp
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
 import {
+  buildChatRunSettings,
   chatRunSettingsSeedKey,
   selectedModelRejectsImageAttachments,
 } from "@/lib/composer/chat-run-settings";
+import type { KeptAgent } from "@/stores/composer/kept-picks-store";
 import {
   authoritativeOrFallbackSeedSource,
   type ComposerSeedSource,
@@ -132,7 +134,11 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useRestingSandboxAgentGate } from "@/hooks/sandboxes/use-sandbox-agent-gate";
 import { useBoundSandboxRemedies } from "@/hooks/sandboxes/use-bound-sandbox-remedies";
 import type { SandboxAgentRemedies } from "@/lib/sandboxes/sandbox-agent-refusal";
-import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
+import type { ChatBoxSandbox } from "@/lib/sandboxes/chat-sandbox-state";
+import { AsleepSandboxContext } from "@/lib/host/asleep-sandbox-context";
+import { useRemoteSessionPollReadiness } from "@/hooks/agent/use-host-reachability";
+import { useSandboxUploadGate } from "@/hooks/sandboxes/use-sandbox-upload-gate";
+import { useFileSendHold } from "./use-file-send-hold";
 import {
   hasLandingImageBytes,
   landingImageWithheld,
@@ -151,7 +157,11 @@ import {
   ComposerStartupTileContext,
   type ComposerStartupText,
 } from "./composer-startup-text-context";
-import { takeStartupKeys } from "@/lib/composer/startup-keys";
+import {
+  keepStartupKeysAgain,
+  takeStartupKeys,
+} from "@/lib/composer/startup-keys";
+import { onWindowGoing } from "@/lib/windows/window-going";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   ComposerSendNoticeContext,
@@ -199,7 +209,7 @@ import {
 import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
 import { useProfileRateLimitSwitchPrompt } from "./use-profile-rate-limit-switch-prompt";
 import { useRefreshProvidersListOnTurn } from "@/hooks/providers/use-refresh-providers-list-on-turn";
-import { useComposerPickerItems } from "./picker/use-composer-picker-items";
+import { ComposerPickerItems } from "./picker/composer-picker-items";
 import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import { useTaskProfileRateLimitSwitch } from "./use-task-profile-rate-limit-switch";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -312,6 +322,7 @@ export interface ChatComposerProps {
         fallbackSettings: ChatRunSettings | null,
       ) => void)
     | null;
+  readonly keptPicks?: ChatComposerKeptPicks;
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
   /**
    * Whether the running turn's harness supports same-turn steering, projected
@@ -385,14 +396,30 @@ export interface ChatComposerProps {
    * `null` renders nothing.
    */
   readonly topSlot: ReactNode | null;
+  /** Why nobody sends from this box now because of its sandbox. */
+  readonly sandboxSendRefusal?: string | null;
+  /** Starts the resting sandbox with no message to hold. */
+  readonly onStartSandbox?: () => void;
   /**
    * The sandbox this chat is bound to, while it rests and the next message
-   * wakes it; `null` otherwise. The tab's host is not where that send runs: it
+   * wakes it, or while it is on its way and nobody sends; `null` otherwise.
+   * The tab's host is not where that send runs: it
    * serves the chat's published copy, or - a tab opened while the sandbox was
    * awake - it is the resting sandbox itself, which answers nothing. So the
    * run gates and the toolbar's pick answer for the sandbox.
    */
-  readonly restingSandbox: RestingChatSandbox | null;
+  readonly restingSandbox: ChatBoxSandbox | null;
+}
+
+/** The picks made in this box before the chat's own host could take them. */
+export interface ChatComposerKeptPicks {
+  readonly onExplicitPick: (
+    pick: Partial<ChatRunSettings>,
+    settings: ChatRunSettings,
+    waitsForModels: boolean,
+  ) => void;
+  /** An agent to pick again in this box as if by the person, or `null`. */
+  readonly repick: KeptAgent | null;
 }
 
 export interface ChatComposerSubmitInput {
@@ -453,7 +480,7 @@ function useAgentRunGate(input: {
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly harnessId: GuiHarnessId | null;
   readonly focused: boolean;
-  readonly restingSandbox: RestingChatSandbox | null;
+  readonly restingSandbox: ChatBoxSandbox | null;
   readonly remedies: SandboxAgentRemedies;
 }): {
   readonly hint: string | null;
@@ -486,7 +513,7 @@ function useChatComposerProviderGates(input: {
   readonly focused: boolean;
   readonly settingsPending: boolean;
   readonly seedKind: ComposerSeedSource["kind"];
-  readonly restingSandbox: RestingChatSandbox | null;
+  readonly restingSandbox: ChatBoxSandbox | null;
   readonly remedies: SandboxAgentRemedies;
 }) {
   const { hostId, harnessId, profileId, settingsPending, restingSandbox } =
@@ -571,6 +598,7 @@ type ChatComposerToolbarInput = Pick<
   | "fallbackSettingsSeed"
   | "defaultsSignedOutAccount"
   | "onSettingsChange"
+  | "keptPicks"
   | "autoPermissionModeProtocolSupported"
   | "ultracodeProtocolSupported"
 > & {
@@ -580,6 +608,45 @@ type ChatComposerToolbarInput = Pick<
   readonly resting: boolean;
   readonly settingsPending: boolean;
 };
+
+/** `writableSeed`: the seed the box is on, while it can write a change. */
+function useToolbarKeptPicks(
+  toolbarStore: ComposerToolbarStore,
+  keptPicks: ChatComposerKeptPicks | undefined,
+  writableSeed: string | null,
+): void {
+  const onExplicitPick = keptPicks?.onExplicitPick ?? null;
+  useLayoutEffect(() => {
+    if (onExplicitPick === null) return;
+    toolbarStore.setState({
+      onExplicitPick: (pick) => {
+        const state = toolbarStore.getState();
+        const waits = state.pendingSettingsEmit;
+        onExplicitPick(
+          pick,
+          buildChatRunSettings(waits ? state.values : state),
+          waits,
+        );
+      },
+    });
+    return () => toolbarStore.setState({ onExplicitPick: undefined });
+  }, [toolbarStore, onExplicitPick]);
+  const repick = keptPicks?.repick ?? null;
+  useEffect(() => {
+    const toolbar = toolbarStore.getState();
+    if (repick === null || writableSeed === null || toolbar.pendingSettingsEmit)
+      return;
+    toolbar.applyComposerSelection({
+      selection: {
+        harnessId: repick.harnessId,
+        profileId: repick.profileId,
+        modelSlug: repick.model,
+      },
+      reasoning: repick.reasoningEffort ?? "",
+      serviceTier: repick.serviceTier ?? "",
+    });
+  }, [toolbarStore, repick, writableSeed]);
+}
 
 /**
  * Binds this chat's toolbar to its saved settings and target host. Reauth
@@ -662,6 +729,11 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     (waitingForRestoredSeed && seedKey !== expectedSeedKey);
   if (waitingForRestoredSeed !== settingsPending)
     setWaitingForRestoredSeed(settingsPending);
+  useToolbarKeptPicks(
+    toolbarStore,
+    input.keptPicks,
+    onSettingsChange !== null && seedKey === expectedSeedKey ? seedKey : null,
+  );
   const previousSeedKey = useRef(seedKey);
   // The first settings edit makes a blank chat authoritative. Wait for the
   // account and its model catalog before turning a deferred edit into settings.
@@ -725,7 +797,9 @@ function queueEditNoteFor(input: {
     : null;
 }
 
-function ChatComposerImpl(props: ChatComposerProps) {
+function ChatComposerImpl(
+  props: ChatComposerProps & { readonly sandboxSendRefusal: string | null },
+) {
   const {
     taskId,
     isActive,
@@ -765,6 +839,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
     getQueuedSteerRestartConfirmationSupported,
     getSteerWithOtherSettingsEndsTurn,
     restingSandbox,
+    sandboxSendRefusal,
+    onStartSandbox,
   } = props;
   // Where this composer's draft is kept: its chat in its task. One object per
   // pair, so every hook and callback that names it stays stable.
@@ -826,6 +902,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     settleDraft: settleDraftFile,
     uploadAdmission:
       restoredDraft === undefined ? undefined : waitForFileAdmission,
+    gate: useSandboxUploadGate(tabHostId),
   });
   // A typed path is read where the turn runs, which for a resting sandbox's
   // chat is the sandbox, not the tab's host.
@@ -987,6 +1064,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     fallbackSettingsSeed,
     defaultsSignedOutAccount: props.defaultsSignedOutAccount,
     onSettingsChange,
+    keptPicks: props.keptPicks,
     autoPermissionModeProtocolSupported,
     ultracodeProtocolSupported,
     hostClient,
@@ -1043,6 +1121,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
     });
   const { sendBlocked, sendBlockedHint, dispatchBlocked, fallbackCanAct } =
     resolveSendBlock({
+      sandboxRefusal: sandboxSendRefusal,
+      restingSandbox,
       inertForHostChange: props.inertForHostChange,
       workspaceDisabledHint: workspaceAvailability.disabledHint,
       profileMissing: reauthGate.reason === "profile_missing",
@@ -1103,18 +1183,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
         : sideChatSlashCommands(harnessId, tileChatKind),
     [harnessId, onSideChat, tileChatKind],
   );
-  useComposerPickerItems({
-    pickerStore,
-    hostClient,
-    settingsPending,
-    harnessId,
-    profileId,
-    mentionRoots: resolvedMentionRoots,
-    currentEpicId,
-    currentChatId: taskId,
-    isActive: focused,
-    localSlashCommands,
-  });
 
   const {
     onPaste,
@@ -1173,10 +1241,29 @@ function ChatComposerImpl(props: ChatComposerProps) {
     draftHasPendingFile,
   );
 
-  const authority = useChatComposerDraftAuthority({
+  const { noteEdit } = useChatComposerDraftAuthority({
     address: draftAddress,
     tabHostId,
   });
+  // Stores the edit held while the chat had not answered, as one made now.
+  const storePendingEdit = useCallback((): void => {
+    const edit = pendingEdit.current;
+    pendingEdit.current = null;
+    const editor = editorRef.current;
+    if (edit === null || editor === null || !editor.isReady()) return;
+    const clearRevision = currentDesktopClearRevision();
+    if (
+      appliedClearCount() !== edit.clearCount ||
+      editor.draftGeneration() !== edit.draftGeneration ||
+      (clearRevision !== null && clearRevision !== edit.clearRevision)
+    )
+      return;
+    noteEdit();
+    useComposerDraftStore
+      .getState()
+      .setSnapshot(draftAddress, editor.getJSON(), edit.selection);
+    recordComposerAuthoredEdit(draftAddress);
+  }, [draftAddress, noteEdit]);
   useLayoutEffect(
     () =>
       restoredDraft?.onConfirmation?.(() => {
@@ -1184,31 +1271,41 @@ function ChatComposerImpl(props: ChatComposerProps) {
         if (admission !== null && admission.draft === restoredDraft) {
           admission.verdict.resolve(true);
         }
-        const edit = pendingEdit.current;
-        pendingEdit.current = null;
         if (restoredDraft.unsent !== undefined) {
+          pendingEdit.current = null;
           // The task owner has already saved the held text and caret,
           // even if the editor was absent when the answer arrived.
           pickerStore.getState().setTextOnly(false);
           return;
         }
-        const editor = editorRef.current;
-        if (edit === null || editor === null || !editor.isReady()) return;
-        const clearRevision = currentDesktopClearRevision();
-        if (
-          appliedClearCount() !== edit.clearCount ||
-          editor.draftGeneration() !== edit.draftGeneration ||
-          (clearRevision !== null && clearRevision !== edit.clearRevision)
-        )
-          return;
-        authority.noteEdit();
-        useComposerDraftStore
-          .getState()
-          .setSnapshot(draftAddress, editor.getJSON(), edit.selection);
-        recordComposerAuthoredEdit(draftAddress);
+        storePendingEdit();
       }),
-    [authority, draftAddress, pickerStore, restoredDraft],
+    [pickerStore, restoredDraft, storePendingEdit],
   );
+  // The waiting can end with no answer: the chat is closed to messages, its
+  // tab closes, the window quits. What the person typed is stored then too, as
+  // the chat's draft.
+  useLayoutEffect(() => {
+    const mayKeep = restoredDraft?.mayKeep;
+    if (mayKeep === undefined) return;
+    const keep = (): void => {
+      if (mayKeep()) storePendingEdit();
+    };
+    const stay = onWindowGoing(keep);
+    return () => {
+      stay();
+      keep();
+    };
+  }, [restoredDraft, storePendingEdit]);
+  // This box can go before the chat comes, as when the chat's published copy
+  // takes its place. A person typing in it then goes on with nothing focused.
+  const keepTypingForChat = useCallback((): void => {
+    if (startupTile === null || signedInUserId === null) return;
+    if (restoredDraft?.awaitsChat?.() !== true) return;
+    if (editorRef.current?.hasFocus() !== true) return;
+    keepStartupKeysAgain(startupTile, signedInUserId);
+  }, [restoredDraft, signedInUserId, startupTile]);
+  useLayoutEffect(() => keepTypingForChat, [keepTypingForChat]);
   // The first edit of a draft this host does not own forks it underneath
   // (a fresh id, same content) before the keystroke lands; the editor is
   // never held for it.
@@ -1249,7 +1346,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
         );
         deferPrestart();
       } else {
-        authority.noteEdit();
+        noteEdit();
         handleDocumentChange(content, selection);
       }
       // The document is the queue, and mount-time re-entry cannot see a node
@@ -1260,7 +1357,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
       noteContentImages(content);
     },
     [
-      authority,
+      noteEdit,
       handleDocumentChange,
       restoredDraft,
       noteContentImages,
@@ -1341,6 +1438,21 @@ function ChatComposerImpl(props: ChatComposerProps) {
     pastePending,
     annotationPreparationPending,
   );
+  const { startsSandboxOnly, holdsSend } = useFileSendHold({
+    draftAddress,
+    filesHostId: tabHostId,
+    box: restingSandbox,
+    sendRefused: sandboxSendRefusal !== null,
+    editsWaitingMessage: editingQueueItemId !== null,
+    draftHasPendingFile,
+    attachmentPending,
+    preparing: [
+      isIngestingImages,
+      isResolvingFilePaths,
+      isAttachingFiles,
+      annotationPreparationPending,
+    ],
+  });
   // The phone sheet (`ComposerShell`'s `expansion`). The submit handlers
   // below `canSubmit` drop it back to the compact card on a send.
   const [composerExpanded, setComposerExpanded] = useState(false);
@@ -1395,7 +1507,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     sendDisabled: sendBlocked,
     workspaceBlocked,
     imagesUnsupported,
-    attachmentPreparationPending: attachmentPending,
+    attachmentPreparationPending: holdsSend,
     draftHasText,
     draftHasImages,
     draftHasFiles,
@@ -1408,10 +1520,21 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const handleSubmitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
       if (repeatsRefusal()) return;
+      if (startsSandboxOnly && maySubmit) {
+        onStartSandbox?.();
+        return;
+      }
       submitDraft(source);
       if (maySubmit) setComposerExpanded(false);
     },
-    [maySubmit, repeatsRefusal, setComposerExpanded, submitDraft],
+    [
+      maySubmit,
+      onStartSandbox,
+      repeatsRefusal,
+      setComposerExpanded,
+      startsSandboxOnly,
+      submitDraft,
+    ],
   );
   const handleSubmitFromButton = useCallback((): void => {
     handleSubmitDraft("enter");
@@ -1437,6 +1560,18 @@ function ChatComposerImpl(props: ChatComposerProps) {
 
   return (
     <>
+      <ComposerPickerItems
+        pickerStore={pickerStore}
+        hostClient={hostClient}
+        settingsPending={settingsPending}
+        harnessId={harnessId}
+        profileId={profileId}
+        mentionRoots={resolvedMentionRoots}
+        currentEpicId={currentEpicId}
+        currentChatId={taskId}
+        isActive={focused}
+        localSlashCommands={localSlashCommands}
+      />
       <ChatComposerFallbackBanners
         topBannerKind={topBannerKind}
         fallback={providerFallback}
@@ -1605,7 +1740,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                         onAttachImages={attachImageFiles}
                         onAttachFiles={attachFiles}
                         canSubmit={canSubmit}
-                        attachmentPending={attachmentPending}
+                        attachmentPending={holdsSend}
                         onSubmit={handleSubmitFromButton}
                         activeTurnStatus={activeTurnStatus}
                         stopDisabled={stopDisabled}
@@ -1877,7 +2012,35 @@ function focusedProviderRefreshInputs(
   return { harnessId, hostId };
 }
 
-export const ChatComposer = memo(ChatComposerImpl);
+export const ChatComposer = memo(function ChatComposer(
+  props: ChatComposerProps,
+) {
+  const tabHostId = useTabHostId();
+  const { restingSandbox } = props;
+  const hostId = restingSandbox?.sandbox.hostId ?? null;
+  const name = restingSandbox?.sandbox.displayName ?? "";
+  const nextMessageWakes = restingSandbox?.kind === "resting";
+  const connected = useRemoteSessionPollReadiness(hostId ?? tabHostId);
+  const answers =
+    connected &&
+    restingSandbox?.kind === "waiting" &&
+    restingSandbox.until === "connected";
+  const asleep = useMemo(
+    () =>
+      hostId === null || answers
+        ? null
+        : { hostId, name, listsFromIt: hostId === tabHostId, nextMessageWakes },
+    [hostId, answers, name, nextMessageWakes, tabHostId],
+  );
+  return (
+    <AsleepSandboxContext value={asleep}>
+      <ChatComposerImpl
+        {...props}
+        sandboxSendRefusal={props.sandboxSendRefusal ?? null}
+      />
+    </AsleepSandboxContext>
+  );
+});
 
 type DraftAttachmentsStripProps = Omit<
   ComponentProps<typeof ChatComposerAttachmentsStrip>,
@@ -1966,6 +2129,8 @@ interface CanSubmitDraftArgs {
  * grey button reads as broken.
  */
 function resolveSendBlock(args: {
+  readonly sandboxRefusal: string | null;
+  readonly restingSandbox: ChatBoxSandbox | null;
   readonly inertForHostChange: boolean | undefined;
   readonly workspaceDisabledHint: string | null;
   readonly profileMissing: boolean;
@@ -1982,6 +2147,7 @@ function resolveSendBlock(args: {
   readonly fallbackCanAct: boolean;
 } {
   const sendBlocked =
+    args.sandboxRefusal !== null ||
     !args.defaultAccountReady ||
     args.sendDisabled === true ||
     args.profileDisabled ||
@@ -1993,12 +2159,14 @@ function resolveSendBlock(args: {
     dispatchBlocked: sendBlocked || args.inertForHostChange === true,
     fallbackCanAct:
       args.inertForHostChange !== true &&
+      args.restingSandbox?.kind !== "waiting" &&
       fallbackControlsCanAct(args.sendDisabled),
   };
 }
 
-/** Show workspace and profile refusals before pack or caller hints. */
+/** The sandbox's first; workspace and profile refusals before pack or caller hints. */
 function resolveSendBlockedHint(args: {
+  readonly sandboxRefusal: string | null;
   readonly workspaceDisabledHint: string | null;
   readonly profileMissing: boolean;
   readonly profileDisabled: boolean;
@@ -2007,6 +2175,7 @@ function resolveSendBlockedHint(args: {
   readonly sendDisabled: boolean | undefined;
   readonly sendDisabledHint: string | null | undefined;
 }): string | null {
+  if (args.sandboxRefusal !== null) return args.sandboxRefusal;
   if (args.workspaceDisabledHint !== null) return args.workspaceDisabledHint;
   if (args.profileDisabled) {
     return PROFILE_DISABLED_HINT;

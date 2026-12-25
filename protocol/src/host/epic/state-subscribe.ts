@@ -148,6 +148,7 @@ import {
   commentThreadWireSchema,
   commentThreadWireSchemaPreAnchor,
   commentThreadWireSchemaPreCanvasPoint,
+  commentThreadWireSchemaPreNoteId,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   deletedHtmlArtifactSchema,
@@ -601,6 +602,17 @@ export const epicCommentThreadRecordSchemaPreCanvasPoint = lazySchema(() =>
   }),
 );
 /** 1.5 adds the canvas-point anchor kind; 1.4 keeps its frozen enum. */
+export const epicCommentThreadRecordSchemaPreNoteId = lazySchema(() =>
+  commentThreadWireSchemaPreNoteId.extend({
+    artifactId: z.string().min(1),
+    ...epicLaneRowRevisionFields,
+  }),
+);
+/**
+ * 1.8 adds the drawn item a canvas-point anchor is on; 1.5 to 1.7 stay frozen.
+ * 2.0 carries it too: no release speaks 2.0 and no client asks for it, so its
+ * rows still grow in place.
+ */
 export const epicCommentThreadRecordSchema = lazySchema(() =>
   commentThreadWireSchema.extend({
     artifactId: z.string().min(1),
@@ -1133,12 +1145,12 @@ export const epicStateSubscribeV14 = defineStreamRpcContract({
  */
 const epicStateSubscribeSnapshotFrameSchemaV15 = lazySchema(() =>
   epicStateSubscribeSnapshotFrameSchemaV14.extend({
-    commentThreads: z.array(epicCommentThreadRecordSchema),
+    commentThreads: z.array(epicCommentThreadRecordSchemaPreNoteId),
   }),
 );
 const epicStateSubscribeDeltaFrameSchemaV15 = lazySchema(() =>
   epicStateSubscribeDeltaFrameSchemaV14.extend({
-    commentThreadUpserts: z.array(epicCommentThreadRecordSchema),
+    commentThreadUpserts: z.array(epicCommentThreadRecordSchemaPreNoteId),
   }),
 );
 export const epicStateSubscribeServerFrameSchemaV15 = lazySchema(() =>
@@ -1228,6 +1240,39 @@ export const epicStateSubscribeV17 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 7 } as const,
   openRequestSchema: epicStateSubscribeOpenRequestSchemaV10,
   serverFrameSchema: epicStateSubscribeServerFrameSchemaV17,
+  clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
+});
+
+/** 1.8 carries the drawn item a comment is on; older minors strip the key. */
+const epicStateSubscribeSnapshotFrameSchemaV18 = lazySchema(() =>
+  epicStateSubscribeSnapshotFrameSchemaV17.extend({
+    commentThreads: z.array(epicCommentThreadRecordSchema),
+  }),
+);
+const epicStateSubscribeDeltaFrameSchemaV18 = lazySchema(() =>
+  epicStateSubscribeDeltaFrameSchemaV17.extend({
+    commentThreadUpserts: z.array(epicCommentThreadRecordSchema),
+  }),
+);
+export const epicStateSubscribeServerFrameSchemaV18 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      epicStateSubscribeSnapshotFrameSchemaV18,
+      epicStateSubscribeResumedFrameSchemaV10,
+      epicStateSubscribeDeltaFrameSchemaV18,
+      epicStateSubscribeTrustChangedFrameSchemaV10,
+      z.object({ kind: z.literal("pong"), ...epicLaneTextFrameFields }),
+    ])
+    .superRefine(refineDeltaCarriesChange),
+);
+export type EpicStateSubscribeServerFrameV18 = z.infer<
+  typeof epicStateSubscribeServerFrameSchemaV18
+>;
+export const epicStateSubscribeV18 = defineStreamRpcContract({
+  method: "epic.state.subscribe",
+  schemaVersion: { major: 1, minor: 8 } as const,
+  openRequestSchema: epicStateSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: epicStateSubscribeServerFrameSchemaV18,
   clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
 });
 

@@ -2854,21 +2854,20 @@ export class PerWindowState {
    * or a move is still waiting for admission. Send handles its own retirements.
    */
   closeWindow(windowId: string, survivors: readonly string[]): void {
-    if (this.handOffClosingDrafts(windowId, survivors)) this.clear(windowId);
+    const heir = survivors.find(
+      (id) => id !== windowId && this.isLandingBound(id),
+    );
+    if (heir !== undefined) this.store?.handOverHeldDrafts(windowId, heir);
+    if (this.handOffClosingDrafts(windowId, heir)) this.clear(windowId);
     else this.clearWindow(windowId, true);
   }
 
   /** Answers whether the closing window's drafts are all accounted for. */
   private handOffClosingDrafts(
     windowId: string,
-    survivors: readonly string[],
+    target: string | undefined,
   ): boolean {
-    const binding = this.landingBindings.get(windowId);
-    if (
-      this.accounts !== null &&
-      (binding === undefined || !this.isLandingBound(windowId))
-    )
-      return false;
+    if (!this.isLandingBound(windowId)) return false;
     const waiting = new Set(this.pendingLandingMoves.values());
     const owned = this.reconcileLandingSnapshot(
       this.storedSnapshot(windowId),
@@ -2890,13 +2889,6 @@ export class PerWindowState {
       return false;
     const drafts = owned.filter(({ id }) => this.handsOff(windowId, id));
     if (drafts.length === 0) return true;
-    const target = survivors.find(
-      (id) =>
-        id !== windowId &&
-        (this.accounts === null ||
-          (this.isLandingBound(id) &&
-            this.landingBindings.get(id)?.accountId === binding?.accountId)),
-    );
     if (target === undefined) return false;
     const destination = this.storedSnapshot(target);
     const present = new Set(destination.landingDrafts.map(({ id }) => id));

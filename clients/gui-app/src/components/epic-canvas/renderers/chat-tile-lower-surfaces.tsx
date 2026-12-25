@@ -34,6 +34,8 @@ import {
   unconfirmedAccessNotice,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
+import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
+import { hostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 import {
@@ -210,8 +212,8 @@ import {
 } from "@/lib/chats/chat-live-move-state";
 import { useChatLiveTransferCatchingUp } from "@/lib/chats/chat-serving-witness";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import { OfflineChatMove } from "./live-chat-move";
-import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
+import { useOpenChangeHost } from "./use-open-change-host";
+import type { ChatBoxSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import type {
   PendingInterviewView,
   UnanswerableInterviewView,
@@ -304,10 +306,13 @@ export interface ChatLowerAccessState {
   readonly ownerHostId?: string;
   readonly ownerUserId?: string | null;
   /**
-   * The sandbox this chat's next message wakes; only the composer can enqueue
-   * one for it.
+   * The sandbox this chat's next message wakes, or the one its box waits for;
+   * only the composer can enqueue a message for it.
    */
-  readonly restingSandbox?: RestingChatSandbox;
+  readonly restingSandbox?: ChatBoxSandbox;
+  /** Why nobody sends from this box now because of its sandbox. */
+  readonly sandboxSendRefusal?: string | null;
+  readonly onStartSandbox?: () => void;
   /**
    * Whether a message is parked while the host brings the chat's records back
    * (`useEvictedChatSend`), so the composer takes one even from the pool's
@@ -497,7 +502,14 @@ export interface ChatLowerComposerState {
   ) => boolean | Promise<boolean>;
   readonly onClone: () => void;
   readonly onSettingsChange: ChatComposerProps["onSettingsChange"];
-  /** The Location / Mode+branch / Environment chip cluster (+ context usage). */
+  readonly keptPicks?: ChatComposerProps["keptPicks"];
+  /** An Auto picked for this chat is not in force yet; the box shows its mode. */
+  readonly keptAutoLate?: boolean;
+  /**
+   * The Location / Mode+branch / Environment chip cluster (+ context usage).
+   * It changes the chat's folders on the host serving it, so over a copy it is
+   * the last known one, to read only, or `null`.
+   */
   readonly workspaceControls: ReactNode;
   readonly workspaceAvailability: WorkspaceComposerAvailability;
   /**
@@ -1741,7 +1753,8 @@ function ComposerSurface(props: {
     underDock: boolean,
   ): ReactNode {
     return (
-      <ComposerCompositionContext value={composition.report}>
+      // The same box with and without a card above it.
+      <ComposerCompositionContext key="message-box" value={composition.report}>
         <ComposerTopJoinContext
           value={underDock && escapeHatch === null ? topJoin : null}
         >
@@ -1774,7 +1787,7 @@ function ComposerSurface(props: {
             topSpacing="connected"
             turn={model.turn}
             chat={noticeChatOf(model)}
-            workspace={noticeWorkspaceOf(model)}
+            workspace={model.composer.workspaceControls}
             onRetryAccess={model.access.onRetryAccess}
           />
         )}
@@ -1852,7 +1865,7 @@ function ComposerSurface(props: {
           topSpacing={belowSpacing}
           turn={model.turn}
           chat={noticeChatOf(model)}
-          workspace={noticeWorkspaceOf(model)}
+          workspace={model.composer.workspaceControls}
           onRetryAccess={model.access.onRetryAccess}
         />
       </>
@@ -2137,14 +2150,6 @@ function AgentChatReasonActions(props: {
   }
 }
 
-/**
- * Where the chat runs, as its message box would say below it. The selector acts
- * by chat id on the serving host, so a copy, whose id is its owner's, has none.
- */
-function noticeWorkspaceOf(model: ComposerSurfaceModel): ReactNode {
-  return model.access.isCopy ? null : model.composer.workspaceControls;
-}
-
 /** The chat a composer surface's notice stands for. */
 function noticeChatOf(model: ComposerSurfaceModel): NoticeChat {
   return {
@@ -2317,7 +2322,7 @@ function ViewerComposerSurface(props: {
         topSpacing={layout.topSpacing}
         turn={null}
         chat={noticeChatOf(model)}
-        workspace={noticeWorkspaceOf(model)}
+        workspace={model.composer.workspaceControls}
         onRetryAccess={model.access.onRetryAccess}
       />
     );
@@ -2329,8 +2334,6 @@ function ViewerComposerSurface(props: {
       </ComposerSlotShell>
     );
   }
-  // The selector mutates this host's workspace using the chat id. A copy's id
-  // belongs to its owner, so the serving host must never expose that row.
   return (
     <ComposerSlotShell topSpacing={layout.topSpacing} bottomSpacing="normal">
       <div className="flex flex-col gap-3">
@@ -2347,7 +2350,7 @@ function ViewerComposerSurface(props: {
             </Button>
           }
         />
-        {model.access.isCopy ? null : (
+        {model.composer.workspaceControls === null ? null : (
           <ComposerReadonlyWorkspaceModeRow
             workspaceSlot={model.composer.workspaceControls}
           />
@@ -2360,7 +2363,8 @@ function ViewerComposerSurface(props: {
 /**
  * Whether the composer's send is blocked, and the tooltip saying why. A
  * resting sandbox's message and an evicted chat's parked one are taken even
- * though the serving session cannot act.
+ * though the serving session cannot act. Over an open edit of a waiting
+ * message, Send starts the resting sandbox and leaves the edit open.
  */
 function composerSendGate(
   model: ComposerSurfaceModel,
@@ -2372,7 +2376,7 @@ function composerSendGate(
 } {
   if (heldForComposition) return { disabled: true, hint: null };
   const editing = model.queue.editingItem !== null;
-  const restingMessage = model.access.restingSandbox !== undefined && !editing;
+  const overSandbox = model.access.restingSandbox !== undefined;
   const evictedMessage = model.access.parksEvictedSend === true && !editing;
   // Before the chat can take it, a message queues behind the first one.
   const openingMessage = model.runtime.opening === true && !editing;
@@ -2380,11 +2384,11 @@ function composerSendGate(
     disabled:
       model.access.isViewer ||
       (!sendOpen(model.access) &&
-        !restingMessage &&
+        !overSandbox &&
         !evictedMessage &&
         !openingMessage),
     hint:
-      restingMessage || evictedMessage || openingMessage
+      overSandbox || evictedMessage || openingMessage
         ? null
         : chatSendDisabledHint(model.access, chatKind),
   };
@@ -2401,6 +2405,7 @@ type ChatLiveMoveComposerBanner =
       readonly errorMessage: string | null;
       readonly retry: (() => void) | null;
       readonly sourceHostId: string;
+      readonly targetHostId: string;
     };
 
 function movingStatusCopy(targetLabel: string | null): string {
@@ -2460,6 +2465,7 @@ function useChatLiveMoveComposerState(
       errorMessage: liveMove.errorMessage,
       retry: liveMove.retry,
       sourceHostId: liveMove.sourceHostId,
+      targetHostId: liveMove.targetHostId,
     };
   }
   return null;
@@ -2469,78 +2475,74 @@ function ChatLiveMoveFailedNotice(props: {
   readonly banner: Extract<ChatLiveMoveComposerBanner, { kind: "failed" }>;
   readonly epicId: string;
   readonly chatId: string;
+  readonly onChangeHost: () => void;
 }): ReactNode {
-  const [choosingHost, setChoosingHost] = useState(false);
   const { banner, epicId, chatId } = props;
+  const target = useHostOptions().hosts.find(
+    (host) => host.hostId === banner.targetHostId,
+  );
   const failedHeadline =
     banner.targetLabel !== null && banner.targetLabel.length > 0
       ? `Couldn't move to ${banner.targetLabel}.`
       : "Couldn't move this chat.";
   return (
-    <>
-      <div
-        role="alert"
-        data-testid="chat-live-move-failed"
-        className="mb-2 flex flex-wrap items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-ui-sm text-foreground"
-      >
-        <span className="min-w-0 flex-1">
-          {banner.errorMessage !== null && banner.errorMessage.length > 0
-            ? `${failedHeadline} ${banner.errorMessage}`
-            : failedHeadline}
-        </span>
-        {banner.retry === null ? null : (
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={banner.retry}
-            data-testid="chat-live-move-retry"
-          >
-            Retry
-          </Button>
-        )}
+    <div
+      role="alert"
+      data-testid="chat-live-move-failed"
+      className="mb-2 flex flex-wrap items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-ui-sm text-foreground"
+    >
+      <span className="min-w-0 flex-1">
+        {banner.errorMessage !== null && banner.errorMessage.length > 0
+          ? `${failedHeadline} ${banner.errorMessage}`
+          : failedHeadline}
+      </span>
+      {banner.retry === null ? null : (
         <Button
           type="button"
           variant="outline"
           size="xs"
-          onClick={() => setChoosingHost(true)}
-          data-testid="chat-live-move-change-host"
+          onClick={
+            target !== undefined && hostAnswersNow(target)
+              ? banner.retry
+              : props.onChangeHost
+          }
+          data-testid="chat-live-move-retry"
         >
-          Change host
+          Retry
         </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Dismiss"
-          onClick={() => clearChatLiveMove(epicId, chatId)}
-          data-testid="chat-live-move-dismiss"
-        >
-          <X />
-        </Button>
-      </div>
-      {choosingHost ? (
-        <OfflineChatMove
-          epicId={epicId}
-          chatId={chatId}
-          sourceHostId={banner.sourceHostId}
-          name=""
-          onClose={() => {
-            setChoosingHost(false);
-            clearChatLiveMove(epicId, chatId);
-          }}
-        />
-      ) : null}
-    </>
+      )}
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        onClick={props.onChangeHost}
+        data-testid="chat-live-move-change-host"
+      >
+        Change host
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        aria-label="Dismiss"
+        onClick={() => clearChatLiveMove(epicId, chatId)}
+        data-testid="chat-live-move-dismiss"
+      >
+        <X />
+      </Button>
+    </div>
   );
 }
 
 function ChatLiveMoveComposerNotice(props: {
   readonly banner: ChatLiveMoveComposerBanner | null;
   readonly epicId: string;
+  readonly tabId: string;
   readonly chatId: string;
+  readonly ownerUserId: string | undefined;
 }): ReactNode {
-  const { banner, epicId, chatId } = props;
+  const { banner, epicId, tabId, chatId, ownerUserId } = props;
+  const openChangeHost = useOpenChangeHost();
   if (banner === null) return null;
   if (banner.kind === "moving") {
     return (
@@ -2562,7 +2564,24 @@ function ChatLiveMoveComposerNotice(props: {
     );
   }
   return (
-    <ChatLiveMoveFailedNotice banner={banner} epicId={epicId} chatId={chatId} />
+    <ChatLiveMoveFailedNotice
+      banner={banner}
+      epicId={epicId}
+      chatId={chatId}
+      onChangeHost={() =>
+        openChangeHost({
+          chat: {
+            epicId,
+            tabId,
+            chatId,
+            sourceHostId: banner.sourceHostId,
+            sourceOwnerUserId: ownerUserId,
+          },
+          name: "",
+          pickedHostId: null,
+        })
+      }
+    />
   );
 }
 
@@ -2573,11 +2592,13 @@ function resolveComposerSendState(input: {
     readonly hint: string | null;
   };
   readonly liveMoveBanner: ChatLiveMoveComposerBanner | null;
+  readonly sandboxSendRefusal: string | null | undefined;
 }): {
   readonly isLiveMoving: boolean;
   readonly locked: boolean;
   readonly sendDisabled: boolean;
   readonly sendDisabledHint: string | null;
+  readonly sendDisabledNotice: "toast" | "tooltip";
 } {
   const isLiveMoving = input.liveMoveBanner?.kind === "moving";
   const locked = input.restoredDraft !== null || isLiveMoving;
@@ -2592,6 +2613,8 @@ function resolveComposerSendState(input: {
     locked,
     sendDisabled: locked || input.sendGate.disabled,
     sendDisabledHint,
+    sendDisabledNotice:
+      (input.sandboxSendRefusal ?? null) === null ? "toast" : "tooltip",
   };
 }
 
@@ -2616,6 +2639,7 @@ function LiveChatComposer(props: {
     restoredDraft,
     sendGate,
     liveMoveBanner,
+    sandboxSendRefusal: model.access.sandboxSendRefusal,
   });
   const chatId = model.composer.nodeId;
   const editingQueuedMessage = model.queue.editingItem !== null;
@@ -2641,6 +2665,7 @@ function LiveChatComposer(props: {
   const accessPending = model.access.accessPending;
   const onRetryAccess = model.access.onRetryAccess;
   const isLiveMoving = sendState.isLiveMoving;
+  const keptAutoLate = model.composer.keptAutoLate === true;
   const topSlot = useMemo(
     () => (
       <>
@@ -2670,10 +2695,20 @@ function LiveChatComposer(props: {
             )}
           </div>
         ) : null}
+        {keptAutoLate ? (
+          <div
+            role="status"
+            className="px-3 py-1.5 text-xs text-warning-foreground"
+          >
+            Auto isn’t on yet. This chat may still run with Full access.
+          </div>
+        ) : null}
         <ChatLiveMoveComposerNotice
           banner={liveMoveBanner}
           epicId={model.composer.currentEpicId}
+          tabId={model.viewTabId}
           chatId={chatId}
+          ownerUserId={model.access.ownerUserId ?? undefined}
         />
         <ChatComposerDeliveryStatus
           hideReconnecting={sandboxSays || isLiveMoving}
@@ -2686,7 +2721,10 @@ function LiveChatComposer(props: {
       chatId,
       focusLayout,
       isLiveMoving,
+      keptAutoLate,
       liveMoveBanner,
+      model.access.ownerUserId,
+      model.viewTabId,
       model.composer.currentEpicId,
       model.composer.onContinueOnTeamHosts,
       onRetryAccess,
@@ -2701,7 +2739,9 @@ function LiveChatComposer(props: {
       isActive={model.composer.isActive}
       sendDisabled={sendState.sendDisabled}
       sendDisabledHint={sendState.sendDisabledHint}
-      sendDisabledNotice="toast"
+      sendDisabledNotice={sendState.sendDisabledNotice}
+      sandboxSendRefusal={model.access.sandboxSendRefusal}
+      onStartSandbox={model.access.onStartSandbox}
       restoredDraft={restoredDraft ?? undefined}
       mentionRoots={model.composer.mentionRoots}
       runWorkingDirectory={model.composer.runWorkingDirectory}
@@ -2717,6 +2757,11 @@ function LiveChatComposer(props: {
       onSideChat={sendState.locked ? null : model.composer.onSideChat}
       onSettingsChange={
         sendState.locked ? null : model.composer.onSettingsChange
+      }
+      keptPicks={
+        sendState.locked || editingQueuedMessage
+          ? undefined
+          : model.composer.keptPicks
       }
       activeTurnStatus={model.turn.activeTurnStatus}
       steerCapable={model.turn.steerCapable}
@@ -2740,9 +2785,7 @@ function LiveChatComposer(props: {
       hasPendingApprovals={props.hasPendingApprovals}
       stopDisabled={model.turn.stopDisabled}
       onStopTurn={model.turn.onStopTurn}
-      workspaceControls={
-        model.access.isCopy ? null : model.composer.workspaceControls
-      }
+      workspaceControls={model.composer.workspaceControls}
       workspaceAvailability={model.composer.workspaceAvailability}
       providerFallback={model.providerFallback}
       topSpacing={props.topSpacing}

@@ -72,7 +72,12 @@ import {
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { appLogger, describeLogError } from "@/lib/logger";
+import {
+  appLogger,
+  describeLogError,
+  describeLogErrorSummary,
+} from "@/lib/logger";
+import { CHAT_MOVE_FAILED } from "@/lib/chats/fatal-close-copy";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   createChatSessionStore,
@@ -283,6 +288,37 @@ export function evictStaleNotVisibleChatSessions(
       entryHostId === hostId &&
       handle.store.getState().fatalClose?.code === "CHAT_NOT_VISIBLE",
   );
+}
+
+/**
+ * Opens the chat's sessions at `hostId` again that an earlier move there
+ * closed. Only once the host has taken the new move: before that, it answers
+ * that it has no such chat.
+ */
+export function reopenFailedMoveChatSessions(
+  epicId: string,
+  chatId: string,
+  hostId: string,
+): void {
+  for (const handle of registry.listHandlesForHost(epicId, hostId)) {
+    const session = handle.store.getState();
+    if (
+      handle.chatId !== chatId ||
+      session.fatalClose?.code !== CHAT_MOVE_FAILED
+    ) {
+      continue;
+    }
+    try {
+      session.retryFromUser();
+    } catch (error) {
+      // The store is back in its closed state, and the tile offers its retry.
+      appLogger.warn("[chat] reopening a moved chat failed", {
+        epicId,
+        chatId,
+        error: describeLogErrorSummary(error),
+      });
+    }
+  }
 }
 
 /**
@@ -616,14 +652,28 @@ export function useChatTileSessionBinding(
     ownerProbeReady: tile.ownerProbeReady,
     holdOwnerReturn: tile.holdOwnerReturn,
   });
-  const selected =
-    backgroundRecovery && ownerUserId !== undefined ? null : selection.binding;
+  useRecordTileSession(
+    epicId,
+    instanceId,
+    tile.recordedOnceShown === true ||
+      (backgroundRecovery && ownerUserId !== undefined)
+      ? null
+      : selection.binding,
+  );
+  return selection;
+}
+
+/** Records the session a tile has selected, for those who read it from outside. */
+export function useRecordTileSession(
+  epicId: string,
+  instanceId: string | undefined,
+  selected: AcquiredChatSessionBinding | null,
+): void {
   useLayoutEffect(() => {
     if (instanceId !== undefined && selected !== null) {
       recordTileSessionAddress(epicId, instanceId, selected);
     }
   }, [epicId, instanceId, selected]);
-  return selection;
 }
 
 /**
@@ -788,6 +838,8 @@ interface ChatTileSessionAcquisition {
   /** The actual ready lease while composition keeps the visible route held. */
   readonly ownerProbeReady?: boolean;
   readonly holdOwnerReturn?: boolean;
+  /** The tile shows the session later, and records it itself then. */
+  readonly recordedOnceShown?: boolean;
   readonly poolRecoveryHandshake?: PoolChatStreamHandshake;
 }
 
@@ -1244,7 +1296,7 @@ export function useChatSessionHandleForContainer(
   );
 }
 
-interface AcquiredChatSessionBinding {
+export interface AcquiredChatSessionBinding {
   readonly handle: ChatSessionStoreHandle;
   readonly servingHostId: string;
   readonly scopeKey: string;
@@ -1577,8 +1629,30 @@ function useChatSessionBinding(
     const factory: ChatStreamClientFactory = (
       factoryEpicId,
       factoryChatId,
-      callbacks,
+      storeCallbacks,
     ) => {
+      const callbacks: ChatStreamCallbacks = {
+        ...storeCallbacks,
+        onConnectionStatus: (status, reason, retryCause, continuity) => {
+          // Before the store hears of it, which would tell the person. A
+          // replaced stream reports only its own plain close, so it never ends
+          // the session of the one that replaced it.
+          if (
+            status === "closed" &&
+            reason?.kind === "fatalError" &&
+            activeHandle !== null &&
+            registry.endLeftSandboxSession(activeHandle, reason.details)
+          ) {
+            return;
+          }
+          storeCallbacks.onConnectionStatus(
+            status,
+            reason,
+            retryCause,
+            continuity,
+          );
+        },
+      };
       if (streamClientFactoryOverride !== null) {
         return streamClientFactoryOverride(
           factoryEpicId,
@@ -1666,6 +1740,8 @@ function useChatSessionBinding(
           result.client.deferredTriggerProtocolSupported(),
         requestsProtocolSupported: () =>
           result.client.requestsProtocolSupported(),
+        secretSavedProtocolSupported: () =>
+          result.client.secretSavedProtocolSupported(),
         queuePauseReasonProtocolSupported: () =>
           result.client.queuePauseReasonProtocolSupported(),
         managedCommandsOpenOnlyProtocolSupported: () =>

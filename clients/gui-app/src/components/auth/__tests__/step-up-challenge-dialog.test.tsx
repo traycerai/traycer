@@ -85,6 +85,7 @@ function renderDialog(
         <StepUpChallengeDialog
           request={prompt(options.purpose)}
           hasSavedEmail={options.hasSavedEmail}
+          mayStopSandboxes={false}
           onVerified={options.onVerified}
           onCancel={() => undefined}
           onSignInAgain={options.onSignInAgain}

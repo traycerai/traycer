@@ -10,6 +10,7 @@ import {
   resourcesKillV10,
   resourcesSubscribeClientFrameSchema,
   resourcesSubscribeClientFrameSchemaV15,
+  resourcesSubscribeClientFrameSchemaV18,
   resourcesSubscribeOpenRequestV11Schema,
   resourcesSubscribeServerFrameSchema,
   resourcesSubscribeServerFrameSchemaV12,
@@ -26,6 +27,7 @@ import {
   resourcesSubscribeV15,
   resourcesSubscribeV16,
   resourcesSubscribeV17,
+  resourcesSubscribeV18,
 } from "@traycer/protocol/host/resources/subscribe";
 
 /**
@@ -318,7 +320,7 @@ describe("resources.subscribe@1.0 registry membership", () => {
   it("is registered on the stream registry at major 1 / minor 0", () => {
     const entry = hostStreamRpcRegistry["resources.subscribe"];
     expect(entry).toBeDefined();
-    expect(entry[1].latestMinor).toBe(7);
+    expect(entry[1].latestMinor).toBe(8);
     expect(entry[1].versions[0].contract).toBe(resourcesSubscribeV10);
     expect(entry[1].versions[1].contract).toBe(resourcesSubscribeV11);
     expect(entry[1].versions[2].contract).toBe(resourcesSubscribeV12);
@@ -327,6 +329,7 @@ describe("resources.subscribe@1.0 registry membership", () => {
     expect(entry[1].versions[5].contract).toBe(resourcesSubscribeV15);
     expect(entry[1].versions[6].contract).toBe(resourcesSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(resourcesSubscribeV17);
+    expect(entry[1].versions[8].contract).toBe(resourcesSubscribeV18);
     expect(resourcesSubscribeV10.schemaVersion).toEqual({ major: 1, minor: 0 });
     expect(resourcesSubscribeV11.schemaVersion).toEqual({ major: 1, minor: 1 });
     expect(resourcesSubscribeV12.schemaVersion).toEqual({ major: 1, minor: 2 });
@@ -520,7 +523,7 @@ describe("resources.subscribe@1.4 managed-command owners", () => {
 
   it("keeps @1.4 registered after later minors become latest", () => {
     const entry = hostStreamRpcRegistry["resources.subscribe"];
-    expect(entry[1].latestMinor).toBe(7);
+    expect(entry[1].latestMinor).toBe(8);
     expect(entry[1].versions[4].contract).toBe(resourcesSubscribeV14);
     expect(resourcesSubscribeV14.schemaVersion).toEqual({ major: 1, minor: 4 });
   });
@@ -915,5 +918,29 @@ describe("resources.subscribe@1.7 guest readings", () => {
         guest: { ...guest, ...invalid },
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("resources.subscribe@1.8 name refresh", () => {
+  const refreshNames = { kind: "refreshNames", hasBinaryPayload: false };
+
+  it("adds the request to what a client may send, and nothing older takes it", () => {
+    expect(resourcesSubscribeV18.clientFrameSchema.parse(refreshNames)).toEqual(
+      refreshNames,
+    );
+    expect(
+      resourcesSubscribeV17.clientFrameSchema.safeParse(refreshNames).success,
+    ).toBe(false);
+  });
+
+  it("still takes a demand", () => {
+    const demand = {
+      kind: "setDemand",
+      demand: "interactive",
+      hasBinaryPayload: false,
+    };
+    expect(resourcesSubscribeClientFrameSchemaV18.parse(demand)).toEqual(
+      demand,
+    );
   });
 });

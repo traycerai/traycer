@@ -456,7 +456,12 @@ describe("useCloseTabFlow", () => {
         omittedDrafts: new Map([
           [
             ref.id,
-            { id: ref.id, adoptionHostId: OWNER_HOST_ID, closed: false },
+            {
+              id: ref.id,
+              adoptionHostId: OWNER_HOST_ID,
+              closed: false,
+              closedOnThisDevice: false,
+            },
           ],
         ]),
       });

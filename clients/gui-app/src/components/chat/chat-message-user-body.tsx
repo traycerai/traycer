@@ -95,6 +95,9 @@ import {
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
 import type { ChatNameJump } from "@/components/epic-canvas/dnd/dnd";
 import { cn } from "@/lib/utils";
+import { toast } from "sonner";
+import { ChatSendButton } from "@/components/chat/chat-send-button";
+import { useChatSendOffReason } from "@/components/chat/chat-send-off-reason-context";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { useCourierOtherPerson } from "@/components/courier/courier-other-person";
 import {
@@ -123,14 +126,21 @@ import {
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
 import { SlackMark } from "@/components/icons/slack-mark";
-import { externalSenderName } from "@/components/chat/external-sender-label";
+import {
+  externalSenderName,
+  omittedSlackFileNames,
+  slackSenderName,
+} from "@/components/chat/external-sender-label";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { moveChatTimelineScroller } from "@/components/chat/chat-timeline-follow-latch";
 import {
   chatFindA2AReceivedBodyUnitId,
+  chatFindAnnotationsUnitId,
   chatFindMessageContentUnitId,
+  chatFindMessageSenderUnitId,
+  chatFindOmittedFilesUnitId,
   chatFindReplyQuoteUnitId,
 } from "@/components/chat/chat-find";
 import type {
@@ -363,7 +373,10 @@ function ExternalMessageDisplayView(props: {
     <div className="flex min-w-0 w-full flex-col gap-1.5">
       <div className="flex min-w-0 items-center gap-1.5 text-ui-sm">
         <ExternalProviderMark provider={external.sender.provider} />
-        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+        <span
+          data-chat-find-unit={chatFindMessageSenderUnitId(message.id)}
+          className="min-w-0 flex-1 truncate font-medium text-foreground"
+        >
           {externalSenderName(external.sender)}
         </span>
         {courierSkin ? null : (
@@ -469,7 +482,15 @@ function RequestAnswerContent(props: {
               <ArrowUp className="size-3 shrink-0" aria-hidden />
               {`${ANSWER_KIND_LABEL[recorded.kind]} from ${requestDayWord(recorded.askedAt, now)}`}
             </button>
-            <RequestAnswerWords recorded={recorded} />
+            <div
+              data-chat-find-unit={
+                recorded.kind === "question"
+                  ? chatFindMessageContentUnitId(props.messageId)
+                  : undefined
+              }
+            >
+              <RequestAnswerWords recorded={recorded} />
+            </div>
           </>
         )}
       </UserMessageStamp>
@@ -819,15 +840,16 @@ function SlackMessageDisplayView({
   slackMessage: NonNullable<ChatMessageModel["slackMessage"]>;
   sentAt: number;
 }): ReactNode {
-  const displayName = slackMessage.author.displayName?.trim() ?? "";
-  const name = displayName.length > 0 ? displayName : "Slack user";
   return (
     <div className="flex w-full flex-col gap-1.5 rounded-lg border border-border/40 px-4 py-3">
       <div className="flex min-w-0 items-center gap-1.5 text-ui-sm">
         <SlackMark className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="sr-only">Slack message from</span>
-        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-          {name}
+        <span
+          data-chat-find-unit={chatFindMessageSenderUnitId(messageId)}
+          className="min-w-0 flex-1 truncate font-medium text-foreground"
+        >
+          {slackSenderName(slackMessage)}
         </span>
         <ChatMessageTimestamp
           timestamp={sentAt}
@@ -846,7 +868,9 @@ function SlackMessageDisplayView({
       {slackMessage.omitted.length > 0 ? (
         <p className="m-0 text-ui-sm text-muted-foreground">
           Not carried:{" "}
-          {slackMessage.omitted.map((file) => file.fileName).join(", ")}
+          <span data-chat-find-unit={chatFindOmittedFilesUnitId(messageId)}>
+            {omittedSlackFileNames(slackMessage)}
+          </span>
         </p>
       ) : null}
     </div>
@@ -1177,6 +1201,7 @@ function UserMessageDisplayView({
               align="start"
             />
             <BrowserReferenceChips
+              findUnitId={chatFindAnnotationsUnitId(message.id)}
               annotations={message.browserAnnotations ?? []}
             />
             <UserMessageReplyQuote quote={replyQuote} message={message} />
@@ -1319,7 +1344,10 @@ function userMessageColumnClass(
   );
 }
 
-/** A reply's quote in the person's bubble in a bot's conversation. */
+/**
+ * A quote in the person's bubble in a bot's conversation, cut after its second
+ * block (`COURIER_QUOTE_BLOCKS_SHOWN`, which find reads).
+ */
 const USER_BUBBLE_QUOTE =
   "[&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-0 [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden";
 
@@ -1941,12 +1969,15 @@ function InlineUserMessageEditor(props: {
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
   });
 
+  const sendOffReason = useChatSendOffReason();
   const submit = useCallback(() => {
-    if (!editing.canSubmit || editing.pending || attachmentPending) {
+    if (editing.pending || attachmentPending) return;
+    if (sendOffReason !== null) {
+      toast(sendOffReason);
       return;
     }
-    editing.onSubmit();
-  }, [attachmentPending, editing]);
+    if (editing.canSubmit) editing.onSubmit();
+  }, [attachmentPending, editing, sendOffReason]);
 
   const cancel = useCallback(() => {
     if (editing.pending) return;
@@ -2151,13 +2182,17 @@ function InlineUserMessageEditor(props: {
         >
           Cancel
         </MessageActionButton>
-        <MessageActionButton
+        <ChatSendButton
+          type="button"
           label="Send edit"
-          variant="default"
-          size="default"
-          tooltip
+          aria-label="Send edit"
           disabled={!editing.canSubmit || editing.pending || attachmentPending}
-          className={undefined}
+          offReason={
+            editing.pending || attachmentPending ? null : sendOffReason
+          }
+          onMouseDown={(event) => {
+            event.preventDefault();
+          }}
           onClick={submit}
         >
           {attachmentPending ? (
@@ -2168,7 +2203,7 @@ function InlineUserMessageEditor(props: {
             />
           ) : null}
           Send
-        </MessageActionButton>
+        </ChatSendButton>
       </div>
     ),
     [
@@ -2178,6 +2213,7 @@ function InlineUserMessageEditor(props: {
       handleImageChange,
       openImagePicker,
       attachmentPending,
+      sendOffReason,
       submit,
     ],
   );

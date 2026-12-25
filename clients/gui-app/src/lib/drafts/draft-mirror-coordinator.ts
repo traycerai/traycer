@@ -1,7 +1,5 @@
-import {
-  sendCheckedDraftDelete,
-  type DraftDeleteSelection,
-} from "./checked-draft-delete";
+import type { DraftDeleteSelection } from "./checked-draft-delete";
+import { draftPlace, type DraftPlace } from "./draft-place";
 import {
   afterPhoneDraftSave,
   pendingPhoneDraftWrite,
@@ -14,7 +12,6 @@ import {
   hostDispatchIsCurrent,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
-  draftMirrorRequestLifetime,
   draftMirrorWriteIsCurrent,
   draftMirrorWriteSignal,
   endDraftMirrorWrites,
@@ -86,14 +83,18 @@ import {
 import {
   isDraftDeleteAbsent,
   isDraftsCapabilityMissing,
-  DRAFT_LIST_OPTIONS,
-  RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-  RELEASED_DRAFT_UPSERT_OPTIONS,
 } from "./draft-capability";
+import {
+  flattenStripItemRefs,
+  tabItemId,
+  tabRefKey,
+} from "@/stores/tabs/layout";
+import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 
 import { interviewDraftBindingKey } from "./draft-ids";
 import { chatDraftKey, type ChatDraftAddress } from "./chat-draft-address";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   EMPTY_LANDING_DRAFT_CONTENT,
   sameDraftHostContent,
@@ -107,6 +108,7 @@ import {
   collectUnadoptedLandingDrafts,
   deleteLandingDraftOnHost,
   dropForeignLandingMirrorsAbsent,
+  draftHasWorkInFlight,
   dropLandingAbsentFromList,
   landingDraftIsDirty,
   landingDraftRememberSynced,
@@ -117,6 +119,7 @@ import {
   replacingLandingDraft,
   resolvePendingLandingDraftViews,
   restoreLandingMirrorsAfterAccountChange,
+  supersededDraftHoldsLocalWork,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -514,18 +517,35 @@ function rememberCloudDraftRowHost(key: string, hostId: string): boolean {
   hosts.add(hostId);
   return true;
 }
+
 /**
- * View state of landing rows a successor may inherit, keyed by the
- * superseded id: a row a host `delete` frame removed while open in this
- * window before the `upsert` naming it arrived (a host that emits the old
- * frame order, or a delete that raced ahead). The successor takes over the
- * tab - open, and active if the ancestor was - so the user keeps looking at
- * what reads as the same draft. The primary path is the in-place re-key
- * (`rekeyLandingTabInPlace`), which needs the ancestor still open here.
- * Consumed on use; bounded.
+ * The open draft tabs hosts deleted here, and whether each was the active one,
+ * for the successors naming them: a host sends the two together, and the
+ * deletion lands while the successor still waits for its reads. Opening,
+ * choosing or closing a tab ends them all.
  */
-const inheritableLandingTabs = new Map<string, { readonly active: boolean }>();
-const INHERITABLE_LANDING_TABS_CAP = 64;
+const deletedDraftTabs = new Map<string, boolean>();
+/** The strip before the first of them, each successor in its draft's place. */
+let stripBeforeDeletion: readonly string[] = [];
+
+let hostMovesTabs = false;
+
+/** Runs a host's change to the drafts: the tabs it moves are not the person's. */
+function asHostChange<T>(change: () => T): T {
+  hostMovesTabs = true;
+  try {
+    return change();
+  } finally {
+    hostMovesTabs = false;
+  }
+}
+
+useTabsStore.subscribe((state, previous) => {
+  if (deletedDraftTabs.size === 0 || hostMovesTabs) return;
+  const shown = JSON.stringify([state.items, state.activeItemId]);
+  if (shown !== JSON.stringify([previous.items, previous.activeItemId]))
+    deletedDraftTabs.clear();
+});
 
 /**
  * Stash ids whose source row this session has already asked its host to
@@ -904,8 +924,11 @@ const sink: DraftMirrorSink = {
       },
     };
   },
+  flushEdit(draftId) {
+    draftRuntimeRegistry.flush(draftId);
+  },
   applyDelete(draftId, revision, hostId) {
-    rememberInheritableLandingTab(draftId);
+    rememberDeletedDraftTab(draftId);
     // A tombstone can arrive while the first landing upsert awaits its images.
     const knownLanding = knownLandingDraftIds.has(draftId);
     if (knownLanding && !desktopLandingSends())
@@ -919,7 +942,7 @@ const sink: DraftMirrorSink = {
         .getState()
         .drafts.some((draft) => draft.id === draftId)
     )
-      applyLandingHostDelete(draftId);
+      asHostChange(() => applyLandingHostDelete(draftId));
     applyComposerLineDelete(draftId, revision, hostId);
     applyInterviewHostDelete(draftId);
     applyNewChatHostDelete(draftId);
@@ -964,11 +987,11 @@ const sink: DraftMirrorSink = {
     newChatDraftRememberSynced(draftId, hostRevision, collectedGeneration);
   },
   async prepareWrite(hostId, write, signal) {
-    const client = sessionClients.get(hostId);
-    if (client === undefined) return write;
+    const place = mirroredDraftPlace(hostId);
+    if (place === null) return write;
     const ownerUserId =
       sessions.get(hostId)?.accountId ?? currentDraftBlobOwnerId();
-    await putDraftBlobsForWrite(hostId, client, write, {
+    await putDraftBlobsForWrite(place.hostId, place.client, write, {
       ownerUserId,
       lifetime: mirroredDraftWriteSignal(signal, write.draftId, write.kind),
     });
@@ -1245,18 +1268,16 @@ function applyWaitsAcrossTask(document: DraftDocument): boolean {
 }
 
 /**
- * The images a document's apply reads from its owner host, with the client
- * it reads them on, or `null` when it reads none.
+ * The images a document's apply reads, with the place it reads them from, or
+ * `null` when it reads none.
  */
 function documentBlobRead(document: DraftDocument): {
-  readonly client: VersionedHostRequester<HostRpcRegistry>;
+  readonly place: DraftPlace;
   readonly hashes: readonly string[];
 } | null {
-  const client = sessionClients.get(document.ownerHostId);
+  const place = mirroredDraftPlace(document.ownerHostId);
   const hashes = blobHashesOfDocument(document);
-  return client === undefined || hashes.length === 0
-    ? null
-    : { client, hashes };
+  return place === null || hashes.length === 0 ? null : { place, hashes };
 }
 
 function rejectRetiredDraftDocument(document: DraftDocument): boolean {
@@ -1293,25 +1314,23 @@ function handleRejectedDraftDocument(document: DraftDocument): boolean {
 }
 
 /**
- * Record the view state of an open landing row about to be removed by a
- * host tombstone, for a successor that names it (see
- * `inheritableLandingTabs`).
+ * Records the open tab of a draft a host is about to delete. One with work on
+ * its way out is not recorded, and one with an unsent edit is never deleted.
  */
-function rememberInheritableLandingTab(draftId: string): void {
+function rememberDeletedDraftTab(draftId: string): void {
   const { drafts, omittedDrafts, activeDraftId } =
     useLandingDraftStore.getState();
-  const row =
-    drafts.find((draft) => draft.id === draftId) ?? omittedDrafts.get(draftId);
-  if (row === undefined || !landingDraftOpenHere(row)) {
-    inheritableLandingTabs.delete(draftId);
+  const draft = drafts.find((row) => row.id === draftId);
+  const row = draft ?? omittedDrafts.get(draftId);
+  if (
+    row === undefined ||
+    !landingDraftOpenHere(row) ||
+    (draft !== undefined && draftHasWorkInFlight(draft))
+  )
     return;
-  }
-  inheritableLandingTabs.delete(draftId);
-  inheritableLandingTabs.set(draftId, { active: activeDraftId === draftId });
-  for (const key of inheritableLandingTabs.keys()) {
-    if (inheritableLandingTabs.size <= INHERITABLE_LANDING_TABS_CAP) break;
-    inheritableLandingTabs.delete(key);
-  }
+  if (deletedDraftTabs.size === 0)
+    stripBeforeDeletion = useTabsStore.getState().stripOrder.map(tabRefKey);
+  deletedDraftTabs.set(draftId, activeDraftId === draftId);
 }
 
 /**
@@ -1359,8 +1378,8 @@ function rekeyLandingTabInPlace(
   } catch (error: unknown) {
     // The transaction refused mid-flight (the successor could not be
     // installed, or a listener moved the ancestor underneath it): the
-    // layout and the ancestor are untouched, and the document falls to
-    // the plain apply + inherit path below.
+    // layout and the ancestor are untouched, and the caller applies the
+    // document as an insert.
     appLogger.warn("[draft-mirror] landing re-key refused", {
       draftId: document.draftId,
       supersedes: document.supersedes,
@@ -1368,44 +1387,7 @@ function rekeyLandingTabInPlace(
     });
     return false;
   }
-  if (replaced === null) return false;
-  inheritableLandingTabs.delete(document.supersedes);
-  return true;
-}
-
-/**
- * The fallback for a successor whose ancestor is no longer in the store
- * (removed by a `delete` frame that came first): the successor inherits
- * the view state recorded at that delete - open, and active if the ancestor
- * was. Without a record the row lands as a plain insert.
- */
-function inheritLandingTab(
-  document: Extract<DraftDocument, { kind: "landing" }>,
-): void {
-  if (document.supersedes === null) return;
-  const { drafts, omittedDrafts, activeDraftId } =
-    useLandingDraftStore.getState();
-  const ancestor =
-    drafts.find((draft) => draft.id === document.supersedes) ??
-    omittedDrafts.get(document.supersedes);
-  let view: { readonly active: boolean } | undefined;
-  if (ancestor === undefined) {
-    view = inheritableLandingTabs.get(document.supersedes);
-  } else if (landingDraftOpenHere(ancestor)) {
-    // Open here but with no strip item to re-key (a surface outside the
-    // strip): the successor is activated the same way.
-    view = { active: activeDraftId === ancestor.id };
-  }
-  inheritableLandingTabs.delete(document.supersedes);
-  if (view === undefined) return;
-  reopenLandingDraftView(document.draftId);
-  if (!view.active) return;
-  tabCommandCoordinator.activateTab({
-    kind: "draft",
-    draftId: document.draftId,
-    settings: null,
-    create: false,
-  });
+  return replaced !== null;
 }
 
 /**
@@ -1444,8 +1426,8 @@ async function prefetchDocumentBlobs(
   const read = documentBlobRead(document);
   if (read === null) return "continue";
   const images = await readDraftBlobsIntoLocalStore(
-    document.ownerHostId,
-    read.client,
+    read.place.hostId,
+    read.place.client,
     read.hashes,
   );
   if (
@@ -1533,7 +1515,7 @@ function scheduleLandingApplyTurn(): void {
   const timer = setTimeout(() => {
     landingApplyTurn = null;
     try {
-      installLandingTurn(landingTurnRows.splice(0));
+      asHostChange(() => installLandingTurn(landingTurnRows.splice(0)));
     } finally {
       resolve();
     }
@@ -1757,8 +1739,8 @@ function installLandingHostDocument(
 /**
  * Installs a turn's landing documents in arrival order, the plain ones in one
  * store write (`applyLandingHostDocuments`). A successor of another draft
- * re-keys or inherits that draft's tab, so it installs on its own, after the
- * rows before it. A row whose check throws fails alone; a failed write fails
+ * can take over that draft's tab, so it installs on its own, after the rows
+ * before it. A row whose check throws fails alone; a failed write fails
  * the rows written with it.
  */
 function installLandingTurn(rows: ReadonlyArray<WaitingLandingRow>): void {
@@ -1787,7 +1769,9 @@ function installLandingTurn(rows: ReadonlyArray<WaitingLandingRow>): void {
         plain.push(row);
       } else {
         installPlain();
-        row.settle(installLandingSuccessor(row.document));
+        row.settle(
+          installLandingSuccessor(row.document, row.document.supersedes),
+        );
       }
     } catch (error: unknown) {
       row.fail(error);
@@ -1796,17 +1780,64 @@ function installLandingTurn(rows: ReadonlyArray<WaitingLandingRow>): void {
   installPlain();
 }
 
+/**
+ * A successor takes over a tab only from an ancestor open here that holds no
+ * unsent work, or that was open until its host deleted it just now
+ * (`deletedDraftTabs`). Every other one lands in the Drafts control, with no
+ * tab and no focus. It lands as a draft of its own beside an ancestor whose
+ * unsent work stays, and when it already has a row here.
+ */
 function installLandingSuccessor(
   document: Extract<DraftDocument, { kind: "landing" }>,
+  predecessorId: string,
 ): boolean {
-  // A re-key moves the row to this document's id; the row is live and its
-  // hashes are rooted under the new identity.
-  if (rekeyLandingTabInPlace(document)) return true;
-  if (!applyLandingHostDocument(document, document.portable.content)) {
-    return false;
+  const ofItsOwn =
+    supersededDraftHoldsLocalWork(document) ||
+    useLandingDraftStore
+      .getState()
+      .drafts.some((draft) => draft.id === document.draftId);
+  if (!ofItsOwn && rekeyLandingTabInPlace(document)) {
+    takeDeletedPlace(predecessorId, document.draftId);
+    deletedDraftTabs.delete(predecessorId);
+    return true;
   }
-  inheritLandingTab(document);
+  const wasActive = ofItsOwn ? undefined : deletedDraftTabs.get(predecessorId);
+  const taken = applyLandingHostDocument(
+    ofItsOwn ? { ...document, supersedes: null } : document,
+    document.portable.content,
+  );
+  if (!taken || wasActive === undefined) return taken;
+  reopenLandingDraftView(document.draftId);
+  takeDeletedPlace(predecessorId, document.draftId);
+  deletedDraftTabs.delete(predecessorId);
+  if (wasActive)
+    tabCommandCoordinator.activateTab({
+      kind: "draft",
+      draftId: document.draftId,
+      settings: null,
+      create: false,
+    });
   return true;
+}
+
+/** Moves the tab of `draftId` to where its predecessor's was in the strip. */
+function takeDeletedPlace(predecessorId: string, draftId: string): void {
+  const place = stripBeforeDeletion.indexOf(
+    tabRefKey({ kind: "draft", id: predecessorId }),
+  );
+  if (deletedDraftTabs.size === 0 || place === -1) return;
+  const ref: TabRef = { kind: "draft", id: draftId };
+  const before = new Set(stripBeforeDeletion.slice(0, place));
+  stripBeforeDeletion = stripBeforeDeletion.map((key, index) =>
+    index === place ? tabRefKey(ref) : key,
+  );
+  const { items } = useTabsStore.getState();
+  tabCommandCoordinator.moveStripItem({
+    itemId: tabItemId(ref),
+    targetIndex: items.filter((item) =>
+      flattenStripItemRefs(item).some((tab) => before.has(tabRefKey(tab))),
+    ).length,
+  });
 }
 
 function landingComposerWrite(draft: LandingDraftTab) {
@@ -2078,17 +2109,10 @@ async function retractDraftThroughHost(
     if (outcome !== "failed") sink.settleDelete(hostId, draftId, outcome);
     return;
   }
-  const client = sessionClients.get(hostId);
-  if (client === undefined) return;
+  const place = mirroredDraftPlace(hostId);
+  if (place === null) return;
   try {
-    const response = await client.requestAsVersion(
-      "drafts.retract",
-      { draftId },
-      {
-        ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-        ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
-      },
-    );
+    const response = await place.retract(draftId, draftMirrorWriteSignal());
     if (!current()) return;
     sink.settleDelete(
       hostId,
@@ -2203,7 +2227,7 @@ export function captureComposerDraftDeliveries(
 export async function deleteDeliveredLandingDraft(
   target: LandingDraftDeleteTarget,
   draftId: string,
-  client: VersionedHostRequester<HostRpcRegistry> | null,
+  place: DraftPlace | null,
 ): Promise<DraftDeleteOutcome> {
   const session = sessions.get(target.hostId)?.session;
   if (session !== undefined)
@@ -2212,24 +2236,17 @@ export async function deleteDeliveredLandingDraft(
       target.accountId,
       target.retract === true,
     );
-  if (client === null || client.getRequestContextUserId() !== target.accountId)
+  if (
+    place === null ||
+    place.client.getRequestContextUserId() !== target.accountId
+  )
     return "failed";
   try {
-    const options = {
-      ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-      ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
-    };
+    const signal = draftMirrorWriteSignal();
     const removed =
       target.retract === true
-        ? (
-            await client.requestAsVersion(
-              "drafts.retract",
-              { draftId },
-              options,
-            )
-          ).retracted
-        : (await client.requestAsVersion("drafts.delete", { draftId }, options))
-            .deleted;
+        ? (await place.retract(draftId, signal)).retracted
+        : (await place.delete(draftId, signal)).deleted;
     return removed ? "deleted" : "absent";
   } catch (error) {
     if (isDraftDeleteAbsent(error)) return "absent";
@@ -2250,11 +2267,9 @@ export interface AcquireDraftMirrorArgs {
   readonly timing: Partial<DraftMirrorTiming> | undefined;
 }
 
+/** The one way to save a draft for computer `owner.hostId` in its place. */
 export function upsertMirroredDraft(
-  owner: {
-    readonly hostId: string;
-    readonly client: VersionedHostRequester<HostRpcRegistry>;
-  },
+  owner: { readonly hostId: string; readonly place: DraftPlace },
   draft: DraftWrite,
   signal: AbortSignal,
 ) {
@@ -2285,15 +2300,7 @@ export function upsertMirroredDraft(
         desktopLandingDraftAdmission(draft.draftId) === "allowed",
     );
   }
-  const sent = owner.client.requestAsVersion(
-    "drafts.upsert",
-    { draft },
-    {
-      ...RELEASED_DRAFT_UPSERT_OPTIONS,
-      signal,
-      dispatchSignal,
-    },
-  );
+  const sent = owner.place.save(draft, { signal, dispatchSignal });
   if (dispatchSignal !== signal)
     drainWhenDelivered(
       draft.draftId,
@@ -2317,17 +2324,14 @@ function buildDraftMirrorSession(
   args: AcquireDraftMirrorArgs,
   sessionOwner: string | null,
 ): DraftMirrorSession {
+  const place = draftPlace(args.hostId, args.client);
   const session = new DraftMirrorSession({
     hostId: args.hostId,
     sessionOwner,
     rpc: {
       list: async (draftIds) => {
         const signal = draftMirrorWriteSignal();
-        const listed = await args.client.requestAsVersion(
-          "drafts.list",
-          draftIds === null ? {} : { draftIds: [...draftIds] },
-          DRAFT_LIST_OPTIONS,
-        );
+        const listed = await place.list(draftIds);
         if (
           sessions.get(args.hostId)?.session === session &&
           draftMirrorWriteIsCurrent(signal) &&
@@ -2337,27 +2341,11 @@ function buildDraftMirrorSession(
         }
         return listed;
       },
-      upsert: (draft, signal) => upsertMirroredDraft(args, draft, signal),
-      deleteChecked: (command, signal) =>
-        sendCheckedDraftDelete(args.client, command, signal),
-      delete: (draftId, signal) =>
-        args.client.requestAsVersion(
-          "drafts.delete",
-          { draftId },
-          {
-            ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-            ...draftMirrorRequestLifetime(signal),
-          },
-        ),
-      retract: (draftId, signal) =>
-        args.client.requestAsVersion(
-          "drafts.retract",
-          { draftId },
-          {
-            ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-            ...draftMirrorRequestLifetime(signal),
-          },
-        ),
+      upsert: (draft, signal) =>
+        upsertMirroredDraft({ hostId: args.hostId, place }, draft, signal),
+      deleteChecked: place.deleteChecked,
+      delete: place.delete,
+      retract: place.retract,
     },
     streamClient: args.streamClient,
     sink,
@@ -2485,6 +2473,11 @@ export function draftMirrorClientForHost(
   return sessionClients.get(hostId) ?? null;
 }
 
+/** The place of the drafts for a computer this window mirrors, or `null`. */
+function mirroredDraftPlace(hostId: string): DraftPlace | null {
+  return draftPlace(hostId, draftMirrorClientForHost(hostId));
+}
+
 export function releaseDraftMirrorSession(hostId: string): void {
   const existing = sessions.get(hostId);
   if (existing === undefined) return;
@@ -2511,6 +2504,7 @@ useAuthStore.subscribe((state, previous) => {
   const previousAccountId = previous.contextMetadata?.userId ?? null;
   if (accountId === previousAccountId) return;
   draftMirrorAccountLifetime += 1;
+  deletedDraftTabs.clear();
   deletedComposerLines.clear();
   if (cloudScopeIdByHost.delete(POOL_HOST_ID)) notifyCloudScopeListeners();
   endCloudDraftReadScope();
@@ -2567,7 +2561,7 @@ export async function adoptUnadoptedLandingDraftsForHost(
   const owner = currentDraftBlobOwnerId();
   if (landingAdoptionHostId !== hostId || owner === null) return;
   const current = captureDraftMirrorApplyLifetime();
-  const client = sessionClients.get(hostId);
+  const place = mirroredDraftPlace(hostId);
   // `upsertDirty` awaits this before it collects a single write, so awaiting
   // each draft's blobs in turn put N serialized round trips in front of the
   // first upsert of every bootstrap flush. The uploads are independent.
@@ -2576,9 +2570,9 @@ export async function adoptUnadoptedLandingDraftsForHost(
     if (!current()) break;
     if (wanted !== null && !wanted.has(draft.id)) continue;
     adoptLandingDraft(draft.id, hostId);
-    if (client === undefined || !current()) continue;
+    if (place === null || !current()) continue;
     const hashes = blobHashesFromContent(draft.content);
-    uploads.push(putDraftBlobs(hostId, client, hashes, owner));
+    uploads.push(putDraftBlobs(place.hostId, place.client, hashes, owner));
   }
   await Promise.all(uploads);
 }
@@ -2613,7 +2607,7 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   cloudDraftHeads.clear();
   cloudDraftRowHosts.clear();
   cloudDraftHeadAbandonListeners.clear();
-  inheritableLandingTabs.clear();
+  deletedDraftTabs.clear();
   retiredStashIdsThisSession.clear();
   resetDraftBlobTransportForTests();
   resetCloudDraftImageRecoveryForTests();
@@ -3057,17 +3051,12 @@ export function deleteLandingDraftThroughHost(
 ): void {
   const current = captureDraftMirrorApplyLifetime();
   deleteLandingDraftOnHost(draftId, hostId);
-  if (!current() || sessions.has(hostId) || client === null) return;
+  if (!current() || sessions.has(hostId)) return;
+  const place = draftPlace(hostId, client);
+  if (place === null) return;
   if (pendingLandingDraftDeleteHostId(draftId) !== hostId) return;
-  void client
-    .requestAsVersion(
-      "drafts.delete",
-      { draftId },
-      {
-        ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-        ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
-      },
-    )
+  void place
+    .delete(draftId, draftMirrorWriteSignal())
     .then((response) => {
       if (!current()) return;
       settleLandingDeleteOutcome(

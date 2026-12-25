@@ -968,7 +968,9 @@ export interface DesktopWindowsBridge {
     completion: MarkedDraftMoveCompletion | null,
   ): Promise<boolean>;
   ownership: {
-    snapshot(): Promise<readonly OwnershipEntry[]>;
+    snapshot(
+      admission: number | undefined,
+    ): Promise<readonly OwnershipEntry[] | null>;
     claim(tabId: string, epicId: string): Promise<OwnershipClaimResult>;
     release(tabId: string): Promise<void>;
     onChange(handler: (entries: readonly OwnershipEntry[]) => void): {
@@ -1710,7 +1712,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   ): Promise<SandboxLifecycleVerbFetchResult> {
     const args = [bearerToken, sandboxId, verb, gesture, timeoutMs] as const;
     const wait = waitForCapacity === true && this.supportsCapacityWait();
-    if (verb === "suspend" && force === true)
+    if ((verb === "suspend" || verb === "stop") && force === true)
       return this.bridge.runSandboxVerb(
         ...args,
         false,

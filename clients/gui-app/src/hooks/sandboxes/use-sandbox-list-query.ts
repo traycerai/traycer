@@ -9,6 +9,7 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type {
   SandboxListResponse,
   SandboxSummary,
@@ -28,6 +29,7 @@ import * as setup from "./use-sandbox-setup-held";
 import { releaseAnsweredDestroysCoveredByList } from "@/hooks/sandboxes/record-answered-destroy-state";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { recordListedDestroys } from "@/stores/sandboxes/ended-sandbox-hosts-store";
+import { recordSandboxWakes } from "@/stores/sandboxes/woken-sandbox-store";
 
 // A retry can resume after the account has changed and changed back.
 // TanStack keeps this failure only until the next independent fetch.
@@ -53,6 +55,23 @@ export function sandboxListReadSequence(
   data: SandboxListResponse,
 ): number | null {
   return listReadStarts.get(data)?.sequence ?? null;
+}
+
+/** The state the account's cached list gives a sandbox; `null` if unlisted. */
+export function listedSandboxState(
+  client: QueryClient,
+  binding: { readonly auth: AuthService } | null,
+  sandboxId: string,
+  userId: string | null,
+): HostSandboxState | null {
+  if (binding === null) return null;
+  return (
+    client
+      .getQueryData<SandboxListResponse | null>(
+        sandboxQueryKeys.list(binding.auth, userId),
+      )
+      ?.sandboxes.find((row) => row.id === sandboxId)?.state ?? null
+  );
 }
 
 function sandboxRowAnswerUpdate(
@@ -109,6 +128,7 @@ export async function recordSandboxRowAnswer(
       updatedAt: current.query.state.dataUpdatedAt,
     });
   }
+  recordSandboxWakes([row]);
 }
 
 export function sandboxListQueryOptions(
@@ -166,8 +186,10 @@ export function sandboxListQueryOptions(
           const rows = result.response.sandboxes;
           releaseAnsweredDestroysCoveredByList(rows, read.sequence);
           setup.recordSetupRead(rows, read.sequence);
-          if (read.current() && userId === signedInUserId())
+          if (read.current() && userId === signedInUserId()) {
             recordListedDestroys(rows);
+            recordSandboxWakes(rows);
+          }
         }
         return result.response;
       }

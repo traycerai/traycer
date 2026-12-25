@@ -2,9 +2,10 @@ import type { ProviderId } from "@/components/home/data/landing-options";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { CHAT_SETTINGS_OVERRIDE_MASK_KEYS } from "@traycer/protocol/host/epic/unary-schemas";
-import type {
-  ComposerToolbarState,
-  ComposerToolbarStore,
+import {
+  showsAnotherPick,
+  type ComposerToolbarState,
+  type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 
@@ -112,12 +113,10 @@ export function commitSelection(
 
 /**
  * The settings a pick is made over: the person's own, not those of an agent
- * shown because theirs cannot run here. A pick on that agent changes the agent.
+ * or model shown in place of theirs. A pick on that one changes to it.
  */
 function settingsBeforePick(state: ComposerToolbarState): ChatRunSettings {
-  const swapped =
-    state.selection.harnessId !== state.values.selection.harnessId;
-  return buildChatRunSettings(swapped ? state.values : state);
+  return buildChatRunSettings(showsAnotherPick(state) ? state.values : state);
 }
 
 function changedSettings(
@@ -151,9 +150,9 @@ export function commitProfileSelection(
   applyProfileSelection(store, profileId);
   const after = buildChatRunSettings(store.getState());
   state.onExplicitPick?.({
-    // An account picked on an agent shown in place of the person's own picks
-    // that agent too.
-    ...(before.harnessId !== after.harnessId && changedSettings(before, after)),
+    // An account picked on an agent or model shown in place of the person's
+    // own picks that one too.
+    ...(showsAnotherPick(state) && changedSettings(before, after)),
     profileId,
   });
   store.getState().recordAccountPick();
