@@ -1558,6 +1558,7 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
         // Consent belongs to the source chat's person, never to a copy's.
         fromCreator: undefined,
         textAuthor: undefined,
+        writer: undefined,
       };
       return copy;
     }
@@ -1620,6 +1621,7 @@ function neutralPayload(
         occurredAt: undefined,
         fromCreator: undefined,
         textAuthor: undefined,
+        writer: undefined,
       };
       return copy;
     }
