@@ -52,6 +52,7 @@ import {
   holdNext,
   mountEnvPage,
   mountServiceRows,
+  mountServiceRowsOf,
   pagerDutyServiceRow,
   press,
   rereadServices,
@@ -60,7 +61,11 @@ import {
   settled,
   slackServiceRow,
 } from "./environment-connectors-plain-row-support";
-import type { TeamPageHarness } from "./team-configuration-test-support";
+import {
+  personalPoolSource,
+  poolSource,
+  type TeamPageHarness,
+} from "./team-configuration-test-support";
 
 const SWITCH_ON_PATH = `${BASE}/connector-services/pagerduty/webhook/switch-on`;
 const SWITCH_ON_ROUTE = `POST ${SWITCH_ON_PATH}`;
@@ -68,6 +73,7 @@ const MEMBERS_ROUTE = `GET ${BASE}/members`;
 const SWITCH_ON = "Switch on PagerDuty";
 const CONNECTED = "Connected · acme";
 const SWITCHED_OFF = "Webhook switched off in PagerDuty";
+const DELETED = "Webhook deleted in PagerDuty";
 
 function connectedRow(
   statusReason: string | null,
@@ -332,12 +338,9 @@ describe("Switching PagerDuty's webhook on", () => {
       line: "This connector changed. Try again.",
     },
     {
-      refusal: "PagerDuty's refusal",
-      status: 403,
-      body: {
-        code: "connector_provider_refused",
-        reason: "service_permission",
-      },
+      refusal: "a failure",
+      status: 503,
+      body: { code: "connector_unavailable" },
       line: "Couldn't switch the webhook on. Try again.",
     },
   ])(
@@ -368,6 +371,46 @@ describe("Switching PagerDuty's webhook on", () => {
       await pagerDutyRow(CONNECTED);
       await settled(harness);
       expect(screen.queryByText(line)).toBeNull();
+    },
+  );
+
+  it.each([
+    {
+      reason: "webhook_limit",
+      line: "acme already has 10 webhooks, PagerDuty's limit",
+      way: "Open PagerDuty",
+    },
+    {
+      reason: "service_permission",
+      line: "A PagerDuty admin has to connect this",
+      way: "Copy message",
+    },
+  ])(
+    "says PagerDuty's own refusal in the row until the webhook is on ($reason)",
+    async ({ reason, line, way }) => {
+      const { harness, change } = mountPagerDuty(
+        "editor",
+        connectedRow("webhook_deleted"),
+      );
+      harness.cloudResponses.set(SWITCH_ON_ROUTE, () =>
+        jsonAnswer(403, { code: "connector_provider_refused", reason }),
+      );
+      renderPage(harness);
+      await pagerDutyRow(DELETED);
+
+      await press("PagerDuty", SWITCH_ON);
+
+      const refused = await pagerDutyRow(line);
+      await settled(harness);
+      expect(offeredBy(refused)).toEqual([way, SWITCH_ON, "Disconnect"]);
+      expect(screen.queryByText(/Try again/u)).toBeNull();
+
+      change(connectedRow(null));
+      await rereadServices(harness);
+      await pagerDutyRow(CONNECTED);
+      change(connectedRow("webhook_deleted"));
+      await rereadServices(harness);
+      await pagerDutyRow(DELETED);
     },
   );
 });
@@ -567,12 +610,32 @@ describe("The heading over the connectors that can be added", () => {
     },
   );
 
-  it("says Add a connector to an editor, without reading anyone's name", async () => {
-    const harness = mountServiceRows("editor", () => []);
-    renderPage(harness);
+  it.each([
+    { person: "an editor", source: poolSource("editor") },
+    {
+      person: "a member whose role couldn't be read",
+      source: { ...poolSource("viewer"), effectiveRole: null },
+    },
+    {
+      person: "the owner of a Personal that is read-only here",
+      source: {
+        ...personalPoolSource(),
+        environmentId: "env-a",
+        transportReadOnly: true,
+      },
+    },
+  ])(
+    "says Add a connector to $person, and names nobody",
+    async ({ source }) => {
+      const harness = mountServiceRowsOf(source, () => []);
+      harness.cloudResponses.set(MEMBERS_ROUTE, () =>
+        membersAnswer([member("Dana Reed", "admin")]),
+      );
+      renderPage(harness);
 
-    expect(await tilesHeading("Add a connector")).toBeTruthy();
-    await settled(harness);
-    expect(namesReads(harness)).toEqual([]);
-  });
+      expect(await tilesHeading("Add a connector")).toBeTruthy();
+      await settled(harness);
+      expect(namesReads(harness)).toEqual([]);
+    },
+  );
 });

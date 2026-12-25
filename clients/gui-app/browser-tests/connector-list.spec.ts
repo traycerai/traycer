@@ -240,10 +240,20 @@ test("PagerDuty's webhook is switched on from the keyboard on a phone", async ({
   await page.setViewportSize({ width: 390, height: 900 });
   await open(page, "pagerDutyWebhookOff");
   const row = connector(page, "pagerduty");
-  await expect(
-    row.getByText("Webhook switched off in PagerDuty", { exact: true }),
-  ).toBeVisible();
-  await expect(buttonIn(page, "pagerduty", "1 bot")).toBeVisible();
+  const line = row.getByText("Webhook switched off in PagerDuty", {
+    exact: true,
+  });
+  const bots = buttonIn(page, "pagerduty", "1 bot");
+  await expect(line).toBeVisible();
+  await expect(bots).toBeVisible();
+  const [lineBox, botsBox] = [
+    await line.boundingBox(),
+    await bots.boundingBox(),
+  ];
+  // The buttons leave the line the row's whole width.
+  expect(botsBox?.y).toBeGreaterThanOrEqual(
+    (lineBox?.y ?? 0) + (lineBox?.height ?? Number.POSITIVE_INFINITY),
+  );
   for (const button of await row.getByRole("button").all())
     await expect(button).toBeInViewport({ ratio: 1 });
   expect((await ids(rows(page)))[0]).toBe("pagerduty");
@@ -367,6 +377,25 @@ test("focus stays on the row when the connector connects", async ({ page }) => {
 
   await expect(buttonIn(page, "slack", "More for Slack")).toBeVisible();
   await expectFocusIn(page, "slack");
+});
+
+test("a row lights up when its connector has just connected", async ({
+  page,
+}) => {
+  await open(page, "settled");
+  await connectByKeyboard(page, "pagerduty", "PagerDuty");
+
+  await page.evaluate(() => {
+    window.__connectorList?.finish("pagerduty", "acme", 0);
+    window.dispatchEvent(new Event("focus"));
+  });
+
+  const row = connector(page, "pagerduty");
+  await expect(row.getByText("Connected · acme")).toBeVisible();
+  await expect(row).toHaveCSS("animation-name", "connector-row-connected");
+  await expect(connector(page, "slack")).toHaveCSS("animation-name", "none");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(row).toHaveCSS("animation-name", "none");
 });
 
 test("Having trouble? works from the keyboard, and Enter return code puts focus in the field", async ({

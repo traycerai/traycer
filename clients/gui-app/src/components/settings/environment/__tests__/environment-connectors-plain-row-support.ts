@@ -14,6 +14,7 @@ import {
   CONNECTOR_CATALOGUE,
   type ConnectorCatalogueEntry,
 } from "@traycer/protocol/environment/connector-catalogue";
+import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import type {
@@ -406,9 +407,16 @@ export function mountServiceRows(
   role: "editor" | "viewer",
   services: () => readonly EnvironmentConnectorSummary[],
 ): TeamPageHarness {
+  return mountServiceRowsOf(poolSource(role), services);
+}
+
+export function mountServiceRowsOf(
+  source: ConfigurationSource,
+  services: () => readonly EnvironmentConnectorSummary[],
+): TeamPageHarness {
   negotiateMethods(ALL_METHODS);
   const harness = mountSignedInTeamPage(
-    poolSource(role),
+    source,
     handlers({ servers: () => [], hostServers: [] }),
   );
   harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({

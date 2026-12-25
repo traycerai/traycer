@@ -1,3 +1,4 @@
+import { disconnectedFrom } from "@traycer/protocol/environment/connector-list";
 import type {
   ProviderNativeMutateErrorCode,
   ProviderNativeMutateErrorCodeV15,
@@ -121,7 +122,6 @@ export function disconnectTitle(entry: string): string {
  * What a Disconnect costs the place the service is connected in, by the number
  * of bots that stop. Null when none does: there is nothing to say. A number
  * that couldn't be read (`bots` null) is never told as none.
- * PagerDuty's bots go on where they stopped once it is connected again.
  */
 export function disconnectReach(
   { personal, name }: { readonly personal: boolean; readonly name: string },
@@ -130,8 +130,7 @@ export function disconnectReach(
   bots: number | null,
 ): string | null {
   if (bots === 0) return null;
-  const reach =
-    catalogueId === "pagerduty" ? `${entry} until it's connected again` : entry;
+  const reach = disconnectedFrom(entry, catalogueId);
   if (bots === 1) return `1 bot stops working with ${reach}.`;
   if (bots !== null) return `${bots} bots stop working with ${reach}.`;
   return personal

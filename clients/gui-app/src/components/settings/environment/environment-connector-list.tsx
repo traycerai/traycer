@@ -159,7 +159,6 @@ export function EnvironmentConnectorList(props: {
       )}
       {props.offersServices && (tiles.length > 0 || !searched) ? (
         <ConnectorsToAdd
-          canEdit={page.canEdit}
           count={tiles.length}
           category={category}
           onCategory={searched ? null : setCategory}
@@ -208,12 +207,7 @@ export function GithubAlone(props: {
   if (entry === null || props.github.connection.row === undefined) return null;
   const { key, name, row, connect } = entry;
   return row === null ? (
-    <ConnectorsToAdd
-      canEdit={props.page.canEdit}
-      count={1}
-      category={null}
-      onCategory={null}
-    >
+    <ConnectorsToAdd count={1} category={null} onCategory={null}>
       <ConnectorTile
         connector={key}
         name={name}

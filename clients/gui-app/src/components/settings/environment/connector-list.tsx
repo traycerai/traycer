@@ -9,6 +9,7 @@ import { Plus, Search } from "lucide-react";
 import {
   CONNECTOR_CATEGORIES,
   CONNECTOR_LIST_COPY as COPY,
+  peopleToAsk,
 } from "@traycer/protocol/environment/connector-list";
 import { Button } from "@/components/ui/button";
 import {
@@ -16,10 +17,8 @@ import {
   InputGroupAddon,
   InputGroupInput,
 } from "@/components/ui/input-group";
-import {
-  askToAddSentence,
-  useConfigurationCanChangeNames,
-} from "@/hooks/environment/team/can-change-names";
+import { useConfigurationCanChangeNames } from "@/hooks/environment/team/can-change-names";
+import { useIsTeamViewer } from "./configuration-source";
 import { useConnectorFocus } from "./use-connector-focus";
 
 export type ConnectorCategory = (typeof CONNECTOR_CATEGORIES)[number] | null;
@@ -153,18 +152,17 @@ export function YourConnectors(props: {
   );
 }
 
-/** Over the tiles for a person who can't connect them. */
+/** Over the tiles for a Viewer, who can't connect them. */
 function AskToAddHeading(props: { readonly count: number }): ReactNode {
   return (
     <ListHeading
-      title={askToAddSentence(useConfigurationCanChangeNames())}
+      title={COPY.askToAdd(peopleToAsk(useConfigurationCanChangeNames()))}
       count={props.count}
     />
   );
 }
 
 export function ConnectorsToAdd(props: {
-  readonly canEdit: boolean;
   readonly count: number;
   readonly category: ConnectorCategory;
   /** Null while a search looks through every category. */
@@ -172,13 +170,14 @@ export function ConnectorsToAdd(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { category, onCategory } = props;
+  const isViewer = useIsTeamViewer();
   return (
     <div className="flex min-w-0 flex-col gap-2.5">
       <div className="flex min-h-7 flex-wrap items-center gap-x-3.5 gap-y-2">
-        {props.canEdit ? (
-          <ListHeading title={COPY.add} count={props.count} />
-        ) : (
+        {isViewer ? (
           <AskToAddHeading count={props.count} />
+        ) : (
+          <ListHeading title={COPY.add} count={props.count} />
         )}
         {onCategory === null ? null : (
           <div
