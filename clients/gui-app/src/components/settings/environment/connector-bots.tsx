@@ -31,9 +31,8 @@ import {
   AddedBotActions,
   BotActions,
   BotStanding,
-  PagerDutyActivity,
+  PagerDutyStanding,
   PagerDutyWeek,
-  PausedLine,
   ResumeBotButton,
 } from "./pagerduty-bot";
 import { UsageBotMascot } from "./usage-bot-mascot";
@@ -264,11 +263,11 @@ function UsingBot(props: UsingBotProps): ReactNode {
 function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
   const { bot, usedBy, adding } = props;
   const { installKey } = usedBy;
-  const { paused, resuming, failed, resume } = usePausedBot(bot);
+  const pausing = usePausedBot(bot);
+  const { paused, resuming, resume } = pausing;
   const editButton = useRef<HTMLButtonElement>(null);
   // Without the right to change the bot there is no Edit either.
   const mayResume = paused && usedBy.connected && bot.canEdit !== false;
-  const stayedPaused = mayResume && failed;
   const onResume = async (button: HTMLButtonElement): Promise<void> => {
     const goesOn = await resume();
     const { activeElement } = document;
@@ -304,16 +303,14 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
       {added === null ? (
         <>
           <BotStanding>
-            {paused ? (
-              <PausedLine failed={stayedPaused} />
-            ) : (
-              <PagerDutyActivity
-                bot={bot}
-                environmentId={usedBy.environmentId}
-                installKey={installKey}
-                canEdit={props.canEdit}
-              />
-            )}
+            <PagerDutyStanding
+              pausing={pausing}
+              mayResume={mayResume}
+              bot={bot}
+              environmentId={usedBy.environmentId}
+              installKey={installKey}
+              canEdit={props.canEdit}
+            />
           </BotStanding>
           <BotActions>
             {mayResume ? (

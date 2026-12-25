@@ -163,7 +163,8 @@ interface Cloud {
   >;
   readonly week: Pick<ConnectorScopeCounts, "byLevel" | "orMore">;
   readonly refuseCreate: boolean;
-  refuseResume: boolean;
+  /** The triggers that a Resume is refused for. */
+  refuseResume: readonly string[];
   readonly accessEnded: boolean;
   readonly computer: ConnectorUsageBot["computer"] | null;
   /** What a read of the bots waits for. */
@@ -179,7 +180,7 @@ const CLOUD: Cloud = {
   pages: {},
   week: { byLevel: { high: 4, low: 27 } },
   refuseCreate: false,
-  refuseResume: false,
+  refuseResume: [],
   accessEnded: false,
   computer: null,
   held: Promise.resolve(),
@@ -269,11 +270,16 @@ function botClient(cloud: Cloud) {
         case "bindings.state": {
           const { bindingId } = request.write;
           const binding = paused.get(bindingId);
-          if (cloud.refuseResume || binding === undefined)
+          if (cloud.refuseResume.includes(bindingId) || binding === undefined)
             return { kind: "forbidden" };
           paused.delete(bindingId);
-          if (paused.size === 0)
-            cloud.bots = cloud.bots.map(({ paused: _paused, ...bot }) => bot);
+          // As the server has it: beside one that runs, no paused one is named.
+          cloud.bots = cloud.bots.map(({ paused: _paused, ...bot }) => ({
+            ...bot,
+            triggers: bot.triggers?.filter(
+              (line) => !paused.has(line.bindingId),
+            ),
+          }));
           return ok({
             op: "bindings.state",
             binding: { ...binding, paused: request.write.paused },
@@ -746,7 +752,10 @@ describe("a paused PagerDuty bot", () => {
   });
 
   it("says a refused Resume failed, and takes the next press", async () => {
-    const { cloud } = await draw({ bots: [PAUSED], refuseResume: true }, null);
+    const { cloud } = await draw(
+      { bots: [PAUSED], refuseResume: ["binding-a", "binding-b"] },
+      null,
+    );
     const bot = await openBot("PagerDuty");
     const resume = within(bot).getByRole("button", {
       name: "Resume Build bot",
@@ -759,7 +768,7 @@ describe("a paused PagerDuty bot", () => {
     ).toBeTruthy();
     expect(within(bot).queryByText("Paused")).toBeNull();
 
-    cloud.refuseResume = false;
+    cloud.refuseResume = [];
     await userEvent.click(
       within(bot).getByRole("button", { name: "Resume Build bot" }),
     );
@@ -768,6 +777,45 @@ describe("a paused PagerDuty bot", () => {
       expect(within(bot).queryByRole("button", { name: /Resume/u })).toBeNull(),
     );
     expect(within(bot).queryByText("Couldn't resume. Try again.")).toBeNull();
+  });
+
+  it("says that one of its triggers stayed paused, for as long as it does", async () => {
+    const { cloud, harness, server } = await draw(
+      {
+        bots: [{ ...PAUSED, computer: undefined }],
+        refuseResume: ["binding-b"],
+      },
+      null,
+    );
+    const bot = await openBot("PagerDuty");
+    const reads = server.sent("usage.list").length;
+
+    await userEvent.click(
+      within(bot).getByRole("button", { name: "Resume Build bot" }),
+    );
+
+    expect(
+      await within(bot).findByText("Couldn't resume 1 trigger"),
+    ).toBeTruthy();
+    // The next read names the running trigger alone.
+    await waitFor(() => expect(within(bot).getAllByText(LINE)).toHaveLength(1));
+    expect(server.sent("usage.list").length).toBeGreaterThan(reads);
+    expect(within(bot).getByText("Couldn't resume 1 trigger")).toBeTruthy();
+    expect(buttons(bot)).toEqual(["Edit Build bot"]);
+    expect(document.activeElement).toBe(
+      within(bot).getByRole("button", { name: "Edit Build bot" }),
+    );
+
+    // It went on elsewhere, such as in the bot's own list of triggers.
+    cloud.bots = [{ ...PAUSED, paused: undefined, computer: undefined }];
+    await act(() => harness.queryClient.invalidateQueries());
+
+    expect(
+      await within(bot).findByRole("button", {
+        name: `Last incident ${clock(AT)}`,
+      }),
+    ).toBeTruthy();
+    expect(within(bot).queryByText(/Couldn't resume/u)).toBeNull();
   });
 
   it.each([

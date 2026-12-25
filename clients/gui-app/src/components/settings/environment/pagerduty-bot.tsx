@@ -21,6 +21,7 @@ import { useMessageTime } from "@/lib/relative-time";
 import type { AddedTrigger } from "./connector-added-bot";
 import { ConnectorLine } from "./connector-list-row";
 import { ReceivedList } from "./received-list";
+import type { PausedBot } from "./use-paused-bot";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
 const TRY_AN_INCIDENT = "Show me a recent incident you could work on.";
@@ -49,7 +50,7 @@ export function BotActions(props: { readonly children: ReactNode }): ReactNode {
  * Whether incidents reach a bot: its computer is off, the last one, or, before
  * the first, what became of PagerDuty's own test.
  */
-export function PagerDutyActivity(props: {
+function PagerDutyActivity(props: {
   readonly bot: ConnectorUsageBot;
   readonly environmentId: string;
   readonly installKey: string | null;
@@ -74,13 +75,29 @@ export function PagerDutyActivity(props: {
   ) : null;
 }
 
-/** What stands in place of the last incident while a bot is paused. */
-export function PausedLine(props: { readonly failed: boolean }): ReactNode {
-  return props.failed ? (
-    <ConnectorLine tone="failed">Couldn't resume. Try again.</ConnectorLine>
-  ) : (
-    <ConnectorLine tone="plain">Paused</ConnectorLine>
-  );
+/** How a bot stands: paused, or whether incidents reach it. */
+export function PagerDutyStanding(
+  props: ComponentProps<typeof PagerDutyActivity> & {
+    readonly pausing: Pick<PausedBot, "paused" | "failed" | "left">;
+    /** Whether this person is offered to go on. */
+    readonly mayResume: boolean;
+  },
+): ReactNode {
+  const { pausing, mayResume, ...activity } = props;
+  const { paused, failed, left } = pausing;
+  if (paused)
+    return failed && mayResume ? (
+      <ConnectorLine tone="failed">Couldn't resume. Try again.</ConnectorLine>
+    ) : (
+      <ConnectorLine tone="plain">Paused</ConnectorLine>
+    );
+  if (left > 0)
+    return (
+      <ConnectorLine tone="failed">
+        {`Couldn't resume ${left} ${left === 1 ? "trigger" : "triggers"}`}
+      </ConnectorLine>
+    );
+  return <PagerDutyActivity {...activity} />;
 }
 
 export function ResumeBotButton(props: {
