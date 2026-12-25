@@ -12,7 +12,7 @@ import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
 import { useOpenA2AMessagePeer } from "@/hooks/agent/use-open-a2a-message-peer";
 import { cn } from "@/lib/utils";
 import type { SkillChangeWorker } from "@/stores/composer/chat-store";
-import { leastWidthOf } from "./changed-skills";
+import { NAME_ROOM } from "./changed-skills";
 import type {
   SkillChangeStanding,
   SkillHome,
@@ -46,10 +46,7 @@ export function SkillWorkerLink(props: {
       {short}
     </span>
   );
-  const placed = cn(
-    "pointer-events-auto relative shrink-9999",
-    leastWidthOf(short),
-  );
+  const placed = cn("pointer-events-auto relative", NAME_ROOM);
   return (
     <TooltipWrapper
       label={short === name ? null : name}

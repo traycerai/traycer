@@ -136,12 +136,11 @@ interface SkillsSentence {
 }
 
 /**
- * The least of a name a narrow line keeps: the start of a long one, and the
- * whole of one too short to fill that room, which would leave a gap behind it.
+ * The room a name takes in a line: what the other words leave, up to its own
+ * width. It grows from a small start, because a least width to shrink to would
+ * leave a gap behind a shorter name.
  */
-export function leastWidthOf(name: string): string {
-  return name.length < 6 ? "min-w-fit" : "min-w-8";
-}
+export const NAME_ROOM = "min-w-0 max-w-max shrink-0 grow basis-11";
 
 function skillsSentence(skills: readonly ChangedSkill[]): SkillsSentence {
   return skills.length === 1
