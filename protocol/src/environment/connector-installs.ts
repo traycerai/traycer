@@ -42,7 +42,7 @@ export type ConnectorServiceActionSnapshot = z.infer<
 export const connectorInstallDiscordBotSchema = lazySchema(() =>
   z.strictObject({
     waitingId: z.uuid(),
-    botName: z.string().min(1).max(256),
+    botName: z.string().min(1).max(1_000),
   }),
 );
 /** Starts are fenced to the records observed in the combined read. */

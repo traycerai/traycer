@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import { connectorActionInstallSchema } from "./connector-installs";
+import {
+  connectorActionInstallSchema,
+  connectorInstallCallbackResponseReaderSchema,
+  connectorInstallCallbackTargetSchema,
+} from "./connector-installs";
+import { connectorReturnAttemptIdSchema } from "./connector-returns";
 
 /**
  * Two ways into a Discord server that start outside a signed-in Traycer app: a
@@ -11,7 +16,7 @@ import { connectorActionInstallSchema } from "./connector-installs";
 
 /** Signed in. Asking again for the same waiting bot answers the same link. */
 export const DISCORD_ADMIN_LINK_USER_PATH = "/api/user/discord/admin-link";
-/** Without a session: `read`, `start` and `return` below it. */
+/** Without a session: `read`, `start`, `return` and `for-return` below it. */
 export const DISCORD_ADMIN_LINK_PATH = "/api/discord/admin-link";
 /**
  * Without a session, in the browser that started: `start` and `return` below
@@ -22,6 +27,7 @@ export const DISCORD_ADD_APP_PATH = "/api/discord/add-app";
 export const DISCORD_ADD_APP_USER_PATH = "/api/user/discord/add-app";
 
 const name = lazySchema(() => z.string().min(1).max(256));
+const botName = lazySchema(() => z.string().min(1).max(1_000));
 const serverName = lazySchema(() => z.string().min(1).max(100));
 const expiresAtMs = lazySchema(() => z.number().int().positive());
 const discordUrl = lazySchema(() =>
@@ -79,7 +85,7 @@ export const discordAdminLinkCreateSchema = lazySchema(() =>
   z.strictObject({
     environmentId: z.string().min(1).max(255),
     waitingId: z.uuid(),
-    botName: name,
+    botName,
   }),
 );
 export type DiscordAdminLinkCreate = z.infer<
@@ -95,6 +101,29 @@ export const discordAdminLinkSchema = lazySchema(() =>
 );
 export type DiscordAdminLink = z.infer<typeof discordAdminLinkSchema>;
 
+/**
+ * `POST for-return`, for an answer that has `adminMessage`. Only the browser
+ * bound to the attempt may ask, and asking again answers the same link.
+ */
+export const discordAdminLinkForReturnBodySchema = lazySchema(() =>
+  z.strictObject({ attemptId: connectorReturnAttemptIdSchema }),
+);
+export const discordAdminLinkForReturnSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    discordAdminLinkSchema.extend({ kind: z.literal("link") }),
+    refusedSchema,
+  ]),
+);
+export const discordAdminLinkForReturnReaderSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    discordAdminLinkSchema.strip().extend({ kind: z.literal("link") }),
+    refusedReaderSchema,
+  ]),
+);
+export type DiscordAdminLinkForReturn = z.infer<
+  typeof discordAdminLinkForReturnSchema
+>;
+
 export const discordAdminLinkTokenSchema = lazySchema(() =>
   z.strictObject({ token: linkToken }),
 );
@@ -103,7 +132,7 @@ export const discordAdminLinkTokenSchema = lazySchema(() =>
  * name is its email address it is null, never the address.
  */
 const asked = lazySchema(() =>
-  z.strictObject({ botName: name, askedBy: name.nullable() }),
+  z.strictObject({ botName, askedBy: name.nullable() }),
 );
 export const discordAdminLinkReadSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -137,7 +166,13 @@ export type DiscordAdminLinkReturn = z.infer<
 
 /** The server a browser added Traycer to, waiting for its first bot. */
 export const discordAddAppPickSchema = lazySchema(() =>
-  z.strictObject({ kind: z.literal("pick"), serverName, expiresAtMs }),
+  z.strictObject({
+    kind: z.literal("pick"),
+    /** Another tab can hold another server's: the claim names the one shown. */
+    pickId: z.uuid(),
+    serverName,
+    expiresAtMs,
+  }),
 );
 export const discordAddAppReturnSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [discordAddAppPickSchema, refusedSchema]),
@@ -151,7 +186,10 @@ export const discordAddAppReturnReaderSchema = lazySchema(() =>
 export type DiscordAddAppReturn = z.infer<typeof discordAddAppReturnSchema>;
 
 export const discordAddAppClaimSchema = lazySchema(() =>
-  z.strictObject({ environmentId: z.string().min(1).max(255) }),
+  z.strictObject({
+    pickId: z.uuid(),
+    environmentId: z.string().min(1).max(255),
+  }),
 );
 /** `add` with this server follows, for the bot the person picked. */
 export const discordAddAppClaimResponseSchema = lazySchema(() =>
@@ -161,6 +199,8 @@ export const discordAddAppClaimResponseSchema = lazySchema(() =>
       serverId: z.string().regex(/^[1-9]\d{0,19}$/),
       serverName,
       install: connectorActionInstallSchema,
+      /** Whose Connectors page the environment has. */
+      target: connectorInstallCallbackTargetSchema,
     }),
     refusedSchema,
   ]),
@@ -172,6 +212,7 @@ export const discordAddAppClaimResponseReaderSchema = lazySchema(() =>
       serverId: z.string().regex(/^[1-9]\d{0,19}$/),
       serverName,
       install: connectorActionInstallSchema.strip(),
+      target: connectorInstallCallbackResponseReaderSchema.shape.target,
     }),
     refusedReaderSchema,
   ]),

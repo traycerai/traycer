@@ -563,6 +563,11 @@ function browserAnswerShapes(reader: boolean) {
   const retry = shown(
     object({ scheme, attemptId: connectorReturnAttemptIdSchema }),
   );
+  /**
+   * The page can make a message for an admin of the Discord server: `for-return`
+   * of the admin's link. Only for the browser bound to the attempt.
+   */
+  const adminMessage = shown(z.literal(true));
   const refused = object({
     kind: z.literal("refused"),
     code: refusalKey,
@@ -578,9 +583,10 @@ function browserAnswerShapes(reader: boolean) {
     attemptId: connectorReturnAttemptIdSchema.optional(),
     receipt: proofBytes.optional(),
     retry,
+    adminMessage,
     ...names,
   });
-  return { object, label, names, retry, refused };
+  return { object, label, names, retry, adminMessage, refused };
 }
 
 const organizationState = lazySchema(() =>
@@ -664,7 +670,8 @@ export const connectorReturnOutcomeBodySchema = lazySchema(() =>
   z.strictObject({ attemptId: connectorReturnAttemptIdSchema }),
 );
 function outcomeAnswerSchema(reader: boolean) {
-  const { object, label, names, retry, refused } = browserAnswerShapes(reader);
+  const { object, label, names, retry, adminMessage, refused } =
+    browserAnswerShapes(reader);
   return z.discriminatedUnion("kind", [
     object({
       kind: z.enum([
@@ -678,7 +685,7 @@ function outcomeAnswerSchema(reader: boolean) {
         "unknown",
       ]),
     }),
-    object({ kind: z.literal("cancelled"), retry }),
+    object({ kind: z.literal("cancelled"), retry, adminMessage }),
     object({
       kind: z.literal("connected"),
       workspaceLabel: label,
