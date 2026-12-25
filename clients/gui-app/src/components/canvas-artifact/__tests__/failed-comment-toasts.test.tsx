@@ -115,6 +115,7 @@ describe("a failed comment with no pin and no card in the panel", () => {
       commenting: true,
       order: [],
       drawn: { pages: [""], boards: [] },
+      notePages: new Map(),
     });
 
   const restoreBoard = (boards: LiveBoards) =>
@@ -124,6 +125,7 @@ describe("a failed comment with no pin and no card in the panel", () => {
       commenting: true,
       order: [BOARD],
       drawn: { pages: [""], boards: [BOARD] },
+      notePages: new Map(),
     });
 
   /** Time passing with the pages answering, so they stay up and are measured. */
@@ -318,6 +320,7 @@ describe("a failed comment with no pin and no card in the panel", () => {
       ...view,
       order,
       drawn: { pages: [""], boards: drawn },
+      notePages: new Map(),
     });
     await wait(RAISED_MS);
 
@@ -357,13 +360,14 @@ describe("a failed comment with no pin and no card in the panel", () => {
         commenting: true,
         order: [BOARD],
         drawn: { pages, boards: [BOARD] },
+        notePages: new Map(),
       });
     drawPages(["flow"]);
     session.answer = (request) => ({
       threadId: request.ids?.threadId ?? "",
       commentId: "another-comment",
     });
-    await boards.commentOnSpot("flow", "Needs attention");
+    await boards.commentOnSpot("flow", "Needs attention", null);
     await boards.until(() =>
       expect(
         Object.values(
@@ -378,6 +382,53 @@ describe("a failed comment with no pin and no card in the panel", () => {
     await wait(RAISED_MS);
 
     expect(onlyToast().textContent).toContain(UNCONFIRMED);
+  });
+
+  it("has no toast for a comment on a drawn item wherever the item is, and one only while it is deleted", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    /** A canvas with these pages, and the item on one of them or deleted. */
+    const draw = (pages: readonly string[], itemPage: string | null) =>
+      boards.setCanvasView({
+        play: false,
+        playedBoard: null,
+        commenting: true,
+        order: [BOARD],
+        drawn: { pages, boards: [BOARD] },
+        notePages: new Map(itemPage === null ? [] : [["box", itemPage]]),
+      });
+    draw(["flow", "details"], "flow");
+    session.answer = (request) => ({
+      threadId: request.ids?.threadId ?? "",
+      commentId: "another-comment",
+    });
+    await boards.commentOnSpot("flow", "Needs attention", {
+      noteId: "box",
+      quote: "rectangle",
+    });
+    await boards.until(() =>
+      expect(
+        Object.values(
+          usePendingCommentStore.getState().byEpicId[EPIC_ID] ?? {},
+        ).map(({ status }) => status.state),
+      ).toEqual(["failed"]),
+    );
+    await wait(QUIET_MS);
+    expect(toasts()).toEqual([]);
+
+    // Deleted, with the page the comment was made on still there.
+    draw(["flow", "details"], null);
+    await wait(RAISED_MS);
+    expect(onlyToast().textContent).toContain(UNCONFIRMED);
+
+    // Undoing the delete puts the item back.
+    draw(["flow", "details"], "flow");
+    await wait(QUIET_MS);
+    expect(toasts()).toEqual([]);
+
+    // Moved to another page, and the one the comment was made on removed.
+    draw(["details"], "details");
+    await wait(QUIET_MS);
+    expect(toasts()).toEqual([]);
   });
 
   it("has no toast for a comment with a pin while another tab covers the canvas, nor once it is back", async () => {

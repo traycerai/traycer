@@ -1,13 +1,15 @@
 import { z } from "zod";
 import { recordValue, stringValue } from "../guards";
 import { LONG_PRESS_DELAY_MS } from "./desktop-touch-gestures";
+import { DragLine } from "./drag-line";
 import { REST_MS } from "./embed-scroll";
 import { SCROLL_ROOM, sureWay, type SureWay } from "./page-scroll-room";
-import type {
-  DesktopTouchInput,
-  DesktopTouchPlan,
-  DesktopTouchPoint,
-  DesktopTouchViewportMetrics,
+import {
+  wheelScaleOf,
+  type DesktopTouchInput,
+  type DesktopTouchPlan,
+  type DesktopTouchPoint,
+  type DesktopTouchViewportMetrics,
 } from "./desktop-touch-frames";
 
 const DRAG_WORLD = "traycerDesktopZoomedDrag";
@@ -93,7 +95,9 @@ interface WheelAim {
   /** Outside the page, so neither the page nor a list in it hears the wheel. */
   readonly x: number;
   readonly y: number;
-  readonly guestScale: number;
+  readonly wheelScale: number;
+  /** The way a `touch-action` under the finger keeps the page from going. */
+  readonly locked: "x" | "y" | null;
 }
 
 /**
@@ -132,7 +136,7 @@ interface ZoomedDrag {
   /** Taken back from there, the page would glide backwards from a lift. */
   endsCancelled: boolean;
   farthest: number;
-  last: Point;
+  readonly line: DragLine;
   /** The same place as the phone sent it. */
   lastSent: DesktopTouchPoint;
   aim: WheelAim | null;
@@ -197,29 +201,44 @@ const IS_REFUSED = String.raw`globalThis.traycerZoomedDrag.moveHeard.then(() => 
  * it is certain that all of it hands the drag on to the tab's own page, "outer"
  * when to a page of another process, and "page" for anything else: Chromium
  * then keeps the drag. `sureHosts` are the elements known to hide nothing.
- * Also whether the way began on a slider.
+ * Also whether the way began on a slider, and which axis a `touch-action` locks.
  */
 const JUDGE_DRAG = String.raw`function (fingerX, fingerY, watched, sureHosts) {
-  const kept = { verdict: "page", isOnSlider: false };
+  const kept = { verdict: "page", isOnSlider: false, locked: null };
   if (watched && globalThis.traycerZoomedDrag?.refused !== false) return kept;
   // What such an element shows is not in this page.
   if (watched && ["iframe", "frame", "embed", "object", "fencedframe"].includes(this.localName)) return kept;
   if (watched) globalThis.traycerZoomedDrag.awaitMove();
   ${SCROLL_ROOM}
-  const least = Math.max(Math.abs(fingerX), Math.abs(fingerY)) / 2;
-  const ways = [[true, fingerY], [false, fingerX]].filter(([, by]) => Math.abs(by) >= least);
+  // Chromium asks a touch-action for the longer way only, and scrolls the
+  // shorter one along unless that is refused. A box with room that way gets the
+  // drag when the two are nearly as long, even if it then may not scroll.
+  const isSideways = Math.abs(fingerX) > Math.abs(fingerY);
+  const [longer, shorter] = isSideways ? [fingerX, fingerY] : [fingerY, fingerX];
+  const isSlanted = Math.abs(longer) <= Math.abs(shorter) * 1.25;
+  // A touch-action has no say on a way that a box inside it scrolls, nor on what
+  // a frame inside it shows.
+  const freed = new Set(watched ? [] : [true, false]);
+  const refused = new Set();
   let page = null, isOnSlider = false;
   for (let node = this; node; node = outOf(node)) {
     const host = unsureHost(node);
     if (host && !sureHosts.includes(host)) return kept;
     page = node.nodeType === 9 ? node : null;
+    if (page) freed.add(true).add(false);
     if (node.nodeType !== 1) continue;
     const view = node.ownerDocument.defaultView;
-    if (!view || ways.some(([vertical, by]) => mayKeep(node, view, vertical, by < 0))) return kept;
+    if (!view) return kept;
+    const style = view.getComputedStyle(node);
+    const refuses = (vertical, forward) => !freed.has(vertical) && !takesPan(style, vertical, forward);
+    if (refuses(!isSideways, longer < 0) || mayKeep(node, view, !isSideways, longer < 0)) return kept;
+    for (const forward of [true, false]) if (refuses(isSideways, forward)) refused.add(forward);
+    if (isSlanted && mayKeep(node, view, isSideways, shorter < 0)) return kept;
+    for (const vertical of [true, false]) if (["auto", "scroll"].includes(flowOf(node, view, vertical))) freed.add(vertical);
     isOnSlider ||= node.localName === "input" && node.type === "range";
   }
   if (!page?.defaultView) return kept;
-  return { verdict: page.defaultView === page.defaultView.top ? "top" : "outer", isOnSlider };
+  return { verdict: page.defaultView === page.defaultView.top ? "top" : "outer", isOnSlider, locked: refused.size < 2 ? null : isSideways ? "y" : "x" };
 }`;
 
 const judgementSchema = z.object({
@@ -227,11 +246,12 @@ const judgementSchema = z.object({
     value: z.object({
       verdict: z.enum(["page", "top", "outer"]),
       isOnSlider: z.boolean(),
+      locked: z.enum(["x", "y"]).nullable(),
     }),
   }),
 });
 type Judgement = z.infer<typeof judgementSchema>["result"]["value"];
-const KEPT: Judgement = { verdict: "page", isOnSlider: false };
+const KEPT: Judgement = { verdict: "page", isOnSlider: false, locked: null };
 const refusedSchema = z.object({ result: z.object({ value: z.boolean() }) });
 
 /**
@@ -393,16 +413,12 @@ export class DesktopZoomedDrag {
       if (finger === null || lastSent === undefined) return;
       drag.lastSent = lastSent;
       if (drag.velocity !== null) sampleVelocity(drag.velocity, finger, at);
-      const { last } = drag;
-      // Set first: the finger goes on while the page answers for the cancel.
-      drag.last = finger;
+      // Told first: the finger goes on while the page answers for the cancel.
+      const step = drag.line.moveTo(finger);
       if (drag.phase === "judging" && lastSent === drag.judgedAt)
         await this.takeUnlessRefused(drag, finger, at);
       else if (drag.phase === "taken" && drag.aim !== null)
-        this.scrollBy(drag.aim, {
-          x: last.x - finger.x,
-          y: last.y - finger.y,
-        });
+        this.scrollBy(drag.aim, { x: -step.x, y: -step.y });
       return;
     }
     if (plan.nextContactCount > 0) return;
@@ -453,7 +469,7 @@ export class DesktopZoomedDrag {
       isAnswerLate: false,
       endsCancelled: false,
       farthest: 0,
-      last: finger,
+      line: new DragLine(finger),
       lastSent,
       aim: null,
       shownScale: 1,
@@ -495,14 +511,18 @@ export class DesktopZoomedDrag {
     if (
       drag.aim === null ||
       !(drag.shownScale > 0) ||
-      drag.aim.guestScale >= FULL_SIZE ||
+      drag.aim.wheelScale >= FULL_SIZE ||
       this.isLongPress(drag)
     ) {
       this.leaveWithPage(drag);
       return input;
     }
     const way = { x: finger.x - drag.start.x, y: finger.y - drag.start.y };
-    const isHandedOn = await this.inTime(drag, this.isHandedOn(drag, way));
+    drag.line.moveTo(finger);
+    const isHandedOn = await this.inTime(
+      drag,
+      this.isHandedOn(drag, drag.line.way),
+    );
     if (!this.isJudging(drag)) return input;
     if (isHandedOn !== true) {
       this.leaveWithPage(drag);
@@ -545,10 +565,8 @@ export class DesktopZoomedDrag {
       0,
       1 - JUDGE_AFTER_DIP / distance(finger, drag.start),
     );
-    this.scrollBy(aim, {
-      x: (drag.start.x - finger.x) * left,
-      y: (drag.start.y - finger.y) * left,
-    });
+    const { way } = drag.line;
+    this.scrollBy(aim, { x: -way.x * left, y: -way.y * left });
     // Not after that is answered: a lift would get past the steps that wait.
     drag.judged.resolve();
     await ended;
@@ -692,6 +710,8 @@ export class DesktopZoomedDrag {
     for (const [index, way] of ((await drag.ways) ?? []).entries()) {
       judged = await this.judgeAlong(way, travel, index === 0);
       drag.isOnSlider ||= judged.isOnSlider;
+      if (judged.locked !== null && drag.aim !== null)
+        drag.aim = { ...drag.aim, locked: judged.locked };
       if (judged.verdict !== "outer") break;
     }
     return judged.verdict === "top";
@@ -755,8 +775,8 @@ export class DesktopZoomedDrag {
 
   private scrollBy(aim: WheelAim, travel: Point): void {
     this.owed = {
-      x: this.owed.x + travel.x * aim.guestScale,
-      y: this.owed.y + travel.y * aim.guestScale,
+      x: aim.locked === "x" ? 0 : this.owed.x + travel.x * aim.wheelScale,
+      y: aim.locked === "y" ? 0 : this.owed.y + travel.y * aim.wheelScale,
     };
     if (!this.isSending) void this.sendOwed(aim);
   }
@@ -790,8 +810,9 @@ export class DesktopZoomedDrag {
       liftedAt - velocity.at > FINGER_REST_MS
     )
       return;
-    const perMsX = velocity.perMsX / covered;
-    const perMsY = velocity.perMsY / covered;
+    const kept = [aim.locked, drag.line.keptFrom];
+    const perMsX = kept.includes("x") ? 0 : velocity.perMsX / covered;
+    const perMsY = kept.includes("y") ? 0 : velocity.perMsY / covered;
     if (Math.hypot(perMsX, perMsY) < GLIDE_LAUNCH_DIP_PER_MS) return;
     const glide: Glide = {
       startedAt: this.port.now(),
@@ -901,7 +922,8 @@ function wheelAim(
   return {
     x: outside(viewport.clientWidth),
     y: outside(viewport.clientHeight),
-    guestScale,
+    wheelScale: wheelScaleOf(guestScale),
+    locked: null,
   };
 }
 
