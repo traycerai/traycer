@@ -143,6 +143,7 @@ import {
 } from "@/stores/epics/left-panel-store";
 import { type LeftPanelId, type RailPanelId } from "@/lib/left-panel-ids";
 import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
+import { useOpenPanelSearch } from "@/components/epic-canvas/sidebar/use-open-panel-search";
 import {
   useLayoutRail,
   usePanelVisibilityOverrides,
@@ -224,7 +225,6 @@ import {
   type EpicNodeKind,
 } from "@/lib/artifacts/node-display";
 import { useArtifactSearchAvailable } from "@/components/epic-canvas/sidebar/artifact-search-availability";
-import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
 import {
   usePanelHeaderMenuOpen,
   usePanelHeaderMenuStore,
@@ -2423,7 +2423,7 @@ function useHeaderMenu(
 } {
   const open = usePanelHeaderMenuOpen(tabId, panelId, "more");
   const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
-  const openSearch = usePanelHeaderSearchStore((state) => state.openSearch);
+  const openSearch = useOpenPanelSearch(tabId, panelId);
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
       setMenuOpen(tabId, panelId, "more", nextOpen);
@@ -2436,7 +2436,7 @@ function useHeaderMenu(
   // its trigger, taking the caret out of the search input.
   const openPanelSearch = useCallback(() => {
     setMenuOpen(tabId, panelId, "more", false);
-    openSearch(tabId, panelId, "");
+    openSearch();
   }, [openSearch, panelId, setMenuOpen, tabId]);
   return { open, handleOpenChange, openPanelSearch };
 }
@@ -2559,11 +2559,8 @@ function IndexedArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
   const active = useArtifactIndexSession();
   const role = useEpicPermissionRole();
   const connection = useEpicConnectionStatus();
-  const folded = use(PanelSectionFoldedContext);
   if (index === null || active !== index.session) return null;
-  // A panel standing alone keeps its selection while folded, so its controls
-  // wait for the rows they act on to be drawn again.
-  if (index.state.active && !folded) return <SidebarBulkSelectionActions />;
+  if (index.state.active) return <SidebarBulkSelectionActions />;
   return (
     <ArtifactHeaderActions
       {...props}
