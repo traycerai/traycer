@@ -26,6 +26,7 @@ describe("useCloudDraftListsFollowChanges", () => {
   const stops: Array<() => void> = [];
 
   beforeEach(() => {
+    vi.useFakeTimers();
     visibility = "visible";
     vi.spyOn(document, "visibilityState", "get").mockImplementation(
       () => visibility,
@@ -43,6 +44,7 @@ describe("useCloudDraftListsFollowChanges", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     cleanup();
     for (const stop of stops.splice(0)) stop();
     cloudDraftChanges.setStreamClient(null, null);
@@ -124,16 +126,6 @@ describe("useCloudDraftListsFollowChanges", () => {
       };
       unsubscribe = queryClient.getQueryCache().subscribe(check);
       check();
-    });
-  }
-
-  /**
-   * The hook gives no handle on what it does after a read's answer. That is
-   * promise work alone, and all of it is done before a timer runs.
-   */
-  function afterReadAnswers(): Promise<void> {
-    return new Promise((resolve) => {
-      setTimeout(resolve, 0);
     });
   }
 
@@ -240,11 +232,11 @@ describe("useCloudDraftListsFollowChanges", () => {
       expect(read).toHaveBeenCalledTimes(1);
 
       first.resolve(["first"]);
-      await afterReadAnswers();
+      await vi.advanceTimersByTimeAsync(0);
       expect(read).toHaveBeenCalledTimes(2);
       second.resolve(["second"]);
       await fetchesSettled();
-      await afterReadAnswers();
+      await vi.advanceTimersByTimeAsync(0);
 
       expect(read).toHaveBeenCalledTimes(2);
       expect(observer.getCurrentResult().data).toEqual(["second"]);
@@ -303,7 +295,7 @@ describe("useCloudDraftListsFollowChanges", () => {
 
     await fetchesSettled();
     expect(observer.getCurrentResult().isError).toBe(true);
-    await afterReadAnswers();
+    await vi.advanceTimersByTimeAsync(0);
     expect(read).toHaveBeenCalledTimes(1);
 
     hook.rerender({ active: false });
@@ -323,7 +315,7 @@ describe("useCloudDraftListsFollowChanges", () => {
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
 
     change(1);
-    await afterReadAnswers();
+    await vi.advanceTimersByTimeAsync(0);
     expect(pool).not.toHaveBeenCalled();
     expect(directory).not.toHaveBeenCalled();
 
