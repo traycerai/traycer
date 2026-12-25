@@ -380,7 +380,9 @@ function answerSide(requestId: string, authorship: Authorship): Side {
 /**
  * The member id of whoever answered a request settled `by` a role, when that
  * is someone other than the viewer: empty for a member the chat cannot name,
- * and `null` where the answer reads as the viewer's.
+ * and `null` where the answer reads as the viewer's. A chat on a team's
+ * computer belongs to the environment (`env_`), where each member answers as
+ * the owner, so that role rules no viewer out.
  */
 export function otherAnswererOf(
   by: ChatRequestSettlement["by"] | null,
@@ -391,6 +393,7 @@ export function otherAnswererOf(
 ): string | null {
   const { viewerUserId, ownerUserId } = people;
   if (ownerUserId === null || viewerUserId === null) return null;
+  if (ownerUserId.startsWith("env_")) return null;
   if (by === "owner" && ownerUserId !== viewerUserId) return ownerUserId;
   return by === "member" && ownerUserId === viewerUserId ? "" : null;
 }
@@ -425,7 +428,10 @@ function rowSettlements(
   return settlements;
 }
 
-/** Whether a row the list holds is another person's message. */
+/**
+ * Whether a row the list holds is another person's message. A line saying what
+ * happened in a place outside is nobody's.
+ */
 function isOtherPersonRow(
   row: TranscriptListRow,
   authorship: Authorship,
@@ -433,6 +439,7 @@ function isOtherPersonRow(
   return (
     row.kind === "hydrated" &&
     row.model.role === "user" &&
+    !isExternalNoteLine(row.model) &&
     personSide(row.model, authorship) !== "you"
   );
 }

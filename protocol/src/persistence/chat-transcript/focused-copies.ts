@@ -1910,6 +1910,7 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
           payload.webhook === undefined
             ? undefined
             : webhookRequestCopy(payload.webhook),
+        writer: undefined,
         deliveryId: payload.deliveryId,
         place:
           payload.place === undefined
@@ -1989,6 +1990,7 @@ function neutralPayload(
         fromCreator: undefined,
         textAuthor: undefined,
         webhook: undefined,
+        writer: undefined,
         deliveryId: undefined,
         place: undefined,
         note: undefined,

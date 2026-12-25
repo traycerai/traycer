@@ -797,6 +797,14 @@ describe("focused-copies external person records", () => {
         late: true,
         fromCreator: true,
         textAuthor: { displayName: "Mallory", standing: "outside" },
+        writer: {
+          person: "per_ana",
+          username: "PRIVATE-U",
+          service: { kind: "said", line: "PRIVATE-L" },
+          answer: { value: "yes", at: "2026-12-20T10:00:00.000Z" },
+          approvedOnly: true,
+          place: { title: "PRIVATE-T", url: "https://example.com/PRIVATE-P" },
+        },
         ...(withOccurredAt ? { occurredAt: 1700000000000 } : {}),
       },
     });
@@ -813,8 +821,9 @@ describe("focused-copies external person records", () => {
       late: false,
       occurredAt: 1700000000000,
     });
-    expect(JSON.stringify(copy)).not.toContain("PRIVATE-D");
+    expect(JSON.stringify(copy)).not.toContain("PRIVATE-");
     expect(JSON.stringify(copy)).not.toContain("fromCreator");
+    expect(JSON.stringify(copy)).not.toContain("writer");
   });
 
   it("copies a webhook's request drawing whole, sharing none of it", () => {
