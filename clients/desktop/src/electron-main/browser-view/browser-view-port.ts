@@ -329,6 +329,8 @@ export interface BrowserViewWebContents {
   /** Set only while this guest holds its window's keyboard focus. */
   readonly focusedFrame: BrowserViewFocusedFrame | null;
   readonly mainFrame?: WebFrameMain | null;
+  /** The page of the window that shows this guest. */
+  readonly hostWebContents?: object | null;
   readonly navigationHistory: BrowserViewNavigationHistory | undefined;
   /** Whether a key the page leaves runs the window's menu items: Electron's. */
   setIgnoreMenuShortcuts(ignore: boolean): void;

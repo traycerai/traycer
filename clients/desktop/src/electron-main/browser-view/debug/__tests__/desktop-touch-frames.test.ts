@@ -18,6 +18,7 @@ import {
   type DesktopTouchEmbed,
 } from "../desktop-touch-frames";
 import { TouchFingers, UNUSED_TOUCH_ID } from "../touch-fingers";
+import { WindowTouch } from "../window-touch";
 import {
   FakeWebContents,
   type RecordedCommand,
@@ -675,6 +676,7 @@ function framesOverOneOopif() {
     answerTouchSwitch: (_enabled: boolean): Promise<unknown> =>
       Promise.resolve({}),
   };
+  const window = new WindowTouch();
   const frames = new DesktopTouchFrames({
     embedZoom: () => 1,
     send: async (method, params, sessionId) => {
@@ -719,6 +721,8 @@ function framesOverOneOopif() {
     }),
     isPageChanging: () => page.changing,
     embedAt: () => Promise.resolve(page.embed),
+    windowTouch: () => window,
+    settleTouch: () => undefined,
   });
   return { frames, sent, page };
 }
@@ -737,6 +741,21 @@ function childTouchSwitches(commands: readonly RecordedCommand[]) {
     }));
 }
 
+/**
+ * Runs the immediates that the touch settling waits on, up to three in a row.
+ * The fake clock puts one made during a tick a millisecond ahead, out of reach
+ * of an advance by zero.
+ */
+async function letChromiumReturn(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(3);
+}
+
+async function letMicrotasksRun(): Promise<void> {
+  for (let turn = 0; turn < 30; turn += 1) {
+    await Promise.resolve();
+  }
+}
+
 describe("DesktopTouchFrames", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -748,6 +767,7 @@ describe("DesktopTouchFrames", () => {
     await harness.ready();
     harness.webContents.debugger.commands.length = 0;
 
+    const window = new WindowTouch();
     const frames = new DesktopTouchFrames({
       embedZoom: () => 1,
       send: async (method, params, sessionId) => {
@@ -762,6 +782,8 @@ describe("DesktopTouchFrames", () => {
       frameSession: (frameId) => attachedFrameSession(harness, frameId),
       isPageChanging: () => false,
       embedAt: () => Promise.resolve(null),
+      windowTouch: () => window,
+      settleTouch: () => undefined,
     });
 
     // Touch on border inset of oopif-a (x=25 inside borderBox [20..300], left of content [30..290]) stays on top.
@@ -1195,6 +1217,617 @@ describe("DesktopTouchFrames", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(harness.session.isTouchBusy()).toBe(false);
     release();
+  });
+
+  describe("a renewal with a finger the page has not let go of", () => {
+    /** A point of the tab's own page, and one of the first embedded page. */
+    const OWN = { id: 1, x: 100, y: 600 };
+    const EMBEDDED = { id: 1, x: 100, y: 260 };
+
+    const isTouchStep = (command: RecordedCommand): boolean =>
+      command.method === "Input.dispatchTouchEvent";
+
+    /** Matching commands reach the page and go unanswered until `release`. */
+    function silence(
+      harness: TouchSceneHarness,
+      matches: (command: RecordedCommand) => boolean,
+    ): () => void {
+      const released = Promise.withResolvers<void>();
+      const run = harness.webContents.debugger.sendCommand;
+      harness.webContents.debugger.sendCommand = async (
+        method,
+        params,
+        sessionId,
+      ) => {
+        const answer = await run(method, params, sessionId);
+        if (matches({ method, params, sessionId })) await released.promise;
+        return answer;
+      };
+      return released.resolve;
+    }
+
+    /** The tab's own page no longer says its size, until `release`. */
+    const silenceSize = (harness: TouchSceneHarness): (() => void) =>
+      silence(
+        harness,
+        ({ method, sessionId }) =>
+          method === "Page.getLayoutMetrics" && sessionId === undefined,
+      );
+
+    /** How `work` has ended so far; empty while it is still waiting. */
+    function outcomeOf(work: Promise<unknown>): readonly string[] {
+      const outcome: string[] = [];
+      void work.then(
+        () => outcome.push("fulfilled"),
+        () => outcome.push("rejected"),
+      );
+      return outcome;
+    }
+
+    const PHONE_SIZE = {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2.5,
+      scale: 1,
+      boxScale: 1,
+    };
+
+    const sizeCommands = (harness: TouchSceneHarness) =>
+      harness.webContents.debugger.commands.filter(
+        ({ method }) =>
+          method === "Emulation.setDeviceMetricsOverride" ||
+          method === "Emulation.clearDeviceMetricsOverride",
+      );
+
+    /** The tab's page hangs: it answers neither a touch step nor its size. */
+    function hang(harness: TouchSceneHarness) {
+      const step = harness.holdAnswer(isTouchStep);
+      const answerSize = silenceSize(harness);
+      return { answerStep: step.release, answerSize };
+    }
+
+    async function fingerDown(point: typeof OWN) {
+      const harness = new TouchSceneHarness(twoOopifScenes());
+      const release = await harness.ready();
+      vi.useFakeTimers();
+      await harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [point]),
+      );
+      const detach = vi.spyOn(harness.webContents.debugger, "detach");
+      const attach = vi.spyOn(harness.webContents.debugger, "attach");
+      harness.webContents.debugger.commands.length = 0;
+      const sent = () =>
+        harness.touchCommands().map(({ sessionId, params }) => ({
+          sessionId,
+          type: params["type"],
+        }));
+      return { harness, release, detach, attach, sent };
+    }
+
+    it("keeps the connection, and every lease waiting, until the tab's page has answered the cancel", async () => {
+      const { harness, release, detach, attach, sent } = await fingerDown(OWN);
+      const page = hang(harness);
+
+      harness.session.renewAttachment();
+      const full = harness.session.acquire();
+      const bare = harness.session.acquireBare();
+      const settled: string[] = [];
+      const fullReady = full.ready().then(() => settled.push("full"));
+      const bareReady = bare.ready().then(() => settled.push("bare"));
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(sent()).toEqual([{ sessionId: undefined, type: "touchCancel" }]);
+      expect(detach).not.toHaveBeenCalled();
+      expect(attach).not.toHaveBeenCalled();
+      expect(settled).toEqual([]);
+      expect(harness.session.isReady()).toBe(false);
+
+      page.answerStep();
+      await Promise.all([fullReady, bareReady]);
+
+      expect(detach).toHaveBeenCalledTimes(1);
+      expect(attach).toHaveBeenCalledTimes(1);
+      expect(harness.session.isReady()).toBe(true);
+      full.release();
+      bare.release();
+      release();
+    });
+
+    it("waits for the answer to a lift, and sends no further touch step", async () => {
+      const { harness, release, detach, sent } = await fingerDown(OWN);
+      const answer = harness.holdAnswer(isLift);
+      const lift = harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchEnd", []),
+      );
+      await answer.reached;
+      silenceSize(harness);
+
+      harness.session.renewAttachment();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(sent()).toEqual([{ sessionId: undefined, type: "touchEnd" }]);
+      expect(detach).not.toHaveBeenCalled();
+
+      answer.release();
+      await lift;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(detach).toHaveBeenCalledTimes(1);
+      release();
+    });
+
+    it.each([
+      { silent: "an embedded page", point: EMBEDDED, frameId: "oopif-a" },
+      { silent: "the touch step alone", point: OWN, frameId: null },
+    ])(
+      "renews 500 ms after the tab's page answers, when $silent does not",
+      async ({ point, frameId }) => {
+        const { harness, release, detach, attach, sent } =
+          await fingerDown(point);
+        const sessionId =
+          frameId === null ? undefined : harness.sessionByFrameId.get(frameId);
+        harness.holdAnswer(isTouchStep);
+
+        harness.session.renewAttachment();
+        await vi.advanceTimersByTimeAsync(499);
+
+        expect(sent()).toEqual([{ sessionId, type: "touchCancel" }]);
+        expect(detach).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(detach).toHaveBeenCalledTimes(1);
+        expect(attach).toHaveBeenCalledTimes(1);
+        release();
+      },
+    );
+
+    it("counts the 500 ms from the page's answer, however late that comes", async () => {
+      const { harness, release, detach } = await fingerDown(OWN);
+      const page = hang(harness);
+
+      harness.session.renewAttachment();
+      await vi.advanceTimersByTimeAsync(60_000);
+      page.answerSize();
+      await vi.advanceTimersByTimeAsync(499);
+
+      expect(detach).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(detach).toHaveBeenCalledTimes(1);
+      release();
+    });
+
+    it("renews as soon as an embedded page answers", async () => {
+      const { harness, release, detach, attach } = await fingerDown(EMBEDDED);
+      const answer = harness.holdAnswer(isTouchStep);
+
+      harness.session.renewAttachment();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(detach).not.toHaveBeenCalled();
+      answer.release();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(detach).toHaveBeenCalledTimes(1);
+      expect(attach).toHaveBeenCalledTimes(1);
+      release();
+    });
+
+    it("renews once for two resets, and never sends input issued between them", async () => {
+      const { harness, release, detach } = await fingerDown(OWN);
+      const page = hang(harness);
+
+      harness.session.renewAttachment();
+      const issuedAt = harness.session.inputResetCount();
+      harness.session.renewAttachment();
+      page.answerStep();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(detach).toHaveBeenCalledTimes(1);
+      await expect(
+        harness.session.dispatchAround(
+          ROOT_TARGET,
+          {
+            kind: "cdpDispatchMouseEvent",
+            type: "mouseMoved",
+            x: 100,
+            y: 600,
+            button: "none",
+            clickCount: null,
+            deltaX: null,
+            deltaY: null,
+          },
+          issuedAt,
+          (send) => send(1),
+          () => null,
+        ),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: {
+          kind: "not_attached",
+          message: "The tab's input was reset before this was sent.",
+        },
+      });
+      expect(
+        harness.webContents.debugger.commands.filter(
+          ({ method }) => method === "Input.dispatchMouseEvent",
+        ),
+      ).toEqual([]);
+      release();
+    });
+
+    it("hands the tab back on the new connection, not on the one about to go", async () => {
+      const { harness, release } = await fingerDown(OWN);
+      await harness.session.setTouchEmulation(true);
+      const { commands } = harness.webContents.debugger;
+      commands.length = 0;
+      let sentBeforeAttach: number | null = null;
+      harness.webContents.debugger.onAttach = () => {
+        sentBeforeAttach = commands.length;
+      };
+      const handBackSteps = (from: readonly RecordedCommand[]) =>
+        from
+          .filter(
+            ({ method, params }) =>
+              method === "Emulation.setPageScaleFactor" ||
+              (method === "Emulation.setTouchEmulationEnabled" &&
+                params["enabled"] === false),
+          )
+          .map(({ method }) => method);
+      const page = hang(harness);
+
+      harness.session.renewAttachment();
+      const handBack = harness.session.resetTouchViewport();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(handBackSteps(commands)).toEqual([]);
+
+      page.answerStep();
+      await handBack;
+
+      expect(sentBeforeAttach).not.toBeNull();
+      expect(handBackSteps(commands.slice(0, sentBeforeAttach ?? 0))).toEqual(
+        [],
+      );
+      expect(handBackSteps(commands.slice(sentBeforeAttach ?? 0))).toEqual([
+        "Emulation.setPageScaleFactor",
+        "Emulation.setTouchEmulationEnabled",
+      ]);
+      release();
+    });
+
+    it("stops waiting for the page once the last lease is released, then attaches by itself, asks the page, ends the finger, and detaches", async () => {
+      const harness = new TouchSceneHarness(twoOopifScenes());
+      const lease = harness.session.acquire();
+      await lease.ready();
+      vi.useFakeTimers();
+      await harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN]),
+      );
+      const page = hang(harness);
+      const detach = vi.spyOn(harness.webContents.debugger, "detach");
+      const attach = vi.spyOn(harness.webContents.debugger, "attach");
+      harness.session.renewAttachment();
+      const held = Promise.allSettled([lease.ready()]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(detach).not.toHaveBeenCalled();
+
+      harness.webContents.debugger.commands.length = 0;
+      lease.release();
+      await letChromiumReturn();
+
+      await expect(held).resolves.toMatchObject([{ status: "fulfilled" }]);
+      expect(detach).toHaveBeenCalledTimes(1);
+      expect(attach).toHaveBeenCalledTimes(1);
+      expect(
+        harness.webContents.debugger.commands.map(({ method }) => method),
+      ).toEqual(["Page.getLayoutMetrics"]);
+      expect(harness.touchCommands()).toEqual([]);
+
+      page.answerSize();
+      page.answerStep();
+      await letChromiumReturn();
+      await harness.webContents.debugger.until(
+        () => !harness.webContents.debugger.isAttached(),
+      );
+
+      expect(
+        harness.touchCommands().map(({ params }) => params["type"]),
+      ).toEqual([
+        "touchStart",
+        "touchEnd",
+        "touchEnd",
+        "touchEnd",
+        "touchEnd",
+        "touchCancel",
+      ]);
+      expect(detach).toHaveBeenCalledTimes(2);
+      expect(attach).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      {
+        how: "someone else detaches the debugger",
+        end: (harness: TouchSceneHarness) =>
+          harness.webContents.debugger.emitDetach("target closed"),
+        waiting: "fulfilled",
+        attaches: 1,
+      },
+      {
+        how: "the session is disposed",
+        end: (harness: TouchSceneHarness) => harness.session.dispose(),
+        waiting: "rejected",
+        attaches: 0,
+      },
+    ])(
+      "stops waiting for the page once $how, and a late answer changes nothing",
+      async ({ end, waiting, attaches }) => {
+        const harness = new TouchSceneHarness(twoOopifScenes());
+        const lease = harness.session.acquire();
+        await lease.ready();
+        vi.useFakeTimers();
+        await harness.session.dispatch(
+          ROOT_TARGET,
+          touchCommand("touchStart", [OWN]),
+        );
+        const page = hang(harness);
+        const detach = vi.spyOn(harness.webContents.debugger, "detach");
+        const attach = vi.spyOn(harness.webContents.debugger, "attach");
+        harness.session.renewAttachment();
+        const held = Promise.allSettled([lease.ready()]);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(detach).not.toHaveBeenCalled();
+
+        end(harness);
+
+        await expect(held).resolves.toMatchObject([{ status: waiting }]);
+        expect(attach).toHaveBeenCalledTimes(attaches);
+        detach.mockClear();
+        attach.mockClear();
+        page.answerStep();
+        page.answerSize();
+        await vi.advanceTimersByTimeAsync(500);
+        expect(detach).not.toHaveBeenCalled();
+        expect(attach).not.toHaveBeenCalled();
+        lease.release();
+      },
+    );
+
+    it("renews once the tab shows another document, though the old one never answers", async () => {
+      const { harness, release, detach, attach } = await fingerDown(OWN);
+      hang(harness);
+
+      harness.session.renewAttachment();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(detach).not.toHaveBeenCalled();
+
+      harness.session.notifyDocumentCommitted();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(detach).toHaveBeenCalledTimes(1);
+      expect(attach).toHaveBeenCalledTimes(1);
+      release();
+    });
+
+    it("lets a waiting lease go on when the debugger is gone without saying so", async () => {
+      const harness = new TouchSceneHarness(twoOopifScenes());
+      const lease = harness.session.acquire();
+      await lease.ready();
+      vi.useFakeTimers();
+      await harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN]),
+      );
+      const gone = Promise.withResolvers<never>();
+      const run = harness.webContents.debugger.sendCommand;
+      harness.webContents.debugger.sendCommand = (
+        method,
+        params,
+        sessionId,
+      ) => {
+        const answer = run(method, params, sessionId);
+        return method === "Input.dispatchTouchEvent" ||
+          method === "Page.getLayoutMetrics"
+          ? gone.promise
+          : answer;
+      };
+      const detach = vi.spyOn(harness.webContents.debugger, "detach");
+      const attach = vi.spyOn(harness.webContents.debugger, "attach");
+      harness.session.renewAttachment();
+      // A wait that calls itself must fail here, not hang the run.
+      const enable = harness.session.enableWhileLeased.bind(harness.session);
+      let calls = 0;
+      vi.spyOn(harness.session, "enableWhileLeased").mockImplementation(() => {
+        calls += 1;
+        if (calls > 1_000) throw new Error("the wait never ends");
+        return enable();
+      });
+      const ready = lease.ready();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(detach).not.toHaveBeenCalled();
+
+      harness.webContents.debugger.attached = false;
+      gone.reject(new Error("target closed"));
+
+      await expect(ready).resolves.toBeUndefined();
+      expect(attach).toHaveBeenCalledTimes(1);
+      lease.release();
+    });
+
+    it("fails a clearing of the phone's size that is under way, without waiting for the page", async () => {
+      const { harness, release, detach } = await fingerDown(OWN);
+      await harness.session.setViewportDensityOverride(PHONE_SIZE);
+      const page = hang(harness);
+      const answerClear = silence(
+        harness,
+        ({ method }) => method === "Emulation.clearDeviceMetricsOverride",
+      );
+      const clearing = outcomeOf(
+        harness.session.setViewportDensityOverride(null),
+      );
+
+      harness.session.renewAttachment();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(clearing).toEqual(["rejected"]);
+      expect(detach).not.toHaveBeenCalled();
+      answerClear();
+      page.answerStep();
+      release();
+    });
+
+    it("fails a phone size under way at once, and sends it again on the new connection", async () => {
+      const { harness, release, detach, attach } = await fingerDown(OWN);
+      const page = hang(harness);
+      const answerSet = silence(
+        harness,
+        ({ method }) => method === "Emulation.setDeviceMetricsOverride",
+      );
+      const setting = outcomeOf(
+        harness.session.setViewportDensityOverride(PHONE_SIZE),
+      );
+
+      harness.session.renewAttachment();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(setting).toEqual(["rejected"]);
+      expect(detach).not.toHaveBeenCalled();
+      harness.webContents.debugger.commands.length = 0;
+      answerSet();
+      page.answerStep();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(attach).toHaveBeenCalledTimes(1);
+      expect(sizeCommands(harness)).toEqual([
+        expect.objectContaining({
+          method: "Emulation.setDeviceMetricsOverride",
+          params: expect.objectContaining({ width: 390, height: 844 }),
+        }),
+      ]);
+      release();
+    });
+
+    it("clears the phone's size at once while the renewal waits, and leaves the new connection without one", async () => {
+      const { harness, release, attach } = await fingerDown(OWN);
+      await harness.session.setViewportDensityOverride(PHONE_SIZE);
+      const page = hang(harness);
+      harness.session.renewAttachment();
+      harness.webContents.debugger.commands.length = 0;
+
+      const clearing = outcomeOf(
+        harness.session.setViewportDensityOverride(null),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(clearing).toEqual(["fulfilled"]);
+      page.answerStep();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(attach).toHaveBeenCalledTimes(1);
+      expect(sizeCommands(harness)).toEqual([]);
+      release();
+    });
+
+    it("turns touch off at once while the renewal waits, and leaves the new connection without it", async () => {
+      const { harness, release, attach } = await fingerDown(OWN);
+      await harness.session.setTouchEmulation(true);
+      const page = hang(harness);
+      harness.session.renewAttachment();
+      harness.webContents.debugger.commands.length = 0;
+      const touchSwitches = () =>
+        harness.webContents.debugger.commands.filter(
+          ({ method }) => method === "Emulation.setTouchEmulationEnabled",
+        );
+
+      const switching = outcomeOf(harness.session.setTouchEmulation(false));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(switching).toEqual(["fulfilled"]);
+      expect(touchSwitches()).toEqual([]);
+      page.answerStep();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(attach).toHaveBeenCalledTimes(1);
+      expect(touchSwitches()).toEqual([]);
+      release();
+    });
+
+    it("waits for a cancel the app sent before the renewal", async () => {
+      const { harness, release, detach, sent } = await fingerDown(OWN);
+      const page = hang(harness);
+      const handBack = harness.session.resetTouchViewport();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent()).toEqual([{ sessionId: undefined, type: "touchCancel" }]);
+
+      harness.session.renewAttachment();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(detach).not.toHaveBeenCalled();
+      page.answerStep();
+      await handBack;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(detach).toHaveBeenCalledTimes(1);
+      release();
+    });
+
+    it("resets the page's scale on the new connection when the tab was being handed back", async () => {
+      const { harness, release, attach } = await fingerDown(OWN);
+      const isStep = (type: string) => (command: RecordedCommand) =>
+        isTouchStep(command) && command.params["type"] === type;
+      const answerMove = silence(harness, isStep("touchMove"));
+      const answerCancel = silence(harness, isStep("touchCancel"));
+      const attachesAtReset: number[] = [];
+      silence(harness, ({ method }) => {
+        if (method === "Emulation.setPageScaleFactor")
+          attachesAtReset.push(attach.mock.calls.length);
+        return false;
+      });
+      void harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchMove", [{ ...OWN, y: 500 }]),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const handBack = harness.session.resetTouchViewport();
+      await vi.advanceTimersByTimeAsync(0);
+
+      harness.session.renewAttachment();
+      answerCancel();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(attach).not.toHaveBeenCalled();
+      answerMove();
+      await handBack;
+
+      expect(attachesAtReset).toEqual([1]);
+      release();
+    });
+
+    it("turns touch on again on the new connection, when the renewal fails the switch under way", async () => {
+      const { harness, release, detach, attach } = await fingerDown(OWN);
+      const page = hang(harness);
+      const answerSwitch = silence(
+        harness,
+        ({ method }) => method === "Emulation.setTouchEmulationEnabled",
+      );
+      const switching = outcomeOf(harness.session.setTouchEmulation(true));
+
+      harness.session.renewAttachment();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(switching).toEqual(["rejected"]);
+      expect(detach).not.toHaveBeenCalled();
+      harness.webContents.debugger.commands.length = 0;
+      answerSwitch();
+      page.answerStep();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(attach).toHaveBeenCalledTimes(1);
+      expect(
+        harness.webContents.debugger.commands.filter(
+          ({ method }) => method === "Emulation.setTouchEmulationEnabled",
+        ),
+      ).toEqual([
+        expect.objectContaining({
+          params: { enabled: true, maxTouchPoints: 5 },
+        }),
+      ]);
+      release();
+    });
   });
 
   it("keeps waiting for a lift's answer when another embedded page goes away", async () => {
@@ -1882,6 +2515,7 @@ describe("a finger on a zoomed page whose view has moved", () => {
     const harness = new TouchSceneHarness(nestedScenes());
     harness.viewOffset = { x: 117, y: 40 };
     await harness.ready();
+    const window = new WindowTouch();
     const frames = new DesktopTouchFrames({
       embedZoom: () => 1,
       send: (method, params, sessionId) =>
@@ -1889,6 +2523,8 @@ describe("a finger on a zoomed page whose view has moved", () => {
       frameSession: (frameId) => attachedFrameSession(harness, frameId),
       isPageChanging: () => false,
       embedAt: () => Promise.resolve(null),
+      windowTouch: () => window,
+      settleTouch: () => undefined,
     });
 
     const plan = await frames.plan({
@@ -6540,5 +7176,1895 @@ describe("holding two fingers on an embedded page until a pinch is decided", () 
         ],
       },
     ]);
+  });
+});
+
+describe("two tabs of one window", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const OWN_POINT = { id: 1, x: 100, y: 600 };
+  const SECOND_POINT = { id: 2, x: 200, y: 600 };
+  const EMBED_POINT = { id: 7, x: 100, y: 260 };
+  const OPEN_LINK_ACTION: BrowserCdpCommand = {
+    kind: "cdpTouchMenuAction",
+    frameDocument: null,
+    action: "openLink",
+    text: null,
+  };
+  const REFUSED_TOUCH_RESULT = {
+    kind: "cdpDispatchTouchEvent",
+    ok: false,
+    error: {
+      kind: "cdp_error",
+      message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+      code: null,
+    },
+  };
+
+  interface WindowTab {
+    readonly harness: TouchSceneHarness;
+    readonly release: () => void;
+    readonly sentTypes: () => readonly unknown[];
+  }
+
+  interface HeldCommand {
+    readonly reached: Promise<void>;
+    readonly release: () => void;
+  }
+
+  function placeInWindow(
+    harness: TouchSceneHarness,
+    windowHost: object | null,
+  ): void {
+    Object.defineProperty(harness.webContents, "hostWebContents", {
+      value: windowHost,
+      configurable: true,
+    });
+  }
+
+  async function openTab(windowHost: object): Promise<WindowTab> {
+    const harness = new TouchSceneHarness(twoOopifScenes());
+    placeInWindow(harness, windowHost);
+    const release = await harness.ready();
+    harness.webContents.debugger.commands.length = 0;
+    return {
+      harness,
+      release,
+      sentTypes: () =>
+        harness.touchCommands().map(({ params }) => params["type"]),
+    };
+  }
+
+  function settledOf<T>(work: Promise<T>): readonly T[] {
+    const settled: T[] = [];
+    void work.then((value) => {
+      settled.push(value);
+    });
+    return settled;
+  }
+
+  /** Holds the next matching command without replacing earlier `sendCommand` wrappers. */
+  function holdNextCommand(
+    harness: TouchSceneHarness,
+    matches: (command: RecordedCommand) => boolean,
+  ): HeldCommand {
+    const reached = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    let matched = false;
+    const previous = harness.webContents.debugger.sendCommand;
+    harness.webContents.debugger.sendCommand = async (
+      method,
+      params,
+      sessionId,
+    ) => {
+      const answer = await previous(method, params, sessionId);
+      if (!matched && matches({ method, params, sessionId })) {
+        matched = true;
+        reached.resolve();
+        await released.promise;
+      }
+      return answer;
+    };
+    return { reached: reached.promise, release: released.resolve };
+  }
+
+  /** Leaves the next matching command unanswered until the debugger detaches, which rejects it as Chromium does. */
+  function leaveNextUnanswered(
+    harness: TouchSceneHarness,
+    matches: (command: RecordedCommand) => boolean,
+  ): Promise<void> {
+    const reached = Promise.withResolvers<void>();
+    let matched = false;
+    const previous = harness.webContents.debugger.sendCommand;
+    harness.webContents.debugger.sendCommand = (method, params, sessionId) => {
+      const answer = previous(method, params, sessionId);
+      if (!matched && matches({ method, params, sessionId })) {
+        matched = true;
+        reached.resolve();
+        return new Promise<never>((_resolve, reject) => {
+          const onDetach = (): void => {
+            harness.webContents.debugger.off("detach", onDetach);
+            reject(new Error("target closed while handling command"));
+          };
+          harness.webContents.debugger.on("detach", onDetach);
+        });
+      }
+      return answer;
+    };
+    return reached.promise;
+  }
+
+  const isTouchOfType =
+    (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel") =>
+    (command: RecordedCommand): boolean =>
+      command.method === "Input.dispatchTouchEvent" &&
+      command.params["type"] === type;
+
+  function whenCommand(
+    harness: TouchSceneHarness,
+    matches: (command: RecordedCommand) => boolean,
+  ): Promise<RecordedCommand> {
+    const seen = Promise.withResolvers<RecordedCommand>();
+    const previous = harness.webContents.debugger.sendCommand;
+    harness.webContents.debugger.sendCommand = (method, params, sessionId) => {
+      const command = { method, params, sessionId };
+      if (matches(command)) seen.resolve(command);
+      return previous(method, params, sessionId);
+    };
+    return seen.promise;
+  }
+
+  async function prepareLinkMenu(tab: WindowTab): Promise<void> {
+    const { session, webContents } = tab.harness;
+    const previous = webContents.debugger.sendCommand;
+    webContents.debugger.sendCommand = async (method, params, sessionId) => {
+      const answer = await previous(method, params, sessionId);
+      if (
+        method === "Runtime.evaluate" &&
+        typeof params["expression"] === "string" &&
+        params["expression"].includes("openLinkPoint(")
+      ) {
+        return { result: { value: { x: 120, y: 240 } } };
+      }
+      return answer;
+    };
+    await session.setTouchEmulation(true);
+    for (const payload of [
+      { type: "ready" },
+      { type: "contact" },
+      {
+        type: "menu",
+        id: 1,
+        target: "link",
+        href: "https://example.test/link",
+        linkText: "Open",
+        src: null,
+        rect: { x: 100, y: 220, width: 40, height: 20 },
+      },
+    ]) {
+      webContents.debugger.emitMessage(
+        "Runtime.bindingCalled",
+        {
+          name: "traycerTouchGestureReport",
+          executionContextId: 7,
+          payload: JSON.stringify(payload),
+        },
+        undefined,
+      );
+    }
+    webContents.debugger.commands.length = 0;
+  }
+
+  it("waits up to 1,499 ms for a finger on another tab of the window, then sends the press, move, and lift in order", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    await a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+
+    const startB = b.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    const startSettled = settledOf(startB);
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(startSettled).toEqual([]);
+    expect(b.sentTypes()).toEqual([]);
+
+    await a.harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", []));
+
+    await expect(startB).resolves.toMatchObject({ ok: true });
+    await expect(
+      b.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchMove", [{ id: 1, x: 130, y: 620 }]),
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      b.harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", [])),
+    ).resolves.toMatchObject({ ok: true });
+    expect(b.sentTypes()).toEqual(["touchStart", "touchMove", "touchEnd"]);
+    a.release();
+    b.release();
+  });
+
+  it("refuses a tap after 1,500 ms while another tab holds the window, without entering around, sending commands, or renewing", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    const aroundCalls: number[] = [];
+    const renew = vi.spyOn(b.harness.session, "renewAttachment");
+    const detach = vi.spyOn(b.harness.webContents.debugger, "detach");
+    await a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    b.harness.webContents.debugger.commands.length = 0;
+
+    const startB = b.harness.session.dispatchAround(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+      b.harness.session.inputResetCount(),
+      (send) => {
+        aroundCalls.push(1);
+        return send(1);
+      },
+      () => null,
+    );
+    const startSettled = settledOf(startB);
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(startSettled).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(startB).resolves.toEqual(REFUSED_TOUCH_RESULT);
+    expect(b.harness.webContents.debugger.commands).toEqual([]);
+    expect(aroundCalls).toEqual([]);
+    expect(renew).not.toHaveBeenCalled();
+    expect(detach).not.toHaveBeenCalled();
+    a.release();
+    b.release();
+  });
+
+  it.each(["touchEnd", "touchCancel"] as const)(
+    "keeps another tab waiting before the first finger goes out, while touchStart is unanswered, and until %s is answered",
+    async (finish) => {
+      vi.useFakeTimers();
+      const windowHost = {};
+      const a = await openTab(windowHost);
+      const b = await openTab(windowHost);
+      const planHeld = holdNextCommand(
+        a.harness,
+        ({ method }) => method === "Page.getLayoutMetrics",
+      );
+      const startHeld = holdNextCommand(a.harness, isTouchOfType("touchStart"));
+      const finishHeld = holdNextCommand(a.harness, isTouchOfType(finish));
+
+      const startA = a.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      );
+      await planHeld.reached;
+
+      const startB = b.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      );
+      const settledB = settledOf(startB);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(settledB).toEqual([]);
+      expect(b.sentTypes()).toEqual([]);
+
+      planHeld.release();
+      await startHeld.reached;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(settledB).toEqual([]);
+      expect(b.sentTypes()).toEqual([]);
+
+      startHeld.release();
+      await startA;
+      const finishA = a.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand(finish, []),
+      );
+      await finishHeld.reached;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(settledB).toEqual([]);
+      expect(b.sentTypes()).toEqual([]);
+
+      finishHeld.release();
+      await finishA;
+      await expect(startB).resolves.toMatchObject({ ok: true });
+      expect(b.sentTypes()).toEqual(["touchStart"]);
+      a.release();
+      b.release();
+    },
+  );
+
+  it("blocks the first tab once the second holds the window, while letting a second finger on the holding tab straight through", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    await a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await a.harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", []));
+    a.harness.webContents.debugger.commands.length = 0;
+
+    await b.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    const refusedA = a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    const settledA = settledOf(refusedA);
+
+    await expect(
+      b.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT, SECOND_POINT]),
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    expect(b.sentTypes().filter((type) => type === "touchStart")).toEqual([
+      "touchStart",
+      "touchStart",
+    ]);
+    expect(settledA).toEqual([]);
+    expect(a.sentTypes()).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    await expect(refusedA).resolves.toEqual(REFUSED_TOUCH_RESULT);
+    expect(a.sentTypes()).toEqual([]);
+
+    const waitingA = a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await vi.advanceTimersByTimeAsync(200);
+    expect(a.sentTypes()).toEqual([]);
+    await b.harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", []));
+    await expect(waitingA).resolves.toMatchObject({ ok: true });
+    expect(a.sentTypes()).toEqual(["touchStart"]);
+    a.release();
+    b.release();
+  });
+
+  it("hands the window to waiting tabs in the order they asked for it", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    const c = await openTab(windowHost);
+    const order: string[] = [];
+    await a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+
+    const startB = b.harness.session
+      .dispatch(ROOT_TARGET, touchCommand("touchStart", [OWN_POINT]))
+      .then((result) => {
+        order.push("B");
+        return result;
+      });
+    await vi.advanceTimersByTimeAsync(10);
+    const startC = c.harness.session
+      .dispatch(ROOT_TARGET, touchCommand("touchStart", [OWN_POINT]))
+      .then((result) => {
+        order.push("C");
+        return result;
+      });
+    const settledC = settledOf(startC);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(b.sentTypes()).toEqual([]);
+    expect(c.sentTypes()).toEqual([]);
+
+    await a.harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", []));
+    await expect(startB).resolves.toMatchObject({ ok: true });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(b.sentTypes()).toEqual(["touchStart"]);
+    expect(settledC).toEqual([]);
+    expect(c.sentTypes()).toEqual([]);
+
+    const endBHeld = holdNextCommand(b.harness, isTouchOfType("touchEnd"));
+    const endB = b.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchEnd", []),
+    );
+    await endBHeld.reached;
+    await vi.advanceTimersByTimeAsync(10);
+    expect(settledC).toEqual([]);
+
+    endBHeld.release();
+    await endB;
+    await expect(startC).resolves.toMatchObject({ ok: true });
+    expect(c.sentTypes()).toEqual(["touchStart"]);
+    expect(order).toEqual(["B", "C"]);
+    a.release();
+    b.release();
+    c.release();
+  });
+
+  it("keeps another tab out after a renewal starts on a hanging page until that page answers", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    await a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    const cancelHeld = holdNextCommand(a.harness, isTouchOfType("touchCancel"));
+    const sizeHeld = holdNextCommand(
+      a.harness,
+      ({ method, sessionId }) =>
+        method === "Page.getLayoutMetrics" && sessionId === undefined,
+    );
+
+    a.harness.session.renewAttachment();
+    await cancelHeld.reached;
+
+    const refusedB = b.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await vi.advanceTimersByTimeAsync(1_500);
+    await expect(refusedB).resolves.toEqual(REFUSED_TOUCH_RESULT);
+    expect(b.sentTypes()).toEqual([]);
+
+    const landingB = b.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    expect(b.sentTypes()).toEqual([]);
+
+    cancelHeld.release();
+    sizeHeld.release();
+    await expect(landingB).resolves.toMatchObject({ ok: true });
+    expect(b.sentTypes()).toEqual(["touchStart"]);
+    a.release();
+    b.release();
+  });
+
+  it.each([
+    { state: "an unanswered touchStart", answered: false },
+    { state: "a finger down after touchStart answered", answered: true },
+  ])(
+    "frees the window when the holding tab commits a new document with $state",
+    async ({ answered }) => {
+      vi.useFakeTimers();
+      const windowHost = {};
+      const a = await openTab(windowHost);
+      const b = await openTab(windowHost);
+      if (answered) {
+        await a.harness.session.dispatch(
+          ROOT_TARGET,
+          touchCommand("touchStart", [OWN_POINT]),
+        );
+      } else {
+        const startReached = leaveNextUnanswered(
+          a.harness,
+          isTouchOfType("touchStart"),
+        );
+        void a.harness.session.dispatch(
+          ROOT_TARGET,
+          touchCommand("touchStart", [OWN_POINT]),
+        );
+        await startReached;
+      }
+
+      const startB = b.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      expect(b.sentTypes()).toEqual([]);
+
+      a.harness.session.notifyDocumentCommitted();
+
+      await expect(startB).resolves.toMatchObject({ ok: true });
+      expect(b.sentTypes()).toEqual(["touchStart"]);
+      a.release();
+      b.release();
+    },
+  );
+
+  it("frees the window immediately when the holding tab disposes while owing an answer", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    const startReached = leaveNextUnanswered(
+      a.harness,
+      isTouchOfType("touchStart"),
+    );
+    void a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await startReached;
+
+    const startB = b.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    expect(b.sentTypes()).toEqual([]);
+
+    a.harness.session.dispose();
+
+    await expect(startB).resolves.toMatchObject({ ok: true });
+    expect(b.sentTypes()).toEqual(["touchStart"]);
+    a.release();
+    b.release();
+  });
+
+  it("keeps another tab out when the holding tab detaches its debugger while owing an answer, until it has ended its old finger", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    const startReached = leaveNextUnanswered(
+      a.harness,
+      isTouchOfType("touchStart"),
+    );
+    void a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await startReached;
+
+    const startB = b.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    const settledB = settledOf(startB);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(b.sentTypes()).toEqual([]);
+
+    const metricsHeld = holdNextCommand(
+      a.harness,
+      ({ method }) => method === "Page.getLayoutMetrics",
+    );
+    a.harness.webContents.debugger.emitDetach("target closed");
+    await vi.advanceTimersByTimeAsync(0);
+    await metricsHeld.reached;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(settledB).toEqual([]);
+    expect(b.sentTypes()).toEqual([]);
+
+    metricsHeld.release();
+    await vi.advanceTimersByTimeAsync(350);
+    await expect(startB).resolves.toMatchObject({ ok: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(b.sentTypes()).toEqual(["touchStart"]);
+    a.release();
+    b.release();
+  });
+
+  it.each([
+    {
+      how: "takes the new window",
+      finishOldWindow: async (tab: WindowTab) => {
+        await expect(
+          tab.harness.session.dispatch(
+            ROOT_TARGET,
+            touchCommand("touchStart", [OWN_POINT, SECOND_POINT]),
+          ),
+        ).resolves.toMatchObject({ ok: true });
+      },
+    },
+    {
+      how: "ends its touch",
+      finishOldWindow: async (tab: WindowTab) => {
+        await expect(
+          tab.harness.session.dispatch(
+            ROOT_TARGET,
+            touchCommand("touchEnd", []),
+          ),
+        ).resolves.toMatchObject({ ok: true });
+      },
+    },
+    {
+      how: "disposes",
+      finishOldWindow: (tab: WindowTab) => {
+        tab.harness.session.dispose();
+        return Promise.resolve();
+      },
+    },
+  ])(
+    "frees the original window when the holding tab moves to another window and $how, without blocking across windows",
+    async ({ finishOldWindow }) => {
+      vi.useFakeTimers();
+      const firstWindow = {};
+      const secondWindow = {};
+      const a = await openTab(firstWindow);
+      const b = await openTab(firstWindow);
+      const otherWindowTab = await openTab(secondWindow);
+      await a.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      );
+
+      // A tab in a different window touches freely while the first window is held.
+      await expect(
+        otherWindowTab.harness.session.dispatch(
+          ROOT_TARGET,
+          touchCommand("touchStart", [OWN_POINT]),
+        ),
+      ).resolves.toMatchObject({ ok: true });
+      expect(otherWindowTab.sentTypes()).toEqual(["touchStart"]);
+      await otherWindowTab.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchEnd", []),
+      );
+
+      const startB = b.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      expect(b.sentTypes()).toEqual([]);
+
+      placeInWindow(a.harness, secondWindow);
+      await finishOldWindow(a);
+
+      await expect(startB).resolves.toMatchObject({ ok: true });
+      expect(b.sentTypes()).toEqual(["touchStart"]);
+      a.release();
+      b.release();
+      otherWindowTab.release();
+    },
+  );
+
+  it("refuses moves and a joining second finger from a refused press even after the window is free, answers empty lifts unsent, and then takes a fresh tap", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    let aroundCalls = 0;
+    const renew = vi.spyOn(b.harness.session, "renewAttachment");
+    const dispatchOnB = (command: BrowserCdpCommand) =>
+      b.harness.session.dispatchAround(
+        ROOT_TARGET,
+        command,
+        b.harness.session.inputResetCount(),
+        (send) => {
+          aroundCalls += 1;
+          return send(1);
+        },
+        () => null,
+      );
+    await a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+
+    const refusedStart = dispatchOnB(touchCommand("touchStart", [OWN_POINT]));
+    await vi.advanceTimersByTimeAsync(1_500);
+    await expect(refusedStart).resolves.toEqual(REFUSED_TOUCH_RESULT);
+
+    await a.harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", []));
+    b.harness.webContents.debugger.commands.length = 0;
+
+    await expect(
+      dispatchOnB(touchCommand("touchMove", [{ id: 1, x: 120, y: 610 }])),
+    ).resolves.toEqual(REFUSED_TOUCH_RESULT);
+    await expect(
+      dispatchOnB(
+        touchCommand("touchStart", [{ id: 1, x: 120, y: 610 }, SECOND_POINT]),
+      ),
+    ).resolves.toEqual(REFUSED_TOUCH_RESULT);
+    expect(aroundCalls).toBe(0);
+    expect(b.harness.webContents.debugger.commands).toEqual([]);
+
+    // The refused second finger must not take the window.
+    await expect(
+      a.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    await a.harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", []));
+
+    await expect(
+      b.harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", [])),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    await expect(
+      b.harness.session.dispatch(ROOT_TARGET, touchCommand("touchCancel", [])),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    expect(b.sentTypes()).toEqual([]);
+    expect(renew).not.toHaveBeenCalled();
+
+    await expect(
+      b.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    expect(b.sentTypes()).toEqual(["touchStart"]);
+    a.release();
+    b.release();
+  });
+
+  it("lands the first fresh single-finger tap right after a refused press even when no lift was sent", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    await a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+
+    const refusedStart = b.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await vi.advanceTimersByTimeAsync(1_500);
+    await expect(refusedStart).resolves.toEqual(REFUSED_TOUCH_RESULT);
+    expect(b.sentTypes()).toEqual([]);
+
+    await a.harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", []));
+
+    await expect(
+      b.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    expect(b.sentTypes()).toEqual(["touchStart"]);
+    a.release();
+    b.release();
+  });
+
+  it("refuses the app's own open-link tap cleanly without sending to Chromium while another tab holds the window", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    await prepareLinkMenu(b);
+    await a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+
+    await expect(
+      b.harness.session.dispatch(ROOT_TARGET, OPEN_LINK_ACTION),
+    ).resolves.toEqual({
+      kind: "cdpTouchMenuAction",
+      ok: true,
+      outcome: null,
+    });
+    expect(b.sentTypes()).toEqual([]);
+    expect(
+      b.harness.webContents.debugger.commands.some(
+        ({ method, params }) =>
+          method === "Runtime.evaluate" &&
+          typeof params["expression"] === "string" &&
+          params["expression"].includes("dropOpenGuard(1)"),
+      ),
+    ).toBe(true);
+    a.release();
+    b.release();
+  });
+
+  it("keeps another tab waiting from an unanswered open-link touchStart until its touchEnd is answered", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    await prepareLinkMenu(b);
+    const startHeld = holdNextCommand(b.harness, isTouchOfType("touchStart"));
+    const endHeld = holdNextCommand(b.harness, isTouchOfType("touchEnd"));
+
+    const openingB = b.harness.session.dispatch(ROOT_TARGET, OPEN_LINK_ACTION);
+    await startHeld.reached;
+
+    const startA = a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    const settledA = settledOf(startA);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(settledA).toEqual([]);
+    expect(a.sentTypes()).toEqual([]);
+
+    startHeld.release();
+    await endHeld.reached;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(settledA).toEqual([]);
+    expect(a.sentTypes()).toEqual([]);
+
+    endHeld.release();
+    await openingB;
+    await expect(startA).resolves.toMatchObject({ ok: true });
+    expect(a.sentTypes()).toEqual(["touchStart"]);
+    a.release();
+    b.release();
+  });
+
+  it.each([
+    {
+      how: "closes",
+      endWaiting: (tab: WindowTab) => tab.harness.session.dispose(),
+    },
+    {
+      how: "detaches",
+      endWaiting: (tab: WindowTab) =>
+        tab.harness.webContents.debugger.emitDetach("target closed"),
+    },
+  ])(
+    "settles a waiting tab promptly as detached when it $how instead of waiting out the 1.5 s limit",
+    async ({ endWaiting }) => {
+      vi.useFakeTimers();
+      const windowHost = {};
+      const a = await openTab(windowHost);
+      const b = await openTab(windowHost);
+      await a.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      );
+
+      const startB = b.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      );
+      const settledB = settledOf(startB);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(settledB).toEqual([]);
+
+      endWaiting(b);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(settledB).toHaveLength(1);
+      await expect(startB).resolves.toMatchObject({
+        ok: false,
+        error: { kind: "not_attached" },
+      });
+      expect(b.sentTypes()).toEqual([]);
+      a.release();
+      b.release();
+    },
+  );
+
+  it("ends an unanswered finger in an embedded page on its own frame session after a forced renewal before letting another tab in", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    await a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [
+        { id: 1, x: 100, y: 260 },
+        { id: 2, x: 140, y: 260 },
+      ]),
+    );
+    await a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchMove", [
+        { id: 1, x: 100, y: 260 },
+        { id: 2, x: 140, y: 240 },
+      ]),
+    );
+    a.harness.session.notifyTouchScrollStarted();
+    await a.harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", []));
+    await vi.advanceTimersByTimeAsync(350);
+
+    const oldEmbedSessionId = a.harness.sessionByFrameId.get("oopif-a");
+    const startReached = leaveNextUnanswered(
+      a.harness,
+      isTouchOfType("touchStart"),
+    );
+    void leaveNextUnanswered(a.harness, isTouchOfType("touchCancel"));
+    void a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [EMBED_POINT]),
+    );
+    await startReached;
+
+    a.harness.session.renewAttachment();
+    await vi.advanceTimersByTimeAsync(499);
+    a.harness.webContents.debugger.commands.length = 0;
+    const settleMetrics = holdNextCommand(
+      a.harness,
+      ({ method, sessionId }) =>
+        method === "Page.getLayoutMetrics" && sessionId !== undefined,
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    await letChromiumReturn();
+    await settleMetrics.reached;
+
+    const settleSessionId = a.harness.sessionByFrameId.get("oopif-a");
+    expect(settleSessionId).toBeDefined();
+    expect(settleSessionId).not.toBe(oldEmbedSessionId);
+    expect(a.harness.webContents.debugger.commands).toContainEqual({
+      method: "Target.attachToTarget",
+      params: { targetId: "oopif-a", flatten: true },
+      sessionId: undefined,
+    });
+    expect(a.harness.touchCommands()).toEqual([]);
+
+    const refusedB = b.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await vi.advanceTimersByTimeAsync(1_500);
+    await expect(refusedB).resolves.toEqual(REFUSED_TOUCH_RESULT);
+    expect(b.sentTypes()).toEqual([]);
+    expect(a.harness.touchCommands()).toEqual([]);
+
+    const detached = whenCommand(
+      a.harness,
+      ({ method }) => method === "Target.detachFromTarget",
+    );
+    settleMetrics.release();
+    await letMicrotasksRun();
+    expect(
+      a.harness.webContents.debugger.commands.some(
+        ({ method }) => method === "Target.detachFromTarget",
+      ),
+    ).toBe(false);
+    await letChromiumReturn();
+    await expect(detached).resolves.toEqual({
+      method: "Target.detachFromTarget",
+      params: { sessionId: settleSessionId },
+      sessionId: undefined,
+    });
+
+    expect(a.harness.touchCommands()).toEqual([
+      {
+        method: "Input.dispatchTouchEvent",
+        params: {
+          type: "touchStart",
+          touchPoints: [{ x: 70, y: 50, id: 1 }],
+        },
+        sessionId: settleSessionId,
+      },
+      ...Array.from({ length: 4 }, () => ({
+        method: "Input.dispatchTouchEvent",
+        params: {
+          type: "touchEnd",
+          touchPoints: [{ x: 70, y: 50, id: UNUSED_TOUCH_ID }],
+        },
+        sessionId: settleSessionId,
+      })),
+      {
+        method: "Input.dispatchTouchEvent",
+        params: {
+          type: "touchCancel",
+          touchPoints: [],
+        },
+        sessionId: settleSessionId,
+      },
+    ]);
+    const commandsAfterRenewal = a.harness.webContents.debugger.commands;
+    const cancelIndex = commandsAfterRenewal.findIndex(
+      isTouchOfType("touchCancel"),
+    );
+    const detachIndex = commandsAfterRenewal.findIndex(
+      ({ method }) => method === "Target.detachFromTarget",
+    );
+    expect(cancelIndex).toBeGreaterThanOrEqual(0);
+    expect(detachIndex).toBeGreaterThan(cancelIndex);
+
+    await expect(
+      b.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    expect(b.sentTypes()).toEqual(["touchStart"]);
+    a.release();
+    b.release();
+  });
+
+  it("ends an unanswered finger on the tab's own page without attaching a child session after a forced renewal", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    await a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT, SECOND_POINT]),
+    );
+    await a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchMove", [OWN_POINT, { id: 2, x: 200, y: 560 }]),
+    );
+    a.harness.session.notifyTouchScrollStarted();
+    await a.harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", []));
+    await vi.advanceTimersByTimeAsync(350);
+
+    const startReached = leaveNextUnanswered(
+      a.harness,
+      isTouchOfType("touchStart"),
+    );
+    void leaveNextUnanswered(a.harness, isTouchOfType("touchCancel"));
+    void a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [{ id: 7, x: 100, y: 600 }]),
+    );
+    await startReached;
+
+    a.harness.session.renewAttachment();
+    await vi.advanceTimersByTimeAsync(499);
+    a.harness.webContents.debugger.commands.length = 0;
+    const settleMetrics = holdNextCommand(
+      a.harness,
+      ({ method }) => method === "Page.getLayoutMetrics",
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    await letChromiumReturn();
+    await settleMetrics.reached;
+
+    expect(a.harness.touchCommands()).toEqual([]);
+    const refusedB = b.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await vi.advanceTimersByTimeAsync(1_500);
+    await expect(refusedB).resolves.toEqual(REFUSED_TOUCH_RESULT);
+    expect(b.sentTypes()).toEqual([]);
+    expect(a.harness.touchCommands()).toEqual([]);
+
+    settleMetrics.release();
+    await letChromiumReturn();
+    await expect(
+      b.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      ),
+    ).resolves.toMatchObject({ ok: true });
+
+    const methods = a.harness.webContents.debugger.commands.map(
+      ({ method }) => method,
+    );
+    expect(methods).not.toContain("Target.attachToTarget");
+    expect(methods).not.toContain("Target.detachFromTarget");
+    expect(a.harness.touchCommands()).toEqual([
+      {
+        method: "Input.dispatchTouchEvent",
+        params: {
+          type: "touchStart",
+          touchPoints: [{ x: 100, y: 600, id: 1 }],
+        },
+        sessionId: undefined,
+      },
+      ...Array.from({ length: 4 }, () => ({
+        method: "Input.dispatchTouchEvent",
+        params: {
+          type: "touchEnd",
+          touchPoints: [{ x: 100, y: 600, id: UNUSED_TOUCH_ID }],
+        },
+        sessionId: undefined,
+      })),
+      {
+        method: "Input.dispatchTouchEvent",
+        params: {
+          type: "touchCancel",
+          touchPoints: [],
+        },
+        sessionId: undefined,
+      },
+    ]);
+    expect(b.sentTypes()).toEqual(["touchStart"]);
+    a.release();
+    b.release();
+  });
+
+  it("lets landings on the holding tab go out during the hold and adds two lifts for each", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    const startReached = leaveNextUnanswered(
+      a.harness,
+      isTouchOfType("touchStart"),
+    );
+    void leaveNextUnanswered(a.harness, isTouchOfType("touchCancel"));
+    void a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await startReached;
+
+    a.harness.session.renewAttachment();
+    await vi.advanceTimersByTimeAsync(499);
+    const settleMetrics = holdNextCommand(
+      a.harness,
+      ({ method }) => method === "Page.getLayoutMetrics",
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    await letChromiumReturn();
+    await settleMetrics.reached;
+
+    a.harness.webContents.debugger.commands.length = 0;
+    for (let tap = 0; tap < 2; tap += 1) {
+      await expect(
+        a.harness.session.dispatch(
+          ROOT_TARGET,
+          touchCommand("touchStart", [OWN_POINT]),
+        ),
+      ).resolves.toMatchObject({ ok: true });
+      await expect(
+        a.harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", [])),
+      ).resolves.toMatchObject({ ok: true });
+      await vi.advanceTimersByTimeAsync(350);
+    }
+    expect(a.sentTypes()).toEqual([
+      "touchStart",
+      "touchEnd",
+      "touchStart",
+      "touchEnd",
+    ]);
+
+    a.harness.webContents.debugger.commands.length = 0;
+    settleMetrics.release();
+    await letChromiumReturn();
+    await expect(
+      b.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      ),
+    ).resolves.toMatchObject({ ok: true });
+
+    expect(a.sentTypes()).toEqual([
+      "touchStart",
+      ...Array.from({ length: 8 }, () => "touchEnd"),
+      "touchCancel",
+    ]);
+    expect(b.sentTypes()).toEqual(["touchStart"]);
+    a.release();
+    b.release();
+  });
+
+  it("names both fingers in the settling touchStart when two fingers were down", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    await a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    const secondReached = leaveNextUnanswered(
+      a.harness,
+      isTouchOfType("touchStart"),
+    );
+    void leaveNextUnanswered(a.harness, isTouchOfType("touchCancel"));
+    void a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT, SECOND_POINT]),
+    );
+    await secondReached;
+
+    a.harness.session.renewAttachment();
+    await vi.advanceTimersByTimeAsync(499);
+    a.harness.webContents.debugger.commands.length = 0;
+    await vi.advanceTimersByTimeAsync(1);
+    await letChromiumReturn();
+    await expect(
+      b.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    await letChromiumReturn();
+
+    expect(a.harness.touchCommands()[0]).toEqual({
+      method: "Input.dispatchTouchEvent",
+      params: {
+        type: "touchStart",
+        touchPoints: [
+          { x: 100, y: 600, id: 0 },
+          { x: 200, y: 600, id: 1 },
+        ],
+      },
+      sessionId: undefined,
+    });
+    expect(a.sentTypes()).toEqual([
+      "touchStart",
+      ...Array.from({ length: 10 }, () => "touchEnd"),
+      "touchCancel",
+    ]);
+    a.release();
+    b.release();
+  });
+
+  it.each([
+    {
+      how: "Target.attachToTarget is refused",
+      beforeRenewal: (tab: WindowTab) => {
+        tab.harness.documents.delete("oopif-a");
+      },
+      whileQuestionOpen: null,
+    },
+    {
+      how: "the own session detaches",
+      beforeRenewal: null,
+      whileQuestionOpen: (tab: WindowTab) => {
+        tab.harness.detachFrame("oopif-a");
+      },
+    },
+    {
+      how: "a new document commits",
+      beforeRenewal: null,
+      whileQuestionOpen: (tab: WindowTab) => {
+        tab.harness.session.notifyDocumentCommitted();
+      },
+    },
+    {
+      how: "the session is disposed",
+      beforeRenewal: null,
+      whileQuestionOpen: (tab: WindowTab) => {
+        tab.harness.session.dispose();
+      },
+    },
+  ])(
+    "frees the window without sending any touch step when $how",
+    async ({ beforeRenewal, whileQuestionOpen }) => {
+      vi.useFakeTimers();
+      const windowHost = {};
+      const a = await openTab(windowHost);
+      const b = await openTab(windowHost);
+      const startReached = leaveNextUnanswered(
+        a.harness,
+        isTouchOfType("touchStart"),
+      );
+      void leaveNextUnanswered(a.harness, isTouchOfType("touchCancel"));
+      void a.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [EMBED_POINT]),
+      );
+      await startReached;
+
+      a.harness.session.renewAttachment();
+      await vi.advanceTimersByTimeAsync(499);
+      a.harness.webContents.debugger.commands.length = 0;
+      beforeRenewal?.(a);
+      const metricsHeld =
+        whileQuestionOpen === null
+          ? null
+          : holdNextCommand(
+              a.harness,
+              ({ method, sessionId }) =>
+                method === "Page.getLayoutMetrics" && sessionId !== undefined,
+            );
+      const startB = b.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      );
+      const settledB = settledOf(startB);
+      await vi.advanceTimersByTimeAsync(1);
+      await letChromiumReturn();
+
+      if (metricsHeld !== null && whileQuestionOpen !== null) {
+        await metricsHeld.reached;
+        expect(settledB).toEqual([]);
+        whileQuestionOpen(a);
+        await letChromiumReturn();
+      }
+
+      await expect(startB).resolves.toMatchObject({ ok: true });
+      if (beforeRenewal !== null) {
+        expect(a.harness.webContents.debugger.commands).toContainEqual({
+          method: "Target.attachToTarget",
+          params: { targetId: "oopif-a", flatten: true },
+          sessionId: undefined,
+        });
+      }
+      expect(a.harness.touchCommands()).toEqual([]);
+      expect(b.sentTypes()).toEqual(["touchStart"]);
+      a.release();
+      b.release();
+    },
+  );
+
+  it("attaches without Runtime.enable or Network.enable when the last lease goes with a step unanswered, and detaches after the steps", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    const startReached = leaveNextUnanswered(
+      a.harness,
+      isTouchOfType("touchStart"),
+    );
+    void a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await startReached;
+
+    a.harness.webContents.debugger.commands.length = 0;
+    const metricsHeld = holdNextCommand(
+      a.harness,
+      ({ method }) => method === "Page.getLayoutMetrics",
+    );
+    a.release();
+    await letMicrotasksRun();
+    expect(a.harness.webContents.debugger.isAttached()).toBe(false);
+    expect(a.harness.webContents.debugger.commands).toEqual([]);
+    await letChromiumReturn();
+    await metricsHeld.reached;
+
+    const startB = b.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    const settledB = settledOf(startB);
+    await vi.advanceTimersByTimeAsync(350);
+    expect(settledB).toEqual([]);
+    expect(a.harness.webContents.debugger.isAttached()).toBe(true);
+
+    metricsHeld.release();
+    await expect(startB).resolves.toMatchObject({ ok: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.harness.webContents.debugger.isAttached()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(a.harness.webContents.debugger.isAttached()).toBe(false);
+
+    const methods = a.harness.webContents.debugger.commands.map(
+      ({ method }) => method,
+    );
+    expect(methods).not.toContain("Runtime.enable");
+    expect(methods).not.toContain("Network.enable");
+    expect(a.sentTypes()).toEqual([
+      "touchStart",
+      "touchEnd",
+      "touchEnd",
+      "touchEnd",
+      "touchEnd",
+      "touchCancel",
+    ]);
+    expect(b.sentTypes()).toEqual(["touchStart"]);
+    b.release();
+  });
+
+  it("asks the question again when the debugger leaves while it is open, and sends only one set of steps", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    const startReached = leaveNextUnanswered(
+      a.harness,
+      isTouchOfType("touchStart"),
+    );
+    void a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await startReached;
+
+    a.harness.webContents.debugger.commands.length = 0;
+    const firstQuestion = holdNextCommand(
+      a.harness,
+      ({ method }) => method === "Page.getLayoutMetrics",
+    );
+    a.harness.webContents.debugger.emitDetach("target closed");
+    await letChromiumReturn();
+    await firstQuestion.reached;
+
+    const startB = b.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    const settledB = settledOf(startB);
+    const secondQuestion = holdNextCommand(
+      a.harness,
+      ({ method }) => method === "Page.getLayoutMetrics",
+    );
+    a.harness.webContents.debugger.emitDetach("target closed");
+    await letChromiumReturn();
+    await secondQuestion.reached;
+    firstQuestion.release();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(a.harness.touchCommands()).toEqual([]);
+    expect(settledB).toEqual([]);
+
+    secondQuestion.release();
+    await vi.advanceTimersByTimeAsync(350);
+    await expect(startB).resolves.toMatchObject({ ok: true });
+    await letChromiumReturn();
+    expect(
+      a.harness.webContents.debugger.commands.filter(
+        ({ method }) => method === "Page.getLayoutMetrics",
+      ),
+    ).toHaveLength(2);
+    expect(a.sentTypes()).toEqual([
+      "touchStart",
+      "touchEnd",
+      "touchEnd",
+      "touchEnd",
+      "touchEnd",
+      "touchCancel",
+    ]);
+    expect(b.sentTypes()).toEqual(["touchStart"]);
+    a.release();
+    b.release();
+  });
+
+  it("gives up after 2,000 ms without an answer to the steps, releases the drawn hold without repeating by itself, and tries again on another tab's next wait", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    let activeHolds = 0;
+    let totalHolds = 0;
+    a.harness.session.setDrawnHold(() => {
+      activeHolds += 1;
+      totalHolds += 1;
+      let released = false;
+      return {
+        release: () => {
+          if (released) return;
+          released = true;
+          activeHolds -= 1;
+        },
+      };
+    });
+    let silenceTouches = true;
+    const baseSend = a.harness.webContents.debugger.sendCommand;
+    const firstTouchReached = Promise.withResolvers<void>();
+    const settleTouchesReached = Promise.withResolvers<void>();
+    let silencedCount = 0;
+    a.harness.webContents.debugger.sendCommand = (
+      method,
+      params,
+      sessionId,
+    ) => {
+      const answer = baseSend(method, params, sessionId);
+      if (silenceTouches && method === "Input.dispatchTouchEvent") {
+        silencedCount += 1;
+        if (silencedCount === 1) firstTouchReached.resolve();
+        if (silencedCount === 7) settleTouchesReached.resolve();
+        return new Promise<never>((_resolve, reject) => {
+          const onDetach = (): void => {
+            a.harness.webContents.debugger.off("detach", onDetach);
+            reject(new Error("target closed while handling command"));
+          };
+          a.harness.webContents.debugger.on("detach", onDetach);
+        });
+      }
+      return answer;
+    };
+    void a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await firstTouchReached.promise;
+
+    a.harness.webContents.debugger.commands.length = 0;
+    a.harness.webContents.debugger.emitDetach("target closed");
+    await vi.advanceTimersByTimeAsync(350);
+    await settleTouchesReached.promise;
+    expect(activeHolds).toBe(1);
+    expect(totalHolds).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(250);
+    const refusedB = b.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    const refusedSettled = settledOf(refusedB);
+
+    await vi.advanceTimersByTimeAsync(1_399);
+    expect(activeHolds).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await letChromiumReturn();
+    expect(activeHolds).toBe(0);
+    expect(refusedSettled).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(refusedB).resolves.toEqual(REFUSED_TOUCH_RESULT);
+
+    const countAfterTimeout = a.harness.webContents.debugger.commands.length;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(a.harness.webContents.debugger.commands).toHaveLength(
+      countAfterTimeout,
+    );
+    expect(totalHolds).toBe(1);
+
+    silenceTouches = false;
+    const nextB = b.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await expect(nextB).resolves.toMatchObject({ ok: true });
+    await letChromiumReturn();
+    expect(totalHolds).toBe(2);
+    expect(activeHolds).toBe(0);
+    expect(b.sentTypes()).toEqual(["touchStart"]);
+    a.release();
+    b.release();
+  });
+
+  it("takes the drawn hold only after the page answers and releases it after the steps", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    let holdsTaken = 0;
+    let holdsReleased = 0;
+    const holdReleased = Promise.withResolvers<void>();
+    a.harness.session.setDrawnHold(() => {
+      holdsTaken += 1;
+      return {
+        release: () => {
+          holdsReleased += 1;
+          holdReleased.resolve();
+        },
+      };
+    });
+    const startReached = leaveNextUnanswered(
+      a.harness,
+      isTouchOfType("touchStart"),
+    );
+    void a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await startReached;
+
+    const metricsHeld = holdNextCommand(
+      a.harness,
+      ({ method }) => method === "Page.getLayoutMetrics",
+    );
+    const cancelHeld = holdNextCommand(a.harness, isTouchOfType("touchCancel"));
+    a.harness.webContents.debugger.emitDetach("target closed");
+    await letChromiumReturn();
+    await metricsHeld.reached;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(holdsTaken).toBe(0);
+
+    metricsHeld.release();
+    await cancelHeld.reached;
+    expect(holdsTaken).toBe(1);
+    expect(holdsReleased).toBe(0);
+
+    cancelHeld.release();
+    await letMicrotasksRun();
+    expect(holdsReleased).toBe(0);
+    await letChromiumReturn();
+    await holdReleased.promise;
+    expect(holdsReleased).toBe(1);
+    await expect(
+      b.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    a.release();
+    b.release();
+  });
+
+  it("asks the page, holds it drawn, and sends no extra touch step when another tab waits on an unanswered cancel with no finger down", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    let holdsTaken = 0;
+    let holdsReleased = 0;
+    const holdTaken = Promise.withResolvers<void>();
+    const holdReleased = Promise.withResolvers<void>();
+    a.harness.session.setDrawnHold(() => {
+      holdsTaken += 1;
+      holdTaken.resolve();
+      return {
+        release: () => {
+          holdsReleased += 1;
+          holdReleased.resolve();
+        },
+      };
+    });
+    await a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    const cancelHeld = holdNextCommand(a.harness, isTouchOfType("touchCancel"));
+    const cancelA = a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchCancel", []),
+    );
+    await cancelHeld.reached;
+    a.harness.webContents.debugger.commands.length = 0;
+
+    const startB = b.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    const settledB = settledOf(startB);
+    await holdTaken.promise;
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(
+      a.harness.webContents.debugger.commands.map(({ method }) => method),
+    ).toEqual(["Page.getLayoutMetrics"]);
+    expect(a.harness.touchCommands()).toEqual([]);
+    expect(holdsTaken).toBe(1);
+    expect(holdsReleased).toBe(0);
+    expect(settledB).toEqual([]);
+    expect(b.sentTypes()).toEqual([]);
+
+    cancelHeld.release();
+    await cancelA;
+    await letChromiumReturn();
+    await holdReleased.promise;
+    await expect(startB).resolves.toMatchObject({ ok: true });
+    expect(a.harness.touchCommands()).toEqual([]);
+    expect(holdsReleased).toBe(1);
+    expect(b.sentTypes()).toEqual(["touchStart"]);
+    a.release();
+    b.release();
+  });
+
+  it("keeps another tab out when a finger lands between the settling steps and their answer until a later attempt ends it too", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    const startReached = leaveNextUnanswered(
+      a.harness,
+      isTouchOfType("touchStart"),
+    );
+    void leaveNextUnanswered(a.harness, isTouchOfType("touchCancel"));
+    void a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await startReached;
+
+    a.harness.session.renewAttachment();
+    await vi.advanceTimersByTimeAsync(499);
+    const firstSettleCancel = holdNextCommand(
+      a.harness,
+      isTouchOfType("touchCancel"),
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    await letChromiumReturn();
+    await vi.advanceTimersByTimeAsync(350);
+    await firstSettleCancel.reached;
+
+    await expect(
+      a.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      a.harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", [])),
+    ).resolves.toMatchObject({ ok: true });
+
+    firstSettleCancel.release();
+    await vi.advanceTimersByTimeAsync(1);
+    const secondAttemptMetrics = holdNextCommand(
+      a.harness,
+      ({ method }) => method === "Page.getLayoutMetrics",
+    );
+    const refusedB = b.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await secondAttemptMetrics.reached;
+    await vi.advanceTimersByTimeAsync(1_500);
+    await expect(refusedB).resolves.toEqual(REFUSED_TOUCH_RESULT);
+    expect(b.sentTypes()).toEqual([]);
+
+    secondAttemptMetrics.release();
+    await expect(
+      b.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    await letChromiumReturn();
+    expect(b.sentTypes()).toEqual(["touchStart"]);
+    a.release();
+    b.release();
+  });
+
+  it("takes no target session and no drawn hold for an ordinary tap on one tab followed by one on another", async () => {
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    let drawnHolds = 0;
+    const countHold = () => {
+      drawnHolds += 1;
+      return { release: () => undefined };
+    };
+    a.harness.session.setDrawnHold(countHold);
+    b.harness.session.setDrawnHold(countHold);
+
+    await expect(
+      a.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      a.harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", [])),
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      b.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      b.harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", [])),
+    ).resolves.toMatchObject({ ok: true });
+
+    expect(a.sentTypes()).toEqual(["touchStart", "touchEnd"]);
+    expect(b.sentTypes()).toEqual(["touchStart", "touchEnd"]);
+    expect(
+      [
+        ...a.harness.webContents.debugger.commands,
+        ...b.harness.webContents.debugger.commands,
+      ].filter(({ method }) => method === "Target.attachToTarget"),
+    ).toEqual([]);
+    expect(drawnHolds).toBe(0);
+    a.release();
+    b.release();
+  });
+
+  it("does not cancel a new finger held on the tab while settle runs until that finger lifts and its lift is answered", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    const startReached = leaveNextUnanswered(
+      a.harness,
+      isTouchOfType("touchStart"),
+    );
+    void leaveNextUnanswered(a.harness, isTouchOfType("touchCancel"));
+    void a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await startReached;
+
+    a.harness.session.renewAttachment();
+    await vi.advanceTimersByTimeAsync(499);
+    const settleMetrics = holdNextCommand(
+      a.harness,
+      ({ method }) => method === "Page.getLayoutMetrics",
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    await letChromiumReturn();
+    await settleMetrics.reached;
+
+    await expect(
+      a.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [SECOND_POINT]),
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    a.harness.webContents.debugger.commands.length = 0;
+
+    const refusedB = b.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    settleMetrics.release();
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(a.harness.touchCommands()).toEqual([]);
+    await expect(refusedB).resolves.toEqual(REFUSED_TOUCH_RESULT);
+    expect(b.sentTypes()).toEqual([]);
+
+    const liftHeld = holdNextCommand(a.harness, isTouchOfType("touchEnd"));
+    const liftA = a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchEnd", []),
+    );
+    await liftHeld.reached;
+    expect(a.harness.touchCommands()).toEqual([
+      expect.objectContaining({
+        params: { type: "touchEnd", touchPoints: [] },
+      }),
+    ]);
+
+    liftHeld.release();
+    await liftA;
+    await vi.advanceTimersByTimeAsync(350);
+    await expect(
+      b.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      ),
+    ).resolves.toMatchObject({ ok: true });
+
+    expect(a.harness.touchCommands()).toEqual([
+      expect.objectContaining({
+        params: { type: "touchEnd", touchPoints: [] },
+      }),
+      expect.objectContaining({
+        params: {
+          type: "touchStart",
+          touchPoints: [{ x: 200, y: 600, id: 0 }],
+        },
+      }),
+      ...Array.from({ length: 6 }, () =>
+        expect.objectContaining({
+          params: {
+            type: "touchEnd",
+            touchPoints: [expect.objectContaining({ id: UNUSED_TOUCH_ID })],
+          },
+        }),
+      ),
+      expect.objectContaining({
+        params: { type: "touchCancel", touchPoints: [] },
+      }),
+    ]);
+    expect(b.sentTypes()).toEqual(["touchStart"]);
+    await letChromiumReturn();
+    a.release();
+    b.release();
+  });
+
+  it("sends no debugger command and no Target.detachFromTarget when an embedded frame goes away while its question is open, and lets another tab in", async () => {
+    vi.useFakeTimers();
+    const windowHost = {};
+    const a = await openTab(windowHost);
+    const b = await openTab(windowHost);
+    const startReached = leaveNextUnanswered(
+      a.harness,
+      isTouchOfType("touchStart"),
+    );
+    void a.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [EMBED_POINT]),
+    );
+    await startReached;
+
+    const metricsHeld = holdNextCommand(
+      a.harness,
+      ({ method, sessionId }) =>
+        method === "Page.getLayoutMetrics" && sessionId !== undefined,
+    );
+    a.release();
+    await letChromiumReturn();
+    await metricsHeld.reached;
+
+    const settleSessionId = a.harness.sessionByFrameId.get("oopif-a");
+    expect(settleSessionId).toBeDefined();
+    const startB = b.harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [OWN_POINT]),
+    );
+    const settledB = settledOf(startB);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(settledB).toEqual([]);
+
+    a.harness.webContents.debugger.commands.length = 0;
+    const detach = vi.spyOn(a.harness.webContents.debugger, "detach");
+    a.harness.detachFrame("oopif-a");
+    expect(a.harness.webContents.debugger.commands).toEqual([]);
+    expect(detach).not.toHaveBeenCalled();
+
+    await letMicrotasksRun();
+    expect(a.harness.webContents.debugger.commands).toEqual([]);
+    expect(detach).not.toHaveBeenCalled();
+    expect(settledB).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(detach).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(startB).resolves.toMatchObject({ ok: true });
+    expect(a.harness.webContents.debugger.commands).toEqual([]);
+    expect(detach).toHaveBeenCalledTimes(1);
+    expect(b.sentTypes()).toEqual(["touchStart"]);
+    b.release();
   });
 });

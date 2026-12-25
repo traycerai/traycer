@@ -3085,6 +3085,53 @@ describe("BrowserViewViewport phone density", () => {
     expect(tab.scale()).toBe(1);
   });
 
+  /** The phone holds the tab with touch on, and then its page stops answering. */
+  async function failASizeChange(request: {
+    readonly remoteHolder: boolean;
+    readonly touch: boolean;
+  }) {
+    vi.useFakeTimers();
+    const harness = createPhoneDensityViewportHarness({
+      initialDisplayScale: 2,
+      pageKind: "responsive",
+    });
+    const held = { ...PHONE_INPUT, touch: true };
+    await harness.viewport.apply(harness.entry, held);
+    const { mainFrame } = harness.entry.webContents;
+    if (!mainFrame) throw new Error("expected a main frame");
+    vi.spyOn(mainFrame, "executeJavaScript").mockImplementation(
+      () => new Promise(() => {}),
+    );
+    const failed = expect(
+      harness.viewport.apply(harness.entry, {
+        ...held,
+        ...request,
+        geometry: { ...held.geometry, width: 400 },
+        revision: held.revision + 1,
+      }),
+    ).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await failed;
+    return harness.webContents.debugger.commands.filter(
+      ({ method }) => method === "Emulation.setTouchEmulationEnabled",
+    );
+  }
+
+  it("turns touch off when the desktop takes the tab back from a page that does not answer", async () => {
+    const switches = await failASizeChange({
+      remoteHolder: false,
+      touch: false,
+    });
+
+    expect(switches.at(-1)?.params).toMatchObject({ enabled: false });
+  });
+
+  it("leaves touch on when the phone's own new size is not answered", async () => {
+    const switches = await failASizeChange({ remoteHolder: true, touch: true });
+
+    expect(switches.at(-1)?.params).toMatchObject({ enabled: true });
+  });
+
   it("asks the next page for its size when a change of page loses the answer", async () => {
     const harness = createPhoneDensityViewportHarness({
       initialDisplayScale: 2,

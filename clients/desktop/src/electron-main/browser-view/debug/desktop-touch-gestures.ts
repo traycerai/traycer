@@ -1647,24 +1647,29 @@ export class DesktopTouchGestures {
       this.port.readDensityScale(),
     );
     const ts = this.port.now() / 1_000;
-    await this.port.sendCommand(
-      "Input.dispatchTouchEvent",
-      {
-        type: "touchStart",
-        touchPoints: mapped,
-        timestamp: ts,
-      },
-      undefined,
-    );
-    await this.port.sendCommand(
-      "Input.dispatchTouchEvent",
-      {
-        type: "touchEnd",
-        touchPoints: [],
-        timestamp: ts + 0.02,
-      },
-      undefined,
-    );
+    try {
+      await this.port.sendCommand(
+        "Input.dispatchTouchEvent",
+        {
+          type: "touchStart",
+          touchPoints: mapped,
+          timestamp: ts,
+        },
+        undefined,
+      );
+      await this.port.sendCommand(
+        "Input.dispatchTouchEvent",
+        {
+          type: "touchEnd",
+          touchPoints: [],
+          timestamp: ts + 0.02,
+        },
+        undefined,
+      );
+    } catch {
+      if (this.opening === opening) this.opening = null;
+      await this.dropOpenGuard(menuId).catch(() => undefined);
+    }
   }
 
   /** No tap follows, and the page would take the next one for it. */

@@ -67,6 +67,7 @@ import {
   hasForeignFrame,
 } from "./guest-embed-question";
 import { isViewerWheel } from "./viewer-wheel";
+import { windowTouchOf } from "./window-touch";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue, stringValue } from "../guards";
 import { isNear } from "../manager/browser-view-mouse-aim";
@@ -146,6 +147,30 @@ type LongPressContextMenuDispatcher = (
   refusal: () => string | null,
 ) => Promise<void>;
 
+/**
+ * How long a finger waits for one on another tab of its window: through an
+ * ordinary swipe there on a busy page, and no longer than a tap still makes
+ * sense. A page that hangs keeps the window's touch for as long as it does.
+ */
+const OTHER_TAB_WAIT_MS = 1_500;
+
+/**
+ * How long a page that answers may take to hear a touch end, the time to draw a
+ * tab that nobody sees included. After that the next one to want the window's
+ * touch asks again.
+ */
+const SETTLE_TOUCH_MS = 2_000;
+
+/**
+ * Chromium tells that a session has ended while it still takes it apart, and
+ * promises settle before that call returns. A command for the session, or a
+ * detach, crashes the app from there.
+ */
+const untilChromiumReturns = (): Promise<void> =>
+  new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+
 type DispatchTouchCommand = Extract<
   BrowserCdpCommand,
   { readonly kind: "cdpDispatchTouchEvent" }
@@ -207,6 +232,8 @@ export class BrowserDebugSession {
   private renewing = false;
   /** Renewals so far: an input issued before the latest one is never sent. */
   private inputResets = 0;
+  /** A renewal that waits for the page to let go of a finger. */
+  private renewalWait: Promise<void> | null = null;
   /**
    * The page's device-metrics override as a curated command last set it,
    * until it is cleared or the last lease goes. A detach takes the override
@@ -241,6 +268,8 @@ export class BrowserDebugSession {
   private touchPending: { enabled: boolean; promise: Promise<void> } | null =
     null;
   private fieldEditHandler: BrowserFieldEditHandler | null = null;
+  private holdDrawn: (() => { release(): void }) | null = null;
+  private isSettlingTouch = false;
   /** Sets of the override issued so far, numbered from 1 in issue order. */
   private deviceMetricsSetsIssued = 0;
   /**
@@ -305,6 +334,10 @@ export class BrowserDebugSession {
       ...documentPort,
       isPageChanging: this.isPageChanging,
       embedAt: (point) => this.embedAt(point),
+      windowTouch: () => windowTouchOf(this.webContents),
+      settleTouch: () => {
+        void this.settleTouch();
+      },
     });
     this.touchZoom = new DesktopTouchZoom({
       isReady: () => this.isReady(),
@@ -325,7 +358,9 @@ export class BrowserDebugSession {
       isTouchApplied: () => this.isTouchApplied(),
       sendCommand: (method, params, sessionId) =>
         this.refusalWhileChanging(method, sessionId) ??
-        this.sendCommand(method, params, sessionId),
+        (method === "Input.dispatchTouchEvent"
+          ? this.touchFrames.sendTapStep(params, sessionId)
+          : this.sendCommand(method, params, sessionId)),
       readPageScale: () => this.readPageScale(),
       readDensityScale: () => this.currentViewportDensityScale(),
       triggerContextMenuClick: async (clientX, clientY, issuedAt, refusal) => {
@@ -414,11 +449,18 @@ export class BrowserDebugSession {
     this.touchFrames.navigationStarted();
   }
 
+  /** `hold` keeps the tab drawn, seen or not, until it is released. */
+  setDrawnHold(hold: () => { release(): void }): void {
+    this.holdDrawn = hold;
+  }
+
   /** The tab shows another document, and none of its embedded pages is left. */
   notifyDocumentCommitted(): void {
     this.touchGestures.documentCommitted();
     for (const sessionId of Array.from(this.documentEnds.keys()))
       this.endDocument(sessionId);
+    void this.touchFrames.cancelActiveTouch();
+    this.touchFrames.forgetCount();
   }
 
   private endDocument(sessionId: string | undefined): void {
@@ -441,6 +483,108 @@ export class BrowserDebugSession {
       end.signal,
       NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
     );
+  }
+
+  /**
+   * Gets the tab's fingers that are up counted off in Chromium where nothing
+   * else does: their debugger left before the page had answered, or nobody
+   * draws the tab, and Chromium keeps every touch step until it is drawn.
+   */
+  private async settleTouch(): Promise<void> {
+    if (this.isSettlingTouch || this.disposed || !this.touchFrames.owesTouch())
+      return;
+    this.isSettlingTouch = true;
+    const lease =
+      this.leases + this.bareLeases === 0 ? this.acquireBare() : null;
+    let attachment: number | null = null;
+    try {
+      await this.attachWhileLeased();
+      attachment = this.attachmentGeneration;
+      await this.settleTouchOnPage();
+    } catch (error) {
+      if (isDocumentChanged(error)) this.touchFrames.forgetCount();
+      else
+        log.debug("[browser-view] touch not settled", {
+          error: describeLogError(error),
+        });
+    }
+    await untilChromiumReturns();
+    const hasDebuggerLeft =
+      attachment !== null && attachment !== this.attachmentGeneration;
+    lease?.release();
+    this.isSettlingTouch = false;
+    if (hasDebuggerLeft) void this.settleTouch();
+  }
+
+  private async settleTouchOnPage(): Promise<void> {
+    const frameId = this.touchFrames.countedPage();
+    // Its own session: none of the tab's others has to be there.
+    const sessionId =
+      frameId === undefined ? undefined : await this.attachToFrame(frameId);
+    const ask = (
+      method: string,
+      params: Record<string, unknown>,
+    ): Promise<unknown> =>
+      this.raceWithDebugSessionEnd(
+        this.untilDocumentEnds(
+          this.webContents.debugger.sendCommand(method, params, sessionId),
+          sessionId,
+        ),
+        "Browser debugger detached during command",
+      );
+    let drawn: { release(): void } | null = null;
+    let isOver = false;
+    const over = Promise.withResolvers<void>();
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      // Chromium answers all touch in the window in its order. A step that a
+      // page keeps while it hangs would hold up every other tab's.
+      await ask("Page.getLayoutMetrics", {});
+      drawn = this.holdDrawn?.() ?? null;
+      timer = setTimeout(over.resolve, SETTLE_TOUCH_MS);
+      await Promise.race([
+        this.touchFrames.settle(async (step) => {
+          // The next attempt may be under way.
+          if (isOver) throw new Error("The touch is settled anew.");
+          await ask("Input.dispatchTouchEvent", { ...step });
+        }),
+        over.promise,
+      ]);
+    } finally {
+      isOver = true;
+      clearTimeout(timer);
+      await untilChromiumReturns();
+      drawn?.release();
+      if (
+        sessionId !== undefined &&
+        this.claimedSessionIds.has(sessionId) &&
+        this.isAttached()
+      )
+        void this.webContents.debugger
+          .sendCommand("Target.detachFromTarget", { sessionId }, undefined)
+          .catch(() => undefined);
+    }
+  }
+
+  /** Fails as a changed document does when the frame is gone. */
+  private async attachToFrame(frameId: string): Promise<string> {
+    const attachment = this.attachmentGeneration;
+    const reply = await this.raceWithDebugSessionEnd(
+      this.webContents.debugger.sendCommand(
+        "Target.attachToTarget",
+        { targetId: frameId, flatten: true },
+        undefined,
+      ),
+      "Browser debugger detached during command",
+    ).catch((error: unknown) => {
+      if (attachment !== this.attachmentGeneration) throw error;
+      return null;
+    });
+    const sessionId = stringValue(recordValue(reply)?.sessionId);
+    if (sessionId === null)
+      throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    this.claimSession(sessionId);
+    return sessionId;
   }
 
   /** Fails at once what the page could answer only when it is gone. */
@@ -557,11 +701,24 @@ export class BrowserDebugSession {
     params: Record<string, unknown>,
     sessionId: string | undefined,
   ): Promise<unknown> {
-    const answer = this.sendCommand(method, params, sessionId);
+    const answer =
+      method === "Input.dispatchTouchEvent"
+        ? this.sendTouchStep(method, params, sessionId)
+        : this.sendCommand(method, params, sessionId);
     // An embedded page can take its session with it, and every answer.
     return sessionId !== undefined || method.startsWith("Input.")
       ? this.untilDocumentEnds(answer, sessionId)
       : answer;
+  }
+
+  /** A renewal waits for the page's answer, so it does not end one. */
+  private async sendTouchStep(
+    method: string,
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): Promise<unknown> {
+    if (!this.isReady()) throw new Error("Browser debugger is not ready.");
+    return this.webContents.debugger.sendCommand(method, params, sessionId);
   }
 
   notifyTouchNavigationSettled(): void {
@@ -585,7 +742,7 @@ export class BrowserDebugSession {
   }
 
   isReady(): boolean {
-    return this.enabled && this.isAttached();
+    return this.enabled && this.renewalWait === null && this.isAttached();
   }
 
   /** Which attachment this is; a re-attach starts a new one. */
@@ -631,6 +788,9 @@ export class BrowserDebugSession {
    * waits for the domains to come back, which is what orders later commands
    * after the renewal. What lives on the attachment and not on a lease goes
    * as a detach takes it: the session reports one.
+   *
+   * With a touch step the page has not answered, the fresh attachment waits
+   * for it, and every lease's `ready` with it. Nothing else in flight does.
    */
   renewAttachment(): void {
     if (this.disposed) return;
@@ -638,6 +798,32 @@ export class BrowserDebugSession {
     // issued before the fault, and must not be sent after it.
     this.inputResets += 1;
     if (!this.attachedBySession || !this.isAttached()) return;
+    if (this.renewalWait !== null) return;
+    // What the tab's touch and layout were last asked for is put back later.
+    this.touchRevision += 1;
+    this.failCommandsInFlight();
+    const letGo = this.touchFrames.letGo();
+    if (letGo === null) {
+      this.replaceAttachment();
+      return;
+    }
+    this.touchZoom.resetAttachment();
+    this.touchGestures.resetAttachment();
+    this.zoomedDrag.reset();
+    const renew = (): void => {
+      if (this.renewalWait !== wait) return;
+      this.renewalWait = null;
+      // Whatever else ended the attachment has done the renewal's work.
+      if (this.isAttached()) this.replaceAttachment();
+    };
+    const wait = this.raceWithAttachmentEnd(
+      letGo,
+      "Browser debugger detached before its renewal",
+    ).then(renew, renew);
+    this.renewalWait = wait;
+  }
+
+  private replaceAttachment(): void {
     const browserDebugger = this.webContents.debugger;
     this.stopListening();
     this.resetDetachedState();
@@ -1032,7 +1218,7 @@ export class BrowserDebugSession {
       if (target.kind === "root" && command.kind === "cdpDispatchTouchEvent") {
         let outcome: DesktopTouchDispatchOutcome = {};
         await dispatchCuratedCdp(async (method, params) => {
-          const isStart = await this.awaitTouchStart(command.type);
+          const isStart = await this.awaitTouchStart(command);
           try {
             outcome = await this.dispatchAimedTouch(
               route,
@@ -1162,19 +1348,55 @@ export class BrowserDebugSession {
     }
   }
 
-  /** Waits until a first finger may go to the page. False for any other step. */
+  /**
+   * Waits until a first finger may go to the page. False for any other step.
+   * One that another tab keeps out for too long is refused as if its page had
+   * gone: the host then drops the whole press, and nothing else.
+   */
   private async awaitTouchStart(
-    type: DesktopTouchInput["type"],
+    command: Pick<DesktopTouchInput, "type" | "touchPoints">,
   ): Promise<boolean> {
-    if (type !== "touchStart" || this.touchFrames.hasFinger()) return false;
+    if (command.type !== "touchStart" || this.touchFrames.hasFinger())
+      return false;
+    if (this.touchFrames.isRefusedAddition(command.touchPoints)) {
+      this.touchFrames.noteRefused(command.touchPoints);
+      throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    }
+    this.touchFrames.clearRefused();
+    await this.touchStartHeld();
+    const end = performance.now() + OTHER_TAB_WAIT_MS;
+    while (!this.touchFrames.takeWindow()) {
+      const remaining = end - performance.now();
+      if (remaining <= 0) {
+        this.touchFrames.noteRefused(command.touchPoints);
+        throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+      }
+      const stop = AbortSignal.any([
+        this.attachmentEnd.signal,
+        this.sessionEnd.signal,
+      ]);
+      const hasLeft = await this.raceWithDebugSessionEnd(
+        windowTouchOf(this.webContents).whenLeft(remaining, stop),
+        "Browser debugger detached during command",
+      );
+      if (!hasLeft) {
+        this.touchFrames.noteRefused(command.touchPoints);
+        throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+      }
+      await this.touchStartHeld();
+    }
+    if (this.touchFrames.hasLeft()) void this.settleTouch();
+    this.touchFrames.setStarting(true);
+    return true;
+  }
+
+  private async touchStartHeld(): Promise<void> {
     let hold = this.touchStartHold;
     while (hold !== null) {
       await hold;
       if (this.touchStartHold === hold) this.touchStartHold = null;
       hold = this.touchStartHold;
     }
-    this.touchFrames.setStarting(true);
-    return true;
   }
 
   /**
@@ -1841,8 +2063,8 @@ export class BrowserDebugSession {
     this.viewportDensityOverride = null;
     this.viewportDensityClearOwed = false;
     // Sent on any attachment, as the set was: one another client attached
-    // carries the override too.
-    if (!owed || !this.isAttached()) return;
+    // carries the override too. One that waits to be renewed takes it along.
+    if (!owed || this.renewalWait !== null || !this.isAttached()) return;
     const restored = this.deviceMetricsOverride;
     try {
       await this.raceWithAttachmentEnd(
@@ -1950,11 +2172,14 @@ export class BrowserDebugSession {
    * touch emulation off when handing a tab back from a remote touch viewer.
    */
   async resetTouchViewport(): Promise<void> {
+    if (this.renewalWait !== null) await this.renewalWait;
     this.touchZoom.reset();
     this.touchGestures.reset();
     this.zoomedDrag.reset();
     if (this.isReady()) {
       await this.touchFrames.cancelActiveTouch();
+      // One that began meanwhile would take the page's scale below with it.
+      if (this.renewalWait !== null) await this.renewalWait;
       this.touchFrames.disableFrameTouchEmulation();
     } else {
       this.touchFrames.reset();
@@ -1983,6 +2208,8 @@ export class BrowserDebugSession {
     this.touchEmulation = enabled;
     const revision = ++this.touchRevision;
     if (!this.isAttached()) return;
+    // An attachment that waits to be renewed takes touch along.
+    if (!enabled && this.renewalWait !== null) return;
     const generation = this.attachmentGeneration;
     try {
       await this.sendTouch(enabled);
@@ -2158,6 +2385,8 @@ export class BrowserDebugSession {
       return Promise.reject(new Error("Browser debug session is disposed"));
     }
     if (this.leases === 0 && this.bareLeases === 0) return Promise.resolve();
+    if (this.renewalWait !== null)
+      return this.renewalWait.then(() => this.attachWhileLeased());
     try {
       this.ensureAttached();
       // A detach nobody asked for is heard, as it is for a full lease.
@@ -2329,6 +2558,8 @@ export class BrowserDebugSession {
       return Promise.reject(new Error("Browser debug session is disposed"));
     }
     if (this.leases === 0) return Promise.resolve();
+    if (this.renewalWait !== null)
+      return this.renewalWait.then(() => this.enableWhileLeased());
     if (this.isAttached()) {
       if (this.enabled) return this.replayHeld();
       if (this.enablePromise !== null)
@@ -2465,6 +2696,7 @@ export class BrowserDebugSession {
     this.touchPending = null;
     this.stopListening();
     this.sessionEnd.abort();
+    this.touchFrames.dropWindow();
     this.frameRoutes.rejectPending("Browser debug session was disposed");
     this.frameRoutes.clear();
     if (
@@ -2500,6 +2732,7 @@ export class BrowserDebugSession {
         typeof detached === "string" &&
         this.claimedSessionIds.delete(detached)
       ) {
+        this.endDocument(detached);
         return;
       }
       if (typeof detached === "string") {
@@ -2642,10 +2875,15 @@ export class BrowserDebugSession {
     this.deviceMetricsRecordAfter = this.deviceMetricsSetsIssued;
   }
 
-  private resetDetachedState(): void {
+  private failCommandsInFlight(): void {
     this.frameRoutes.rejectPending("Browser debugger detached while enabling");
     this.attachmentEnd.abort();
     this.attachmentEnd = new AbortController();
+  }
+
+  private resetDetachedState(): void {
+    this.failCommandsInFlight();
+    this.renewalWait = null;
     this.enabled = false;
     this.enablePromise = null;
     this.attachedBySession = false;
@@ -2662,6 +2900,9 @@ export class BrowserDebugSession {
     this.touchGestures.resetAttachment();
     // The attachment took every child session with it.
     this.claimedSessionIds.clear();
+    // Only once the debugger has left, or is back.
+    if (this.touchFrames.hasLeft() && !this.isSettlingTouch)
+      void untilChromiumReturns().then(() => this.settleTouch());
   }
 
   private queueTouchDisable(browserDebugger: BrowserViewDebugger): void {
@@ -2748,6 +2989,7 @@ export class BrowserDebugSession {
 type BrowserDebugWebContents = Pick<
   BrowserViewWebContents,
   | "id"
+  | "hostWebContents"
   | "debugger"
   | "mainFrame"
   | "on"

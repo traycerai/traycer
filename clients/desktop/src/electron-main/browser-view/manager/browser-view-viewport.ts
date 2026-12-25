@@ -1293,6 +1293,9 @@ export class BrowserViewViewport {
     entry: BrowserViewEntry,
     state: ViewportEntry,
   ): Promise<void> {
+    // Not awaited: a page that answers nothing would hold up the caller.
+    if (state.touchLease !== null && state.latest.touch !== true)
+      void entry.debugSession?.setTouchEmulation(false).catch(() => undefined);
     await this.teardownDensityState(entry, state);
     state.confirmed = null;
     state.unconfirmedAfterFailure = true;

@@ -7,7 +7,8 @@ import type {
 } from "./browser-pointer-frames";
 import { EmbedPairHold, type EmbedPairState } from "./embed-pair-hold";
 import { EmbedScroll, type NodeUnderFinger } from "./embed-scroll";
-import { TouchFingers } from "./touch-fingers";
+import { TouchFingers, UNUSED_TOUCH_ID } from "./touch-fingers";
+import type { WindowTouch, WindowTouchTab } from "./window-touch";
 
 export type DesktopTouchEventType =
   | "touchStart"
@@ -69,6 +70,10 @@ export interface DesktopTouchFramesPort extends PointerFramesPort {
    * the tab's own page is there.
    */
   embedAt(point: TouchCoord): Promise<DesktopTouchEmbed | "unknown" | null>;
+  /** The touch that all tabs of the window share. */
+  windowTouch(): WindowTouch;
+  /** Another tab waits while this one's fingers may still count. */
+  settleTouch(): void;
 }
 
 /** What the tab does with two fingers where a step puts them. */
@@ -124,6 +129,15 @@ export interface DesktopTouchPlan {
   readonly rollback: () => void;
 }
 
+/** What Chromium may count of a tab's fingers. */
+interface TouchCount {
+  /** The page the first one landed on: it gets every touch in the window. */
+  readonly page: string | undefined;
+  /** By number, where each finger last landed on that page. */
+  readonly places: Map<number, DesktopTouchPoint>;
+  landings: number;
+}
+
 interface TouchCoord {
   readonly x: number;
   readonly y: number;
@@ -176,6 +190,13 @@ export function wheelScaleOf(guestScale: number): number {
 const TAP_SETTLE_MS = 350;
 
 /**
+ * How long a renewal still waits for the answer to a touch once the tab's own
+ * page answers: an embedded page can hang alone, and Chromium can keep a touch
+ * step to itself.
+ */
+const LET_GO_MS = 500;
+
+/**
  * Pins a desktop `<webview>` touch gesture's frame recipient (top document or
  * out-of-process iframe) from first finger-down (`0 -> 1` active contact)
  * through final release or cancel (`-> 0`), without ever falling back to root
@@ -191,7 +212,7 @@ const TAP_SETTLE_MS = 350;
  *   coordinates divided by root `pageScaleFactor` (`Emulation.setDeviceMetricsOverride`
  *   scales only the root widget, not out-of-process child frames).
  */
-export class DesktopTouchFrames {
+export class DesktopTouchFrames implements WindowTouchTab {
   private readonly port: DesktopTouchFramesPort;
   private pinned: DesktopTouchRecipient | null = null;
   private starting = false;
@@ -199,6 +220,18 @@ export class DesktopTouchFrames {
   private readonly unanswered = new Set<{
     readonly sessionId: string | undefined;
   }>();
+  /** The page's answer to each touch step, until it comes. */
+  private readonly answers = new Set<Promise<unknown>>();
+  /** The touch of the tab's window, while this tab has it. */
+  private window: WindowTouch | null = null;
+  /** Null while Chromium counts no finger of this tab. */
+  private counted: TouchCount | null = null;
+  /** The debugger left before Chromium had counted all fingers off. */
+  private isLeft = false;
+  /** A tap the app makes itself has begun. */
+  private isTapping = false;
+  /** Fingers whose landing was refused, until lifted or a new single press begins. */
+  private readonly refused = new Set<number>();
   private tapSettling: NodeJS.Timeout | null = null;
   private released: PromiseWithResolvers<void> | null = null;
   private pinnedHops: readonly TouchFrameHop[] = [];
@@ -294,6 +327,150 @@ export class DesktopTouchFrames {
     const wasTouching = this.isTouching();
     this.starting = starting;
     this.noteTouching(wasTouching);
+    this.leaveWindow();
+  }
+
+  /** Whether a finger may go to Chromium: no other tab has the window's touch. */
+  takeWindow(): boolean {
+    const window = this.port.windowTouch();
+    if (this.window === window) return true;
+    if (this.window !== null) this.dropWindow();
+    if (!window.take(this)) return false;
+    this.window = window;
+    return true;
+  }
+
+  /** Once Chromium counts no finger of this tab, and owes it no answer. */
+  private leaveWindow(): void {
+    if (
+      !this.isLeft &&
+      !this.starting &&
+      !this.isTapping &&
+      !this.fingers.areDown() &&
+      this.answers.size === 0
+    )
+      this.dropWindow();
+  }
+
+  /** The tab is gone, and Chromium's count of its fingers with it. */
+  dropWindow(): void {
+    this.counted = null;
+    this.isLeft = false;
+    this.window?.leave(this);
+    this.window = null;
+  }
+
+  noteWaitedFor(): void {
+    this.port.settleTouch();
+  }
+
+  private noteLanding(
+    page: string | undefined,
+    points: readonly DesktopTouchPoint[],
+  ): void {
+    this.counted ??= { page, places: new Map(), landings: 0 };
+    // The place of a finger the app taps with itself is not told.
+    this.counted.landings += Math.max(1, points.length);
+    if (page !== this.counted.page) return;
+    for (const point of points) this.counted.places.set(point.id, point);
+  }
+
+  /** Whether Chromium still counts fingers whose debugger has left. */
+  hasLeft(): boolean {
+    return this.isLeft;
+  }
+
+  /** Whether fingers that are up here may still count in Chromium. */
+  owesTouch(): boolean {
+    return this.isLeft || (this.answers.size > 0 && !this.hasFinger());
+  }
+
+  /** The page that Chromium sends the window's touch to. */
+  countedPage(): string | undefined {
+    return this.counted?.page;
+  }
+
+  /** The page of the counted fingers is gone, and the count with it. */
+  forgetCount(): void {
+    this.counted = null;
+    this.isLeft = false;
+    this.leaveWindow();
+  }
+
+  /**
+   * Settles once Chromium counts no finger that is up here. One whose debugger
+   * has left lands on its page again, through `send`, and is cancelled. Lifts
+   * of a finger that never was down go between, which no page hears of:
+   * Chromium counts a landing at most twice, and never less than no finger.
+   */
+  async settle(
+    send: (step: DesktopTouchInput) => Promise<unknown>,
+  ): Promise<void> {
+    if (!this.isLeft) {
+      await Promise.allSettled(this.answers);
+      return;
+    }
+    while (this.isBusy()) await this.whenReleased();
+    const { counted } = this;
+    if (counted === null) return;
+    const [first = { x: 0, y: 0, id: 0 }, ...others] = counted.places.values();
+    const touchPoints = [first, ...others];
+    counted.landings += touchPoints.length;
+    const { landings } = counted;
+    const lift: DesktopTouchInput = {
+      type: "touchEnd",
+      touchPoints: [{ ...first, id: UNUSED_TOUCH_ID }],
+    };
+    await Promise.all([
+      send({ type: "touchStart", touchPoints }),
+      ...Array.from({ length: 2 * landings }, () => send(lift)),
+      send({ type: "touchCancel", touchPoints: [] }),
+    ]);
+    // A finger that landed meanwhile may count.
+    if (this.counted === counted && counted.landings === landings)
+      this.forgetCount();
+  }
+
+  noteRefused(points: readonly DesktopTouchPoint[]): void {
+    for (const { id } of points) this.refused.add(id);
+  }
+
+  clearRefused(): void {
+    this.refused.clear();
+  }
+
+  /** Whether this start joins a finger whose landing was refused. */
+  isRefusedAddition(points: readonly DesktopTouchPoint[]): boolean {
+    return (
+      this.active.size === 0 &&
+      points.length > 1 &&
+      points.some(({ id }) => this.refused.has(id))
+    );
+  }
+
+  /** A step of a tap the app makes itself, sent as it is. */
+  async sendTapStep(
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): Promise<unknown> {
+    const isStart = params["type"] === "touchStart";
+    if (isStart && !this.takeWindow())
+      throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    if (isStart)
+      this.noteLanding(
+        sessionId === undefined ? undefined : this.fingers.lastPage(),
+        [],
+      );
+    this.isTapping = isStart;
+    try {
+      return await this.noteAnswer(
+        this.port.send("Input.dispatchTouchEvent", params, sessionId),
+      );
+    } catch (error) {
+      this.isTapping = false;
+      this.leaveWindow();
+      throw error;
+    }
   }
 
   /**
@@ -312,11 +489,21 @@ export class DesktopTouchFrames {
     try {
       const answer = step();
       landing = this.embedScroll.lastLanding();
-      return await answer;
+      return await this.noteAnswer(answer);
     } finally {
       this.embedScroll.noteAnswered(sessionId, landing);
       this.forgetUnanswered((other) => other === sent);
     }
+  }
+
+  private noteAnswer<T>(answer: Promise<T>): Promise<T> {
+    this.answers.add(answer);
+    const forget = (): void => {
+      if (!this.answers.delete(answer)) return;
+      this.leaveWindow();
+    };
+    void answer.then(forget, forget);
+    return answer;
   }
 
   private forgetUnanswered(
@@ -354,7 +541,14 @@ export class DesktopTouchFrames {
     this.forgetUnanswered((sent) => sent.sessionId === sessionId);
   }
 
+  /**
+   * The debugger has left. Chromium still counts each finger whose lift it had
+   * not answered, and `settle` takes those off.
+   */
   reset(): void {
+    this.isLeft ||=
+      this.counted !== null &&
+      (this.isTapping || this.fingers.areDown() || this.answers.size > 0);
     this.contactGeneration += 1;
     this.lone = null;
     this.pin(null);
@@ -364,8 +558,11 @@ export class DesktopTouchFrames {
     this.pinnedPageScale = 1;
     this.isPlain = false;
     this.active = new Map();
-    // The page loses them with the debugger.
     this.fingers.take("touchCancel", []);
+    this.answers.clear();
+    this.refused.clear();
+    this.isTapping = false;
+    if (!this.isLeft) this.dropWindow();
     this.touchEnabledSessions.clear();
     this.embedScroll.forgetAll();
   }
@@ -394,10 +591,33 @@ export class DesktopTouchFrames {
       // only when it yields, and what follows a cancel is the tab's own.
       if (recipient.session.isLive())
         void this.sendCancel(recipient.session.sessionId);
-      else this.fingers.take("touchCancel", []);
+      else {
+        this.fingers.take("touchCancel", []);
+        this.leaveWindow();
+      }
       return;
     }
     await this.sendCancel(undefined);
+  }
+
+  /**
+   * Cancels what is down before the debugger leaves, and settles once every
+   * touch step is answered, or `LET_GO_MS` after the tab's own page answers
+   * anything. Null when no answer is owed. Chromium keeps a finger whose
+   * debugger left before that, and later ones go to its frame.
+   */
+  letGo(): Promise<unknown> | null {
+    void this.cancelActiveTouch();
+    if (this.answers.size === 0) return null;
+    return Promise.race([
+      Promise.allSettled(this.answers),
+      this.readViewportMetrics(undefined).then(
+        () =>
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, LET_GO_MS);
+          }),
+      ),
+    ]);
   }
 
   /** Cancels the touch for the page; the phone's fingers may stay down. */
@@ -419,13 +639,13 @@ export class DesktopTouchFrames {
     timestamp: number | null,
   ): Promise<void> {
     const step = this.fingers.take(type, []);
-    await this.port
-      .send(
+    await this.noteAnswer(
+      this.port.send(
         "Input.dispatchTouchEvent",
         timestamp === null ? { ...step } : { ...step, timestamp },
         sessionId,
-      )
-      .catch(() => undefined);
+      ),
+    ).catch(() => undefined);
   }
 
   /**
@@ -583,6 +803,9 @@ export class DesktopTouchFrames {
     drawnAt: number,
     tabPinch: DesktopTabPinch,
   ): readonly DesktopTouchStep[] {
+    // A finger the app took off the page can land there again.
+    if (type === "touchStart" && !this.takeWindow())
+      throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
     const numbered = points.map((point) => ({
       ...point,
       id: numbers.get(point.id) ?? point.id,
@@ -604,6 +827,9 @@ export class DesktopTouchFrames {
     const steps = isAnew
       ? this.fingers.landAnew(told.points)
       : [this.fingers.take(type, told.points)];
+    for (const step of steps)
+      if (step.type === "touchStart")
+        this.noteLanding(this.fingers.lastPage(), step.touchPoints);
     return [...(before === null ? [] : [before]), ...steps].map((step) =>
       told.seconds === null ? step : { ...step, timestamp: told.seconds },
     );
@@ -623,8 +849,24 @@ export class DesktopTouchFrames {
 
   async plan(input: DesktopTouchInput): Promise<DesktopTouchPlan> {
     // Its start was refused, or its page is gone.
-    if (input.type === "touchMove" && this.active.size === 0)
-      throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    if (this.active.size === 0) {
+      if (input.type === "touchMove")
+        throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+      if (
+        input.type === "touchStart" &&
+        this.isRefusedAddition(input.touchPoints)
+      ) {
+        this.noteRefused(input.touchPoints);
+        throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+      }
+      if (
+        input.type === "touchCancel" ||
+        (input.type === "touchEnd" && input.touchPoints.length === 0)
+      )
+        this.refused.clear();
+      else if (input.type === "touchEnd")
+        for (const { id } of input.touchPoints) this.refused.delete(id);
+    }
     const contactGeneration = this.contactGeneration;
     const rootMetrics = await this.readViewportMetrics(undefined);
     const previousPageScale = this.pinnedPageScale;
@@ -788,6 +1030,7 @@ export class DesktopTouchFrames {
         if (this.contactGeneration !== contactGeneration) return;
         this.active = previous;
         undoFingers();
+        this.leaveWindow();
         undoEmbedScroll();
         undoPairHold();
         this.pin(previousPinned);

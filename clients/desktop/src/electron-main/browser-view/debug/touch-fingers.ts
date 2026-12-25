@@ -88,6 +88,15 @@ export class TouchFingers {
     return this.down.size === 1 && this.hasScrolled;
   }
 
+  /** The page of the last gesture's first finger. */
+  lastPage(): TouchPage {
+    return this.page;
+  }
+
+  areDown(): boolean {
+    return this.down.size > 0;
+  }
+
   /** A scroll began. With no finger down it is a wheel's. */
   noteScroll(): void {
     if (this.down.size > 0) this.hasScrolled = true;
