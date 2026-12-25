@@ -8,6 +8,7 @@ import {
   connectorBotComputerSchema,
   connectorTriggerAnswersSchema,
   triggerProposalRuleSchema,
+  type ConnectorProviderId,
 } from "./connector-bindings";
 import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
 
@@ -50,8 +51,17 @@ export const connectorBindingAllowRequestSchema = lazySchema(() =>
       ...triggerProposalRuleSchema.shape,
       /** The agent the card's `to` names; left out when that is the bot. */
       to: z.strictObject({ chatId: identifier }).optional(),
-      /** The trigger the card's `replaces` names. It is changed in its place. */
-      replaces: identifier.optional(),
+      /**
+       * The trigger the card's `replaces` names, which is changed in its place,
+       * and the version of it that the card showed. The Allow of a card that
+       * showed another one is refused: it named other events, or lost some.
+       */
+      replaces: z
+        .strictObject({
+          bindingId: identifier,
+          updatedAt: connectorBindingSchema.shape.updatedAt,
+        })
+        .optional(),
     })
     .refine(
       ({ installKey, installSnapshot }) =>
@@ -705,6 +715,8 @@ export const connectorStandingActionSchema = lazySchema(() =>
     provider: connectorProviderIdSchema,
     /** `resolve`, `set_up`, or `tool:<name>` for one of the service's tools. */
     action: identifier,
+    /** The account this counts for, where {@link setUpIsPerAccount}. */
+    installKey: identifier.optional(),
   }),
 );
 export type ConnectorStandingAction = z.infer<
@@ -712,6 +724,14 @@ export type ConnectorStandingAction = z.infer<
 >;
 /** The action that lets a bot set up its own triggers in a service. */
 export const CONNECTOR_SET_UP_ACTION = "set_up";
+/**
+ * Whether a yes to {@link CONNECTOR_SET_UP_ACTION} counts only for the account
+ * it was given for, and so names its `installKey`. Elsewhere it stays whatever
+ * is connected.
+ */
+export function setUpIsPerAccount(provider: ConnectorProviderId): boolean {
+  return provider === "pagerduty";
+}
 /** That action's `label`, for every service. */
 export function connectorSetUpLabel(service: string): string {
   return `Set up in ${service}`;

@@ -30,6 +30,11 @@ export interface WatchedRow {
 interface WatchProps {
   readonly provider: ConnectorProviderId;
   readonly bindingId: string;
+  /**
+   * What set the trigger this card is about. One that takes its place keeps
+   * the binding's id and has another. Undefined where nobody noted it.
+   */
+  readonly originRef: string | null | undefined;
   /** Its words when it was set, for one that is gone or can't be read. */
   readonly line: string;
   /** The trigger as the read that found it had it, until the bot's list does. */
@@ -42,7 +47,8 @@ interface WatchProps {
 /**
  * A trigger the bot has, open in its chat for as long as it has it: what it
  * listens to now, and Edit and Pause for someone who may change it. One that
- * is gone keeps the words it was set with, and nothing to press.
+ * is gone, or was replaced, keeps the words it was set with, and nothing to
+ * press.
  */
 export function TriggerWatchCard(props: WatchProps): ReactNode {
   const session = use(TriggerProposalContext);
@@ -72,6 +78,7 @@ function drawRow(
         heading={name}
         name={name}
         words={words}
+        replaces={null}
         findUnitId={findUnitId}
         paused={paused}
         end={end}
@@ -86,13 +93,30 @@ interface SessionProps extends WatchProps {
 
 function ListedTrigger(props: SessionProps): ReactNode {
   const { data } = useBotConnectorBindings(props.session.bot);
-  const binding =
-    data?.bindings.find(({ id }) => id === props.bindingId) ?? props.found;
+  const binding = triggerOf(
+    data?.bindings.find(({ id }) => id === props.bindingId),
+    props,
+  );
   return binding === null ? (
     <GoneTrigger {...props} />
   ) : (
     <LiveTrigger {...props} binding={binding} />
   );
+}
+
+/** The trigger the card is about, of what the bot's list has under its id. */
+function triggerOf(
+  listed: Binding | undefined,
+  { originRef, found }: WatchProps,
+): Binding | null {
+  if (listed === undefined) return found;
+  if (originRef === undefined || (listed.originRef ?? null) === originRef)
+    return listed;
+  // The list can also be from before this trigger took the other one's place.
+  return found !== null &&
+    Date.parse(found.updatedAt) > Date.parse(listed.updatedAt)
+    ? found
+    : null;
 }
 
 function LiveTrigger(

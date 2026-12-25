@@ -3,6 +3,7 @@ import type {
   ConnectorProviderId,
 } from "@traycer/protocol/environment/connector-bindings";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
+import { eventsAfterReplacing } from "@traycer/protocol/environment/connector-trigger-replacement";
 import type {
   DeferredTriggerProposalStamp,
   TriggerProposalStamp,
@@ -26,6 +27,12 @@ export interface TriggerRowWords {
   readonly line: string;
   /** "Last 7 days: 31 incidents, 4 high"; `null` while that isn't known. */
   readonly week: string | null;
+}
+
+/** What a trigger will listen to, as the card that proposes it draws it. */
+export interface ProposedRowWords extends TriggerRowWords {
+  /** The words of the trigger whose place it takes, `null` where there is none. */
+  readonly replaces: string | null;
 }
 
 export interface TriggerRow {
@@ -97,11 +104,32 @@ function describedByKind(
   };
 }
 
+/**
+ * The whole trigger there will be once the proposal is allowed. `replaced` is
+ * the one whose place it takes, whose other events it keeps.
+ */
 export function proposedRow(
   proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
+  replaced: TriggerRow | null,
 ): TriggerRow {
-  const { scopeKey, eventKind, filters } = proposal;
-  return { scopeKey, triggers: [{ kind: eventKind, parameters: filters }] };
+  const { catalogueId, scopeKey, eventKind, filters } = proposal;
+  const triggers = [{ kind: eventKind, parameters: filters }];
+  const provider = connectorCatalogueProvider(catalogueId);
+  if (provider === null || replaced === null) return { scopeKey, triggers };
+  return {
+    scopeKey,
+    triggers: eventsAfterReplacing(
+      { provider, triggers: [...replaced.triggers] },
+      { provider, triggers },
+    ),
+  };
+}
+
+/** The trigger a proposal takes the place of, as it was when the bot asked. */
+export function replacedWhenAsked(
+  proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
+): TriggerRow | null {
+  return "state" in proposal ? null : (proposal.replaced ?? null);
 }
 
 /** The place a proposal names, for a row that can't read any names. */
@@ -113,16 +141,25 @@ export function proposedPlaces(
     : [{ key: proposal.scopeKey, label: proposal.scopeLabel }];
 }
 
-/** {@link triggerRowLine} of a proposal, from nothing but what it holds. */
-export function proposedRowLine(
+/** The words of a proposal's row, from nothing but what it holds. */
+export function proposedRowWords(
   proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
-): string | null {
+): ProposedRowWords | null {
   const provider = rowProvider(proposal.catalogueId);
-  return provider === null
+  if (provider === null) return null;
+  const replaced = replacedWhenAsked(proposal);
+  const lineOf = (row: TriggerRow) =>
+    triggerRowLine(provider, row, {
+      descriptor: null,
+      list: { options: proposedPlaces(proposal), whole: null },
+      priorities: null,
+    });
+  const line = lineOf(proposedRow(proposal, replaced));
+  return line === null
     ? null
-    : triggerRowLine(provider, proposedRow(proposal), {
-        descriptor: null,
-        list: { options: proposedPlaces(proposal), whole: null },
-        priorities: null,
-      });
+    : {
+        line,
+        week: null,
+        replaces: replaced === null ? null : lineOf(replaced),
+      };
 }

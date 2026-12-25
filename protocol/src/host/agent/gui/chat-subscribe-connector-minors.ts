@@ -72,8 +72,8 @@ export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
  * `listening`), and a proposal card whether it adds the bot itself (`channel`)
  * or adds it to one place (`place`), what else it connects the service for
  * (`purpose`), who gets the events (`to`), why it is asked for (`heldBecause`)
- * and which trigger it takes the place of (`replaces`). An approval carries a
- * quiet line too, and `connector_line.stamped` writes one after its request
+ * and which trigger it takes the place of (`replaces`, `replaced`). An approval
+ * carries a quiet line too, and `connector_line.stamped` writes one after its request
  * settled. Below it the host deletes the three keys on blocks and drops that
  * event; an older reader drops the others itself.
  */

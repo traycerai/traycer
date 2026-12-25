@@ -6142,6 +6142,90 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "maxLength": 255
+                                                },
+                                                "replaced": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "scopeKey": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 255
+                                                    },
+                                                    "triggers": {
+                                                      "maxItems": 64,
+                                                      "type": "array",
+                                                      "items": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                          "kind": {
+                                                            "type": "string",
+                                                            "minLength": 1,
+                                                            "maxLength": 255
+                                                          },
+                                                          "parameters": {
+                                                            "type": "object",
+                                                            "propertyNames": {
+                                                              "type": "string",
+                                                              "minLength": 1,
+                                                              "maxLength": 255
+                                                            },
+                                                            "additionalProperties": {
+                                                              "anyOf": [
+                                                                {
+                                                                  "anyOf": [
+                                                                    {
+                                                                      "type": "string",
+                                                                      "maxLength": 2048
+                                                                    },
+                                                                    {
+                                                                      "type": "number"
+                                                                    },
+                                                                    {
+                                                                      "type": "boolean"
+                                                                    },
+                                                                    {
+                                                                      "type": "null"
+                                                                    }
+                                                                  ]
+                                                                },
+                                                                {
+                                                                  "maxItems": 64,
+                                                                  "type": "array",
+                                                                  "items": {
+                                                                    "anyOf": [
+                                                                      {
+                                                                        "type": "string",
+                                                                        "maxLength": 2048
+                                                                      },
+                                                                      {
+                                                                        "type": "number"
+                                                                      },
+                                                                      {
+                                                                        "type": "boolean"
+                                                                      },
+                                                                      {
+                                                                        "type": "null"
+                                                                      }
+                                                                    ]
+                                                                  }
+                                                                }
+                                                              ]
+                                                            }
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "kind",
+                                                          "parameters"
+                                                        ],
+                                                        "additionalProperties": false
+                                                      }
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "scopeKey",
+                                                    "triggers"
+                                                  ],
+                                                  "additionalProperties": false
                                                 }
                                               },
                                               "required": [
@@ -6392,6 +6476,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "type": "string",
                                                       "minLength": 1,
                                                       "maxLength": 1000
+                                                    },
+                                                    "originRef": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 255
                                                     }
                                                   },
                                                   "required": [
@@ -8502,6 +8591,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "type": "string",
                                                       "minLength": 1,
                                                       "maxLength": 1000
+                                                    },
+                                                    "originRef": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 255
                                                     }
                                                   },
                                                   "required": [

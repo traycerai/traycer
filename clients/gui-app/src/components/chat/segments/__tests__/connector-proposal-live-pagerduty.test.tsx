@@ -180,30 +180,29 @@ describe("a connected PagerDuty card", () => {
 });
 
 describe("a proposal to add notes in PagerDuty", () => {
-  it.each([
-    { connection: "may not add notes", addsNotes: false },
-    { connection: "doesn't say whether it may", addsNotes: undefined },
-  ])(
-    "offers to connect again while the connection $connection",
-    async ({ addsNotes }) => {
-      proposeFor("notes");
-      mountMemberCard({
-        role: "editor",
-        row: connectedPagerDuty(addsNotes),
-        members: [],
-        connectedBy: null,
-      });
+  it("offers to connect again while the connection may not add notes", async () => {
+    proposeFor("notes");
+    mountMemberCard({
+      role: "editor",
+      row: connectedPagerDuty(false),
+      members: [],
+      connectedBy: null,
+    });
 
-      expect(await screen.findByText(markedLine(NOTES_TITLE))).toBeTruthy();
-      expect(buttonNames()).toEqual(["Not now", "Connect"]);
-    },
-  );
+    expect(await screen.findByText(markedLine(NOTES_TITLE))).toBeTruthy();
+    expect(buttonNames()).toEqual(["Not now", "Connect"]);
+  });
 
   it.each([
     {
       card: "once the connection may add notes",
       purpose: "notes" as const,
       addsNotes: true,
+    },
+    {
+      card: "where an older server doesn't say whether it may",
+      purpose: "notes" as const,
+      addsNotes: undefined,
     },
     {
       card: "for a proposal that isn't about notes",

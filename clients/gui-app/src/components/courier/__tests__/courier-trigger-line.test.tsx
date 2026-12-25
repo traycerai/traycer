@@ -1,5 +1,11 @@
 import "../../../../__tests__/test-browser-apis";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -26,6 +32,8 @@ import {
   type Server,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { computer } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
+import { HostDirectoryReadingContext } from "@/hooks/host/use-host-directory-reading";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 
 const SESSION: TriggerProposalSession = {
@@ -135,7 +143,11 @@ const PAGERDUTY_TRIGGER = stored({
   triggers: [{ kind: "incident.triggered", parameters: {} }],
 });
 
-function drawCard(server: Server): void {
+/** Each line in the chat where it was written, over the bot's one list. */
+function drawCards(
+  server: Server,
+  lines: Readonly<Record<string, DrawnConnectorLine>>,
+): void {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { queryKeyHashFn: hashAppQueryKey, retry: false },
@@ -144,11 +156,21 @@ function drawCard(server: Server): void {
   render(
     <QueryClientProvider client={queryClient}>
       <BotConnectorSettingsClientContext value={server.client}>
-        <TriggerProposalContext value={{ ...SESSION, bot: BOT }}>
-          <ProposalEditContext value>
-            <CourierConnectorLine segmentId="segment-1" line={PAGERDUTY} />
-          </ProposalEditContext>
-        </TriggerProposalContext>
+        <HostDirectoryReadingContext
+          value={{ entries: [computer("host-1", "Old Mac")], loading: false }}
+        >
+          <TriggerProposalContext value={{ ...SESSION, bot: BOT }}>
+            <ProposalEditContext value>
+              {Object.entries(lines).map(([segmentId, line]) => (
+                <CourierConnectorLine
+                  key={segmentId}
+                  segmentId={segmentId}
+                  line={line}
+                />
+              ))}
+            </ProposalEditContext>
+          </TriggerProposalContext>
+        </HostDirectoryReadingContext>
       </BotConnectorSettingsClientContext>
     </QueryClientProvider>,
   );
@@ -159,7 +181,9 @@ describe("the line about a PagerDuty trigger", () => {
   afterEach(endTriggersTest);
 
   it("is the card of the running trigger, with Edit and Pause", async () => {
-    drawCard(createServer({ bindings: [PAGERDUTY_TRIGGER] }));
+    drawCards(createServer({ bindings: [PAGERDUTY_TRIGGER] }), {
+      first: PAGERDUTY,
+    });
 
     await screen.findByRole("button", { name: "Pause" });
     screen.getByText("PagerDuty");
@@ -171,10 +195,61 @@ describe("the line about a PagerDuty trigger", () => {
   });
 
   it("keeps the words it was set with, and no button, once the trigger is gone", () => {
-    drawCard(createServer({ bindings: [] }));
+    drawCards(createServer({ bindings: [] }), { first: PAGERDUTY });
 
     screen.getByText("PagerDuty");
     screen.getByText(PAGERDUTY.line);
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  const NARROWER = {
+    ...PAGERDUTY_TRIGGER,
+    triggers: [
+      { kind: "incident.triggered", parameters: { urgencies: ["high"] } },
+    ],
+    origin: "chat" as const,
+    originRef: "call-2",
+  };
+  const NARROWER_WORDS = "All services · Incident triggered · High urgency";
+
+  it("leaves the words of one that another took the place of, with nothing to press", async () => {
+    drawCards(createServer({ bindings: [NARROWER] }), {
+      first: { ...PAGERDUTY, originRef: "call-1" },
+      second: { ...PAGERDUTY, line: "Narrower", originRef: "call-2" },
+    });
+
+    await screen.findByRole("button", { name: "Pause" });
+
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Edit",
+      "Pause",
+    ]);
+    expect(
+      screen.getAllByText(/^All services/).map((w) => w.textContent),
+    ).toEqual([PAGERDUTY.line, NARROWER_WORDS]);
+    expect(screen.getAllByText(/^I only answer while/)).toHaveLength(1);
+  });
+
+  it("leaves them too where a person's Allow of a card did that", async () => {
+    const server = createServer({
+      bindings: [{ ...NARROWER, originRef: "proposal-block-1" }],
+    });
+    drawCards(server, { first: { ...PAGERDUTY, originRef: "call-1" } });
+    await waitFor(() =>
+      expect(server.requests.map(({ op }) => op)).toContain("bindings.list"),
+    );
+
+    screen.getByText(PAGERDUTY.line);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("reads as the trigger once a person edited it, which replaces nothing", async () => {
+    drawCards(
+      createServer({ bindings: [{ ...NARROWER, originRef: "call-1" }] }),
+      { first: { ...PAGERDUTY, originRef: "call-1" } },
+    );
+
+    await screen.findByRole("button", { name: "Pause" });
+    screen.getByText(NARROWER_WORDS);
   });
 });

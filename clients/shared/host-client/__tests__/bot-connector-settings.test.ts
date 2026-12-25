@@ -1824,6 +1824,20 @@ describe("botConnectorSettingsViaHttp the Sentry redesign's routes", () => {
     expect(sent.result).toMatchObject({ kind: "ok" });
   });
 
+  it("sends Allow the version of the trigger it replaces", async () => {
+    const write: ConnectorBindingAllowRequest = {
+      ...ALLOW_WRITE,
+      replaces: { bindingId: "binding-old", updatedAt: STAMP },
+    };
+
+    const sent = await sendOne(
+      json(200, { binding: MANUAL_DUPLICATE, alreadyAdded: false }),
+      { op: "bindings.allow", write },
+    );
+
+    expect(sent.body).toEqual(write);
+  });
+
   it("lists the bots of an environment", async () => {
     expect(
       await sendOne(json(200, { bots: [editable] }), {
@@ -2063,6 +2077,42 @@ describe("botConnectorSettingsViaHttp the Sentry redesign's routes", () => {
       query: [],
       body: resolve,
     });
+  });
+
+  it("names the connection a yes is for, and ends it without", async () => {
+    const setUp = {
+      ...BOT,
+      provider: "pagerduty",
+      action: "set_up",
+      installKey: "PD1",
+    } as const;
+    const setUpRow = {
+      provider: setUp.provider,
+      action: setUp.action,
+      installKey: setUp.installKey,
+      label: "Set up in PagerDuty",
+      allowedBy: null,
+    };
+
+    const allowed = await sendOne(json(200, { row: setUpRow }), {
+      op: "standing.allow",
+      write: setUp,
+    });
+    const ended = await sendOne(
+      { status: 204, text: "" },
+      { op: "standing.remove", query: setUp },
+    );
+
+    expect(allowed.body).toEqual(setUp);
+    expect(allowed.result).toEqual({
+      kind: "ok",
+      answer: { op: "standing.allow", row: setUpRow },
+    });
+    expect(ended.query).toEqual([
+      ...Object.entries(BOT_QUERY),
+      ["provider", "pagerduty"],
+      ["action", "set_up"],
+    ]);
   });
 
   it("ends an action with DELETE, naming it in the query", async () => {

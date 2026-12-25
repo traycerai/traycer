@@ -13,6 +13,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import { eventsAfterReplacing } from "@traycer/protocol/environment/connector-trigger-replacement";
 import type { ProposedStart } from "@/components/task-bots/bot-settings-dialog-store";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import {
@@ -451,7 +452,7 @@ export function useBotTriggers(input: {
     adding: openedOn(draft.adding, read.visible),
     setAdding: (adding) => reopen((closed) => ({ ...closed, adding })),
     editProposed: (picked, proposed) => {
-      const triggers = proposedTriggers(picked.provider, proposed, read.owned);
+      const triggers = withFiltersShared(picked.provider, proposed.triggers);
       reopen((closed) => ({
         ...closed,
         adding: picked,
@@ -762,16 +763,17 @@ function reconcileHeld(
 ): Held {
   const owned = ownsHeld(held, context.stamp, context.client);
   const settled = context.settled && !context.descriptorsFetching;
-  const confirmed =
-    owned.staleConfirm && settled && read.phase === "ready"
-      ? pruneConfirmed(owned, read.owned, context.planned)
-      : owned;
-  const newDrafts = settleNewDrafts(
+  const stopped = owned.staleConfirm && settled && read.phase === "ready";
+  const confirmed = stopped
+    ? pruneConfirmed(owned, read.owned, context.planned)
+    : owned;
+  const drafts = settleNewDrafts(
     confirmed.newDrafts,
     read.visible,
     read.phase,
     settled,
   );
+  const newDrafts = stopped ? replacingAsRead(drafts, read.owned) : drafts;
   if (confirmed === held && newDrafts === held.newDrafts) return held;
   return { ...confirmed, newDrafts };
 }
@@ -962,6 +964,55 @@ function asNewTrigger(
       [serviceDraftKey(provider, installKey)]: draft,
     },
   };
+}
+
+/**
+ * After a refused save, the open form of a proposal that takes a trigger's
+ * place is about that trigger as it is now. An event it got meanwhile joins
+ * the form, so that the next save drops nothing the form didn't show.
+ */
+function replacingAsRead(
+  drafts: Readonly<Record<string, NewTriggerDraft>>,
+  owned: readonly ConnectorBindingDetails[],
+): Readonly<Record<string, NewTriggerDraft>> {
+  return Object.fromEntries(
+    Object.entries(drafts).map(([key, draft]) => {
+      const { provider, proposed, start, triggers } = draft;
+      const replaces = proposed?.proposal.replaces;
+      if (proposed === undefined || replaces === undefined) return [key, draft];
+      const old = owned.find(({ id }) => id === replaces.bindingId);
+      const shown = new Set(
+        [...start, ...triggers].map((trigger) => trigger.kind),
+      );
+      const [asked] = proposed.triggers;
+      const gained =
+        old === undefined
+          ? []
+          : eventsAfterReplacing(old, { provider, triggers: [asked] }).filter(
+              ({ kind }) => !shown.has(kind),
+            );
+      return [
+        key,
+        {
+          ...draft,
+          triggers: withFiltersShared(provider, [
+            ...triggers,
+            ...gained.map(({ kind }) => ({
+              kind,
+              parameters: (triggers.at(0) ?? asked).parameters,
+            })),
+          ]),
+          proposed: {
+            ...proposed,
+            proposal: {
+              ...proposed.proposal,
+              replaces: old && { bindingId: old.id, updatedAt: old.updatedAt },
+            },
+          },
+        },
+      ];
+    }),
+  );
 }
 
 function activeTouch(
@@ -1722,11 +1773,13 @@ async function allowProposed(
     io.origin,
   );
   holdBindings(io, seen, (list) => withAnswer(list, binding));
-  // One the bot had already keeps the events it had.
+  // One the bot had already keeps the events it had. Saved again after a lost
+  // answer, the proposal's own trigger is no such one.
+  const had = alreadyAdded && binding.originRef !== proposal.proposalRef;
   const stored = new Set(binding.triggers.map(({ kind }) => kind));
   const wanted = [
     ...triggers,
-    ...(alreadyAdded
+    ...(had
       ? binding.triggers.filter(({ kind }) =>
           triggers.every((trigger) => trigger.kind !== kind),
         )
@@ -1747,26 +1800,6 @@ async function allowProposed(
   );
   holdBindings(io, before, (list) => withAnswer(list, answer.binding));
   return true;
-}
-
-/**
- * The events a proposal's form opens with. One that takes a trigger's place
- * keeps that trigger's other events, as its Allow does.
- */
-function proposedTriggers(
-  provider: ConnectorProviderId,
-  { triggers, proposal }: ProposedStart,
-  owned: readonly ConnectorBindingDetails[],
-): readonly TriggerDraft[] {
-  const old = owned.find(({ id }) => id === proposal.replaces)?.triggers ?? [];
-  const asked = triggers.at(0);
-  const kept =
-    asked !== undefined && old.some(({ kind }) => kind === asked.kind)
-      ? old
-          .filter(({ kind }) => kind !== asked.kind)
-          .map(({ kind }) => ({ kind, parameters: asked.parameters }))
-      : [];
-  return withFiltersShared(provider, [...triggers, ...kept]);
 }
 
 /** A trigger whose edit landed closes its form. */

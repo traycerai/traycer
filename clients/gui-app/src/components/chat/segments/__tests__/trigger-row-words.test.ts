@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  proposedRowLine,
+  proposedRowWords,
   rowProvider,
   triggerRowLine,
 } from "@/components/chat/segments/trigger-row-words";
@@ -93,7 +93,7 @@ describe("the words of a PagerDuty trigger's row", () => {
       ),
     ).toBeNull();
     expect(
-      proposedRowLine({
+      proposedRowWords({
         catalogueId: "sentry",
         scopeKey: "all",
         scopeLabel: "All projects",
