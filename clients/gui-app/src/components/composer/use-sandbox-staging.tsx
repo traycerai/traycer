@@ -9,7 +9,10 @@ import { hostQueryEntryKey } from "@/hooks/host/use-host-query";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import { readAppServingDecision } from "@/lib/host/app-serving-decision";
 import { letGoOfPickedSandbox } from "@/lib/composer/composer-host-snapshot";
-import { releaseNewBotHost } from "@/lib/composer/new-bot-pick";
+import {
+  letGoOfStagedNewBotHost,
+  releaseNewBotHost,
+} from "@/lib/composer/new-bot-pick";
 import { newBotTaskOfStage } from "@/stores/host/surface-host-selection-store";
 import { cloudChatListCacheKeyIdentity } from "@/lib/chats/cloud-chat-list-cache";
 import {
@@ -759,6 +762,7 @@ export function useSandboxStaging(input: {
     chooseAnotherHost: () => {
       supersedeReturnedSandbox(surfaceKey);
       letGoOfPickedSandbox(surfaceKey, null);
+      letGoOfStagedNewBotHost(surfaceKey);
       void useStagedSandboxStore
         .getState()
         .pick(surfaceKey, null, memoryHostId);

@@ -121,6 +121,9 @@ import { swapTerminalRequest } from "@/lib/sandboxes/pending-stage-storage";
 import {
   composerSurfaceKey,
   landingDraftOwnSurfaceKey,
+  newBotSurfaceKey,
+  newConversationSurfaceKey,
+  useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import {
   harness as stagedRunHarness,
@@ -3063,6 +3066,37 @@ describe("the allowance block under a stage", () => {
 
     expect(useStagedSandboxStore.getState().bySurface[SURFACE]).toBeUndefined();
   });
+
+  it.each([
+    {
+      staged: "the task's own sandbox",
+      pinned: STOPPED.hostId,
+      left: undefined,
+    },
+    { staged: "another sandbox", pinned: AWAKE.hostId, left: AWAKE.hostId },
+  ])(
+    "takes a sleeping sandbox's pin off with the stage when it is $staged",
+    ({ pinned, left }) => {
+      const surfaceKey = newConversationSurfaceKey("epic-1");
+      const pin = newBotSurfaceKey("epic-1");
+      render(<Harness surfaceKey={surfaceKey} hosts={[LAPTOP, STOPPED]} />);
+      act(() => {
+        void staging().composer.onPickHost(STOPPED);
+      });
+      act(() =>
+        useSurfaceHostSelectionStore.getState().setSelection(pin, pinned),
+      );
+      expect(readStagedSandbox(surfaceKey)).not.toBeNull();
+
+      act(() => staging().chooseAnotherHost?.());
+
+      expect(readStagedSandbox(surfaceKey)).toBeNull();
+      expect(useSurfaceHostSelectionStore.getState().selections[pin]).toBe(
+        left,
+      );
+      useSurfaceHostSelectionStore.getState().setSelection(pin, null);
+    },
+  );
 
   it("says Use another host when the list has no row for it", () => {
     shortAllowanceBlock([]);

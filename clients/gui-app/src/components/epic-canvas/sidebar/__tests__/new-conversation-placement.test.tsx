@@ -301,6 +301,8 @@ const testState = vi.hoisted(() => ({
    * is read off the element's props rather than through a render.
    */
   workspaceControlsElements: [] as unknown[],
+  /** What a refusal's "Use another host" does. */
+  chooseAnotherHost: null as (() => void) | null,
   /** The pin the latest-conversation seed was read for. */
   latestSeedPins: [] as unknown[],
   /** The `pathsReachTarget` the modal handed `useComposerHashPaste`. */
@@ -513,10 +515,15 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
 }));
 
 vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
-  useStagedSendSignInCheck: () => ({
-    check: () => null,
-    beforeSend: () => Promise.resolve(null),
-  }),
+  useStagedSendSignInCheck: (input: {
+    readonly onChooseAnotherHost: () => void;
+  }) => {
+    testState.chooseAnotherHost = input.onChooseAnotherHost;
+    return {
+      check: () => null,
+      beforeSend: () => Promise.resolve(null),
+    };
+  },
 }));
 
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
@@ -1386,6 +1393,7 @@ beforeEach(() => {
   testState.followsEffective.current = true;
   testState.ownerPending.current = false;
   testState.workspaceControlsElements = [];
+  testState.chooseAnotherHost = null;
   testState.bodySnapshots = [];
   testState.latestSeedPins = [];
   testState.pastePathsReachTarget = null;
@@ -1613,6 +1621,39 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       });
     },
   );
+
+  it("leaves a sleeping sandbox for the computer when another host is chosen", () => {
+    const box = "sleeping-sandbox";
+    const laptop = "my-computer";
+    const key = newConversationSurfaceKey("epic-1");
+    const authority = prepareRealPoolPlacement({
+      hosts: [
+        { hostId: box, kind: "sandbox", teamOwned: false },
+        { hostId: laptop, kind: "remote", teamOwned: false },
+      ],
+      sessionHostId: POOL_HOST_ID,
+      hasTeam: false,
+      readyComputers: [box, laptop],
+    });
+    authority.publishRegistry([box, laptop]);
+    const computer = hostScopeOptionFixture({ hostId: laptop });
+    testState.pickerHosts = [listedSandbox(box, "box-id", "awake"), computer];
+    useNewConversationModalStore.getState().setContent("epic-1", DIRTY_CONTENT);
+    const view = renderModalHost({ hostId: null });
+    act(() => testState.installEditor?.());
+    pickTaskHost(box);
+    testState.pickerHosts = [listedSandbox(box, "box-id", "stopped"), computer];
+    act(() => {
+      authority.goCold(box);
+    });
+    view.rerender(<ModalHostHarness />);
+    expect(readStagedSandbox(key)?.target).toMatchObject({ hostId: box });
+
+    act(() => testState.chooseAnotherHost?.());
+
+    expect(readStagedSandbox(key)).toBeNull();
+    expect(testState.realPlacementResults.at(-1)?.resolvedHostId).toBe(laptop);
+  });
 
   it("blocks a second New sandbox by button or shortcut while the first create is unlisted", async () => {
     const { pending, surfaceKey, authority } = await handCloudDraft();

@@ -1,6 +1,7 @@
 import { draftAwaitsSandbox } from "@/components/host/sandbox-starts";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
+import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import {
   isNewConversationDraftOccupied,
   useNewConversationModalStore,
@@ -8,6 +9,7 @@ import {
 import {
   announceSurfaceHostPick,
   newBotSurfaceKey,
+  newBotTaskOfStage,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 
@@ -42,6 +44,23 @@ export function pickNewBotHost(epicId: string, hostId: string | null): void {
 /** The person asked for a new sandbox here: no host chosen before it stays. */
 export function releaseNewBotHost(epicId: string): void {
   pickNewBotHost(epicId, null);
+}
+
+/**
+ * "Use another host" where the draft's own sandbox is asleep: it is no longer
+ * the draft's then, or it would be staged again. Call it while the stage is
+ * still there; `surfaceKey` may be any composer's.
+ */
+export function letGoOfStagedNewBotHost(surfaceKey: string): void {
+  const epicId = newBotTaskOfStage(surfaceKey);
+  const target = readStagedSandbox(surfaceKey)?.target;
+  if (epicId === null || target?.kind !== "existing") return;
+  const chosen =
+    draftOf(epicId)?.placedHost?.hostId ??
+    useSurfaceHostSelectionStore.getState().selections[
+      newBotSurfaceKey(epicId)
+    ];
+  if (chosen === target.hostId) releaseNewBotHost(epicId);
 }
 
 /** A held host gives way to a sandbox started from a chat; a pick does not. */

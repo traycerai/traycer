@@ -197,6 +197,7 @@ import { resolveLandingPlacement } from "@/lib/composer/landing-placement";
 import {
   capturedNewBotPin,
   dropEmptyNewBotPick,
+  letGoOfStagedNewBotHost,
   releaseNewBotHost,
 } from "@/lib/composer/new-bot-pick";
 import {
@@ -1927,9 +1928,11 @@ function ComputerNewConversationModalBody(
     stagedSurfaceKey: stagingSurfaceKey(sandboxStaging),
     onOpenTerminalInstead: openTerminalInstead,
     onChooseAnotherHost: () => {
+      const stageKey = newConversationSurfaceKey(epicId);
+      letGoOfStagedNewBotHost(stageKey);
       void useStagedSandboxStore
         .getState()
-        .pick(newConversationSurfaceKey(epicId), null, resolvedHostId);
+        .pick(stageKey, null, resolvedHostId);
       dismissHostNotice();
     },
   });
