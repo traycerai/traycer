@@ -1,5 +1,10 @@
 import { useCallback, useEffect } from "react";
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
@@ -11,23 +16,21 @@ import { useSkillStoreViewer } from "./use-skill-store-reads";
 /** Nothing tells the app that a worker changed a skill, so this is how late its line can be. */
 const WORKER_CHANGES_ROUND_MS = 30 * 1000;
 
-const NO_CHANGES: readonly WorkerSkillChange[] = [];
-
 /**
  * What the workers of a bot, or of its thread, changed in the skill store,
- * oldest first: none until a read has answered. It is read while `reading`:
- * now, every round, and when the window gains focus. It keeps its last answer
- * after that. A change is the same object from one answer to the next.
+ * oldest first. It is read while `reading`: now, every round, and when the
+ * window gains focus. It keeps its last answer after that. A change is the same
+ * object from one answer to the next.
  */
 export function useWorkerSkillChanges(input: {
   readonly taskId: string;
   readonly chatId: string;
   readonly reading: boolean;
-}): readonly WorkerSkillChange[] {
+}): UseQueryResult<readonly WorkerSkillChange[]> {
   const { taskId, chatId, reading } = input;
   const { auth, userId } = useSkillStoreViewer();
   const queryClient = useQueryClient();
-  const { data } = useQuery(
+  const read = useQuery(
     // `auth` only sends as the person the key already names.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions({
@@ -60,5 +63,5 @@ export function useWorkerSkillChanges(input: {
       fireOnShow: true,
     });
   }, [askAgain, reading]);
-  return data ?? NO_CHANGES;
+  return read;
 }

@@ -6202,7 +6202,7 @@ function useChatTileSessionViewModel(
     }
     return [...renderedMessages, activeInlineEdit.originalMessage];
   }, [activeInlineEdit, renderedMessages]);
-  const workerChanges = useWorkerSkillChanges({
+  const { data: workerChanges } = useWorkerSkillChanges({
     taskId: currentEpicId,
     chatId: node.id,
     reading: courierChat && surfaceVisible,
@@ -6210,7 +6210,11 @@ function useChatTileSessionViewModel(
   const foldWindow = windowedTranscript ? transcript.transcriptWindow : null;
   const workerSkillChanges = useMemo(
     () =>
-      workerSkillChangesByTurn(workerChanges, displayedMessages, foldWindow),
+      workerSkillChangesByTurn(
+        workerChanges ?? [],
+        displayedMessages,
+        foldWindow,
+      ),
     [displayedMessages, foldWindow, workerChanges],
   );
   // Renderer policy, like the pinned-todo pass below: a row that paints

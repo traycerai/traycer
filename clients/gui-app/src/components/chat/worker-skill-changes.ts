@@ -233,6 +233,10 @@ function beganAt(segment: MessageSegment): number | null {
       return segment.startedAt;
     case "artifact_operation":
       return segment.changedAt;
+    case "text":
+      return segment.sentAt ?? null;
+    case "error":
+      return segment.hostTimestamp;
     default:
       return null;
   }

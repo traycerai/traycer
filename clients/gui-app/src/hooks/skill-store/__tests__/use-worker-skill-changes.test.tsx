@@ -50,7 +50,7 @@ async function chatOver(shell: SkillStoreShell) {
   );
   await pass(0);
   return {
-    given: () => view.result.current,
+    given: () => view.result.current.data ?? [],
     show: async (shown: boolean): Promise<void> => {
       view.rerender({ shown });
       await pass(0);
