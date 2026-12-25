@@ -1505,6 +1505,7 @@ describe("Connector sign-in", () => {
         visit={{
           environmentId: "env-a",
           catalogueId: "linear",
+          claimStart: () => false,
           onReturn: () => undefined,
         }}
       />,

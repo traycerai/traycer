@@ -32,11 +32,12 @@ export type RequestKindLabel =
   | "Question"
   | "Secret"
   | "Trigger"
+  | "Resume trigger"
   | "Connector"
   | "Dashboard";
 
 interface ProposalRequest {
-  readonly kind: "Trigger" | "Connector" | "Dashboard";
+  readonly kind: "Trigger" | "Resume trigger" | "Connector" | "Dashboard";
   readonly readOnly: boolean;
   readonly subject: string;
   readonly verdict: string | null;
@@ -50,6 +51,7 @@ interface ProposalRequest {
 
 const PROPOSAL_LABEL: Record<ProposalRequest["kind"], string> = {
   Trigger: "Proposed trigger",
+  "Resume trigger": "Proposed trigger",
   Connector: "Proposed connector",
   Dashboard: "Dashboard request",
 };
@@ -130,7 +132,10 @@ export interface RequestSettledHead {
  * {@link RequestAsk}, {@link RequestCommand} and {@link RequestWhy}.
  */
 export function RequestShell(props: {
-  /** A proposal whose decision the viewer cannot read is informational. */
+  /**
+   * Drawn without "Needs you": a proposal whose decision the viewer cannot
+   * read, or a request that was answered and stays open.
+   */
   readonly readOnly?: boolean;
   /** The section's accessible name. */
   readonly label: string;
@@ -238,7 +243,7 @@ function SettledShell(props: {
       data-settled=""
       data-open={open}
       className={cn(
-        "group/settled flex w-full min-w-0 scroll-mb-12 flex-col text-ui-sm transition-colors duration-150 has-[[data-settled-toggle]:focus-visible]:ring-3 has-[[data-settled-toggle]:focus-visible]:ring-ring/40 motion-reduce:transition-none",
+        "group/settled @container flex w-full min-w-0 scroll-mb-12 flex-col text-ui-sm transition-colors duration-150 has-[[data-settled-toggle]:focus-visible]:ring-3 has-[[data-settled-toggle]:focus-visible]:ring-ring/40 motion-reduce:transition-none",
         COURIER_BOT_BUBBLE,
         "py-2",
         !open && "border-input/60 pointer-fine:hover:border-input",
@@ -271,7 +276,9 @@ function SettledShell(props: {
               // A verdict that names who answered gives way to a long name.
               "max-w-2/3 shrink-0 truncate font-medium transition-colors",
               // The trigger notice spells out the verdict below the toggle.
-              props.kind === "Trigger" && settled.notice !== null && "sr-only",
+              (props.kind === "Trigger" || props.kind === "Resume trigger") &&
+                settled.notice !== null &&
+                "sr-only",
               open
                 ? "text-foreground"
                 : "text-foreground/80 group-hover/settled:text-foreground group-focus-within/settled:text-foreground",

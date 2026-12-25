@@ -5,6 +5,7 @@ import type {
   OutsidePostCount,
 } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
+import { formatAbsoluteDateTime, formatClockTime } from "@/lib/relative-time";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { LEVEL_LABELS } from "@/components/task-bots/bot-channels/listening/listening-levels";
 import { placeName } from "@/components/task-bots/bot-channels/listening/listening-names";
@@ -16,6 +17,7 @@ import {
 
 type SlackMessage = NonNullable<ChatMessage["slackMessage"]>;
 type ExternalMessage = NonNullable<ChatMessage["externalMessage"]>;
+export type ExternalEvent = NonNullable<ExternalMessage["event"]>;
 
 /** The name a Slack message's row shows. */
 export function slackSenderName({ author }: SlackMessage): string {
@@ -54,10 +56,77 @@ export function externalSenderName(sender: ExternalMessage["sender"]): string {
   return `${provider} · ${BOT_CONNECTION_COPY.event}`;
 }
 
-/** A place as a line beside its writer or a thread names it; "" where the service gave no name. */
-export function outsidePlaceLabel(
-  place: Pick<OutsidePlace, "kind" | "name">,
+/** The event a row draws as its card. Any other outside message has its text. */
+export function drawnExternalEvent(message: ChatMessage): ExternalEvent | null {
+  const event = message.externalMessage?.event;
+  return event === undefined ||
+    event.batch !== null ||
+    connectorHeaderLabel(event.title).length === 0
+    ? null
+    : event;
+}
+
+/**
+ * The line a row draws for several events told in one message, "4 issues ·
+ * 9:10 AM to 11:40 AM", which opens to the message's text. `null` for any
+ * other message.
+ */
+export function externalBatchLine(message: ChatMessage): string | null {
+  const event = message.externalMessage?.event;
+  if (event === undefined || event.batch === null) return null;
+  const title = connectorHeaderLabel(event.title);
+  return title.length === 0
+    ? null
+    : `${title} · ${timeSpan(event.batch.firstAt, event.batch.lastAt)}`;
+}
+
+function timeSpan(firstAt: number, lastAt: number): string {
+  const oneDay =
+    new Date(firstAt).toDateString() === new Date(lastAt).toDateString();
+  const format = oneDay ? formatClockTime : formatAbsoluteDateTime;
+  const [first, last] = [format(firstAt), format(lastAt)];
+  return first === last ? first : `${first} to ${last}`;
+}
+
+/** The service and what people call the event there, "Sentry · CHECKOUT-42". */
+export function externalEventName(
+  sender: ExternalMessage["sender"],
+  event: ExternalEvent,
 ): string {
+  const reference = connectorHeaderLabel(event.reference ?? "");
+  return [
+    connectorHeaderLabel(connectorProviderLabel(sender.provider)),
+    reference.length > 0 ? reference : connectorHeaderLabel(event.title),
+  ]
+    .filter((part) => part.length > 0)
+    .join(" · ");
+}
+
+/** Whether a row draws what a trigger brought, which no person here wrote. */
+export function drawsExternalEvent(message: ChatMessage): boolean {
+  const external = message.externalMessage;
+  return (
+    external !== undefined &&
+    (external.event !== undefined || external.sender.displayName === null)
+  );
+}
+
+/** The two lines an event's card shows, each on one line of plain text. */
+export function externalEventLines(event: ExternalEvent): {
+  readonly title: string;
+  readonly facts: string;
+} {
+  return {
+    title: connectorHeaderLabel(event.title),
+    facts: event.facts
+      .map(connectorHeaderLabel)
+      .filter((fact) => fact.length > 0)
+      .join(" · "),
+  };
+}
+
+/** A place as a line beside its writer or a thread names it; "" where the service gave no name. */
+function outsidePlaceLabel(place: Pick<OutsidePlace, "kind" | "name">): string {
   return place.kind === "direct"
     ? "direct message"
     : connectorHeaderLabel(place.name);

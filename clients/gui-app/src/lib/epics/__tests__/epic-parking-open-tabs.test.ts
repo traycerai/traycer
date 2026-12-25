@@ -4,7 +4,10 @@ import {
   isEpicParked,
   subscribeEpicParking,
 } from "@/lib/epics/epic-parking";
-import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
+import {
+  __syncEpicParkingOpenTabsForTests,
+  holdEpicSession,
+} from "@/lib/epics/epic-parking-open-tabs";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
 import { __resetCrossWindowEpicVisibilityForTests } from "@/lib/epics/cross-window-epic-visibility";
 import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-profile";
@@ -104,6 +107,71 @@ describe("epic-parking-open-tabs.ts: open-set reconciliation", () => {
     } finally {
       unsubscribe();
     }
+  });
+});
+
+describe("epic-parking-open-tabs.ts: a task held without a tab", () => {
+  const releases: Array<() => void> = [];
+
+  function hold(epicId: string, holderId: string): () => void {
+    const release = holdEpicSession(epicId, holderId);
+    releases.push(release);
+    return release;
+  }
+
+  /** A hidden epic parks only while this window counts it as open. */
+  function parksWhenHidden(epicId: string): void {
+    setEpicSurfaceVisibility(epicId, "view-a", false);
+    vi.advanceTimersByTime(PARK_HIDDEN_EPIC_AFTER_MS);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    for (const release of releases.splice(0)) release();
+    __resetEpicParkingForTests();
+    __getOpenEpicRegistryForTests().disposeAll();
+    __resetCrossWindowEpicVisibilityForTests();
+    resetCanvasStore();
+    vi.useRealTimers();
+  });
+
+  it("counts as open until it is released", () => {
+    const release = hold("epic-held", "holder-a");
+    parksWhenHidden("epic-held");
+    expect(isEpicParked("epic-held")).toBe(true);
+
+    release();
+
+    expect(isEpicParked("epic-held")).toBe(false);
+  });
+
+  it("stays open for its tab after the holder is released, and for the holder after the tab closes", () => {
+    const EPIC = "epic-held-with-tab";
+    openEpicTab("tab-held", EPIC);
+    const release = hold(EPIC, "holder-a");
+    parksWhenHidden(EPIC);
+
+    useEpicCanvasStore.getState().closeTab("tab-held");
+    expect(isEpicParked(EPIC)).toBe(true);
+
+    openEpicTab("tab-held-again", EPIC);
+    release();
+    expect(isEpicParked(EPIC)).toBe(true);
+  });
+
+  it("stays open until the last of two holders is released", () => {
+    const first = hold("epic-held-twice", "holder-a");
+    const second = hold("epic-held-twice", "holder-b");
+    parksWhenHidden("epic-held-twice");
+
+    first();
+    expect(isEpicParked("epic-held-twice")).toBe(true);
+
+    second();
+    expect(isEpicParked("epic-held-twice")).toBe(false);
   });
 });
 

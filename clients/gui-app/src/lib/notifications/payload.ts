@@ -48,6 +48,7 @@ import {
   requestSandboxesPageConfiguration,
   sandboxSetupBuildAnchor,
 } from "@/stores/sandboxes/sandboxes-page-store";
+import { requestConnectorsPage } from "@/stores/settings/connectors-page-store";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
@@ -64,7 +65,8 @@ export type NotificationPayloadKind =
   | "hostSurface"
   | "a2aReviewQueue"
   | "taskMoveRequest"
-  | "sandboxSetup";
+  | "sandboxSetup"
+  | "connectors";
 
 export interface SessionNotificationPayload {
   readonly kind: "session";
@@ -117,6 +119,8 @@ export interface ChatNotificationPayload {
   /** Optional transcript row associated with the notification occurrence. */
   readonly messageId?: string;
   readonly personReply?: { readonly blockId?: string };
+  /** An answer the bot thought worth telling: the row is that answer. */
+  readonly told?: { readonly blockId?: string };
   /** Optional durable event associated with an inline transcript occurrence. */
   readonly eventId?: string;
   /** The agent's request the row is about. Only the chat's own host serves
@@ -174,6 +178,18 @@ export interface SandboxSetupNotificationPayload {
   readonly kind: "sandboxSetup";
   readonly environmentId: string;
   readonly anchor: string;
+}
+
+/**
+ * A service in an environment's Connectors, for a notice that it can now be
+ * connected. It comes from the cloud and names no host.
+ */
+export interface ConnectorsNotificationPayload {
+  readonly kind: "connectors";
+  readonly environmentId: string;
+  readonly catalogueId: string;
+  /** With the choice of a bot for it open. Only a link asks for that. */
+  readonly addToBot?: true;
 }
 
 export interface TerminalNotificationPayload {
@@ -255,7 +271,8 @@ export type NotificationPayload =
   | HostSurfaceNotificationPayload
   | A2aReviewQueueNotificationPayload
   | TaskMoveRequestNotificationPayload
-  | SandboxSetupNotificationPayload;
+  | SandboxSetupNotificationPayload
+  | ConnectorsNotificationPayload;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object";
@@ -349,13 +366,14 @@ function parseChatIfGone(
 
 /**
  * Where a chat row opens its transcript: a person's reply, the live end for a
- * final Done, or else the occurrence's own message or event.
+ * final Done, or else the occurrence's own message or event. A told answer is
+ * found by its block where the row names it, by its message otherwise.
  */
 function parseChatTranscriptAnchor(
   value: Record<string, unknown>,
 ): Pick<
   ChatNotificationPayload,
-  "personReply" | "messageId" | "eventId" | "scrollToEnd"
+  "personReply" | "told" | "messageId" | "eventId" | "scrollToEnd"
 > {
   const messageId = readString(value.messageId);
   const eventId = readString(value.eventId);
@@ -373,6 +391,7 @@ function parseChatTranscriptAnchor(
     ...(reply === null
       ? {}
       : { personReply: blockId === null ? {} : { blockId } }),
+    ...(isRecord(value.told) ? { told: parseTold(value.told) } : {}),
     messageId:
       includeTranscriptAnchor && messageId !== null ? messageId : undefined,
     eventId: includeTranscriptAnchor && eventId !== null ? eventId : undefined,
@@ -380,14 +399,29 @@ function parseChatTranscriptAnchor(
   };
 }
 
+function parseTold(value: Record<string, unknown>): {
+  readonly blockId?: string;
+} {
+  const blockId = readString(value.blockId);
+  return blockId === null ? {} : { blockId };
+}
+
 /** A destination in an environment; null for any other kind. */
 function parseEnvironmentPayload(
   value: Record<string, unknown>,
-): A2aReviewQueueNotificationPayload | SandboxSetupNotificationPayload | null {
+):
+  | A2aReviewQueueNotificationPayload
+  | SandboxSetupNotificationPayload
+  | ConnectorsNotificationPayload
+  | null {
   const { kind } = value;
   const environmentId = readString(value.environmentId);
   if (environmentId === null) return null;
   if (kind === "a2aReviewQueue") return { kind, environmentId };
+  if (kind === "connectors") {
+    const catalogueId = readString(value.catalogueId);
+    return catalogueId === null ? null : { kind, environmentId, catalogueId };
+  }
   const anchor = parseSandboxSetupAnchor(value);
   return kind === "sandboxSetup" && anchor !== null
     ? { kind, environmentId, anchor }
@@ -640,6 +674,7 @@ export function isNotificationPayloadRoutable(
     case "a2aReviewQueue":
     case "taskMoveRequest":
     case "sandboxSetup":
+    case "connectors":
       return true;
     case "approval":
       return payload.epicId !== undefined && payload.chatId !== undefined;
@@ -763,26 +798,8 @@ export function routeNotificationForHost(
           confirmedChat: false,
         },
       );
-    case "artifact": {
-      if (payload.epicId === undefined) {
-        return false;
-      }
-      navigateToTabIntent(
-        navigate,
-        openOrFocusEpicIntent({
-          epicId: payload.epicId,
-          focus: {
-            focusedAt: receivedAt,
-            focusArtifactId: payload.artifactId,
-            focusAgentPublicId: undefined,
-            focusThreadId: payload.threadId,
-            migrationSource: undefined,
-          },
-        }),
-        undefined,
-      );
-      return true;
-    }
+    case "artifact":
+      return routeArtifactNotification(navigate, payload, receivedAt);
     case "hostSurface":
       routeHostSurfaceNotification(navigate, payload);
       return true;
@@ -808,20 +825,64 @@ export function routeNotificationForHost(
       });
       return true;
     case "sandboxSetup":
-      requestSandboxesPageConfiguration({
-        kind: "setup",
-        environmentId: payload.environmentId,
-        anchor: payload.anchor,
-      });
-      navigateToTabIntent(
-        navigate,
-        ensureSettingsTab({ subSection: "sandboxes", resetToGeneral: false }),
-        undefined,
-      );
+    case "connectors":
+      routeSettingsPageNotification(navigate, payload);
       return true;
     case "session":
       return false;
   }
+}
+
+/** An artifact in its task, on the thread it names. `false` without a task. */
+function routeArtifactNotification(
+  navigate: NotificationNavigate,
+  payload: ArtifactNotificationPayload,
+  receivedAt: number,
+): boolean {
+  if (payload.epicId === undefined) return false;
+  navigateToTabIntent(
+    navigate,
+    openOrFocusEpicIntent({
+      epicId: payload.epicId,
+      focus: {
+        focusedAt: receivedAt,
+        focusArtifactId: payload.artifactId,
+        focusAgentPublicId: undefined,
+        focusThreadId: payload.threadId,
+        migrationSource: undefined,
+      },
+    }),
+    undefined,
+  );
+  return true;
+}
+
+/** A notice about one row of a settings page: the page, on that row. */
+function routeSettingsPageNotification(
+  navigate: NotificationNavigate,
+  payload: SandboxSetupNotificationPayload | ConnectorsNotificationPayload,
+): void {
+  if (payload.kind === "connectors") {
+    requestConnectorsPage({
+      environmentId: payload.environmentId,
+      catalogueId: payload.catalogueId,
+      addToBot: payload.addToBot,
+    });
+  } else {
+    requestSandboxesPageConfiguration({
+      kind: "setup",
+      environmentId: payload.environmentId,
+      anchor: payload.anchor,
+    });
+  }
+  navigateToTabIntent(
+    navigate,
+    ensureSettingsTab({
+      subSection: payload.kind === "connectors" ? "mcp-servers" : "sandboxes",
+      resetToGeneral: false,
+    }),
+    undefined,
+  );
 }
 
 /**
@@ -1149,8 +1210,9 @@ function chatNotificationTranscriptTarget(
   if (payload.requestId !== undefined) {
     return { kind: "request", requestId: payload.requestId };
   }
-  if (payload.personReply?.blockId !== undefined) {
-    return { kind: "block", blockId: payload.personReply.blockId };
+  const answerBlockId = payload.personReply?.blockId ?? payload.told?.blockId;
+  if (answerBlockId !== undefined) {
+    return { kind: "block", blockId: answerBlockId };
   }
   if (payload.scrollToEnd === true) {
     return { kind: "end" };

@@ -39,7 +39,7 @@ function focusLost(root: HTMLElement, active: Element | null): boolean {
 
 /** Where focus goes on in the nearest of these connectors still in sight. */
 function nextInSight(
-  root: HTMLElement,
+  root: ParentNode,
   connectors: readonly string[],
 ): HTMLElement | null {
   for (const connector of connectors) {
@@ -72,6 +72,19 @@ function heldFocus(element: HTMLElement): HeldFocus | null {
     row = row.parentElement?.closest<HTMLElement>("[data-connector]") ?? null;
   }
   return connectors.length === 0 ? null : { element, connectors };
+}
+
+/**
+ * For a window over the list, once it has given focus back to `opener`: when
+ * the list was drawn anew meanwhile, moves focus on to the same connector.
+ */
+export function returnToConnector(opener: HTMLElement): () => void {
+  const row = opener.closest("[data-connector]");
+  const connectors = heldFocus(opener)?.connectors ?? [];
+  return () => {
+    if (row?.isConnected !== true)
+      nextInSight(document, connectors)?.focus({ preventScroll: true });
+  };
 }
 
 /** Listens to what tells a press of the person's from their moving on. */

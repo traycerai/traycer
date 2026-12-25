@@ -6,6 +6,14 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import {
+  connectorAnchor,
+  subscribeConnectorReveal,
+} from "@/stores/settings/connectors-page-store";
+import {
+  useSettingsSearchStore,
+  type SettingsRevealRequest,
+} from "@/stores/settings/settings-search-store";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   githubStandsConnected,
@@ -30,12 +38,18 @@ import {
 } from "@/stores/tabs/settings-open-intent-store";
 import { WEBHOOK_SERVICE } from "./bot-service";
 import { BotServiceRow, BotServiceTile } from "./bot-service-entry";
+import {
+  connectorApprovalEnded,
+  connectorApprovalWait,
+} from "./connector-approval";
+import { ConnectorApprovalRow } from "./connector-approval-row";
 import { ConnectorAttempt, ConnectorAttemptFailed } from "./connector-attempt";
 import { attemptPhase } from "./connector-attempt-status";
 import {
   connectorConfigured,
   connectorSwitchedOff,
   matchesSearch,
+  repairedBots,
   slackStanding,
   type ConnectorListing,
   type SlackStanding,
@@ -52,6 +66,7 @@ import {
   UNREAD_LIST,
   type ListAttempt,
   type ListPart,
+  type OpenPart,
 } from "./connector-list-parts";
 import {
   ConnectorParts,
@@ -91,6 +106,8 @@ interface EntryRowState {
   readonly rank: number;
   /** Null while it is not being connected. */
   readonly attempt: ListAttempt | null;
+  /** It waits for the service's own admin, and lights up at their yes. */
+  readonly awaitsAdmin: boolean;
   readonly connected: boolean;
   readonly content: ReactNode;
 }
@@ -248,6 +265,7 @@ function useListParts(
 } {
   const [followed, setFollowed] = useState(UNREAD_LIST);
   const [category, setCategory] = useState<ConnectorCategory>(null);
+  useEffect(() => subscribeConnectorReveal(() => setCategory(null)), []);
   const rows = entries.flatMap(({ key, row }) =>
     row === null ? [] : [{ key, attempt: row.attempt }],
   );
@@ -274,6 +292,7 @@ function useListParts(
     if (followed.part === "yours" && open.part === "add" && hidesTile)
       setCategory(null);
   }
+  useRevealedPart(open, setFollowed, entries);
   return {
     open: open.part,
     onOpen: (part) => setFollowed(pressPart(open, part)),
@@ -282,6 +301,25 @@ function useListParts(
     yours: rows.length,
     toAdd: services.offersServices ? entries.length - rows.length : 0,
   };
+}
+
+/** Opens the part that holds a connector Settings asks to show. */
+function useRevealedPart(
+  open: OpenPart,
+  onOpen: (next: OpenPart) => void,
+  entries: readonly Entry[],
+): void {
+  const reveal = useSettingsSearchStore((state) => state.pendingReveal);
+  const [shown, setShown] = useState<SettingsRevealRequest | null>(null);
+  if (reveal === null || reveal === shown || open.part === null) return;
+  const entry = entries.find(
+    ({ key }) =>
+      reveal.section === "mcp-servers" &&
+      reveal.anchor === connectorAnchor(key),
+  );
+  if (entry === undefined) return;
+  setShown(reveal);
+  onOpen(pressPart(open, entry.row === null ? "add" : "yours"));
 }
 
 function ServiceTiles(props: {
@@ -351,7 +389,9 @@ function EntryRow(props: {
   return (
     <ConnectorRow
       connector={connector}
-      connecting={row.attempt !== null && row.attempt !== "failed"}
+      connecting={
+        row.awaitsAdmin || (row.attempt !== null && row.attempt !== "failed")
+      }
       connected={row.connected}
     >
       {row.content}
@@ -500,13 +540,24 @@ function webhookEntry(
     connect: null,
     tile: <BotServiceTile {...shared} />,
     row:
-      bots.length === 0
+      bots.length === 0 || page.environmentId === null
         ? null
         : {
             rank: SETTLED,
             attempt: null,
             connected: true,
-            content: <BotServiceRow {...shared} bots={bots} />,
+            awaitsAdmin: false,
+            content: (
+              <BotServiceRow
+                {...shared}
+                usedBy={{
+                  environmentId: page.environmentId,
+                  installKey: null,
+                  connectedBy: null,
+                  bots,
+                }}
+              />
+            ),
           },
   };
 }
@@ -542,7 +593,10 @@ function listingEntry(
   now: { readonly attempt: ReturnView | null; readonly adding: boolean },
 ): Entry {
   const { key, name, catalogueId, standing } = listing;
-  const connected = standing === "connected";
+  // One whose approval ended still asks for something: what its Reconnect
+  // came to has to show.
+  const connected =
+    standing === "connected" && !connectorApprovalEnded(listing.service);
   const { attempt } = now;
   const failed = attempt?.state.kind === "failed";
   const slack = slackStanding(listing, page.slack);
@@ -565,17 +619,24 @@ function listingEntry(
       row: {
         rank: NEEDS_THE_PERSON,
         attempt: "adding",
+        awaitsAdmin: false,
         connected: false,
         content: <AddingConnector name={name} catalogueId={catalogueId} />,
       },
     };
   if (shown !== null) {
-    const identity = { view: shown, title: name, catalogueId };
+    const identity = {
+      view: shown,
+      title: name,
+      catalogueId,
+      bots: repairedBots(listing.service, page.usage),
+    };
     return {
       ...entry,
       row: {
         rank: NEEDS_THE_PERSON,
         attempt: attemptPhase(shown),
+        awaitsAdmin: false,
         connected,
         content: failed ? (
           <ConnectorAttemptFailed {...identity} />
@@ -585,14 +646,31 @@ function listingEntry(
       },
     };
   }
-  const asked = slack.request !== null;
-  if (standing === "absent" && !asked && slack.leftBehind.length === 0)
+  if (standing === "absent" && !slackHasRow(slack))
     return { ...entry, row: null };
+  const wait = connectorApprovalWait(listing.service);
+  if (standing === "approval" && wait !== null) {
+    const approved = wait.phase === "approved";
+    return {
+      ...entry,
+      row: {
+        rank: NEEDS_THE_PERSON,
+        // The admin's yes lights the row up, as a finished connection does.
+        attempt: null,
+        awaitsAdmin: !approved,
+        connected: approved,
+        content: (
+          <ConnectorApprovalRow listing={listing} page={page} wait={wait} />
+        ),
+      },
+    };
+  }
   return {
     ...entry,
     row: {
-      rank: asked ? NEEDS_THE_PERSON : standingRank(standing),
+      rank: standingRank(listing, slack),
       attempt: null,
+      awaitsAdmin: false,
       connected,
       content: <SettledConnector listing={listing} page={page} />,
     },
@@ -614,8 +692,22 @@ function standsWithoutAttempt(
   );
 }
 
-function standingRank(standing: ConnectorListing["standing"]): number {
-  if (standing === "unfinished") return NEEDS_THE_PERSON;
+/** Slack keeps its row unconnected while it waits, or while bots are left there. */
+function slackHasRow({ request, leftBehind }: SlackStanding): boolean {
+  return request !== null || leftBehind.length > 0;
+}
+
+function standingRank(
+  { standing, service }: ConnectorListing,
+  slack: SlackStanding,
+): number {
+  if (
+    slack.request !== null ||
+    standing === "unfinished" ||
+    standing === "lost" ||
+    connectorApprovalEnded(service)
+  )
+    return NEEDS_THE_PERSON;
   return standing === "signed-out" ? NEEDS_A_LOGIN : SETTLED;
 }
 
@@ -664,6 +756,7 @@ function githubEntry(
                 ? NEEDS_THE_PERSON
                 : SETTLED,
             attempt: attempt === null ? null : attemptPhase(attempt),
+            awaitsAdmin: false,
             connected,
             content: (
               <GithubListRow

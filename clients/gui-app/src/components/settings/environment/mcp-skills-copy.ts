@@ -117,15 +117,34 @@ export function disconnectTitle(entry: string): string {
   return `Disconnect ${entry}?`;
 }
 
-/** What a Disconnect costs the place the service is connected in. */
+/**
+ * What a Disconnect costs the place the service is connected in, by the number
+ * of bots that stop. Null when none does: there is nothing to say. A number
+ * that couldn't be read (`bots` null) is never told as none.
+ */
 export function disconnectReach(
   personal: boolean,
   name: string,
   entry: string,
-): string {
+  bots: number | null,
+): string | null {
+  if (bots === 0) return null;
+  if (bots === 1) return `1 bot stops working with ${entry}.`;
+  if (bots !== null) return `${bots} bots stop working with ${entry}.`;
   return personal
     ? `Your bots stop working with ${entry}.`
     : `Bots in ${name} stop working with ${entry}.`;
+}
+
+export const ADD_BOT_TO_SLACK = "Add a bot to Slack";
+
+const botNames = new Intl.ListFormat("en-GB", { type: "conjunction" });
+
+/** What Slack's Disconnect does to the bots it names. */
+export function slackDisconnectReach(names: readonly string[]): string {
+  return names.length === 1
+    ? `${names[0]} leaves Slack. Added again, it starts with no channels.`
+    : `${botNames.format(names)} leave Slack. Added again, they start with no channels.`;
 }
 
 /** What removing a server does, on every place it reaches. */

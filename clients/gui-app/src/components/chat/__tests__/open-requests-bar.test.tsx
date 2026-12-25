@@ -43,6 +43,7 @@ import {
   inputRequest,
   OWNER_ACCESS,
   openRequestSession,
+  permissionRequest,
   questionInput,
   REQUEST_IDS,
   seatRequests,
@@ -335,6 +336,68 @@ describe("OpenRequestsReader", () => {
         "Edit src/a.ts",
       ),
     ).toBeDefined();
+  });
+
+  it("lists a question about a change in a service by that question", () => {
+    const base = permissionRequest("change", {});
+    seatRequests(session, OWNER_ACCESS, [
+      {
+        ...base,
+        payload: {
+          ...base.payload,
+          change: {
+            provider: "sentry",
+            question: "Resolve this issue in Sentry?",
+            subject: "CHECKOUT-42 · checkout-web",
+            url: null,
+            always: null,
+          },
+        },
+      },
+    ]);
+    renderLine(null, true);
+
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+
+    expect(
+      within(screen.getByTestId("open-requests-list")).getByRole("button", {
+        name: /Resolve this issue in Sentry\?/,
+      }),
+    ).toBeDefined();
+  });
+
+  it("titles a post's request by its question, without the text it sends", () => {
+    const base = permissionRequest("post", {});
+    seatRequests(session, OWNER_ACCESS, [
+      {
+        ...base,
+        payload: {
+          ...base.payload,
+          approval: {
+            kind: "tool",
+            card: {
+              approvalId: "approval-post",
+              toolName: "mcp__traycer_a2a__traycer_post",
+              description: "Post in #run-4?\n\nDeployed.",
+              input: null,
+              requestedAt: 1,
+              kind: "tool",
+              planId: null,
+              actions: [],
+              reason: null,
+              reviewing: null,
+            },
+          },
+        },
+      },
+    ]);
+    renderLine(null, true);
+
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+
+    const list = screen.getByTestId("open-requests-list");
+    expect(within(list).getByText("Post in #run-4?")).toBeDefined();
+    expect(within(list).queryByText(/Deployed\./)).toBeNull();
   });
 
   it("on a phone, tapping an own request row closes the list and jumps to its card", () => {

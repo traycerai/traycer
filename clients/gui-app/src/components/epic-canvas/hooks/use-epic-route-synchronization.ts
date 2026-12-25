@@ -74,6 +74,7 @@ import {
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
   cloudChatListAuthorizesRecordSweep,
+  isCloudChatListSettled,
   useCloudChatHasCloudAuthorization,
   useCloudChatList,
 } from "@/hooks/chats/use-cloud-chat-queries";
@@ -161,7 +162,13 @@ import {
   type AutoOpenLanding,
   type AutoOpenLandingChats,
   type AutoOpenRecord,
+  type AutoOpenRequest,
 } from "@/lib/epic-auto-open";
+import {
+  hasChatLinkRequest,
+  takeChatLinkRequest,
+} from "@/lib/chat-link-requests";
+import { chatLinkMissingToast } from "@/lib/toast/channels";
 import {
   useLandingFirstOpenable,
   useLandingIndexArtifacts,
@@ -402,6 +409,21 @@ export function useEpicRouteSynchronization(
     poolLandingAnswered: poolLanding?.answered,
   });
   const directory = useLandingDirectory();
+  const { requestableCloudChats, chatListsAnswered } = requestChatLists({
+    chatRecordListAuthoritative,
+    chatRecordListFailed,
+    armChatsSettled,
+    cloudChats,
+    cloudChatsCloudAuthorized,
+    cloudChatList,
+    poolServesTask,
+    poolChats: intent.poolChats,
+  });
+  const tellMissingLinkedChat = useMissingLinkedChatNotice({
+    chatListsAnswered,
+    cloudChats,
+    poolServesTask,
+  });
   // A chat a member creates on a team host is environment-owned, so its row
   // reaches this client only as the arm's published cloud row - never as a
   // record that would retire the stand-in filed under the creator. The arm
@@ -1025,6 +1047,7 @@ export function useEpicRouteSynchronization(
       focusBoundHostId: requestedBoundHostId,
       persistedFocus,
       chats,
+      requestableCloudChats,
       session: {
         epicId,
         chats: epicState.chats,
@@ -1067,6 +1090,9 @@ export function useEpicRouteSynchronization(
       // of `openResolvedArtifact` only navigates once
       // `epic.resolveArtifactByPath` has confirmed one.
       //
+      // The one request that says so is a link's, once every list has
+      // answered without its chat. It stays pending like the others.
+      tellMissingLinkedChat(epicId, requestedArtifactId, focusedAt);
       // A LANDING still spends its key on a null resolve, with the
       // exceptions `nullResolveSpendsKey` names.
       if (
@@ -1220,6 +1246,8 @@ export function useEpicRouteSynchronization(
     landingAwaitsFirstRecords,
     chatRecordListAuthoritative,
     chatRecordListFailed,
+    requestableCloudChats,
+    tellMissingLinkedChat,
     landingChatsAnswered,
     hasLandingCandidate,
     cloudChatList,
@@ -2642,6 +2670,8 @@ function routeAutoOpenTarget(args: {
   readonly focusBoundHostId: string | null;
   readonly persistedFocus: string | null;
   readonly chats: AutoOpenLandingChats<CloudChatSummary> | null;
+  /** The cloud's chats a request may name when no record answers it. */
+  readonly requestableCloudChats: readonly CloudChatSummaryV13[];
   readonly session: LandingSession;
 }): EpicCanvasTileRef | AutoOpenAwaitingIndex | null {
   if (args.agentTarget !== null) {
@@ -2671,9 +2701,127 @@ function routeAutoOpenTarget(args: {
           },
           args.index,
         );
-  if (landing === null) return null;
+  if (landing === null) {
+    const chat = requestedCloudChat(args.requestableCloudChats, request);
+    return chat === null
+      ? null
+      : landingTileRef({ kind: "cloud-chat", chat }, args.session);
+  }
   if (landing.kind === "awaiting-index") return landing;
   return landingTileRef(landing, args.session);
+}
+
+/**
+ * The chat a request names among those the cloud lists. A teammate's chat, or
+ * one of another computer's, never becomes a record of this one, so its row is
+ * all there is to open. The viewer's own row wins over another owner's chat of
+ * the same id.
+ */
+function requestedCloudChat(
+  chats: readonly CloudChatSummaryV13[],
+  request: AutoOpenRequest | null,
+): CloudChatSummaryV13 | null {
+  if (request === null) return null;
+  const named = chats.filter(
+    (chat) =>
+      chat.identity.chatId === request.artifactId &&
+      (request.boundHostId === null ||
+        chat.ownerHostId === request.boundHostId),
+  );
+  return named.find(cloudRowIsViewersOwn) ?? named.at(0) ?? null;
+}
+
+const NO_CLOUD_CHATS: readonly CloudChatSummaryV13[] = [];
+
+/**
+ * The cloud's chats a request may open, and whether every list that could hold
+ * the requested chat has answered.
+ */
+function requestChatLists(args: {
+  readonly chatRecordListAuthoritative: boolean;
+  readonly chatRecordListFailed: boolean;
+  readonly armChatsSettled: boolean;
+  readonly cloudChats: {
+    readonly isEnabled: boolean;
+    readonly isFetching: boolean;
+    readonly isSuccess: boolean;
+    readonly isError: boolean;
+  };
+  readonly cloudChatsCloudAuthorized: boolean;
+  readonly cloudChatList:
+    | { readonly chats: readonly CloudChatSummaryV13[] }
+    | undefined;
+  readonly poolServesTask: boolean;
+  readonly poolChats: readonly CloudChatSummary[] | null | undefined;
+}): {
+  readonly requestableCloudChats: readonly CloudChatSummaryV13[];
+  readonly chatListsAnswered: boolean;
+} {
+  // The person's own chat opens from its record, so the cloud's row waits
+  // until this computer has said which records it holds.
+  if (!args.chatRecordListAuthoritative && !args.chatRecordListFailed) {
+    return { requestableCloudChats: NO_CLOUD_CHATS, chatListsAnswered: false };
+  }
+  const { cloudChats, poolChats } = args;
+  const cloudAnswered =
+    isCloudChatListSettled(cloudChats, args.cloudChatsCloudAuthorized) &&
+    !cloudChats.isFetching;
+  const poolAnswered = poolChats !== null && poolChats !== undefined;
+  return {
+    requestableCloudChats: args.cloudChatList?.chats ?? NO_CLOUD_CHATS,
+    chatListsAnswered:
+      args.armChatsSettled &&
+      (args.poolServesTask ? poolAnswered : cloudAnswered),
+  };
+}
+
+/**
+ * Tells a person whose link named a chat that none of the lists hold. Nothing
+ * polls the cloud's list of an open task, so one read before the press is read
+ * again first: it may lack a chat made since, now and on every later press.
+ */
+function useMissingLinkedChatNotice(args: {
+  readonly chatListsAnswered: boolean;
+  readonly cloudChats: {
+    readonly isEnabled: boolean;
+    readonly dataUpdatedAt: number;
+    readonly errorUpdatedAt: number;
+    readonly refetch: (options: {
+      readonly cancelRefetch: boolean;
+    }) => Promise<unknown>;
+  };
+  readonly poolServesTask: boolean;
+}): (
+  epicId: string,
+  chatId: string | undefined,
+  focusedAt: number | undefined,
+) => void {
+  const { chatListsAnswered, poolServesTask } = args;
+  const { isEnabled, dataUpdatedAt, errorUpdatedAt, refetch } = args.cloudChats;
+  const readAt =
+    isEnabled && !poolServesTask
+      ? Math.max(dataUpdatedAt, errorUpdatedAt)
+      : null;
+  const reread = useRef<number | null>(null);
+  return useCallback(
+    (epicId, chatId, focusedAt) => {
+      if (!chatListsAnswered) return;
+      if (chatId === undefined || focusedAt === undefined) return;
+      const request = { epicId, chatId, focusedAt };
+      if (!hasChatLinkRequest(request)) return;
+      if (readAt !== null && readAt < focusedAt) {
+        if (reread.current === focusedAt) return;
+        reread.current = focusedAt;
+        void refetch({ cancelRefetch: false });
+        return;
+      }
+      takeChatLinkRequest(request);
+      chatLinkMissingToast.info(
+        "This chat couldn't be found in the task. Try the link again.",
+      );
+    },
+    [chatListsAnswered, readAt, refetch],
+  );
 }
 
 /** The route's open, carrying the owner an agent answer verified. */

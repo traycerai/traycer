@@ -320,19 +320,25 @@ describe("The MCP servers page", () => {
     const client = new ChangingUsageClient();
     const { harness } = mountLinearBots(client);
     await userEvent.click(await screen.findByRole("button", { name: "1 bot" }));
-    expect(screen.getByRole("button", { name: "Edit bot" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Edit Linear bot" }),
+    ).toBeTruthy();
 
     client.answer = "no bots";
     await act(() => harness.queryClient.invalidateQueries());
     await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Edit bot" })).toBeNull(),
+      expect(
+        screen.queryByRole("button", { name: "Edit Linear bot" }),
+      ).toBeNull(),
     );
     client.answer = "one bot";
     await act(() => harness.queryClient.invalidateQueries());
 
     const count = await screen.findByRole("button", { name: "1 bot" });
     expect(count.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByRole("button", { name: "Edit bot" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Edit Linear bot" }),
+    ).toBeNull();
   });
 
   it("shows none of one environment's bots after switching to another", async () => {

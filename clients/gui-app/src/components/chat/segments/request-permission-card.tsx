@@ -21,6 +21,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import {
+  askedPost,
   fileEditApprovalHeading,
   fileEditPathSummary,
 } from "@traycer/protocol/host/agent/gui/approval-text";
@@ -30,6 +31,7 @@ import {
   ApprovalDisplayFacts,
   JudgeReason,
   JudgeUnavailableLine,
+  PostApprovalDetails,
 } from "@/components/chat/segments/composer-slot-approval-queue";
 import { useApprovalSettingsReach } from "@/components/chat/segments/use-approval-settings-reach";
 import { FileEditApprovalDetails } from "@/components/chat/segments/composer-slot-file-edit-approval-queue";
@@ -37,6 +39,7 @@ import {
   SettledFacts,
   UndeliveredNotice,
 } from "@/components/chat/segments/request-question-card";
+import { RequestChangeCard } from "@/components/chat/segments/request-change-card";
 import {
   denialNote,
   listeningAsk,
@@ -127,6 +130,9 @@ interface ChildAgentLink {
  * scopes it may be allowed for, the judge's reason, when it was asked, a
  * settlement not yet delivered).
  *
+ * One that asks before a change in one of the bot's services is another card
+ * ({@link RequestChangeCard}).
+ *
  * `forChild` names the child agent whose request this is when the card is
  * drawn in its parent's chat, under the child's chat scope, with the way to
  * open the child.
@@ -147,6 +153,23 @@ export function RequestPermissionCard(props: {
     session.worktreeBinding,
   );
   const settlement = stamp.settlement ?? session.settlement;
+  const change = stamp.change ?? live?.payload.change;
+  if (change !== undefined) {
+    return (
+      <RequestChangeCard
+        requestId={stamp.requestId}
+        change={change}
+        line={
+          props.subject.kind === "tool"
+            ? props.subject.segment.connectorLine
+            : undefined
+        }
+        settlement={settlement}
+        session={session}
+        aside={forChildAside(forChild)}
+      />
+    );
+  }
   if (settlement === null) {
     return (
       <OpenPermissionCard
@@ -166,6 +189,12 @@ export function RequestPermissionCard(props: {
       session={session}
       detailed={detailed}
     />
+  );
+}
+
+function forChildAside(forChild: ChildAgentLink | null): ReactNode {
+  return forChild === null ? null : (
+    <span className="min-w-0 truncate">For {forChild.name}</span>
   );
 }
 
@@ -211,11 +240,7 @@ function OpenPermissionCard(props: {
       label="Permission request from the agent"
       kind="Permission"
       askedAt={approval?.card.requestedAt ?? null}
-      aside={
-        forChild === null ? null : (
-          <span className="min-w-0 truncate">For {forChild.name}</span>
-        )
-      }
+      aside={forChildAside(forChild)}
       footer={answer}
       settled={null}
     >
@@ -390,8 +415,8 @@ function permissionOutcomeLine(
 
 /**
  * What a permission was for: a shell call's whole command, an edit's paths,
- * a place and its level, or a call's name and input. The line cuts it; an
- * opened line shows it whole.
+ * a place and its level, a post's question, or a call's name and input. The
+ * line cuts it; an opened line shows it whole.
  */
 function permissionSummary(subject: PermissionSubject): {
   readonly text: string;
@@ -410,6 +435,8 @@ function permissionSummary(subject: PermissionSubject): {
   if (segment.inputDetail?.kind === "command") {
     return { text: segment.inputDetail.command, mono: true };
   }
+  const post = askedPost(segment.toolName, segment.description);
+  if (post !== null) return { text: post.question, mono: false };
   const text =
     toolHeaderLine(
       segment.toolName,
@@ -562,6 +589,20 @@ function ToolPermissionAsk(props: {
             <span data-chat-find-unit={asked}>{text.description}</span>
           )}
         </RequestAsk>
+      );
+    case "post":
+      return (
+        <>
+          <RequestAsk>
+            <span data-chat-find-unit={asked}>{text.post.question}</span>
+          </RequestAsk>
+          <div
+            data-chat-find-unit={requestCardFindUnitId(requestId, "details")}
+            className="flex min-w-0 flex-col gap-2"
+          >
+            <PostApprovalDetails post={text.post} input={text.input} />
+          </div>
+        </>
       );
     case "call":
       return (

@@ -504,7 +504,7 @@ describe("the id an add is asked under", () => {
     await readAgain();
     await rowNamed("Made after all");
     expect(screen.queryByRole("alert")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Webhook" }));
+    await pressAddWebhook(user);
     await settled();
 
     const ids = sentIds(server);
