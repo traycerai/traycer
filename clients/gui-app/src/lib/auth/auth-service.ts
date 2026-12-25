@@ -1358,6 +1358,9 @@ export class AuthService
   // Set when startup painted before its validation answered: the rehydration
   // then outlives `start()` and owns clearing `starting` itself.
   private startSettlesInBackground: boolean = false;
+  // The expired bearer of a session startup shows while its rotation has not
+  // been answered. Any rotation or sign-out moves the live bearer off it.
+  private unrenewedStartupBearer: string | null = null;
   // Set when a device-flow outcome (sign-in success or terminal failure) or the
   // expiry timeout has deterministically decided the auth state during
   // `start()`. When true, `start()` skips its "rehydrate persisted token" branch
@@ -2242,6 +2245,21 @@ export class AuthService
     if (provisional === null) {
       return false;
     }
+    if (postRotate) {
+      // The tracked check: another `/api/v3/user` caller joins it, so a
+      // refused fresh token is final rather than a reason to rotate again.
+      this.startTrackedPostRotateValidation(
+        {
+          stored: session,
+          provisionalUserId: provisional.user.id,
+          startGeneration,
+          credentialGeneration: this.getCredentialGeneration(),
+          postRotate: true,
+        },
+        "[auth] provisional post-rotation validation threw",
+      );
+      return true;
+    }
     // `starting` deliberately stays TRUE until this settles. It exists to
     // make an interactive sign-in that resolves mid-rehydration set
     // `authResolvedDuringStart`, and on this path the rehydration really
@@ -2250,12 +2268,9 @@ export class AuthService
     // contains the validation.
     this.startSettlesInBackground = true;
     void this.settleProvisionalSession(
-      {
-        stored: session,
-        provisionalUserId: provisional.user.id,
-        startGeneration,
-        postRotate,
-      },
+      session,
+      provisional.user.id,
+      startGeneration,
       true,
     )
       // `validateToken` is unguarded on the awaited path too, where a
@@ -2326,7 +2341,7 @@ export class AuthService
       entitlement: "defer",
       cleanContinuation: null,
     });
-    if (this.currentProfile?.displayCachedAvatar === true) {
+    if (postRotate || this.currentProfile?.displayCachedAvatar === true) {
       this.provisionalStoredCredentials = { stored, postRotate };
     }
     return snapshot;
@@ -2349,12 +2364,19 @@ export class AuthService
    * clears the session first precisely so it can.
    */
   private async settleProvisionalSession(
-    painted: Omit<ProvisionalValidationPending, "credentialGeneration">,
+    stored: StoredCredentials,
+    provisionalUserId: string,
+    startGeneration: number,
     isInitialStartFlow: boolean,
   ): Promise<void> {
-    const { stored, provisionalUserId, startGeneration, postRotate } = painted;
     const credentialGeneration = this.getCredentialGeneration();
-    const pending = { ...painted, credentialGeneration };
+    const pending = {
+      stored,
+      provisionalUserId,
+      startGeneration,
+      credentialGeneration,
+      postRotate: false,
+    };
     if (this.isInteractiveAttemptInFlight()) {
       if (this.isProvisionalRetryStillRelevant(pending)) {
         this.deferProvisionalValidation(pending);
@@ -2417,17 +2439,6 @@ export class AuthService
         if (this.currentProfile?.displayCachedAvatar === true) {
           this.scheduleProvisionalValidationRetry(pending);
         }
-        return;
-      }
-
-      // A freshly-rotated pair the server rejects outright is terminal, as in
-      // `rotateStoredSession`: rotating again would spend a second refresh.
-      if (postRotate) {
-        this.setLastError(AUTH_ERROR_SESSION_EXPIRED);
-        this.demoteLiveSessionOnTerminalVerdict(
-          stored.token,
-          "session-rejected",
-        );
         return;
       }
 
@@ -2730,8 +2741,8 @@ export class AuthService
    * without a verdict. That says nothing about the person, and such a shell has no
    * `unverified` state to show, only the sign-in page. So it shows the saved
    * session, which is where a phone resumed offline after its token expired
-   * already stands: the refresh scheduler and the wake listeners retry the
-   * rotation, and a definitive refusal ends the session.
+   * already stands: the recovery loop, the refresh scheduler and the wake
+   * listeners retry the rotation, and a definitive refusal ends the session.
    */
   private async holdUnrenewedStartupSession(
     stored: StoredCredentials,
@@ -2748,6 +2759,10 @@ export class AuthService
     // The user behind this session is still unconfirmed, so the rotation that
     // lands re-checks it (`holdsUnconfirmedSession`).
     this.provisionalStoredCredentials = { stored, postRotate: false };
+    // The lost reply may be to a rotation authn committed, which it replays
+    // for a few seconds only: the recovery loop retries at once.
+    this.unrenewedStartupBearer = stored.token;
+    this.scheduleSessionRecovery("startup:unrenewed-session");
     return true;
   }
 
@@ -3219,13 +3234,16 @@ export class AuthService
       this.ensureProvisionalRetryAfterActiveRevalidation(active, pending);
       return;
     }
-    void this.settleProvisionalSession(pending, false).catch(
-      (error: unknown) => {
-        appLogger.warn(logMessage, {
-          error: describeLogError(error),
-        });
-      },
-    );
+    void this.settleProvisionalSession(
+      pending.stored,
+      pending.provisionalUserId,
+      pending.startGeneration,
+      false,
+    ).catch((error: unknown) => {
+      appLogger.warn(logMessage, {
+        error: describeLogError(error),
+      });
+    });
   }
 
   private ensureProvisionalRetryAfterActiveRevalidation(
@@ -3295,7 +3313,7 @@ export class AuthService
   private rearmProvisionalValidationIfNeeded(generation: number): void {
     if (
       this.disposed ||
-      this.currentProfile?.displayCachedAvatar !== true ||
+      this.currentProfile === null ||
       this.currentBearer === null ||
       this.provisionalStoredCredentials === null ||
       this.provisionalStoredCredentials.stored.token !== this.currentBearer ||
@@ -3385,6 +3403,10 @@ export class AuthService
       return;
     }
     if (this.hasVerifiedSession()) {
+      if (this.currentBearer === this.unrenewedStartupBearer) {
+        await this.retryUnrenewedSession();
+        return;
+      }
       this.settleSessionRecovery("already-signed-in");
       return;
     }
@@ -3430,6 +3452,19 @@ export class AuthService
       return;
     }
     await this.applyRecoveryValidationOutcome(stored, outcome, generation);
+  }
+
+  /**
+   * A recovery tick for the session {@link holdUnrenewedStartupSession} holds:
+   * renew its bearer, and re-arm while it is still the one on screen.
+   */
+  private async retryUnrenewedSession(): Promise<void> {
+    await this.forceRefresh();
+    if (this.currentBearer === this.unrenewedStartupBearer) {
+      this.scheduleSessionRecovery("recovery:unrenewed-session");
+      return;
+    }
+    this.settleSessionRecovery("recovered");
   }
 
   /**

@@ -3231,9 +3231,9 @@ describe("AuthService provisional boot session", () => {
         },
       },
       {
-        trigger: "the 60 s scheduler retry",
+        trigger: "the recovery loop's 1 s retry",
         fire: async () => {
-          await vi.advanceTimersByTimeAsync(60_000);
+          await vi.advanceTimersByTimeAsync(1_000);
         },
       },
     ])(
@@ -3330,6 +3330,70 @@ describe("AuthService provisional boot session", () => {
       expect(service.getCurrentSessionSnapshot().token).toBe(fresh);
       expect(service.currentSubscriptionStatus()).toBe("PRO");
       expect(refreshCount(authn)).toBe(1);
+    });
+
+    it("E15: a phone recovers a committed rotation whose reply was lost, inside authn's replay grace", async () => {
+      vi.useFakeTimers();
+      const { service, host } = makeShellService(false);
+      await seedExpiredSession(host);
+      const authn = installAuthn();
+      // authn commits, the reply is lost, and the spent refresh token replays
+      // that pair for 5 s only.
+      let committedAt: number | null = null;
+      authn.refresh = () => {
+        if (committedAt === null) {
+          committedAt = Date.now();
+          return Promise.reject(new Error("connection reset"));
+        }
+        return Date.now() - committedAt <= 5_000
+          ? rotatedPair(ROTATED_TOKEN)
+          : status(401);
+      };
+
+      await service.start();
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      expect(service.getCurrentSessionSnapshot().token).toBe(ROTATED_TOKEN);
+      expect(service.currentSubscriptionStatus()).toBe("PRO");
+    });
+
+    it("E16: a user query during the phone's check of the rotated token shares it, and no second refresh is sent", async () => {
+      const { service, host } = makeShellService(false);
+      await seedExpiredSession(host);
+      const authn = installAuthn();
+      const held = createDeferredResponse();
+      let reads = 0;
+      // Any read after the first is refused at once.
+      authn.user = () => (reads++ === 0 ? held.promise : status(401));
+
+      await service.start();
+      const query = service.fetchAuthenticatedUser();
+      await flush();
+      held.resolve(await status(401));
+
+      await expect(query).resolves.toBeNull();
+      await flush();
+      expect(useAuthStore.getState().status).toBe("signed-out");
+      expect(refreshCount(authn)).toBe(1);
+    });
+
+    it("E17: a phone whose check of the rotated token cannot reach authn asks again", async () => {
+      vi.useFakeTimers();
+      const { service, host } = makeShellService(false);
+      await seedExpiredSession(host);
+      const authn = installAuthn();
+      let reachable = false;
+      authn.user = () =>
+        reachable ? okWithUser("user-1", "PRO") : status(503);
+
+      await service.start();
+      // Past the read's own attempts, so only a scheduled retry can ask again.
+      await vi.advanceTimersByTimeAsync(2_000);
+      reachable = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(service.currentSubscriptionStatus()).toBe("PRO");
     });
   });
 });
