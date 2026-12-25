@@ -9,7 +9,6 @@ import {
   View,
   type ImageSourcePropType,
 } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, {
   Defs,
   Image,
@@ -128,122 +127,144 @@ export function BrandMark({ size }: { size: number }) {
   );
 }
 
-export function BrandSplash({
-  size,
-  onDone,
-}: {
-  size: number;
-  onDone: () => void;
-}) {
-  const insets = useSafeAreaInsets();
+const easing = Easing.bezier(0.22, 1, 0.36, 1);
+/** Until the last piece has landed. */
+const ARRIVAL_MS = 2000;
+
+/** The four pieces fly in and settle. Mount it only when motion is welcome. */
+export function ArrivingMark({ size }: { size: number }) {
   const [arrivals] = useState(() => pieces.map(() => new Animated.Value(0)));
   const [settle] = useState(() => new Animated.Value(0));
-  const [opacity] = useState(() => new Animated.Value(1));
   useEffect(() => {
-    let live = true;
-    const easing = Easing.bezier(0.22, 1, 0.36, 1);
-    const animation = Animated.sequence([
-      Animated.parallel([
-        Animated.timing(settle, {
+    const animation = Animated.parallel([
+      Animated.timing(settle, {
+        toValue: 1,
+        duration: ARRIVAL_MS,
+        easing,
+        useNativeDriver: true,
+      }),
+      ...arrivals.map((value, i) =>
+        Animated.timing(value, {
           toValue: 1,
-          duration: 2000,
+          delay: pieces[i].delay,
+          duration: 1730,
           easing,
           useNativeDriver: true,
         }),
-        ...arrivals.map((value, i) =>
-          Animated.timing(value, {
-            toValue: 1,
-            delay: pieces[i].delay,
-            duration: 1730,
-            easing,
-            useNativeDriver: true,
-          }),
-        ),
-      ]),
-      Animated.timing(opacity, {
-        toValue: 0,
-        duration: 240,
-        easing: (value) => value,
-        useNativeDriver: true,
-      }),
+      ),
     ]);
-    void AccessibilityInfo.isReduceMotionEnabled().then(
-      (reduced) => {
-        if (!live) return;
-        if (reduced) onDone();
-        else
-          animation.start(({ finished }) => {
-            if (live && finished) onDone();
+    animation.start();
+    return () => animation.stop();
+  }, [arrivals, settle]);
+  return (
+    <Animated.View
+      style={{
+        width: size,
+        height: (size * 218) / 211,
+        transform: [
+          {
+            scale: settle.interpolate({
+              inputRange: [0, 1],
+              outputRange: [1.04, 1],
+            }),
+          },
+        ],
+      }}
+    >
+      {pieces.map(({ x, y, delay, d }, i) => {
+        const progress = arrivals[i];
+        const translate = (delta: number) =>
+          progress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [(delta * size) / 211, 0],
           });
-      },
-      () => {
-        if (live) onDone();
-      },
+        return (
+          <Animated.View
+            key={delay}
+            style={[
+              StyleSheet.absoluteFill,
+              {
+                opacity: progress,
+                transform: [
+                  { translateX: translate(x) },
+                  { translateY: translate(y) },
+                ],
+              },
+            ]}
+          >
+            <Svg width="100%" height="100%" viewBox="0 0 211 218">
+              <Path d={d} fill="#fff" fillRule="evenodd" />
+            </Svg>
+          </Animated.View>
+        );
+      })}
+    </Animated.View>
+  );
+}
+
+/** `null` until the system has said whether motion is reduced. */
+export function useReducedMotion(): boolean | null {
+  const [reduced, setReduced] = useState<boolean | null>(null);
+  useEffect(() => {
+    let live = true;
+    const settle = (value: boolean) => {
+      if (live) setReduced(value);
+    };
+    void AccessibilityInfo.isReduceMotionEnabled().then(settle, () =>
+      settle(true),
     );
     return () => {
       live = false;
-      animation.stop();
     };
-  }, [arrivals, settle, opacity, onDone]);
+  }, []);
+  return reduced;
+}
 
+/**
+ * Covers the welcome screen while the mark arrives, then fades out. The mark
+ * lands on the page's own, so the fade never shows two.
+ */
+export function BrandSplash({
+  size,
+  top,
+  onDone,
+}: {
+  size: number;
+  /** Where the page's mark is, or `null` until it is laid out. */
+  top: number | null;
+  onDone: () => void;
+}) {
+  const reduced = useReducedMotion();
+  const [opacity] = useState(() => new Animated.Value(1));
+  useEffect(() => {
+    if (reduced === null) return;
+    if (reduced) {
+      onDone();
+      return;
+    }
+    const fade = Animated.timing(opacity, {
+      toValue: 0,
+      delay: ARRIVAL_MS,
+      duration: 240,
+      easing: Easing.linear,
+      useNativeDriver: true,
+    });
+    fade.start(({ finished }) => {
+      if (finished) onDone();
+    });
+    return () => fade.stop();
+  }, [reduced, opacity, onDone]);
   return (
     <Animated.View
       accessible
       accessibilityLabel="Loading sign-in"
-      style={[
-        StyleSheet.absoluteFill,
-        styles.splash,
-        {
-          opacity,
-          paddingTop: insets.top,
-          paddingBottom: insets.bottom,
-          paddingLeft: insets.left,
-          paddingRight: insets.right,
-        },
-      ]}
+      style={[StyleSheet.absoluteFill, styles.splash, { opacity }]}
     >
-      <Animated.View
-        style={{
-          width: size,
-          height: (size * 218) / 211,
-          transform: [
-            {
-              scale: settle.interpolate({
-                inputRange: [0, 1],
-                outputRange: [1.04, 1],
-              }),
-            },
-          ],
-        }}
-      >
-        {pieces.map(({ x, y, delay, d }, i) => {
-          const progress = arrivals[i];
-          const translate = (delta: number) =>
-            progress.interpolate({
-              inputRange: [0, 1],
-              outputRange: [(delta * size) / 211, 0],
-            });
-          return (
-            <Animated.View
-              key={delay}
-              style={[
-                StyleSheet.absoluteFill,
-                {
-                  opacity: progress,
-                  transform: [
-                    { translateX: translate(x) },
-                    { translateY: translate(y) },
-                  ],
-                },
-              ]}
-            >
-              <Svg width="100%" height="100%" viewBox="0 0 211 218">
-                <Path d={d} fill="#fff" fillRule="evenodd" />
-              </Svg>
-            </Animated.View>
-          );
-        })}
-      </Animated.View>
+      {reduced === false && top !== null && (
+        <View style={{ marginTop: top }}>
+          <ArrivingMark size={size} />
+        </View>
+      )}
     </Animated.View>
   );
 }
@@ -252,7 +273,6 @@ const styles = StyleSheet.create({
   splash: {
     backgroundColor: ground,
     alignItems: "center",
-    justifyContent: "center",
   },
   shadow: {
     shadowOffset: { width: 0, height: 24 },
