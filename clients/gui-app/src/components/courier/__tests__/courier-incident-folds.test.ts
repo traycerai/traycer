@@ -154,6 +154,31 @@ const ANSWERED = answer("t1", 1, 2);
 const RESOLVED = told(2, 27, "resolved", 20);
 const DONE = quiet("t2", 21);
 
+/** A turn that wrote into a service outside, naming no message. */
+const POSTED: ChatMessage = {
+  ...answer("t1", null, 3),
+  segments: [
+    {
+      ...sendTool("post", ""),
+      toolName: "traycer_post",
+      agentMessageSend: null,
+      connectorPost: {
+        sendId: "post",
+        provider: "slack",
+        place: { id: "C-eng", name: "#eng", kind: "public" },
+        thread: null,
+        status: "posted",
+        cause: null,
+        reason: null,
+        dismissed: false,
+        text: "It recovered by itself.",
+        files: [],
+        url: null,
+      },
+    },
+  ],
+};
+
 describe("the fold of an incident", () => {
   it("stays away while the incident is open, however much follows the answer", () => {
     expect(shape([TRIGGERED, ANSWERED, owner(3, 5)])).toEqual([
@@ -260,34 +285,28 @@ describe("the fold of an incident", () => {
   });
 
   it("holds what a turn did that names neither of the incident's messages it holds", () => {
-    const work: ChatMessage = {
-      ...answer("t1", null, 3),
-      segments: [
-        {
-          ...sendTool("post", ""),
-          toolName: "traycer_post",
-          agentMessageSend: null,
-          connectorPost: {
-            sendId: "post",
-            provider: "slack",
-            place: { id: "C-eng", name: "#eng", kind: "public" },
-            thread: null,
-            status: "posted",
-            cause: null,
-            reason: null,
-            dismissed: false,
-            text: "It recovered by itself.",
-            files: [],
-            url: null,
-          },
-        },
-      ],
-    };
     const news = told(2, 27, "resolved", 2);
 
     // Drawn, so that a row of its own would stand under the fold.
-    expect(shape([work])).toEqual(["assistant:t1"]);
-    expect(shape([TRIGGERED, news, work])).toEqual(["message-1 [1]"]);
+    expect(shape([POSTED])).toEqual(["assistant:t1"]);
+    expect(shape([TRIGGERED, news, POSTED])).toEqual(["message-1 [1]"]);
+  });
+
+  it("holds what the bot did for it after word that PagerDuty's events had ended", () => {
+    const ended: ChatMessage = {
+      ...makeMessageAt(9, "user", START),
+      externalMessage: {
+        sender: { displayName: null, provider: "pagerduty" },
+        replyable: false,
+        late: false,
+        note: { kind: "events_ended", reason: "access_ended", at: START },
+      },
+    };
+
+    expect(shape([ended, since(TRIGGERED, true, 20), POSTED])).toEqual([
+      "message-9",
+      "message-1 [1]",
+    ]);
   });
 
   it("leaves out a message to the person that names no incident", () => {
