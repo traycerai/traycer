@@ -216,6 +216,7 @@ const TABS = [
       ["Task tabs", "Where tabs\u00a0sit, Home tab"],
       ["Sidebar", "Side, panels, their order"],
       ["Conversation", "Width, minimap, message details"],
+      ["Agent", "When a bot’s message stands out"],
       ["Composer", "Toolbar, chips above the box"],
       ["Usage and resources", "Limits and monitor readings"],
     ],

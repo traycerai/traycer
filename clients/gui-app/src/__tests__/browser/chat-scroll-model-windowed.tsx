@@ -48,7 +48,6 @@ import {
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   ChatMessages,
-  COURIER_KEY_PREFIX,
   type ChatMessageScrollRequest,
   type ChatScrollRequestOutcome,
 } from "@/components/chat/chat-messages";
@@ -73,6 +72,7 @@ import {
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import { pendingHydrationRestore } from "@/stores/chats/chat-tab-pending-hydration-restore";
+import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import {
   peekSavedChatTabState,
   saveChatTabState,
@@ -1906,6 +1906,16 @@ declare global {
 }
 
 const sliceReaders = new WeakMap<HTMLElement, () => SliceIntegrityState>();
+
+/** Whether the slice the list holds ends in the chat's last row. */
+function listHoldsLastRow(): boolean {
+  const node = scrollNode();
+  const state = node === null ? undefined : sliceReaders.get(node)?.();
+  const last = state?.rows.at(-1);
+  const { skeleton } = handle.store.getState().transcriptWindow;
+  return isRecord(last) && last.key === skeleton.at(-1)?.rowId;
+}
+
 if (
   ["sliceIntegrity", "passiveFollow", "proofSession"].some((key) =>
     params.has(key),
@@ -1920,13 +1930,24 @@ if (
 function watchSliceIntegrity() {
   const emptyHydratedRows = new Set<string>();
   const followWithZeroRows = new Set<string>();
+  const followAwayFromEnd = new Set<string>();
   const originalInfo = appLogger.info.bind(appLogger);
   let frames = 0;
   const inspect = (cause: string | null): void => {
     const node = scrollNode();
     const state = node === null ? undefined : sliceReaders.get(node)?.();
-    if (!state) return;
-    if (cause === null) frames += 1;
+    if (node === null || !state) return;
+    if (cause === null) {
+      frames += 1;
+    } else {
+      const { scrollHeight, clientHeight, scrollTop } = node;
+      const fromEnd = scrollHeight - clientHeight - scrollTop;
+      // A screen of room: rows can still grow between the wheel that asked for
+      // the end and the view's arrival there.
+      if (!listHoldsLastRow() || fromEnd >= clientHeight) {
+        followAwayFromEnd.add(`${cause}: ${String(fromEnd)}px from the bottom`);
+      }
+    }
     for (const row of state.rows) {
       if (
         !isRecord(row) ||
@@ -1960,6 +1981,7 @@ function watchSliceIntegrity() {
       frames,
       emptyHydratedRows: [...emptyHydratedRows],
       followWithZeroRows: [...followWithZeroRows],
+      followAwayFromEnd: [...followAwayFromEnd],
     };
   };
 }
@@ -2393,6 +2415,7 @@ function WindowedFixtureBody(): ReactElement {
     window.__chatScrollProbe = {
       line: () => "windowed",
       watchSliceIntegrity,
+      listHoldsLastRow,
       grow: () => host.stream(STREAM_TOKEN),
       startStream: (intervalMs) => startEvery(intervalMs, STREAM_TOKEN),
       startParagraphStream: (intervalMs) =>
@@ -2623,15 +2646,16 @@ function WindowedFixtureBody(): ReactElement {
       // as durable storage hands it back (the fixture has no signed-in
       // account, so nothing reaches localStorage itself).
       seedSaved: (saved: SavedChatTabScrollState): void => {
-        // The bots view keeps its saved places under its own keys.
-        const prefix = INITIAL_VIEW === "bots" ? COURIER_KEY_PREFIX : "";
         saveChatTabState({
-          identity: {
-            tileInstanceId: prefix + instance.id,
-            epicId: EPIC_ID,
-            chatId: prefix + TASK_ID,
-            hostId: params.has("proofSession") ? HOST_ID : null,
-          },
+          identity: chatViewPersistenceIdentity(
+            {
+              tileInstanceId: instance.id,
+              epicId: EPIC_ID,
+              chatId: TASK_ID,
+              hostId: params.has("proofSession") ? HOST_ID : null,
+            },
+            INITIAL_VIEW === "bots",
+          ),
           ...saved,
         });
       },

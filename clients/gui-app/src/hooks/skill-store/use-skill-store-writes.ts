@@ -23,6 +23,7 @@ import {
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+import { mapWithConcurrency } from "@/lib/map-with-concurrency";
 import {
   isSkillListOf,
   skillStoreMutationKeys,
@@ -32,6 +33,7 @@ import {
   appliesToReason,
   appliesToWire,
   createPlaces,
+  placesAfter,
   type AppliesTo,
 } from "@/lib/skill-store/skill-applies-to";
 import type { DroppedSkill } from "@/lib/skill-store/skill-drop";
@@ -81,8 +83,12 @@ export type SkillWriteResult =
       readonly notice: string;
       readonly answer: SkillWritten;
       readonly settles: readonly string[] | null;
+      readonly leaves: LeavesSkill | null;
     }
   | { readonly kind: "stale" };
+
+/** A skill of the environment's list as a change left it. */
+type LeavesSkill = (skill: ListedSkill) => ListedSkill;
 
 interface SkillWrite {
   /** Sent as the store's operation, with the fixed reason it records. */
@@ -93,6 +99,13 @@ interface SkillWrite {
    */
   readonly notice: (answer: SkillWritten) => string | null;
   readonly settles?: readonly string[];
+  /**
+   * What the answer says the change left of the skill, when that is all the
+   * environment's list shows of it. The list held is changed by it and the
+   * write ends with its answer. Null, or left out, when only the next read can
+   * say.
+   */
+  readonly leaves?: (answer: SkillWritten) => LeavesSkill | null;
 }
 
 /** Tells of a write that failed: `said` is its first line, and the error has the cause, if any. */
@@ -105,7 +118,8 @@ type ShowWriteFailure = (error: Error, said: string) => void;
  * list shown, Deleted and History are read again, so whatever the person sees
  * next is the server's: a skill of another environment that a write takes off
  * this page's list goes while the write is pending, not as someone else's
- * change. One that got no answer may still have been delivered, so it
+ * change. Only a write whose answer says all of that itself (`leaves`) ends
+ * before the read. One that got no answer may still have been delivered, so it
  * is read again too and is not sent a second time. A transport failure of
  * that read leaves what was already shown.
  */
@@ -154,6 +168,7 @@ function useSkillStoreWrite<TVariables>(
             notice,
             answer: result.answer,
             settles: described.settles ?? null,
+            leaves: described.leaves?.(result.answer) ?? null,
           };
         },
       );
@@ -178,6 +193,14 @@ function useSkillStoreWrite<TVariables>(
           withoutSettled(list, skillId, settled),
         );
       }
+      const leaves = result?.kind === "written" ? result.leaves : null;
+      // In this environment's list alone: in another's, the same skill can be
+      // on another version and apply elsewhere.
+      if (leaves !== null)
+        queryClient.setQueryData<SkillListAnswer>(
+          skillStoreQueryKeys.list(userId, environmentId),
+          (list) => withSkillLeft(list, skillId, leaves),
+        );
       const changing = skillStoreQueryKeys.changing(userId, environmentId);
       const reread = Promise.all([
         queryClient.invalidateQueries({ queryKey: changing }),
@@ -190,7 +213,7 @@ function useSkillStoreWrite<TVariables>(
       void queryClient
         .cancelQueries({ queryKey: rounds })
         .then(() => queryClient.invalidateQueries({ queryKey: rounds }));
-      await reread;
+      if (leaves === null) await reread;
     },
   });
   // The control's disabled state arrives on the next paint. A second press
@@ -270,6 +293,20 @@ export function useSkillSetMode(
           reason: `Set to ${skillModeLabel(setting)}`,
         },
         notice: (answer) => modeSetNotice(answer, setting),
+        leaves: (answer) => {
+          // A change taken in or out of use, and a repository's version, are
+          // the list's to tell.
+          if (
+            answer.outcome !== "mode_set" ||
+            answer.held.length > 0 ||
+            answer.released.length > 0 ||
+            skill.waiting.length > 0 ||
+            skill.source !== null
+          )
+            return null;
+          const { mode } = answer;
+          return (listed) => ({ ...listed, mode });
+        },
       }),
     },
   );
@@ -531,10 +568,16 @@ export interface SkillBulkSettleResult {
 }
 
 /**
- * Bulk Accept or Decline across selected waiting skills. Runs reconciliations
- * sequentially so PostgreSQL's per-environment revision update never collides
- * under RepeatableRead, then clears settled waiting entries from cached lists
- * and re-reads.
+ * How many skills are settled side by side. Each write locks its own skill,
+ * and they take turns only at raising the environment's revision, so more at
+ * once would mostly wait there.
+ */
+const SETTLED_AT_ONCE = 6;
+
+/**
+ * Bulk Accept or Decline across selected waiting skills, each skill a write of
+ * its own, so one that is refused leaves the others settled. Then clears
+ * settled waiting entries from cached lists and re-reads.
  */
 export function useSkillBulkSettle(
   environmentId: string,
@@ -585,7 +628,8 @@ export function useSkillBulkSettle(
           let stale = 0;
           let failed = 0;
           let firstError: Error | null = null;
-          for (const { skill, settlement } of items) {
+          await mapWithConcurrency(items, SETTLED_AT_ONCE, async (item) => {
+            const { skill, settlement } = item;
             const accept = settlement.choice === "accept";
             const replaced = skill.waiting.map((waiting) => waiting.version);
             const operation = {
@@ -621,7 +665,7 @@ export function useSkillBulkSettle(
                 firstError =
                   error instanceof Error ? error : new Error(String(error));
             }
-          }
+          });
           return {
             choice: input.choice,
             total: items.flatMap(({ skill }) => skill.waiting).length,
@@ -729,6 +773,20 @@ export function useSkillAnyWriteOnItsWay(): boolean {
   return single || bulk;
 }
 
+function withSkillLeft(
+  list: SkillListAnswer | undefined,
+  skillId: string,
+  leaves: LeavesSkill,
+): SkillListAnswer | undefined {
+  if (list === undefined || list === null) return list;
+  return {
+    ...list,
+    skills: list.skills.map((skill) =>
+      skill.skillId === skillId ? leaves(skill) : skill,
+    ),
+  };
+}
+
 function withoutSettled(
   list: SkillListAnswer | undefined,
   skillId: string,
@@ -786,6 +844,7 @@ export interface SkillAppliesToWrite {
  * shown when the person opened the panel.
  */
 export function useSkillAppliesTo(
+  pageEnvironmentId: string,
   environment: { readonly environmentId: string; readonly name: string },
   skill: { readonly skillId: string; readonly name: string },
 ): UseMutationResult<SkillWriteResult, Error, SkillAppliesToWrite> {
@@ -804,6 +863,29 @@ export function useSkillAppliesTo(
           reason: appliesToReason(appliesTo, places, environment.name),
         },
         notice: liveOrSentNotice("Applied"),
+        leaves: (answer) => {
+          // Personal lists a team's skill too, and only the next read can say
+          // what is left of it there.
+          if (
+            answer.outcome !== "live" ||
+            answer.version === null ||
+            environment.environmentId !== pageEnvironmentId
+          )
+            return null;
+          const { version } = answer;
+          return (listed) =>
+            listed.inUse === null
+              ? listed
+              : {
+                  ...listed,
+                  shared: version,
+                  inUse: {
+                    ...listed.inUse,
+                    version,
+                    places: placesAfter(appliesTo, places),
+                  },
+                };
+        },
       }),
     },
   );

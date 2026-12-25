@@ -18,6 +18,7 @@ import {
   useRegisteredEpicLiveAgentIds,
   useRegisteredEpicLiveAgents,
 } from "@/lib/epic-selectors";
+import { useArrangementValue } from "@/lib/layout-overrides";
 import { useEpicAgentActivityWithFleetCarry } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
@@ -173,6 +174,7 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
           ),
     ),
   );
+  const highlightUnread = useArrangementValue("highlightUnread");
   const selectAgentStates = useCallback(
     (
       indicators: SurfaceNotificationIndicators,
@@ -184,10 +186,10 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
               localFailures[index],
               { epicId, chatId: id },
               null,
-              indicators,
+              { indicators, highlightUnread },
             ),
           ),
-    [epicId, liveAgentIdList, localFailures],
+    [epicId, liveAgentIdList, localFailures, highlightUnread],
   );
   const agentStates = useNotificationIndicatorsSelector(
     selectAgentStates,

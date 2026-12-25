@@ -9,9 +9,9 @@ import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/hos
 import { Bot } from "lucide-react";
 import {
   ChatMessages,
-  COURIER_KEY_PREFIX,
   type ChatMessageScrollRequest,
 } from "@/components/chat/chat-messages";
+import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import { peekSavedChatTabState } from "@/stores/chats/chat-tab-state-cache";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
@@ -316,12 +316,17 @@ function PairConversationBody(props: {
  * list's courier view keys it by), or `null` when they left it at the end.
  */
 function savedReadingAnchor(node: AgentConversationTileRef): string | null {
-  const saved = peekSavedChatTabState({
-    tileInstanceId: COURIER_KEY_PREFIX + node.instanceId,
-    epicId: node.epicId,
-    chatId: COURIER_KEY_PREFIX + node.id,
-    hostId: null,
-  });
+  const saved = peekSavedChatTabState(
+    chatViewPersistenceIdentity(
+      {
+        tileInstanceId: node.instanceId,
+        epicId: node.epicId,
+        chatId: node.id,
+        hostId: null,
+      },
+      true,
+    ),
+  );
   if (saved === null || saved.mode !== "free-scrolling") return null;
   return saved.anchorRowKey ?? saved.anchorMessageId;
 }

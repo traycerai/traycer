@@ -156,6 +156,7 @@ const SECTION_LABELS = {
   topBar: "Task tabs",
   sidebar: "Sidebar",
   chat: "Conversation",
+  agent: "Agent",
   composer: "Composer",
   statusBar: "Usage and resources",
   startPage: "Start page",
@@ -614,7 +615,7 @@ test.describe("on a phone", () => {
     const select = page.getByRole("combobox", { name: "Layout section" });
     await select.click();
     const options = page.getByRole("option");
-    await expect(options).toHaveCount(6);
+    await expect(options).toHaveCount(7);
     // The list grows as it opens, and every box below is read on its own.
     await settled(page.getByRole("listbox"));
     const presets = options.filter({ hasText: "Layout presets" });

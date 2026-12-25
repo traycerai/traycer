@@ -19,6 +19,7 @@ import { taskChatRole } from "@/components/task-bots/chat-rows";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
+import { chatRowUntold } from "@/lib/chats/chat-row-untold";
 import {
   isNewTaskBotPending,
   useNewTaskBotsVersion,
@@ -28,6 +29,7 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   useCourierDetailedView,
   useCourierViewChoice,
+  useDefaultDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import {
   isTailHydrated,
@@ -150,13 +152,36 @@ export function useChatViewPending(
 ): boolean {
   return useMaybeEpicStore(
     (s) =>
-      !courierChat &&
-      s.chatRecordListReaders > 0 &&
-      !Object.hasOwn(s.chats.byId, chatId) &&
-      !s.chatRecordListAuthoritative &&
-      !s.chatRecordListFailed,
+      !courierChat && s.chatRecordListReaders > 0 && chatRowUntold(s, chatId),
     false,
   );
+}
+
+/**
+ * What the app waits for before it can say which view this chat shows. The
+ * `list` of the task's chats is being read, and says whether the chat is a
+ * bot's. The `answer` is what the chat's own first answer brings or is soon
+ * followed by: a bot's history, which decides whether it draws as a
+ * conversation, or that list where the tile does not wait for it. `null` once
+ * it can say, and where the person keeps bots in Detailed view, which neither
+ * changes.
+ */
+export function useCourierViewWait(chatId: string): "list" | "answer" | null {
+  const courierChat = useIsCourierChat(chatId);
+  const listRead = useChatViewPending(chatId, courierChat);
+  const untold = useMaybeEpicStore(
+    (s) => !courierChat && chatRowUntold(s, chatId),
+    false,
+  );
+  const onTaskHost = use(TabHostContext) === useEpicSessionHostId();
+  const history = useResolvedChatHistoryFact(chatId);
+  const choice = useCourierViewChoice(chatId);
+  const byDefault = useDefaultDetailedView();
+  if (choice === "detailed" || (choice === null && byDefault)) return null;
+  if (untold) return listRead && onTaskHost ? "list" : "answer";
+  return courierChat && choice === null && history?.state === "pending"
+    ? "answer"
+    : null;
 }
 
 /**

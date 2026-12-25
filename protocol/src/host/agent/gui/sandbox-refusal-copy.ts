@@ -75,6 +75,13 @@ const SANDBOX_DISK_FULL_ROW: SandboxRefusalRow = {
   description: "Free up some space, then send again in a minute.",
   showsHostDetail: false,
 };
+/** How it names a host that somebody started by hand, not through its service. */
+const OUTSIDE_SERVICE_DETAIL = "(outside-service)";
+const SANDBOX_OUTSIDE_SERVICE_ROW: SandboxRefusalRow = {
+  headline: "The host runs outside its service",
+  description: "Restart it with `traycer host restart`.",
+  showsHostDetail: false,
+};
 /** The same refusal in one line, for a message that never reached the chat. */
 export const SANDBOX_DISK_FULL_LINE = `${SANDBOX_DISK_FULL_ROW.headline}. ${SANDBOX_DISK_FULL_ROW.description}`;
 
@@ -133,8 +140,8 @@ function copyOf(
   message: string,
 ): SandboxRefusalCopy {
   const row =
-    code === SANDBOX_GUEST_NOT_CONFIGURED && message.includes(DISK_FULL_DETAIL)
-      ? SANDBOX_DISK_FULL_ROW
+    code === SANDBOX_GUEST_NOT_CONFIGURED
+      ? guestNotConfiguredRow(tableRow, message)
       : tableRow;
   return {
     code,
@@ -142,6 +149,16 @@ function copyOf(
     description: row.description,
     hostDetail: row.showsHostDetail ? hostDetailOf(code, message) : null,
   };
+}
+
+function guestNotConfiguredRow(
+  tableRow: SandboxRefusalRow,
+  message: string,
+): SandboxRefusalRow {
+  if (message.includes(DISK_FULL_DETAIL)) return SANDBOX_DISK_FULL_ROW;
+  if (message.includes(OUTSIDE_SERVICE_DETAIL))
+    return SANDBOX_OUTSIDE_SERVICE_ROW;
+  return tableRow;
 }
 
 /** The host's message without its leading `CODE:`, or `null` when empty. */

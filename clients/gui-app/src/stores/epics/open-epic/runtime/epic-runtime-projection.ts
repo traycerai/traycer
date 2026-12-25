@@ -25,7 +25,10 @@ import {
   type ChatMigrationSlice,
 } from "./chat-migration-slice";
 import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
-import type { EpicArtifactSync } from "@traycer/protocol/host/epic/status-subscribe";
+import type {
+  EpicArtifactSync,
+  EpicConversionLoss,
+} from "@traycer/protocol/host/epic/status-subscribe";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   EpicCloudFreshness,
@@ -404,6 +407,8 @@ export interface EpicControlProjection {
    * there are none, and when the host does not report them.
    */
   readonly refusedChanges: readonly RefusedChange[];
+  /** Items affected when this task was converted (`epic.status.subscribe@1.5`), or `null`. */
+  readonly conversionLoss: EpicConversionLoss | null;
   /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`.
@@ -515,6 +520,7 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   liveUpdatesDelayed: false,
   outboundSyncBlocked: false,
   refusedChanges: NO_REFUSED_CHANGES,
+  conversionLoss: null,
   durabilityLegsNegotiated: false,
   durabilityStatusNegotiated: false,
   retainedDurabilityStatus: null,

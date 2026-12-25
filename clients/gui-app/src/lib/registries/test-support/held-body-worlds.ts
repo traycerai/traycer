@@ -105,6 +105,12 @@ export interface World {
   readonly authStore: AuthModule["useAuthStore"];
 }
 
+/** Loads what a world is started on, and starts none. */
+export async function loadWorldModules(): Promise<void> {
+  await import("@/lib/registries/test-support/epic-session-held-body-release-rig");
+  await import("@/providers/auth-lifecycle-bridge");
+}
+
 /** One app instance, started on modules no other world has used. */
 export async function startWorld(options: WorldOptions): Promise<World> {
   nextFakeWebLocksClient();

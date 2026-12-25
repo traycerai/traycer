@@ -11,7 +11,7 @@
  * `epic-session-held-body-release-rig.ts`).
  */
 import { cleanup, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect } from "vitest";
 import * as Y from "yjs";
 import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
@@ -28,6 +28,7 @@ import {
 } from "@/lib/registries/test-support/captured-timeouts";
 import type { ReleaseRig } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import {
+  loadWorldModules,
   restoreLastWorld,
   startWorld,
   type World,
@@ -61,8 +62,15 @@ export const suite: {
   serial: 0,
 };
 
-/** Installs the `beforeEach` and `afterEach` hooks of the file that calls it. */
+/** What the first world of a file may take to load on a busy machine. */
+const FIRST_LOAD_LIMIT_MS = 120_000;
+
+/** Installs the hooks of the file that calls it. */
 export function installHeldBodyJournalSuiteHooks(): void {
+  // Every world loads the app anew, and the first load also transforms it.
+  // That is not part of what the file's first case shows, nor of its limit.
+  beforeAll(loadWorldModules, FIRST_LOAD_LIMIT_MS);
+
   beforeEach(() => {
     installFreshIndexedDb();
     installedLocks = installFakeWebLocks();

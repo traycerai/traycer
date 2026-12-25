@@ -144,6 +144,40 @@ describe("parseKnownHostNotificationPayload", () => {
     });
   });
 
+  const REPLIED = {
+    ...CHAT_STOPPED,
+    messageId: "message-1",
+    eventId: "event-1",
+  };
+  const PERSON_REPLY = {
+    preview: "The release is out",
+    count: 2,
+    blockId: "block-1",
+  };
+
+  it.each(["must_read", "skippable"])(
+    "keeps a reply's %s reading mark",
+    (reading) => {
+      const payload = { ...REPLIED, personReply: { ...PERSON_REPLY, reading } };
+
+      expect(
+        parseKnownHostNotificationPayloadForKind("agent.stopped", payload),
+      ).toEqual(payload);
+    },
+  );
+
+  it("drops a reading word it does not know and keeps the rest of the row", () => {
+    expect(
+      parseKnownHostNotificationPayloadForKind("agent.stopped", {
+        ...REPLIED,
+        personReply: { ...PERSON_REPLY, reading: "read_later" },
+      }),
+    ).toEqual({
+      ...REPLIED,
+      personReply: { ...PERSON_REPLY, reading: undefined },
+    });
+  });
+
   it("retains the literal-true unverified marker on a chat payload", () => {
     expect(
       parseKnownHostNotificationPayload({ ...CHAT_STOPPED, unverified: true }),

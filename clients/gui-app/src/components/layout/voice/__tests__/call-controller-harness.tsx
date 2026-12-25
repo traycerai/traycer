@@ -23,6 +23,11 @@ import {
 } from "@/stores/chats/__tests__/held-records-host-fixture";
 import { composerDisplayPlainText } from "@/lib/composer/composer-display-plain-text";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import {
+  focusedEventCopy,
+  toolCallCopy,
+} from "@traycer/protocol/persistence/chat-transcript/focused-copies";
 import type {
   ChatActiveTurn,
   ChatQueuedItem,
@@ -211,6 +216,8 @@ export interface ChatServer {
   callbacks: ChatStreamCallbacks | null;
   /** Whether a new subscription is answered at once. */
   autoOpen: boolean;
+  /** Whether snapshots are the Focused view's: its own row index and copies. */
+  focused: boolean;
 }
 
 const chats = new Map<string, ChatServer>();
@@ -229,6 +236,7 @@ export function chat(chatId: string): ChatServer {
     settings: SETTINGS,
     callbacks: null,
     autoOpen: true,
+    focused: false,
   };
   chats.set(chatId, created);
   return created;
@@ -286,9 +294,66 @@ function snapshotOf(server: ChatServer): SnapshotFrame {
   };
 }
 
+/**
+ * {@link snapshotOf} as the Focused view's index serves it: the rows and
+ * events cut to what that view draws.
+ */
+function focusedSnapshotOf(
+  server: ChatServer,
+): Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0] {
+  const { chat: record, ...live } = snapshotOf(server).snapshot;
+  const base = snapshot({
+    rowCount: server.messages.length,
+    tailFromOrdinal: 0,
+    tailMessages: [],
+  });
+  return {
+    ...base,
+    epicId: CALL.epicId,
+    chatId: server.chatId,
+    snapshot: {
+      ...base.snapshot,
+      chat: {
+        ...base.snapshot.chat,
+        id: server.chatId,
+        userId: USER_ID,
+        hostId: HOST_ID,
+        settings: record.settings,
+      },
+      access: live.access,
+      queue: live.queue,
+      runStatus: live.runStatus,
+      activeTurn: live.activeTurn,
+      focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION },
+      tail: {
+        fromOrdinal: 0,
+        messages: server.messages.map((message) =>
+          message.role === "assistant"
+            ? {
+                ...message,
+                blocks: message.blocks.map((block) =>
+                  block.type === "tool_call" ? toolCallCopy(block) : block,
+                ),
+              }
+            : message,
+        ),
+        events: server.events.flatMap((event) => focusedEventCopy(event) ?? []),
+      },
+    },
+  };
+}
+
+function sendSnapshot(
+  server: ChatServer,
+  callbacks: ChatStreamCallbacks,
+): void {
+  if (server.focused) callbacks.onWindowedSnapshot(focusedSnapshotOf(server));
+  else callbacks.onSnapshot(snapshotOf(server));
+}
+
 /** The host's snapshot of the chat as it now stands. */
 export function publish(server: ChatServer): void {
-  act(() => callbacksOf(server).onSnapshot(snapshotOf(server)));
+  act(() => sendSnapshot(server, callbacksOf(server)));
 }
 
 export function openChat(server: ChatServer): void {
@@ -617,7 +682,7 @@ export function chatStreamClient(
   if (server.autoOpen) {
     setTimeout(() => {
       callbacks.onConnectionStatus("open", null, null, null);
-      callbacks.onSnapshot(snapshotOf(server));
+      sendSnapshot(server, callbacks);
     }, 0);
   }
   const client: ChatStreamClientHandle = {
@@ -628,6 +693,7 @@ export function chatStreamClient(
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
     accessPublicationProtocolSupported: () => true,
+    focusedIndexProtocolSupported: () => server.focused,
     draftBlobBridgeSupported: () => true,
     requestTranscriptRange: (request) => {
       server.rangeRequests.push(request);

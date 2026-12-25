@@ -17,7 +17,6 @@ import type {
   EnvironmentConfigurationItemWriteResponse,
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
-import { ITEM_ROUTE_KINDS } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { toast } from "sonner";
 import {
@@ -65,9 +64,11 @@ import {
   PERSONAL_PICK,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
-import type {
-  SnapshotPolicyValue,
-  StoragePolicyValue,
+import {
+  SNAPSHOT_POLICY_KIND,
+  STORAGE_POLICY_KIND,
+  type SnapshotPolicyValue,
+  type StoragePolicyValue,
 } from "@/hooks/environment/use-storage-policy";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { READ_BOUND_MS } from "@/hooks/environment/team/use-bounded-read";
@@ -190,7 +191,7 @@ function renderSection(ui: ReactNode): void {
               items: environmentId === TEAM_ENV ? host.teamItems : host.items,
             };
           })(),
-          remainingPages: ITEM_ROUTE_KINDS.length,
+          remainingPages: [STORAGE_POLICY_KIND, SNAPSHOT_POLICY_KIND].length,
         };
         itemReads.set(environmentId, batch);
       }

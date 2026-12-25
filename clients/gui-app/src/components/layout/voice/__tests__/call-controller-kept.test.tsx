@@ -58,6 +58,7 @@ import type {
 } from "@traycer-clients/shared/host-client/voice-sessions";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { RuntimeEvent } from "@traycer/protocol/host/agent/gui/agent-runtime";
+import { userMessage } from "@/stores/chats/__tests__/held-records-host-fixture";
 import { installChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
@@ -682,6 +683,106 @@ describe("what is owed, message by message", () => {
       expect(phase()).toBe("live");
     },
   );
+});
+
+describe("a turn that ended while a Focused view's chat was away", () => {
+  async function askedAndRunningFocused(): Promise<{
+    readonly server: ChatServer;
+    readonly frame: SendFrame;
+  }> {
+    const server = chat(CALL.chatId);
+    server.focused = true;
+    await dialLive(CALL);
+    await say("run the tests");
+    const [frame] = sentMessages(server);
+    acceptSend(server, frame);
+    startTurn(server, "turn-1", frame);
+    return { server, frame };
+  }
+
+  it.each([
+    {
+      what: "finished with nothing drawn",
+      meanwhile: (server: ChatServer) => {
+        server.activeTurn = null;
+      },
+      heard: [FAILURE],
+    },
+    {
+      what: "failed",
+      meanwhile: (server: ChatServer, frame: SendFrame) => {
+        recordTurnEnd(server, "turn-1", frame.messageId, "failed");
+        server.activeTurn = null;
+      },
+      heard: [FAILURE],
+    },
+    {
+      what: "was stopped",
+      meanwhile: (server: ChatServer, frame: SendFrame) => {
+        recordTurnEnd(server, "turn-1", frame.messageId, "stopped");
+        server.activeTurn = null;
+      },
+      heard: [],
+    },
+    {
+      what: "replied",
+      meanwhile: (server: ChatServer) => {
+        server.messages = [
+          ...server.messages,
+          assistantRow("turn-1", toPerson("block-reply", "Tests passed")),
+        ];
+        server.activeTurn = null;
+      },
+      heard: ["Tests passed"],
+    },
+    {
+      what: "is still running",
+      meanwhile: () => undefined,
+      heard: [CALL_HOLD_LINE],
+    },
+  ])("says $heard when the turn $what", async ({ meanwhile, heard }) => {
+    const { server, frame } = await askedAndRunningFocused();
+
+    disconnect(server);
+    meanwhile(server, frame);
+    openChat(server);
+    await readAll();
+    publish(server);
+    await advance(CALL_HOLD_DELAY_MS * 2);
+
+    expect(appendedTexts()).toEqual(heard);
+  });
+
+  it("owes the message to the turn it was handed on to", async () => {
+    const { server, frame } = await askedAndRunningFocused();
+
+    disconnect(server);
+    recordTurnEnd(server, "turn-1", frame.messageId, "handed on");
+    server.messages = [...server.messages, userMessage("message-other", 3)];
+    server.activeTurn = runningTurn("turn-2", "message-other");
+    openChat(server);
+    await advance(CALL_HOLD_DELAY_MS * 2);
+    expect(appendedTexts()).toEqual([CALL_HOLD_LINE]);
+    voiceSays(CALL_HOLD_LINE);
+
+    // While connected the host sends a turn's end whole, ahead of the rows.
+    recordTurnEnd(server, "turn-2", "message-other", "completed");
+    const [completed] = server.events.slice(-1);
+    act(() =>
+      callbacksOf(server).onEventAppended({
+        kind: "eventAppended",
+        hasBinaryPayload: false,
+        epicId: CALL.epicId,
+        chatId: server.chatId,
+        event: completed,
+      }),
+    );
+    server.activeTurn = null;
+    publish(server);
+    await untilQuiet();
+
+    expect(appendedTexts()).toEqual([CALL_HOLD_LINE, FAILURE]);
+  });
 });
 
 describe("words said while the chat reconnects", () => {

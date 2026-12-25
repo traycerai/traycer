@@ -175,6 +175,7 @@ function indicatorAnswer() {
     unreadFailure: failedChatIds.has(chatId),
     unreadDone: UNREAD_CHAT_IDS.has(chatId),
     unreadCount: 1,
+    unreadWorthReading: UNREAD_CHAT_IDS.has(chatId),
   });
   return {
     epics: {},

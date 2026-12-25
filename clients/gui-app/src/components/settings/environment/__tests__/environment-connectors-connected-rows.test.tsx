@@ -792,7 +792,7 @@ describe("Connected catalogue rows", () => {
     ]);
   });
 
-  it("shows progress in Turn on, not in Disconnect, until it answers", async () => {
+  it("hides Turn on at once, moves focus to the menu, and spins it until the switch settles", async () => {
     const answer = Promise.withResolvers<void>();
     const harness = mountSwitchedOff({
       id: "square",
@@ -805,19 +805,27 @@ describe("Connected catalogue rows", () => {
     await press("Square", "Turn on Square");
     await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
 
+    const more = moreOf("Square");
     await waitFor(() =>
-      expect(progressOf(buttonIn("Square", "Turn on Square"))).toEqual({
-        label: "Turn on",
-        disabled: true,
+      expect(menuProgress(more)).toEqual({
+        held: true,
         spinner: true,
       }),
     );
-    expect(menuProgress(moreOf("Square"))).toEqual({
-      held: true,
-      spinner: false,
-    });
+    expect(
+      within(connectorNamed("Square")).queryByRole("button", {
+        name: "Turn on Square",
+      }),
+    ).toBeNull();
+    expect(document.activeElement).toBe(more);
     answer.resolve();
     await settled(harness);
+    await waitFor(() =>
+      expect(menuProgress(moreOf("Square"))).toEqual({
+        held: false,
+        spinner: false,
+      }),
+    );
   });
 
   it.each(["Slack", "Notion", "Discord"])(
