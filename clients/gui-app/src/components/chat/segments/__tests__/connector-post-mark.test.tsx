@@ -1,0 +1,345 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import type { ReactNode } from "react";
+import { toast } from "sonner";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type {
+  ChatConnectorPostRequest,
+  ChatConnectorPostResponse,
+} from "@traycer/protocol/host/chat/connector-post";
+import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
+import {
+  ConnectorPostFiles,
+  ConnectorPostMark,
+} from "@/components/chat/segments/connector-post-mark";
+import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal-context";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import type { HostRpcRegistry } from "@/lib/host";
+import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
+import {
+  OUTSIDE_BOT_ID,
+  OUTSIDE_EPIC_ID,
+  renderInBotChat,
+} from "./outside-bot-test-support";
+
+const openLink = vi.hoisted(() => vi.fn());
+const host = vi.hoisted<{ binding: { hostClient: unknown } | null }>(() => ({
+  binding: null,
+}));
+
+vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => openLink }));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => host.binding,
+}));
+
+afterEach(() => {
+  cleanup();
+  coolAllEpics();
+  resetNegotiatedManifests();
+  openLink.mockReset();
+  host.binding = null;
+  vi.restoreAllMocks();
+});
+
+const POSTED: ConnectorPostStamp = {
+  sendId: "send-1",
+  provider: "slack",
+  place: { id: "C-eng", name: "#eng", kind: "public" },
+  thread: null,
+  status: "posted",
+  cause: null,
+  reason: null,
+  text: "The build passed.",
+  files: [],
+  url: "https://acme.slack.com/archives/C-eng/p1",
+  dismissed: false,
+};
+
+const FAILED: ConnectorPostStamp = {
+  ...POSTED,
+  status: "failed",
+  cause: "no_answer",
+  url: null,
+};
+
+describe("ConnectorPostMark", () => {
+  it("opens a sent post in the app's link opener", () => {
+    render(<ConnectorPostMark blockId="block-1" post={POSTED} />);
+    const button = screen.getByRole("button");
+    expect(button.textContent).toBe("Sent to #eng");
+
+    fireEvent.click(button);
+
+    expect(openLink.mock.calls).toEqual([
+      [POSTED.url, "app", expect.anything()],
+    ]);
+  });
+
+  it("is no button for a sent post with nothing to open", () => {
+    const { container } = render(
+      <ConnectorPostMark blockId="block-1" post={{ ...POSTED, url: null }} />,
+    );
+
+    expect(container.textContent).toBe("Sent to #eng");
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("says a post the service has not confirmed is being checked", () => {
+    render(
+      <ConnectorPostMark
+        blockId="block-1"
+        post={{ ...POSTED, status: "checking", url: null }}
+      />,
+    );
+
+    expect(screen.getByText("Checking that #eng got this")).toBeTruthy();
+  });
+
+  it.each<{
+    readonly cause: NonNullable<ConnectorPostStamp["cause"]>;
+    readonly reason: string | null;
+    readonly line: string;
+    /** Set where the place is not `#eng`. */
+    readonly place?: ConnectorPostStamp["place"];
+  }>([
+    {
+      cause: "not_in_place" as const,
+      reason: null,
+      line: "Not in #eng. Add Reviewer there in Slack.",
+    },
+    {
+      cause: "place_archived" as const,
+      reason: null,
+      line: "#eng is archived",
+    },
+    {
+      cause: "refused" as const,
+      reason: "Messages here need approval",
+      line: "Messages here need approval",
+    },
+    { cause: "no_answer" as const, reason: null, line: "Slack didn’t answer" },
+    {
+      cause: "place_archived" as const,
+      reason: null,
+      line: "That channel is archived",
+      place: { ...POSTED.place, name: "" },
+    },
+  ])("says why a post failed: $line", ({ cause, reason, line, place }) => {
+    renderInBotChat(
+      <ConnectorPostMark
+        blockId="block-1"
+        post={{ ...FAILED, cause, reason, place: place ?? FAILED.place }}
+      />,
+    );
+
+    expect(screen.getByRole("alert").textContent).toBe(line);
+  });
+
+  it.each([
+    { status: "posted" as const, words: "Sent to Slack" },
+    { status: "checking" as const, words: "Checking that Slack got this" },
+  ])(
+    "names the service where the place has no name: $words",
+    ({ status, words }) => {
+      const { container } = render(
+        <ConnectorPostMark
+          blockId="block-1"
+          post={{
+            ...POSTED,
+            status,
+            url: null,
+            place: { ...POSTED.place, name: "" },
+          }}
+        />,
+      );
+
+      expect(container.textContent).toContain(words);
+    },
+  );
+
+  it("draws nothing for a failed post a person closed", () => {
+    const { container } = render(
+      <ConnectorPostMark
+        blockId="block-1"
+        post={{ ...FAILED, dismissed: true }}
+      />,
+    );
+
+    expect(container.innerHTML).toBe("");
+  });
+});
+
+describe("ConnectorPostFiles", () => {
+  it("names the files a post carried", () => {
+    const { container } = render(
+      <ConnectorPostFiles files={["report.pdf", "trace.log"]} />,
+    );
+
+    expect(container.textContent).toBe("report.pdf, trace.log");
+  });
+});
+
+describe("ConnectorPostMark, on a post that did not go out", () => {
+  let queryClient: QueryClient;
+
+  beforeEach(() => {
+    queryClient = new QueryClient();
+  });
+
+  afterEach(() => {
+    queryClient.clear();
+  });
+
+  function computer(handlers: MockHandlerMap<HostRpcRegistry>) {
+    const built = buildEnvironmentClient({ hostId: "host-a", handlers });
+    host.binding = { hostClient: built.spine };
+    return built.messenger;
+  }
+
+  function mark(
+    cause: NonNullable<ConnectorPostStamp["cause"]>,
+    canEdit: boolean,
+  ): ReactNode {
+    return (
+      <QueryClientProvider client={queryClient}>
+        <ProposalEditContext value={canEdit}>
+          <ConnectorPostMark blockId="block-1" post={{ ...FAILED, cause }} />
+        </ProposalEditContext>
+      </QueryClientProvider>
+    );
+  }
+
+  function buttonNames(): ReadonlyArray<string | null> {
+    return screen
+      .queryAllByRole("button")
+      .map((button) => button.getAttribute("aria-label") ?? button.textContent);
+  }
+
+  function takesPresses(): void {
+    recordNegotiatedHostMethods("host-a", ["chat.connectorPost"]);
+  }
+
+  it.each([
+    { cause: "no_answer" as const, buttons: ["Try again", "Dismiss"] },
+    { cause: "not_in_place" as const, buttons: ["Try again", "Dismiss"] },
+    { cause: "place_archived" as const, buttons: ["Dismiss"] },
+    { cause: "refused" as const, buttons: ["Dismiss"] },
+  ])("offers $buttons for $cause", ({ cause, buttons }) => {
+    computer({});
+    takesPresses();
+
+    renderInBotChat(mark(cause, true));
+
+    expect(buttonNames()).toEqual(buttons);
+  });
+
+  it.each([
+    { where: "outside a chat tile", tile: false, canEdit: true, takes: true },
+    {
+      where: "for someone who can't edit",
+      tile: true,
+      canEdit: false,
+      takes: true,
+    },
+    {
+      where: "on a computer without the method",
+      tile: true,
+      canEdit: true,
+      takes: false,
+    },
+  ])("offers nothing $where", ({ tile, canEdit, takes }) => {
+    computer({});
+    if (takes) takesPresses();
+
+    if (tile) renderInBotChat(mark("no_answer", canEdit));
+    else render(mark("no_answer", canEdit));
+
+    expect(buttonNames()).toEqual([]);
+  });
+
+  it.each([
+    { button: "Try again", action: "retry" },
+    { button: "Dismiss", action: "dismiss" },
+  ])(
+    "sends $action once and holds both buttons until it answers",
+    async ({ button, action }) => {
+      let answer: (response: ChatConnectorPostResponse) => void = () =>
+        undefined;
+      const messenger = computer({
+        "chat.connectorPost": () =>
+          new Promise<ChatConnectorPostResponse>((resolve) => {
+            answer = resolve;
+          }),
+      });
+      takesPresses();
+      renderInBotChat(mark("no_answer", true));
+      const pressed = screen.getByRole("button", { name: button });
+      const held = () =>
+        screen
+          .getAllByRole("button")
+          .map((each) => each.hasAttribute("disabled"));
+
+      fireEvent.click(pressed);
+      await waitFor(() => {
+        expect(held()).toEqual([true, true]);
+      });
+      fireEvent.click(pressed);
+
+      expect(messenger.calls.map((call) => call.params)).toEqual([
+        {
+          epicId: OUTSIDE_EPIC_ID,
+          chatId: OUTSIDE_BOT_ID,
+          blockId: "block-1",
+          action,
+        },
+      ]);
+
+      await act(() => {
+        answer({ kind: "post", post: FAILED });
+        return Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(held()).toEqual([false, false]);
+      });
+    },
+  );
+
+  it.each<{
+    readonly button: string;
+    readonly action: ChatConnectorPostRequest["action"];
+    readonly said: string;
+  }>([
+    {
+      button: "Try again",
+      action: "retry",
+      said: "Couldn’t send it again.",
+    },
+    { button: "Dismiss", action: "dismiss", said: "Couldn’t dismiss it." },
+  ])("says so when the computer refuses $action", async ({ button, said }) => {
+    const error = vi.spyOn(toast, "error");
+    computer({
+      "chat.connectorPost": () => ({ kind: "error", code: "not-allowed" }),
+    });
+    takesPresses();
+    renderInBotChat(mark("no_answer", true));
+
+    fireEvent.click(screen.getByRole("button", { name: button }));
+
+    await waitFor(() => {
+      expect(error.mock.calls).toEqual([[said]]);
+    });
+  });
+});

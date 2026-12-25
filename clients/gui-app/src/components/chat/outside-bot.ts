@@ -15,6 +15,20 @@ export interface OutsideBot {
   readonly name: string;
 }
 
+/** `null` while the task has not loaded the chat's bot. */
+export function outsideBotOf(
+  state: OpenEpicState,
+  taskId: string,
+  chatId: string,
+): OutsideBot | null {
+  const chats = state.chats.byId;
+  const botChatId = owningBotId(chats, chatId, taskChatCensus(state));
+  const bot = botChatId === null ? null : chatRow(chats, botChatId);
+  return bot === null
+    ? null
+    : { taskId, botChatId: bot.id, name: displayTitle(bot.title, "bot") };
+}
+
 /** The bot of the chat a tile draws; `null` outside one, or while the task has not loaded the bot. */
 export function useOutsideBot(): OutsideBot | null {
   const session = useChatTileSession();
@@ -25,19 +39,10 @@ export function useOutsideBot(): OutsideBot | null {
   return useMaybeEpicStore(
     useShallow(
       useCallback(
-        (state: OpenEpicState): OutsideBot | null => {
-          if (taskId === null || chatId === null) return null;
-          const chats = state.chats.byId;
-          const botChatId = owningBotId(chats, chatId, taskChatCensus(state));
-          const bot = botChatId === null ? null : chatRow(chats, botChatId);
-          return bot === null
+        (state: OpenEpicState): OutsideBot | null =>
+          taskId === null || chatId === null
             ? null
-            : {
-                taskId,
-                botChatId: bot.id,
-                name: displayTitle(bot.title, "bot"),
-              };
-        },
+            : outsideBotOf(state, taskId, chatId),
         [chatId, taskId],
       ),
     ),

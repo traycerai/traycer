@@ -3089,6 +3089,197 @@ function renderUserRow(
   );
 }
 
+describe("<UserMessageBody /> a message from a place outside", () => {
+  afterEach(cleanup);
+
+  const PLACE: NonNullable<
+    NonNullable<ChatMessageModel["externalMessage"]>["place"]
+  > = {
+    id: "C-eng",
+    name: "#eng",
+    kind: "public",
+    shared: false,
+    thread: null,
+    threadTitle: null,
+    message: "vendor-1",
+    asked: true,
+    url: null,
+    botsInARow: null,
+  };
+
+  function outsideMessage(
+    external: Partial<NonNullable<ChatMessageModel["externalMessage"]>>,
+  ): ChatMessageModel {
+    return {
+      ...plainUserMessage("New words"),
+      structuredContent: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "New words" }] },
+        ],
+      },
+      externalMessage: {
+        sender: { displayName: "Priya Shah", provider: "slack" },
+        replyable: true,
+        late: false,
+        place: PLACE,
+        ...external,
+      },
+    };
+  }
+
+  /** The line beside the service's mark. */
+  function headLine(message: ChatMessageModel): string | undefined {
+    render(<UserMessageBody actions={null} message={message} />);
+    return screen.getByRole("img", { name: "Slack" }).nextElementSibling
+      ?.textContent;
+  }
+
+  it.each([
+    {
+      where: "a channel",
+      external: {},
+      line: "Priya Shah · #eng",
+    },
+    {
+      where: "a direct message",
+      external: {
+        place: { ...PLACE, kind: "direct" as const, name: "Priya Shah" },
+      },
+      line: "Priya Shah · direct message",
+    },
+    {
+      where: "a channel, by a writer the service says more about",
+      external: {
+        sender: {
+          displayName: "Priya Shah",
+          provider: "slack",
+          detail: "from Acme Inc",
+        },
+      },
+      line: "Priya Shah · #eng · from Acme Inc",
+    },
+    {
+      where: "a place the service gave no name",
+      external: { place: { ...PLACE, name: "" } },
+      line: "Priya Shah",
+    },
+    {
+      where: "no place at all",
+      external: { place: undefined },
+      line: "Priya Shah",
+    },
+  ])("names the writer and $where", ({ external, line }) => {
+    expect(headLine(outsideMessage(external))).toBe(line);
+  });
+
+  const FROM = new Date(2026, 5, 10, 9, 0).getTime();
+  const TO = new Date(2026, 5, 10, 9, 45).getTime();
+
+  it.each<{
+    readonly note: NonNullable<
+      NonNullable<ChatMessageModel["externalMessage"]>["note"]
+    >;
+    readonly line: string;
+    readonly words: boolean;
+    /** Set where the place is not `#eng`. */
+    readonly place?: typeof PLACE;
+  }>([
+    {
+      note: { kind: "paused", from: FROM, to: TO },
+      line: `Slack paused messages from ${courierClockLabel(FROM)} to ${courierClockLabel(TO)}. Mentions in between may be missing.`,
+      words: false,
+    },
+    {
+      note: { kind: "edited" },
+      line: "Priya Shah edited a message in #eng",
+      words: true,
+    },
+    {
+      note: { kind: "deleted" },
+      line: "Priya Shah deleted a message in #eng",
+      words: false,
+    },
+    {
+      note: { kind: "reaction", emoji: "👍", removed: false },
+      line: "Priya Shah reacted 👍 to the bot’s post in #eng",
+      words: false,
+    },
+    {
+      note: { kind: "reaction", emoji: "👍", removed: true },
+      line: "Priya Shah removed 👍 from the bot’s post in #eng",
+      words: false,
+    },
+    {
+      note: { kind: "press", label: "Ship it" },
+      line: "Priya Shah pressed “Ship it” in #eng",
+      words: false,
+    },
+    {
+      note: { kind: "press", label: "" },
+      line: "Priya Shah pressed a button in #eng",
+      words: false,
+    },
+    {
+      note: { kind: "added" },
+      line: "Priya Shah added the bot to #eng",
+      words: false,
+    },
+    {
+      note: { kind: "removed" },
+      line: "Priya Shah removed the bot from #eng",
+      words: false,
+    },
+    {
+      note: { kind: "stopped" },
+      line: "Priya Shah stopped the thread in #eng",
+      words: false,
+    },
+    {
+      note: { kind: "level", level: "everything" },
+      line: "Priya Shah set #eng to Everything",
+      words: false,
+    },
+    {
+      note: { kind: "level", level: null },
+      line: "Priya Shah set #eng back to the default",
+      words: false,
+    },
+    {
+      note: { kind: "given_back", level: null },
+      line: "#eng is the bot’s again",
+      words: false,
+    },
+    {
+      note: { kind: "told" },
+      line: "New words",
+      words: false,
+    },
+    {
+      note: { kind: "edited" },
+      place: { ...PLACE, name: "" },
+      line: "Priya Shah edited a message",
+      words: true,
+    },
+    {
+      note: { kind: "level", level: "everything" },
+      place: { ...PLACE, name: "" },
+      line: "Priya Shah set a place to Everything",
+      words: false,
+    },
+  ])("says $line", ({ note, place, line, words }) => {
+    expect(headLine(outsideMessage({ note, place: place ?? PLACE }))).toBe(
+      line,
+    );
+    const head = screen.getByRole("img", { name: "Slack" }).nextElementSibling;
+    expect(
+      screen
+        .queryAllByText("New words")
+        .some((found) => head?.contains(found) !== true),
+    ).toBe(words);
+  });
+});
+
 describe("<ChatMessage /> delivery status in the sender overline", () => {
   afterEach(() => {
     cleanup();

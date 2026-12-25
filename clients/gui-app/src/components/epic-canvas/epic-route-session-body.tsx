@@ -2,6 +2,7 @@ import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { TaskMoveLayer } from "@/components/task-move/task-move-moving";
 import { EpicPlainTerminalCreateOwner } from "@/components/epic-canvas/epic-plain-terminal-create-owner";
+import { BotPlaces } from "@/components/epic-canvas/bot-places";
 import { BotServiceNeeds } from "@/components/epic-canvas/bot-service-needs";
 import { EpicPlainTerminalTombstoneReconciler } from "@/components/epic-canvas/epic-plain-terminal-tombstone-reconciler";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
@@ -33,6 +34,7 @@ export function EpicRouteSessionBody(props: EpicRouteSessionBodyProps) {
       <EpicPlainTerminalCreateOwner epicId={props.epicId} />
       <OnActiveEpicSurface>
         <BotServiceNeeds epicId={props.epicId} />
+        <BotPlaces epicId={props.epicId} />
         <TaskMoveLayer epicId={props.epicId} />
       </OnActiveEpicSurface>
       <EpicSessionGate fallback={null}>
