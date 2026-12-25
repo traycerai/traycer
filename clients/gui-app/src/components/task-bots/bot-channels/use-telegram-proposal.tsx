@@ -10,6 +10,8 @@ export interface TelegramProposalRow {
   readonly unread: boolean;
   /** Whether this person may add the bot, as far as is known yet. */
   readonly canEdit: boolean;
+  /** A Telegram write is in flight, such as cancelling a setup. */
+  readonly busy: boolean;
   /** Its name there, "@acme_bot", once it is connected. */
   readonly name: string | null;
   /** Null when no setup is under way. */
@@ -33,6 +35,7 @@ export function useTelegramProposal(args: {
   const row = {
     unread: standing === null,
     canEdit: standing === null ? args.canEdit : telegram.canEdit,
+    busy: telegram.busy,
     add: () => press.press(false),
   };
   if (standing === null || standing.kind === "none")

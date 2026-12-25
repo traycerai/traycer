@@ -113,7 +113,7 @@ function OpenTelegramProposal(
       dismissed={false}
       showConnect={!row.unread}
       reconnect={false}
-      connectDisabled={dismissMutation.isPending}
+      connectDisabled={dismissMutation.isPending || row.busy}
       dismissDisabled={dismissDisabled}
       onConnect={row.add}
       onDismiss={dismissRequest}

@@ -2,7 +2,7 @@ import "../../../../../__tests__/test-browser-apis";
 // Evaluates the group card before the shared live support stubs useOpenLink for team pages.
 import "@/components/chat/segments/telegram-group-proposal";
 import type { ReactNode } from "react";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
 import QRCode from "qrcode";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -251,6 +251,34 @@ describe("a bot's request to be added to Telegram", () => {
     expect(screen.queryByText("Waiting for Telegram")).toBeNull();
     expect(opsOf(server, "telegram.claim")).toHaveLength(1);
     expect(dismissals).toEqual([]);
+  });
+
+  it("disables Add to Telegram while Cancel is in flight and enables it once settled", async () => {
+    const cancelGate = Promise.withResolvers<void>();
+    const server = createServer({ telegramWriteGate: cancelGate.promise });
+    const queryClient = renderCard(server, BOTS_OWN);
+
+    fireEvent.click(await addButton());
+    await screen.findByText("Scan to create your Telegram bot");
+    await settled(queryClient);
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    const add = await screen.findByRole("button", { name: "Add to Telegram" });
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.cancel")).toHaveLength(1),
+    );
+    expect(add.hasAttribute("disabled")).toBe(true);
+
+    fireEvent.click(add);
+
+    await act(async () => {
+      cancelGate.resolve();
+      await cancelGate.promise;
+    });
+    await waitFor(() => expect(add.hasAttribute("disabled")).toBe(false));
+    await settled(queryClient);
+    expect(opsOf(server, "telegram.claim")).toHaveLength(1);
   });
 
   it("keeps its transcript row drawn only while the code is open", async () => {
@@ -653,29 +681,28 @@ describe("a bot's request to be added to a Telegram group", () => {
     expect(buttonNames()).toEqual([]);
   });
 
-  it.each([
-    ["the chat is read-only for them", false, true],
-    ["the server says they may not", true, false],
-  ])(
-    "shows only the group's name when %s",
-    async (_name, chatEditable, serverEditable) => {
-      const server = serverWith({
-        ...telegramRead(telegramConnected({})),
-        canEdit: serverEditable,
-      });
-      const queryClient = renderCard(server, {
-        ...GROUP_OWN,
-        canEdit: chatEditable,
-      });
+  it("shows only the group's name when the chat is read-only for them", async () => {
+    const server = connectedServer();
+    const queryClient = renderCard(server, { ...GROUP_OWN, canEdit: false });
 
-      await waitFor(() =>
-        expect(opsOf(server, "telegram.get")).toHaveLength(1),
-      );
-      await settled(queryClient);
-      expect(card().textContent).toBe("Launch team");
-      expect(buttonNames()).toEqual([]);
-    },
-  );
+    await settled(queryClient);
+    expect(card().textContent).toBe("Launch team");
+    expect(buttonNames()).toEqual([]);
+    expect(server.requests).toEqual([]);
+  });
+
+  it("shows only the group's name when the server says they may not", async () => {
+    const server = serverWith({
+      ...telegramRead(telegramConnected({})),
+      canEdit: false,
+    });
+    const queryClient = renderCard(server, GROUP_OWN);
+
+    await waitFor(() => expect(opsOf(server, "telegram.get")).toHaveLength(1));
+    await settled(queryClient);
+    expect(card().textContent).toBe("Launch team");
+    expect(buttonNames()).toEqual([]);
+  });
 
   it("keeps one line of a dismissed group request in a bot's conversation", () => {
     const server = connectedServer();

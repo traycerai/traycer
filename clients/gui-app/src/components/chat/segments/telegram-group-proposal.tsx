@@ -55,7 +55,7 @@ export function TelegramGroupProposal(props: {
   const mayEdit = useCanEditProposals() && session !== null;
   const telegram = useBotTelegram({
     bot,
-    offered: place.state === "asked",
+    offered: mayEdit && place.state === "asked",
     canEdit: mayEdit,
   });
   const canEdit = telegram.standing === null ? mayEdit : telegram.canEdit;
