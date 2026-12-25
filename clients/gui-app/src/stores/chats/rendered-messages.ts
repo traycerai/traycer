@@ -2,6 +2,7 @@ import {
   codexRetryVisibility,
   codexRetryTitle,
 } from "@traycer/protocol/host/agent/gui/retry-feedback";
+import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { profileLabelFromSnapshot } from "@traycer/protocol/host/agent/gui/profile-label";
 import { useMemo, useState } from "react";
 import {
@@ -4434,6 +4435,11 @@ function userRowSenderFields(
       senderLabel: ctx.resolveUserSenderLabel(message.sender),
       ...senderAvatarField(ctx.resolveUserSenderAvatarUrl(message.sender)),
       ...senderUserIdField(ctx.resolveUserSenderId?.(message.sender) ?? null),
+    };
+  }
+  if (message.message.webhook !== undefined) {
+    return {
+      senderLabel: connectorHeaderLabel(message.message.webhook.name),
     };
   }
   const { sender } = message.message;
