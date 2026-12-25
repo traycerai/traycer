@@ -1,4 +1,5 @@
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
+import { shownArea } from "./shown-area";
 
 export interface CanvasFrameTransform {
   readonly x: number;
@@ -34,14 +35,18 @@ export function clipCanvasBox(
 
 /**
  * The window region a screenshot of the selected element covers: the box with
- * some page around it for context, in window coordinates, clipped to what is
- * actually on screen. `null` when none of it is.
+ * some page around it for context, in window coordinates, clipped to what of
+ * the board shows in its pane, so that nothing beside the pane, which can be
+ * another task's or another person's, gets into the picture. `null` when none
+ * of it shows.
  */
 export function canvasSelectionCaptureRect(
   frame: HTMLIFrameElement,
   box: CanvasBox,
 ): CanvasBox | null {
-  if (frame.clientWidth === 0 || frame.clientHeight === 0) return null;
+  const shown = shownArea(frame);
+  if (frame.clientWidth === 0 || frame.clientHeight === 0 || shown === null)
+    return null;
   const bounds = frame.getBoundingClientRect();
   const padded = clipCanvasBox(
     {
@@ -61,7 +66,7 @@ export function canvasSelectionCaptureRect(
           scaleX: bounds.width / frame.clientWidth,
           scaleY: bounds.height / frame.clientHeight,
         }),
-        { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight },
+        shown,
       );
 }
 
