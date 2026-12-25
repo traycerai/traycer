@@ -57,7 +57,7 @@ describe("epic.status.subscribe@1.5", () => {
   it("refuses unknown item kinds, unknown reasons, or negative overflow counts", () => {
     for (const bad of [
       { items: [{ name: "Chat", kind: "chat", why: "lost" }], more: 0 },
-      { items: [{ name: "Doc", kind: "document", why: "partial" }], more: 0 },
+      { items: [{ name: "Doc", kind: "document", why: "gone" }], more: 0 },
       { items: [], more: -1 },
     ]) {
       expect(

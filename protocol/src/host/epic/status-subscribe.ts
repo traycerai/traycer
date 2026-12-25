@@ -1119,7 +1119,7 @@ export const epicConversionLossItemSchema = lazySchema(() =>
   z.object({
     name: z.string(),
     kind: z.enum(["document", "canvas", "file"]),
-    why: z.enum(["older", "lost"]),
+    why: z.enum(["older", "partial", "lost"]),
   }),
 );
 export type EpicConversionLossItem = z.infer<

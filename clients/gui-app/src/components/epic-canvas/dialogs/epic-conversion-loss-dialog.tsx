@@ -91,10 +91,13 @@ export function EpicConversionLossDialogView(
   const olderItems = props.conversionLoss.items.filter(
     (item) => item.why === "older",
   );
+  const partialItems = props.conversionLoss.items.filter(
+    (item) => item.why === "partial",
+  );
   const lostItems = props.conversionLoss.items.filter(
     (item) => item.why === "lost",
   );
-  if (olderItems.length === 0 && lostItems.length === 0) return null;
+  if (props.conversionLoss.items.length === 0) return null;
 
   const handleOpenChange = (nextOpen: boolean): void => {
     if (!nextOpen) props.onClose();
@@ -116,6 +119,11 @@ export function EpicConversionLossDialogView(
             heading="Earlier version used"
             items={olderItems}
             testId="epic-conversion-loss-group-older"
+          />
+          <LossGroup
+            heading="Some parts missing"
+            items={partialItems}
+            testId="epic-conversion-loss-group-partial"
           />
           <LossGroup
             heading="Couldn't be recovered"
@@ -147,7 +155,8 @@ export function EpicConversionLossDialogView(
 
 /**
  * Shown once per person on this device after a converted task opens, when the
- * conversion had to use an earlier version of an item or could not recover one.
+ * conversion had to use an earlier version of an item, lost parts of one or could
+ * not recover one.
  */
 export function EpicConversionLossDialog(
   props: EpicConversionLossDialogProps,

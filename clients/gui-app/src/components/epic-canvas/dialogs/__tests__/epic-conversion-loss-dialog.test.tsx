@@ -73,12 +73,13 @@ describe("<EpicConversionLossDialog />", () => {
     expect(screen.queryByTestId("epic-conversion-loss-dialog")).toBeNull();
   });
 
-  it("renders both groups, item kinds, overflow count, and a single Close button", () => {
+  it("renders the three groups in order, item kinds, overflow count, and a single Close button", () => {
     mockState.conversionLoss = {
       items: [
         { name: "Checkout spec", kind: "document", why: "older" },
         { name: "System map", kind: "canvas", why: "older" },
         { name: "Image in Release notes", kind: "file", why: "lost" },
+        { name: "Release notes", kind: "document", why: "partial" },
       ],
       more: 12,
     };
@@ -111,6 +112,16 @@ describe("<EpicConversionLossDialog />", () => {
     expect(
       screen.getByTestId("epic-conversion-loss-group-lost").textContent,
     ).toContain("File");
+    expect(
+      screen.getByTestId("epic-conversion-loss-group-partial").textContent,
+    ).toContain("Some parts missing");
+    expect(
+      screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent),
+    ).toEqual([
+      "Earlier version used",
+      "Some parts missing",
+      "Couldn't be recovered",
+    ]);
     expect(screen.getByTestId("epic-conversion-loss-more").textContent).toBe(
       "and 12 more",
     );
