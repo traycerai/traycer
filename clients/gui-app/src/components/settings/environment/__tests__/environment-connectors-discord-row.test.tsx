@@ -420,8 +420,8 @@ describe("connecting Discord from the list", () => {
     choose(row, "Open Release Notes");
 
     await waitFor(() =>
-      expect(useBotSettingsDialogStore.getState().pendingUsage).toMatchObject({
-        bot: { botChatId: "chat-1" },
+      expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+        botChatId: "chat-1",
         initialTab: "channels",
       }),
     );

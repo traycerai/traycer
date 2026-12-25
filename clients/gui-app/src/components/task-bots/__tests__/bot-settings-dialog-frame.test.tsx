@@ -12,6 +12,7 @@ import {
   saveButton,
   setupDialogChannelsHooks,
   triggerInput,
+  DISCORD_ONLY,
 } from "./bot-settings-dialog-channels-support";
 import {
   G1_ROW,
@@ -33,7 +34,6 @@ import {
   ENABLED_SLACK,
   UNCONNECTED_GITHUB,
   buttonOf,
-  chatMention,
   createServer,
   opsOf,
   type Server,
@@ -504,7 +504,7 @@ describe("the tab the window opens on", () => {
       init: {
         channels: [DISABLED_SLACK],
         descriptors: [UNCONNECTED_GITHUB],
-        chatMentions: [chatMention("discord")],
+        onDiscord: () => Promise.resolve(DISCORD_ONLY),
       },
     },
     {

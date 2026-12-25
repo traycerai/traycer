@@ -5,6 +5,7 @@ import {
   BOT_ID,
   KEY,
   STORED,
+  DISCORD_ONLY,
   dialogState,
   openDialog,
   saveButton,
@@ -24,7 +25,6 @@ import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
-import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import {
   DISABLED_SLACK,
@@ -46,46 +46,6 @@ import { mascotPng } from "@/lib/task-bots/mascot-png";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
 setupDialogChannelsHooks();
-
-/** The server's Discord read for a bot that is live in one Discord server. */
-const DISCORD_ONLY: BotConnectorSettingsResult = {
-  kind: "ok",
-  answer: {
-    op: "discord.servers",
-    discord: {
-      environmentId: "env-1",
-      servers: [
-        {
-          serverId: "1",
-          name: "Alpha",
-          state: "connected",
-          install: {
-            installKey: "00000000-0000-4000-8000-000000000001",
-            ownershipGeneration: "55555555-5555-4555-8555-555555555555",
-            credentialRevision: 1,
-          },
-          openUrl: "https://discord.com/channels/1",
-          reconnectingSince: null,
-          answersAsTraycer: false,
-          bots: [
-            {
-              ...KEY,
-              id: "33333333-3333-4333-8333-333333333333",
-              title: "Triage Bot",
-              canEdit: true,
-              state: "live",
-              name: "Triage Bot",
-              refusal: null,
-            },
-          ],
-          botCount: 1,
-        },
-      ],
-      waiting: [],
-      readsAllMessages: true,
-    },
-  },
-};
 
 /** A bot's own Slack app, which the channels list names as Slack on. */
 const OWN_APP: SlackAppState = {
