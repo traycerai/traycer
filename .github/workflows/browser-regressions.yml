@@ -151,7 +151,7 @@ jobs:
       )
       && needs.changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
-    # A shard runs 11 to 15 minutes. Playwright bounds each test on its own
+    # A shard runs 7 to 9 minutes. Playwright bounds each test on its own
     # (`timeout` in playwright.config.ts); this bounds the job, so a hung
     # server or browser cannot hold the runner until GitHub's six-hour default.
     # It also cancels a shard that has grown past it: refresh the timings or
@@ -161,7 +161,9 @@ jobs:
       # One red shard must not cancel the others: each proves different claims.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        # 20 is about the useful most: the longest spec file is 12 minutes of
+        # tests, six on two workers, and a file is never cut.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
