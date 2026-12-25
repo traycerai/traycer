@@ -405,6 +405,7 @@ const organizationValue: OrganizationContextValue = {
   supported: true,
   hostSupport: true,
   userId: OWNER_ID,
+  createsTeamLabels: true,
   readView: () => currentView,
   subscribeView: (listener) => {
     listeners.add(listener);

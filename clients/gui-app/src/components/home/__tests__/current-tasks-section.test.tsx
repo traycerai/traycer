@@ -390,6 +390,7 @@ function renderSectionWithOrganization(view: OrganizationView) {
     supported: true,
     hostSupport: true,
     userId: "user-1",
+    createsTeamLabels: true,
     ...organizationViewSource(view),
     register: registerOrganizationTasks,
     command: () => Promise.resolve(undefined),

@@ -43,10 +43,7 @@ import { MobileHistoryRowMarks } from "@/components/epics/mobile/mobile-history-
 import { MobileHistoryRowMenu } from "@/components/epics/mobile/mobile-history-row-menu";
 import { MobileHistoryRowTray } from "@/components/epics/mobile/mobile-history-row-tray";
 import { OrganizationDot } from "@/components/organization/organization-metadata";
-import {
-  useOrganization,
-  useTaskOrganization,
-} from "@/hooks/organization/organization-context";
+import { useTaskOrganization } from "@/hooks/organization/organization-context";
 import { teamTaskLabel } from "@/lib/epics/team-task-owner";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMobileHistoryRowGestures } from "@/components/epics/mobile/use-mobile-history-row-gestures";
@@ -456,12 +453,10 @@ function RowDetails(props: {
   readonly query: string;
 }): ReactNode {
   const { item, query } = props;
-  const userId = useOrganization()?.userId ?? null;
   const organization = useTaskOrganization(item.epicId, item.organization);
   const label = historyRowLabel(
     organization?.labels ?? [],
     props.filteredLabels,
-    userId,
   );
   const match = historySearchMatch(item, query);
   // The match names the repository already.

@@ -15,6 +15,7 @@ import type {
   CommentThreadWire,
   CreateCommentThreadRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { EpicListHtmlArtifactVersionsResponse } from "@traycer/protocol/host/epic/html-artifact-versions";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -72,6 +73,7 @@ import "../../../../mobile/src/web/index.native.css";
  *
  * `?artifact=pages` (the default) is an HTML artifact of five pages, `page`
  * one of a single page, and `canvas` a canvas of four boards on two pages.
+ * `pages-two` is a second artifact of five pages, to show beside the first.
  * `?theme=dark` draws it dark. The probe stands in for what a browser has no
  * way to do: the keyboard of an iPhone, which lies over the page, and Back.
  */
@@ -187,6 +189,7 @@ const ARTIFACTS: readonly ArtifactProjection[] = [
     "Release notes",
     await storeFiles({ "index.html": htmlPage("Release notes", "") }),
   ),
+  artifactOf("pages-two", "html", "voice-plan-two", await storeFiles(PAGES)),
   artifactOf(
     "canvas",
     "canvas",
@@ -318,6 +321,7 @@ session.store.setState({
 });
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createCommentThread": { major: 1, minor: 3 },
+  "epic.listHtmlArtifactVersions": { major: 1, minor: 0 },
 });
 
 const TILES: readonly EpicArtifactRef[] = ARTIFACTS.map(
@@ -444,6 +448,10 @@ declare global {
       /** The phone's Back: whether the screen took it. */
       readonly back: () => boolean;
       readonly showTile: (artifact: string) => void;
+      /** Shows the artifact in a second tile beside the first. */
+      readonly showBeside: (artifact: string) => void;
+      /** Closes the artifact's tile and opens it again as a new one. */
+      readonly reopenTile: (artifact: string) => void;
     };
   }
 }
@@ -464,6 +472,18 @@ window.__phoneArtifactProbe = {
     useEpicCanvasStore
       .getState()
       .setActiveTileTab(TAB_ID, PANE_ID, `${artifact}-instance`),
+  showBeside: (artifact) =>
+    useEpicCanvasStore.getState().setMobileSecondaryTile(TAB_ID, {
+      instanceId: `${artifact}-instance`,
+      transient: false,
+    }),
+  reopenTile: (artifact) => {
+    const tile = TILES.find(({ id }) => id === artifact);
+    if (tile === undefined) throw new Error(`no artifact ${artifact}`);
+    const { closeCanvasTab, openTileInPane } = useEpicCanvasStore.getState();
+    closeCanvasTab(TAB_ID, PANE_ID, tile.instanceId);
+    openTileInPane(TAB_ID, PANE_ID, tile, { mode: "permanent", index: null });
+  },
 };
 
 function readObject(
@@ -488,12 +508,40 @@ function readObject(
   };
 }
 
+const VERSION_DAY_MS = 24 * 60 * 60 * 1000;
+const FIRST_VERSION_AT = Date.parse("2026-12-20T12:30:00Z");
+/** Three captures of the page, the newest being what the artifact serves now. */
+function listVersions(request: {
+  readonly artifactId: string;
+}): EpicListHtmlArtifactVersionsResponse {
+  const head = ARTIFACTS.find(({ id }) => id === request.artifactId)?.head;
+  if (head === undefined)
+    return { versions: [], nextCursor: null, currentVersionNumber: null };
+  return {
+    versions: [3, 2, 1].map((versionNumber) => ({
+      id: `version-${String(versionNumber)}`,
+      versionNumber,
+      manifest: {
+        files: head.files,
+        capturedAt:
+          versionNumber === 3
+            ? head.capturedAt
+            : FIRST_VERSION_AT + versionNumber * VERSION_DAY_MS,
+      },
+      entryPath: "index.html",
+    })),
+    nextCursor: null,
+    currentVersionNumber: 3,
+  };
+}
+
 let createdThreads = 0;
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "phone-artifact",
   extra: {
     "epic.readArtifactObject": readObject,
     "epic.listCommentThreads": () => ({ threads: [] }),
+    "epic.listHtmlArtifactVersions": listVersions,
     "epic.createCommentThread": (request: CreateCommentThreadRequest) => {
       const threadId = `thread-${String((createdThreads += 1))}`;
       const { anchor, artifactId } = request;
