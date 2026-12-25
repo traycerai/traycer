@@ -7,6 +7,7 @@ import {
   defineConfig,
   normalizePath,
   type HtmlTagDescriptor,
+  type Rolldown,
   type UserConfig,
 } from "vite";
 import { asciiOnlyOutput } from "../gui-app/vite/ascii-only-output";
@@ -15,6 +16,7 @@ import { sandboxAssets } from "../gui-app/vite/sandbox-assets";
 import { unicodeLicense } from "../gui-app/vite/unicode-license";
 import { reactCompilerPlugin } from "./scripts/react-compiler-plugin";
 import { CONTENT_SECURITY_POLICY } from "./src/shared/content-security-policy";
+import { START_FILES_ID } from "./src/shared/start-files";
 
 const rendererEnvPrefix = [
   "VITE_APP_",
@@ -25,6 +27,29 @@ const rendererEnvPrefix = [
   "VITE_TRAYCER_OSS_REPO",
   "VITE_TRAYCER_SIGN_IN_URL",
 ];
+
+/**
+ * The file of `start`, every file it imports, directly or not, and their
+ * stylesheets.
+ */
+function staticFiles(
+  bundle: Rolldown.OutputBundle,
+  start: Rolldown.OutputChunk,
+): ReadonlySet<string> {
+  const files = new Set<string>();
+  const add = (chunk: Rolldown.OutputChunk): void => {
+    if (files.has(chunk.fileName)) return;
+    files.add(chunk.fileName);
+    for (const fileName of chunk.viteMetadata?.importedCss ?? [])
+      files.add(fileName);
+    for (const fileName of chunk.imports) {
+      const imported = bundle[fileName];
+      if (imported?.type === "chunk") add(imported);
+    }
+  };
+  add(start);
+  return files;
+}
 
 /**
  * Desktop renderer Vite config.
@@ -106,22 +131,40 @@ export default defineConfig((): UserConfig => {
           order: "post",
           handler(_html, { bundle }): HtmlTagDescriptor[] {
             if (bundle === undefined) return [];
-            const chunk = Object.values(bundle).find(
-              (output) =>
-                output.type === "chunk" &&
-                output.moduleIds.includes(rendererApp),
+            const chunks = Object.values(bundle).filter(
+              (output) => output.type === "chunk",
             );
-            if (chunk === undefined) return [];
-            // Fetch and parse alongside preference IPC. The dynamic import
-            // still evaluates the app only after the preference store opens.
+            const entry = chunks.find((chunk) => chunk.isEntry);
+            const app = chunks.find((chunk) =>
+              chunk.moduleIds.includes(rendererApp),
+            );
+            if (entry === undefined || app === undefined)
+              throw new Error("The build has no file for the page or its app");
+            // The page has its own script and what that imports already.
+            const onPage = staticFiles(bundle, entry);
+            const others = [...staticFiles(bundle, app)].filter(
+              (fileName) => fileName !== app.fileName && !onPage.has(fileName),
+            );
+            const link = (fileName: string): HtmlTagDescriptor => ({
+              tag: "link",
+              attrs: {
+                ...(fileName.endsWith(".css")
+                  ? { rel: "preload", as: "style" }
+                  : { rel: "modulepreload" }),
+                crossorigin: true,
+                href: `./${fileName}`,
+              },
+            });
+            // Fetched and compiled alongside preference IPC; the dynamic
+            // import still runs them only after the preference store opens.
+            // The page itself fetches the app's own file, and its script the
+            // files that one imports (`fetch-start-files.ts`).
             return [
+              { ...link(app.fileName), injectTo: "head" },
               {
-                tag: "link",
-                attrs: {
-                  rel: "modulepreload",
-                  crossorigin: true,
-                  href: `./${chunk.fileName}`,
-                },
+                tag: "template",
+                attrs: { id: START_FILES_ID },
+                children: others.map(link),
                 injectTo: "head",
               },
             ];
