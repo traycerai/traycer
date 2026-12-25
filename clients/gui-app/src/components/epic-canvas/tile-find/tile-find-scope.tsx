@@ -43,9 +43,9 @@ interface TileFindScopeProps {
 }
 
 /**
- * How far down the tile a document's toolbar ends, 0 while there is none. The
- * bar moves down by this much and is not drawn again elsewhere: a document
- * that loads, or is replaced by its next version, leaves the cursor alone.
+ * How far down the tile a document's toolbar ends. The bar moves down by this
+ * much and is not drawn again elsewhere: a document that loads, or is replaced
+ * by its next version, leaves the cursor alone.
  */
 function useBottomInTile(
   toolbar: HTMLElement | null,
@@ -69,7 +69,7 @@ function useBottomInTile(
     observer.observe(viewer);
     return () => observer.disconnect();
   }, [toolbar, tileRef]);
-  return toolbar === null ? 0 : bottom;
+  return bottom;
 }
 
 export function TileFindScope(props: TileFindScopeProps): ReactNode {
@@ -191,7 +191,10 @@ export function TileFindScope(props: TileFindScopeProps): ReactNode {
   // A canvas has the bar only in a board's full view, which takes it in.
   const overlayBar =
     node.type === "canvas" ? null : (
-      <TileFindBar tileInstanceId={node.instanceId} top={toolbarBottom} />
+      <TileFindBar
+        tileInstanceId={node.instanceId}
+        top={toolbar === null ? undefined : `calc(${toolbarBottom}px + 0.5rem)`}
+      />
     );
   const placedBar =
     barHost === null
