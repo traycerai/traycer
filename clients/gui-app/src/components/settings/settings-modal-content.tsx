@@ -31,10 +31,8 @@ import { AppDiagnosticsSettingsPanel } from "@/components/settings/panels/app-di
 import { AppNotificationsSettingsPanel } from "@/components/settings/panels/app-notifications-settings-panel";
 import { AlertsSettingsPanel } from "@/components/settings/panels/alerts-settings-panel";
 import { DiagnosticsSettingsPanel } from "@/components/settings/panels/diagnostics-settings-panel";
-import {
-  McpServersSettingsPanel,
-  ProvidersSettingsPanel,
-} from "@/components/settings/panels/providers-settings-panel";
+import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
+import { McpServersSettingsPanel } from "@/components/settings/environment/environment-mcp-servers";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { AgentsSettingsPanel } from "@/components/settings/panels/agents-settings-panel";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";

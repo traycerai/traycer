@@ -324,6 +324,10 @@ drops the write), and every `WorktreeStagingKey` carries the host its slot
 stages for. A new read/write of any of these must pass the composer's target
 host — never the flat pre-bucket shape.
 
+A New bot box moved to a host with no last-used settings of its own keeps what
+it showed (`useKeptRunSettings`), ahead of the `legacy*` tier and the task's
+latest bot, and writes nothing to that host until a pick or a Send.
+
 Anything keyed by a bare **local path** belongs in this set: the same string
 names a different directory on two machines, so an unbucketed map silently
 merges them. Do not reason that a key is "already host-bound" because its id
@@ -499,6 +503,12 @@ dispatch - is a Playwright spec in `browser-tests/` against a fixture page in
 `src/__tests__/browser/`; read `browser-tests/README.md` first. Run one file
 with `bun run test:browser browser-tests/<file>.spec.ts`; CI runs them all in
 `browser-regressions.yml`. Everything else stays in Vitest.
+
+The dev app mounts everything twice (React's strict mode); a release and the
+fixture pages do not. Mounted twice, a chat that opens at a saved place far from
+its end lands near its top.
+Before you report a wrong place, take `<StrictMode>` off in
+`desktop/src/renderer-shell/renderer-app.tsx`, uncommitted, and try again.
 
 ## Status colors
 

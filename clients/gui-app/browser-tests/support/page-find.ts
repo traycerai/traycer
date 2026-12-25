@@ -24,7 +24,10 @@ declare global {
   }
 }
 
-/** Loads a search fixture and shows `files` as the artifact's. */
+/**
+ * Loads a search fixture and shows `files` as the artifact's, and returns once
+ * Find has a tile to act on.
+ */
 export async function openFindFixture(
   page: Page,
   url: string,
@@ -52,6 +55,9 @@ export async function openFindFixture(
   await page.goto(url);
   await page.waitForFunction(() => window.__pageFind !== undefined);
   await showFiles(page, files);
+  // The tile is drawn after this call returns, so a spec that pressed the find
+  // key now could be ahead of it.
+  await page.locator("[data-find-target]").waitFor({ state: "attached" });
 }
 
 export function showFiles(

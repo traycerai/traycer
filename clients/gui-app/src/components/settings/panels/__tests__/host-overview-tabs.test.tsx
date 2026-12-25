@@ -159,8 +159,7 @@ vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
         gcTime: Infinity,
       });
     },
-    useEnvironmentCloudOperation:
-      () =>
+    useEnvironmentCloudRead:
       () =>
       (
         _method: "environment.secrets.list",

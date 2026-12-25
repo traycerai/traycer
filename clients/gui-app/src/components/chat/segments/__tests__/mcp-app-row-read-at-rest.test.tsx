@@ -108,6 +108,7 @@ function cloudServedScope(
     hostId: COMPUTER_ID,
     servingHostId: POOL_HOST_ID,
     computerOutOfReach,
+    imageWaitsFor: null,
     hostVersion: null,
     client: null,
   };

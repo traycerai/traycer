@@ -76,6 +76,7 @@ import {
   artifactSubscribeServerFrameSchemaV10,
   artifactSubscribeServerFrameSchemaV13,
   artifactSubscribeServerFrameSchemaV17,
+  type ArtifactPlacing,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV12 } from "@traycer/protocol/host/epic/status-subscribe";
@@ -83,6 +84,7 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { HELD_BODY_RESTORE_HOLD_MS } from "@/stores/epics/open-epic/held-body-restore-hold";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -194,6 +196,7 @@ interface RecoveryRig {
   continueBodyTransport(): Promise<void>;
   /** Re-serve a compatible seed from the same Yjs lineage. */
   reseed(donor: Y.Doc, docGuid: string, authorityEpoch: string): Promise<void>;
+  setPublishedSeq(publishedSeq: number | undefined): void;
   reseedFresh(donor: Y.Doc): Promise<void>;
   /** The task was refused: the computer's own copy, read only, as a new document. */
   serveKeptCopy(donor: Y.Doc, authorityEpoch: string): Promise<void>;
@@ -265,14 +268,20 @@ interface HeldBodyMaterialize {
   deliverWithUpdate(update: Uint8Array): Promise<BodyMaterializeResponse>;
 }
 
-function bodyAck(docGuid: string, authorityEpoch: string, authority: Y.Doc) {
-  const parsed = artifactSubscribeServerFrameSchemaV10.parse({
+function bodyAck(
+  docGuid: string,
+  authorityEpoch: string,
+  authority: Y.Doc,
+  publishedSeq: number | undefined,
+) {
+  const parsed = artifactSubscribeServerFrameSchemaV17.parse({
     kind: "docAck",
     hasBinaryPayload: false,
     authorityEpoch,
     artifactId: ARTIFACT,
     docGuid,
     coverageStateVectorBase64: encodeDocStateVectorBase64(authority),
+    ...(publishedSeq === undefined ? {} : { publishedSeq }),
   });
   if (parsed.kind !== "docAck") throw new Error("expected a docAck frame");
   return parsed;
@@ -282,6 +291,7 @@ interface BodyWrite {
   readonly authorityEpoch: string;
   readonly docGuid: string;
   readonly update: Uint8Array;
+  readonly placed: ArtifactPlacing | null;
 }
 
 function bodyDocument(content: string): Y.Doc {
@@ -522,8 +532,8 @@ function createRecoveryRig(input: {
     subscribes += 1;
     bodyCallbacks = callbacks;
     return {
-      applyUpdate: (docGuid, update) => {
-        const write = { authorityEpoch, docGuid, update };
+      applyUpdate: (docGuid, update, placed) => {
+        const write = { authorityEpoch, docGuid, update, placed };
         bodyWrites.push(write);
       },
       awareness: () => undefined,
@@ -725,6 +735,7 @@ function createRecoveryRig(input: {
     await handle.flush();
   }
 
+  let framePublishedSeq: number | undefined;
   function sendBodySeed(
     donor: Y.Doc,
     docGuid: string,
@@ -738,8 +749,11 @@ function createRecoveryRig(input: {
       artifactId: ARTIFACT,
       docGuid,
       stateVectorBase64: encodeDocStateVectorBase64(donor),
+      ...(framePublishedSeq === undefined
+        ? {}
+        : { publishedSeq: framePublishedSeq }),
     } as const;
-    const parsed = artifactSubscribeServerFrameSchemaV10.parse(
+    const parsed = artifactSubscribeServerFrameSchemaV17.parse(
       delta ? { ...common, seededFromOffer: true } : common,
     );
     if (parsed.kind !== "doc") {
@@ -925,6 +939,9 @@ function createRecoveryRig(input: {
       sendBodySeed(donor, docGuid, authorityEpoch, docGuid === DOC_GUID);
       await settle();
     },
+    setPublishedSeq(publishedSeq: number | undefined): void {
+      framePublishedSeq = publishedSeq;
+    },
     async serveKeptCopy(donor, authorityEpoch) {
       const parsed = artifactSubscribeServerFrameSchemaV13.parse({
         kind: "doc",
@@ -979,7 +996,7 @@ function createRecoveryRig(input: {
     captureBodyAcknowledger() {
       const callbacks = liveBody();
       return async (authority) => {
-        callbacks.onDocAck(bodyAck(DOC_GUID, EPOCH, authority));
+        callbacks.onDocAck(bodyAck(DOC_GUID, EPOCH, authority, undefined));
         await settle();
       };
     },
@@ -1053,7 +1070,12 @@ function createRecoveryRig(input: {
         throw new Error(`no body write at index ${writeIndex} to acknowledge`);
       }
       Y.applyUpdate(authority, write.update);
-      const ack = bodyAck(docGuid, authorityEpoch, authority);
+      const ack = bodyAck(
+        docGuid,
+        authorityEpoch,
+        authority,
+        framePublishedSeq,
+      );
       liveBody().onDocAck(ack);
       await settle();
       return ack.coverageStateVectorBase64;
@@ -2473,13 +2495,17 @@ describe("a body whose room leaves ready while a lease is still held", () => {
         typedIn.getXmlFragment(artifactBodyFragmentName(ARTIFACT)),
         " one",
       );
-      rig.handle.restoreHeldBodyEdits?.(ARTIFACT, [
-        {
-          source: { attachment: "closed-app", docGuid: DOC_GUID },
-          basis: { update: basis, previous: null, restored: true },
-          update: Y.encodeStateAsUpdate(typedIn, before),
-        },
-      ]);
+      rig.handle.restoreHeldBodyEdits?.(
+        ARTIFACT,
+        [
+          {
+            source: { attachment: "closed-app", docGuid: DOC_GUID },
+            basis: { update: basis, previous: null, restored: true },
+            update: Y.encodeStateAsUpdate(typedIn, before),
+          },
+        ],
+        HELD_BODY_RESTORE_HOLD_MS,
+      );
       const host = bodyDocument("base");
       await rig.reseed(host, "guid-2", EPOCH);
 
@@ -2500,6 +2526,66 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       expect(seconds).toBe(5);
       expect(shown(rig)).toContain("base");
       expect(shown(rig)).toContain(" one");
+      tile.release();
+    });
+
+    it("waits for the answer again when a page is loaded anew long after its kept edits were placed", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const rig = rigUnderTest();
+      rig.takeRecordQuestions();
+      await rig.announceEpoch();
+      const tile = await rig.mountTile();
+      // " one" was typed before the app was closed, and had not arrived.
+      const typedIn = bodyDocument("base");
+      const basis = Y.encodeStateAsUpdate(typedIn);
+      const missing = Y.snapshot(typedIn);
+      const before = Y.encodeStateVector(typedIn);
+      appendText(
+        typedIn.getXmlFragment(artifactBodyFragmentName(ARTIFACT)),
+        " one",
+      );
+      rig.handle.restoreHeldBodyEdits?.(
+        ARTIFACT,
+        [
+          {
+            source: { attachment: "closed-app", docGuid: DOC_GUID },
+            basis: { update: basis, previous: null, restored: true },
+            update: Y.encodeStateAsUpdate(typedIn, before),
+          },
+        ],
+        HELD_BODY_RESTORE_HOLD_MS,
+      );
+      const host = bodyDocument("base");
+      await rig.reseed(host, "guid-2", EPOCH);
+      await rig.answerRecordQuestion(
+        rig.recordQuestions().at(-1),
+        new Map([[DOC_GUID, missing]]),
+      );
+      expect(shown(rig)).toBe("<paragraph>base one</paragraph>");
+      // The host takes it in, and its acknowledgement is lost.
+      Y.applyUpdate(host, rig.writes()[writeIndexFor(rig, "guid-2")].update);
+
+      const page = () =>
+        rig.handle.store.getState().getArtifactFragment(ARTIFACT);
+      await vi.advanceTimersByTimeAsync(HELD_BODY_RESTORE_HOLD_MS);
+      // The person discards what is unsaved, which loads the page anew.
+      rig.handle.store.getState().discardUnsyncedEdits();
+      await rig.handle.flush();
+      expect(page()).toBeNull();
+      const asked = rig.recordQuestions().length;
+      await rig.reseed(bodyDocument("base one"), "guid-3", EPOCH);
+      expect(rig.recordQuestions().length).toBeGreaterThan(asked);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(page()).toBeNull();
+      await rig.answerRecordQuestion(
+        rig.recordQuestions().at(-1),
+        new Map([
+          [DOC_GUID, missing],
+          ["guid-2", Y.snapshot(host)],
+        ]),
+      );
+
+      expect(shown(rig)).toBe("<paragraph>base one</paragraph>");
       tile.release();
     });
 
@@ -3145,5 +3231,78 @@ describe("a body whose room leaves ready while a lease is still held", () => {
 
     expect(rig.subscriptionIsOpen()).toBe(false);
     expect(rig.closeCount()).toBe(1);
+  });
+
+  it("bridges position-retired self-cancelled edits in the placed statement for a new document in the same store", async () => {
+    const rig = rigUnderTest();
+    rig.takeRecordQuestions();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    const oldAuthority = await rig.seed("while thi");
+    const baseRecord = Y.snapshot(oldAuthority);
+
+    const fragment = rig.handle.store.getState().getArtifactFragment(ARTIFACT);
+    const localDoc = fragment?.doc;
+    if (fragment === null || localDoc === null || localDoc === undefined)
+      throw new Error("expected fragment");
+    const localParagraph = fragment.get(0);
+    if (!(localParagraph instanceof Y.XmlElement))
+      throw new Error("expected paragraph");
+    const localText = localParagraph.get(0);
+    if (!(localText instanceof Y.XmlText)) throw new Error("expected text");
+
+    // Type and delete "s" so the body folds back to "while thi", and acknowledge
+    // it with publishedSeq 70 while the saved server record remains baseRecord.
+    localText.insert(localText.length, "s");
+    localText.delete(localText.length - 1, 1);
+    await rig.handle.flush();
+    await rig.handle.flush();
+    rig.setPublishedSeq(70);
+    for (let i = 0; i < rig.writes().length; i += 1) {
+      await rig.applyAndAcknowledgeWrite(i, DOC_GUID, oldAuthority, EPOCH);
+    }
+
+    // Now delete "i" and "h" and type "his" without an acknowledgement.
+    localText.delete(localText.length - 2, 2);
+    localText.insert(localText.length, "his");
+    const holds = Y.snapshot(localDoc);
+    const client = localDoc.clientID;
+    await rig.handle.flush();
+    await rig.handle.flush();
+
+    await rig.recoverRecords(RESTARTED_EPOCH, "authorityEpochChanged");
+    await rig.recoverBodyTransport();
+    const replacementAuthority = bodyDocument("while thi");
+    const writesBeforeReseed = rig.writes().length;
+    rig.setPublishedSeq(71);
+    const reseedPromise = rig.reseed(
+      replacementAuthority,
+      "guid-2",
+      RESTARTED_EPOCH,
+    );
+    await vi.waitFor(() => {
+      expect(rig.recordQuestions().length).toBeGreaterThan(0);
+    });
+    await rig.answerRecordQuestion(
+      rig.recordQuestions().at(-1),
+      new Map([[DOC_GUID, baseRecord]]),
+    );
+    await reseedPromise;
+
+    const replayed = rig.writes().slice(writesBeforeReseed).at(0);
+    if (replayed === undefined) throw new Error("expected a replayed write");
+    expect(replayed.docGuid).toBe("guid-2");
+    expect(replayed.placed?.onPublishedSeq).toBe(71);
+    expect(replayed.placed?.sessions).toHaveLength(1);
+    const session = replayed.placed?.sessions[0];
+    if (session === undefined) throw new Error("expected a placed session");
+    expect(session.docGuid).toBe(DOC_GUID);
+    const stated = Y.decodeSnapshot(
+      Uint8Array.from(atob(session.snapshotBase64), (c) => c.charCodeAt(0)),
+    );
+    expect(stated.sv).toEqual(new Map([[client, holds.sv.get(client)]]));
+    expect(Y.equalDeleteSets(stated.ds, holds.ds)).toBe(true);
+
+    tile.release();
   });
 });

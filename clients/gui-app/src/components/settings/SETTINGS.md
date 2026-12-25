@@ -715,10 +715,10 @@ Supporting pieces, all viewport-agnostic where possible:
   on interactive content: source order is the only order.
 - Below `md`, Providers and host Providers show the provider list first.
   Picking one opens its detail with a Back bar that names the provider; a phone
-  that opens a named provider directly skips the list. Local Connectors
-  keeps a Provider select. The provider detail stays mounted across
-  widths, so narrowing a window keeps the detail and any unsaved edit. Its
-  Section picker stays inside the hidden detail until a provider is chosen.
+  that opens a named provider directly skips the list. The provider detail
+  stays mounted across widths, so narrowing a window keeps the detail and any
+  unsaved edit. Its Section picker stays inside the hidden detail until a
+  provider is chosen.
   When shown, the Section dropdown names the active section and its panel names
   itself while the tab triggers are hidden. `EnvOverrideEditor` rows restack
   onto two lines below `sm` and hide the column header.
@@ -1038,18 +1038,19 @@ Account; the rest is the app itself.
   `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
   Environment switcher. On desktop, the card switches directly between
   Personal, teams and Local computers. It keeps the current section when
-  available and uses the same fallback as **Open settings** otherwise.
+  available and uses the same fallback as **Open settings** otherwise; the
+  `This Mac` link does too, and stays on the Environments page.
   **Manage** opens the full **Environments** directory for previews, invitations
   and moves. On a phone the card opens that directory directly. Hosts comes
   first under the card, followed by Worktrees, Providers, Connectors (id `mcp-servers`),
   Skills, Permissions, Agents
   (id `agents`: the selection guide), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
-  pick hides Sandboxes, Storage and Members while keeping Providers, Connectors
-  (local `MCP` rail), Skills, Permissions, Agents, Model routing, Variables &
-  shells and Secrets. `Skills` is scoped to the active environment (its cloud
-  Skill Store), and `SkillsSidebarCount` counts waiting approvals for that one
-  only. A Local computer is in no environment and shows Personal's, whatever
+  pick hides Connectors, Secrets, Sandboxes, Storage and Members while keeping
+  Providers, Skills, Permissions, Agents, Model routing and Variables & shells;
+  its own MCP servers are in Providers, under each provider's MCP tab. `Skills`
+  is scoped to the active environment (its cloud Skill Store), and
+  `SkillsSidebarCount` counts waiting approvals for that one only. A Local computer is in no environment and shows Personal's, whatever
   Traycer version it runs, and the line under the title names it as using them;
   its own folder skills are in Providers, under each provider's Skills tab.
   Browser agent access
@@ -1098,9 +1099,9 @@ Sandboxes (`sandboxes`) has three tabs. The page opens on the list, **Your
 sandboxes** or **{team}'s sandboxes**, whose badge counts every listed row. A
 link to a row, or a search result on a tab, selects its tab first
 (`panels/sandboxes-tab-state.ts`); a link to the retired Machine setup selects
-**Setup**. A notification about a setup with no chat to open opens **Setup**, at
-the newest build of the system that failed or at the proposal's **Review**, and
-one about a setup the person no longer has opens the list
+**Setup**. A notification about a setup with no chat to open opens **Setup**, with
+**History** at the newest build of the system that failed, or at the proposal's
+**Review**, and one about a setup the person no longer has opens the list
 (`hooks/sandboxes/use-apply-requested-sandboxes-configuration.ts`). Every tab
 stays mounted, so a row's result and an unsaved edit survive a look at another
 tab; picking another configuration or leaving the page drops them. The tab, the
@@ -1117,6 +1118,30 @@ script there is unsaved. On **Defaults**, editors see the **Size**, **Suspend
 when idle for** and **Destroy when asleep for** rows with **Save defaults**;
 viewers see the same rows read-only. Viewers see the named editors and admins,
 with loading, failure and retry states, plus **Members**.
+
+On **Setup**, **Setup script** is one box of a fixed height with a tab per
+system. Its header says what became of the script's image and holds **History**
+and the script's menu (**Rebuild image**, **Set up with an agent**). **History**
+opens in the same box and **Back to script** closes it; an unsaved script stays.
+It lists the system's saved versions by day, newest first, and shows the picked
+one's **Changes** from the version saved before it, its **Script** and its
+**Builds**, whose foot says what they cost. A version whose builds are listed
+but which the settings no longer list is there too. **Use this version** selects
+the version's newest built image and is missing on the version in use, on one
+that never built and for a viewer, who also cannot read an earlier script. It
+saves that script again as the newest version, which History then shows, unless
+the person has picked another version meanwhile.
+**Fix with an agent** is offered for the saved script whose build failed. In a
+narrow box the list and the version are two steps.
+
+The tab's reads run by themselves, and one that fails says nothing while an
+answer is on screen. After two minutes without a good answer for the system on
+screen, or for the builds, the box's foot says how old that answer is, with
+**Try again**, which reads at once; when that fails too, the next read follows 5
+seconds later. Where there is nothing to show yet, the error and **Retry** stand
+in its place: in the box for a system's script, and under **Builds** for its
+builds, whose failure holds nothing else back. A repository's row says only what
+is not usual: **Adding**, **Removing**, **Waiting** or **Build failed**.
 
 Above the list, a strip answers what is awake and what it costs (an empty
 Personal list that cost nothing today has none): **Awake now**; **Costing**, the
@@ -1415,8 +1440,12 @@ Activity (`skill-store/activity-tab.tsx`) is one table: a row for each thing tha
 happened in the period, a change to a skill, a change an admin accepted or
 declined, or a pull request raised, merged or closed, newest first by time only
 (`whatHappened`). Saves one bot or person made of one skill in a row on one day
-are one row. A dot marks what is new to the person and moves nothing. A decision
-names the admin, and muted behind its words whose change it was.
+are one row. While something is new to the person, the headings "New since you
+last looked" and "Earlier" part the rows by time; the person's own changes stand
+with the new ones but call for no heading. A row is one button: it opens what
+changed, or its pull request on GitHub. One with nothing to compare opens
+nothing. A decision names the admin, and muted behind its words whose change it
+was.
 Every row of a pull request names who proposed it, since nobody knows who merged
 or closed it. Needs approval (`skill-store/needs-approval.tsx`) holds no heading
 or count of its own: its tab says both.
@@ -1603,8 +1632,8 @@ who never joined, the preview has its three rows as before. The preview asks
 for the computers in its query (`include=computers`), as an older service
 refuses a body key it doesn't know.
 
-**What Secrets asks for.** One list answers every reader of
-`environment.secrets.list` (`clients/shared/environment/configuration-secrets.ts`).
+**What Secrets asks for.** One list answers every reader of the
+whole `environment.secrets.list` (`clients/shared/environment/configuration-secrets.ts`).
 It leaves out who holds each secret and each removal's per-host progress
 (`omit=holders,removal_targets`), and adds each key's type and limits, failed
 cleanups, what computers get of each secret and value dates
@@ -1700,11 +1729,13 @@ and reporting to it. Shows what Personal manages here first. Nothing in
 Personal is deleted.") while any plane is not `stopped` and not fully
 `local`. `Details` opens the
 retrospective sheet (`environment.review@1.1` evidence); Got it
-records acknowledgement (`environment.review.record`) and Escape does not. A
-Local picker row's subtitle (`its own settings, not in Personal yet`,
-`partly in Personal`, `stopped using Personal`) and `Move to Personal` /
-`Finish moving` verb come from those planes (E4's slot); the row's `Local`
-badge reads "Settings on this computer only" on hover. A computer that runs a
+records acknowledgement (`environment.review.record`) and Escape does not. Its
+links open the pages that hold each group; under a Local pick the MCP servers
+open Providers on the MCP tab, and a group whose page Local doesn't have
+(secrets, setup scripts) is plain text. A Local picker row's subtitle (`its own
+settings, not in Personal yet`, `partly in Personal`, `stopped using Personal`)
+and `Move to Personal` / `Finish moving` verb come from those planes (E4's
+slot); the row's `Local` badge reads "Settings on this computer only" on hover. A computer that runs a
 team's settings (`principal.kind === "team"`) has no Local row whatever its
 planes read, and the retrospective sheet lists what is still on it without
 `Move to Personal`. The sheet tells an upload as one nobody asked for only
@@ -5738,6 +5769,16 @@ min`): "The judge didn't finish in time, so it's asking you instead."
   hooks. This settings panel edits only the global guide. A workspace can add
   `.traycer/agent-selection-guide.md` manually; agents layer that file over the
   global guide when they work in that workspace.
+  On Personal and on a team, **Avatar sheets**
+  (`environment/environment-avatar-sheets.tsx`) sits under the guide: each of
+  the environment's sheets by name with its first icons, and **Remove** for a
+  person who may change the environment, behind a confirmation ("Bots using
+  this sheet go back to the default icon, and it stops being the sheet for new
+  bots where it was chosen."). An empty list reads "Sheets appear here once you
+  add one from a task."; a sheet is added from a task, never here. The section
+  reads through the page's computer (`environment.configuration.spriteSheets.list`
+  and `.remove`, optional methods) and is absent while that computer does not
+  list the environment's sheets, and on a Local pick.
 - `Model routing` (section id `fallback`, route `/settings/fallback`,
   `panels/fallback-settings-panel.tsx` plus `model-routing/`) The whole
   configuration surface for **automatic provider fallback**. There is no
@@ -5780,7 +5821,7 @@ min`): "The judge didn't finish in time, so it's asking you instead."
 - `Storage` (Environment, section id `storage`, route `/settings/storage`,
   `environment/storage-settings-panel.tsx`): what the picked configuration's
   hosts keep on disk. Its policy is offered for Personal and teams. On a
-  Local row, as for Sandboxes and Secrets, the page shows the move's offer
+  Local row, as for Connectors, Sandboxes and Secrets, the page shows the move's offer
   instead (`environment/local-move-page.tsx`):
   one line on what the page gives, one on what moving adds, and Move to
   Personal, which opens the move sheet. Later storage rows go here too.

@@ -4,6 +4,7 @@ import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import {
   chatRecoveryDraftId,
   HELD_LANDING_SEND_DEADLINE_MS,
+  type DesktopDraftDelivery,
 } from "@traycer-clients/shared/landing-send-operations";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { ChatTranscriptDerived } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
@@ -307,6 +308,31 @@ async function seedMirroredModalDraft(renderer: Renderer, draftId: string) {
   return { draftId, target, source };
 }
 
+/** The mirrored modal draft with a folder picked and then set aside. */
+async function setModalFoldersAside(draft: DesktopDraftDelivery) {
+  const modal = await import("@/stores/epics/new-conversation-modal-store");
+  const { emptyLandingDraftWorkspaceSnapshot } =
+    await import("@/stores/home/landing-draft-store");
+  const newBot = modal.useNewConversationModalStore;
+  newBot
+    .getState()
+    .addResolvedFolders(address.epicId, emptyLandingDraftWorkspaceSnapshot(), [
+      {
+        path: "/work/app",
+        name: "app",
+        repoIdentifier: null,
+        hostId: target.hostId,
+      },
+    ]);
+  newBot.getState().keepWorkspaceAside(address.epicId);
+  modal.recordNewChatAuthoredEdit(address.epicId);
+  const patch = newBot.getState().draftPatchesByEpicId[address.epicId];
+  if (patch === undefined) throw new Error("expected the modal draft");
+  const source = modal.newChatDraftTakeSource(address.epicId, patch);
+  if (source === undefined) throw new Error("expected the taken modal row");
+  return { ...draft, source };
+}
+
 async function openRecoveryDrafts(
   ledger: LandingSendsTestMain,
   windowId: string,
@@ -346,6 +372,10 @@ async function confirmModalDraftDelete(
     const { useAuthStore } = await import("@/stores/auth/auth-store");
     useAuthStore.setState({ status: "signed-in" });
   }
+  const { registerPersonalDraftComputers, forgetDraftComputers } =
+    await import("@/lib/drafts/__tests__/draft-computers");
+  registerPersonalDraftComputers(target.accountId, [target.hostId]);
+  cleanup.push(forgetDraftComputers);
   const { startHeldLandingSends } =
     await import("@/lib/epics/held-landing-sends");
   cleanup.push(
@@ -1257,12 +1287,21 @@ function registerResumedOpenings(
               next.mirror.releaseDraftMirrorSession(target.hostId),
             );
             await vi.waitFor(() => {
-              expect(upsert).toHaveBeenCalledTimes(1);
-              expect(upsert.mock.calls[0]?.[0].draft).toMatchObject({
-                draftId: recoveryId,
-                kind: "landing",
-                portable: { content: recovered.content },
-              });
+              // The sibling's unsaved dialog goes out too, though it is not open.
+              expect(
+                upsert.mock.calls.map(([{ draft }]) => draft),
+              ).toMatchObject([
+                {
+                  draftId: recoveryId,
+                  kind: "landing",
+                  portable: { content: recovered.content },
+                },
+                {
+                  draftId: modalDraft?.draftId,
+                  kind: "new-chat",
+                  portable: { content: editedContent },
+                },
+              ]);
             });
             return;
           }
@@ -1640,7 +1679,7 @@ function registerSuccessorDeliveries(
           successor.draftId,
           1,
           successor.generation,
-          owner,
+          { ownerHostId: owner },
         );
       await main.flush();
       const secondSend = before.session.handle.store.getState().sendMessage({
@@ -1763,6 +1802,11 @@ function registerSuccessorDeliveries(
  * The box is closed until a test binds it to a computer.
  */
 async function waitingSandboxSend() {
+  return waitingSandboxSendWithFolders("none");
+}
+
+/** {@link waitingSandboxSend} of a draft whose folders the person may have set aside. */
+async function waitingSandboxSendWithFolders(folders: "none" | "set-aside") {
   const { main, ledger } = await start();
   const sends = await UndeliveredSendsTestMain.attach({
     service: main.service,
@@ -1780,7 +1824,9 @@ async function waitingSandboxSend() {
     "returned-line",
     sends,
   );
-  const draft = await seedMirroredModalDraft(renderer, "sandbox-modal");
+  const seeded = await seedMirroredModalDraft(renderer, "sandbox-modal");
+  const draft =
+    folders === "set-aside" ? await setModalFoldersAside(seeded) : seeded;
   await main.flush();
   const sendId = crypto.randomUUID();
   const draftDeliveries = [{ ...draft, sandboxSendId: sendId }];
@@ -1862,6 +1908,7 @@ export {
   seedMirroredModalDraft,
   openRecoveryDrafts,
   waitingSandboxSend,
+  waitingSandboxSendWithFolders,
   dispatchSandboxFallback,
   dispatchTaskChatForReturn,
   windowedProofSnapshot,

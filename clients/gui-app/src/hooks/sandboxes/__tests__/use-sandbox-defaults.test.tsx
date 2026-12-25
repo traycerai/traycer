@@ -11,13 +11,10 @@ import {
   type EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import {
-  readConfigurationItems,
-  readConfigurationItemsSettled,
-} from "@traycer-clients/shared/environment/configuration-settings";
-import {
   ITEM_ROUTE_KINDS,
   MANAGED_PROFILE_IDENTITY_CAPABILITY,
 } from "@traycer-clients/shared/environment/authn-environment-schemas";
+import { readConfigurationItems } from "@traycer-clients/shared/environment/configuration-settings";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -38,8 +35,11 @@ import {
   beginEnvironmentCloudRead,
   invalidateEnvironmentReads,
   useEnvironmentCloudOwnRead,
-  useEnvironmentCloudQuery,
 } from "@/hooks/environment/use-environment-cloud";
+import {
+  useEnvironmentItemsQuery,
+  type ItemsPage,
+} from "@/hooks/environment/use-environment-items-query";
 import {
   SANDBOX_DEFAULTS_KEY,
   SANDBOX_DEFAULTS_KIND,
@@ -357,14 +357,18 @@ async function settled(queryClient: QueryClient): Promise<void> {
   await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 }
 
+/** A page that draws every item kind, beside the one kind the defaults are. */
+const EVERY_KIND_PAGE: ItemsPage = {
+  name: "every-kind",
+  kinds: ITEM_ROUTE_KINDS,
+};
+
 function useFullItems(environmentId: string) {
-  return useEnvironmentCloudQuery({
-    method: "environment.configuration.items",
-    params: { environmentId },
-    cacheKeyIdentity: [],
-    mapResponse: (response) => response.items,
+  return useEnvironmentItemsQuery({
+    page: EVERY_KIND_PAGE,
+    environmentId,
     enabled: true,
-    poll: false,
+    mapItems: (items) => items,
   });
 }
 
@@ -390,25 +394,6 @@ describe("the nine-environment defaults lookup", () => {
       DIRECTORY.map((entry) => entry.environmentId).sort(),
     );
     expect(kindsOf(reads)).toEqual(DIRECTORY.map(() => SANDBOX_DEFAULTS_KIND));
-  });
-
-  it("keeps a full configuration read on every item kind", async () => {
-    const cloud = auth.environmentCloud();
-
-    await readConfigurationItems(cloud, "env-team-1", [
-      MANAGED_PROFILE_IDENTITY_CAPABILITY,
-    ]);
-    const withCapability = itemReads(0);
-    await readConfigurationItemsSettled(cloud, "env-team-1");
-    const settledReads = itemReads(withCapability.length);
-
-    expect(kindsOf(withCapability)).toEqual(SANDBOX_DEFAULTS_FULL_KINDS);
-    expect(kindsOf(settledReads)).toEqual(SANDBOX_DEFAULTS_FULL_KINDS);
-    expect(
-      new Set(
-        [...withCapability, ...settledReads].map((read) => read.environmentId),
-      ),
-    ).toEqual(new Set(["env-team-1"]));
   });
 });
 
@@ -774,7 +759,7 @@ describe("an account switch while a defaults read is in flight", () => {
     const before = requests.length;
     expect(era0.onOriginSignIn()).toBe(false);
     await expect(
-      readConfigurationItems(era0, "env-1", []),
+      readConfigurationItems(era0, "env-1", [SANDBOX_DEFAULTS_KIND], []),
     ).rejects.toBeInstanceOf(EnvironmentCloudError);
     expect(requests).toHaveLength(before);
   });

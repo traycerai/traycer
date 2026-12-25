@@ -38,9 +38,8 @@ describe("released floor production module", () => {
       // minor apart, and that gap is what let a mixed-plane clear reach the
       // whole origin.
       "host.notifications.clearAll": { major: 1, minor: 1 },
-      // `@1.2`: each entity's `unreadCount`, and whether the answer is the
-      // host's whole origin.
-      "host.notifications.indicatorState": { major: 1, minor: 2 },
+      // `@1.3`: whether an entity's unread completions are worth reading.
+      "host.notifications.indicatorState": { major: 1, minor: 3 },
     });
     expect(
       hostRpcRegistry["host.notifications.list"][1].versions[0],

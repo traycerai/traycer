@@ -561,10 +561,11 @@ export function useChatFindController(
     [setFindActiveTarget, setFindForcedOpen],
   );
 
+  // Leaves `findRevealedUnitRef`: every key typed is a new search, and the one
+  // whose match stays in the unit must not move the page.
   const clearFindReveal = useCallback((): void => {
     findRevealGenerationRef.current += 1;
     activeFindRevealRef.current = null;
-    findRevealedUnitRef.current = null;
     findRowNavigationPendingRef.current = false;
     findRevealAnchorMissCountRef.current = 0;
     cancelFindRevealFrame();

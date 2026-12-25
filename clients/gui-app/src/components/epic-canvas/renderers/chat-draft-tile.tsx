@@ -52,6 +52,7 @@ import type { HostWorkspaceControlsHostScope } from "@/components/home/host-work
 import { ActiveHostWorkspaceControls } from "@/components/home/host-workspace-selector/host-workspace-selector";
 import { useComposerDictation } from "@/hooks/composer/use-composer-dictation";
 import { useTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
+import { useKeptRunSettings } from "@/hooks/composer/use-kept-run-settings";
 import {
   mentionRootsFromWorktreeIntent,
   useWorkspaceMentionRoots,
@@ -220,11 +221,7 @@ import {
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
-import {
-  selectEpicRunSettingsEntry,
-  selectGlobalLastRunSettings,
-  useComposerRunSettingsStore,
-} from "@/stores/composer/composer-run-settings-store";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   launchSettingsPending,
   showsAnotherPick,
@@ -1791,25 +1788,21 @@ function useCarriedBotSettingsSeed(input: {
   readonly allowRemoteRead: boolean;
 }): { readonly seed: ChatRunSettings | null; readonly pending: boolean } {
   const { epicId, activeHostId, enabled, allowRemoteRead } = input;
-  const runSettingsSeed = useComposerRunSettingsStore(
-    useShallow((state) => ({
-      epicRunSettings:
-        selectEpicRunSettingsEntry(state, epicId, activeHostId)?.settings ??
-        null,
-      globalLastRunSettings: selectGlobalLastRunSettings(state, activeHostId),
-    })),
+  const { settings: storedRunSeed, keep } = useKeptRunSettings(
+    epicId,
+    activeHostId,
   );
-  const storedRunSeed =
-    runSettingsSeed.epicRunSettings ?? runSettingsSeed.globalLastRunSettings;
   const latestSettings = useLatestConversationSettingsSeed({
     epicId,
     activeHostId,
     enabled: enabled && storedRunSeed === null,
     allowRemoteRead: allowRemoteRead && storedRunSeed === null,
   });
+  const seed = storedRunSeed ?? latestSettings.seed;
+  keep(seed);
   if (!enabled) return { seed: null, pending: false };
   return {
-    seed: storedRunSeed ?? latestSettings.seed,
+    seed,
     pending: storedRunSeed === null && latestSettings.pending,
   };
 }

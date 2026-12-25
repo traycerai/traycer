@@ -128,6 +128,8 @@ interface ViewportEntry {
   /** Held while an embedded page has a press that was sent from here. */
   mouseLease: BrowserDebugLease | null;
   guestZoomLimitsUnlocked: boolean;
+  /** Turning touch off, which a page that hangs takes once it runs again. */
+  touchOff: Promise<void>;
   /** Set while the person uses the mouse on the tab. */
   personMouse: PersonMouse | null;
   /** When a mouse at rest last gave the enlargement back. */
@@ -311,6 +313,12 @@ export class BrowserViewViewport {
     await this.relockEmbedderZoomLimits(entry);
   }
 
+  /**
+   * Whether touch is on after it. Turning it off is waited for no longer than a
+   * layout: a page that hangs ends it once it runs again. Turning it on has no
+   * limit: nothing would ask for the layout again, and the phone would keep the
+   * computer's.
+   */
   private async applyTouchMode(
     entry: BrowserViewEntry,
     state: ViewportEntry,
@@ -321,6 +329,7 @@ export class BrowserViewViewport {
     if (enabled) {
       const debug = this.resolveDebugSession(entry, true);
       if (debug === null) return false;
+      await state.touchOff;
       state.touchLease ??= debug.acquireBare();
       await state.touchLease.ready();
       if (checkCurrent) this.requireCurrent(entry, state, input);
@@ -331,6 +340,37 @@ export class BrowserViewViewport {
       if (checkCurrent) this.requireCurrent(entry, state, input);
       return debug.isTouchApplied();
     }
+    const off = state.touchOff.then(() =>
+      this.turnTouchOff(entry, state, input, checkCurrent),
+    );
+    state.touchOff = off.catch(() => undefined);
+    await withinViewportDeadline(
+      () => off,
+      () =>
+        new ViewportNotDrawnError(
+          "The browser did not turn touch off in time.",
+        ),
+    ).catch((error: unknown) => {
+      if (!(error instanceof ViewportNotDrawnError)) throw error;
+      log.warn("[browser-view] touch is turned off late", {
+        error: describeLogError(error),
+      });
+      // The lease stays, so the next layout turns it off again.
+      void off.catch((lateError: unknown) => {
+        log.warn("[browser-view] touch may be on until the next layout", {
+          error: describeLogError(lateError),
+        });
+      });
+    });
+    return false;
+  }
+
+  private async turnTouchOff(
+    entry: BrowserViewEntry,
+    state: ViewportEntry,
+    input: BrowserViewElectronViewport,
+    checkCurrent: boolean,
+  ): Promise<void> {
     const debug = this.resolveDebugSession(entry, false);
     if (debug !== null) {
       await debug.resetTouchViewport();
@@ -339,7 +379,6 @@ export class BrowserViewViewport {
     await this.syncGuestTouchZoomLimits(entry, state, false);
     state.touchLease?.release();
     state.touchLease = null;
-    return false;
   }
 
   private windowZoom(entry: BrowserViewEntry): number {
@@ -970,6 +1009,7 @@ export class BrowserViewViewport {
       densityLease: null,
       touchLease: null,
       guestZoomLimitsUnlocked: false,
+      touchOff: Promise.resolve(),
       personMouse: null,
       mouseRestedAt: 0,
       mouseLease: null,
@@ -1095,9 +1135,11 @@ export class BrowserViewViewport {
         throw error;
       }
     });
+    // The next change waits for a late end of turning touch off: a page that
+    // still hangs would refuse its layout, and nothing would ask for it again.
     state.work = applied.then(
-      () => undefined,
-      () => undefined,
+      () => state.touchOff,
+      () => state.touchOff,
     );
     return applied;
   }
@@ -1293,6 +1335,11 @@ export class BrowserViewViewport {
     entry: BrowserViewEntry,
     state: ViewportEntry,
   ): Promise<void> {
+    // Not awaited: a page that answers nothing would hold up the caller.
+    if (state.touchLease !== null && state.latest.touch !== true) {
+      void entry.debugSession?.resetPageScale();
+      void entry.debugSession?.setTouchEmulation(false).catch(() => undefined);
+    }
     await this.teardownDensityState(entry, state);
     state.confirmed = null;
     state.unconfirmedAfterFailure = true;

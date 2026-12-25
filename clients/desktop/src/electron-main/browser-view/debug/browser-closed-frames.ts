@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { isOnFrameContent } from "../../../ipc-contracts/guest-frames";
+import {
+  isOnFrameContent,
+  pointInFrame,
+} from "../../../ipc-contracts/guest-frames";
 import { recordValue, stringValue } from "../guards";
 
 type SendCdp = (
@@ -24,6 +27,7 @@ const REGISTER_FRAME = `function (question) {
   }
   if (!isHidden) return;
   if (globalThis.closedFrames === undefined) {
+    const pointInFrame = ${pointInFrame.toString()};
     const isOnFrameContent = ${isOnFrameContent.toString()};
     globalThis.closedFrames = new Set();
     globalThis.answerForClosedFrames = (event) => {
@@ -34,7 +38,7 @@ const REGISTER_FRAME = `function (question) {
         else if (
           frame.isConnected &&
           frame.getRootNode().elementFromPoint(x, y) === frame &&
-          isOnFrameContent(frame, x, y)
+          isOnFrameContent(frame, pointInFrame(frame, x, y))
         )
           event.preventDefault();
       }

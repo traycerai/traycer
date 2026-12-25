@@ -82,6 +82,7 @@ export function NotificationChatMark(props: {
     return (
       <SenderChatMark
         sender={props.chat.sender}
+        taskId={props.chat.epicId}
         className={props.className}
         badge={props.badge}
         fallback={props.fallback}
@@ -97,6 +98,7 @@ export function NotificationChatMark(props: {
     >
       <ResolvedTaskChatMarkIcon
         mark={liveMark}
+        taskId={props.chat.epicId}
         className={props.className}
         fallback={props.fallback}
         mascotSize={props.mascotSize}
@@ -112,6 +114,7 @@ export function NotificationChatMark(props: {
  */
 function SenderChatMark(props: {
   readonly sender: HostNotificationChatSender | null;
+  readonly taskId: string;
   readonly className: string;
   readonly badge: ReactNode;
   readonly fallback: ReactNode;
@@ -127,6 +130,7 @@ function SenderChatMark(props: {
     >
       <SenderMarkIcon
         mark={mark}
+        taskId={props.taskId}
         className={props.className}
         mascotSize={props.mascotSize}
       />
@@ -137,6 +141,7 @@ function SenderChatMark(props: {
 
 function SenderMarkIcon(props: {
   readonly mark: NotificationSenderMark;
+  readonly taskId: string;
   readonly className: string;
   readonly mascotSize: BotMascotSize | undefined;
 }): ReactNode {
@@ -146,6 +151,7 @@ function SenderMarkIcon(props: {
         <BotMascot
           chatId={props.mark.botChatId}
           appearance={props.mark.appearance}
+          taskId={props.taskId}
           size={props.mascotSize ?? "xs"}
         />
       );
