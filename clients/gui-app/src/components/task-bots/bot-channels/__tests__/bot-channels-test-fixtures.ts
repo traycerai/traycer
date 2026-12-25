@@ -244,10 +244,14 @@ interface ServerState {
   /** How long a claimed code and its setup last. */
   telegramCodeLifeMs: number;
   telegramSetupLifeMs: number;
+  /** This computer's clock is ahead: a claim's ends look that much sooner. */
+  telegramClockAheadMs: number;
   /** Holds each Telegram claim answer until it settles. */
   telegramClaimGate: Promise<void> | null;
   /** Holds each other Telegram write until it settles. */
   telegramWriteGate: Promise<void> | null;
+  /** Holds each Telegram read until it settles. */
+  telegramReadGate: Promise<void> | null;
   /** Holds each channels.update until it settles. */
   channelUpdateGate: Promise<void> | null;
   /** Holds each bindings.update until its answer is released. */
@@ -472,33 +476,73 @@ function isTelegramRequest(
   return request.op.startsWith("telegram.");
 }
 
+/** The bot's Telegram, or what a ticket offers; both fail alike. */
+function answerTelegramRead(
+  state: ServerState,
+  op: "telegram.get" | "telegram.ticket",
+): BotConnectorSettingsResult {
+  if (state.telegramReadFailure !== null) return state.telegramReadFailure;
+  return op === "telegram.get"
+    ? { kind: "ok", answer: { op, telegram: state.telegram } }
+    : { kind: "ok", answer: { op, choice: state.telegramTicket } };
+}
+
+/** Takes out the connection the request names, and no other. */
+function answerTelegramRemove(
+  state: ServerState,
+  request: Extract<TelegramRequest, { op: "telegram.remove" }>,
+  move: (next: TelegramState) => TelegramState,
+): BotConnectorSettingsResult {
+  const current = state.telegram.state;
+  if (
+    current.kind === "connected" &&
+    current.connectionId !== request.write.connectionId
+  )
+    return { kind: "stale" };
+  return {
+    kind: "ok",
+    answer: { op: request.op, state: move({ kind: "none" }) },
+  };
+}
+
 /** The claim and the writes, each moving the state the read answers. */
 function telegramAnswers(
   state: ServerState,
 ): (request: TelegramRequest) => BotConnectorSettingsResult {
   let claims = 0;
+  let setups = 0;
+  /** When the last person code of each setup claimed here ends. */
+  const codeEnds = new Map<string, number>();
+  const newSetupId = (before: TelegramState): string => {
+    setups += 1;
+    const id =
+      setups === 1
+        ? TELEGRAM_SETUP_ID
+        : `44444444-4444-4444-8444-${String(setups).padStart(12, "0")}`;
+    return before.kind === "ran_out" && before.setupId === id
+      ? newSetupId(before)
+      : id;
+  };
+  /** A waiting setup runs out once every code made for a person has ended. */
+  const expire = (): void => {
+    const current = state.telegram.state;
+    if (current.kind !== "waiting") return;
+    const ends = codeEnds.get(current.setupId);
+    if (ends === undefined || Date.now() < ends) return;
+    state.telegram = {
+      ...state.telegram,
+      state: { kind: "ran_out", setupId: current.setupId },
+    };
+  };
   const move = (next: TelegramState): TelegramState => {
     state.telegram = { ...state.telegram, state: next, notices: [] };
     return next;
   };
   return (request) => {
     const { op } = request;
-    if (op === "telegram.get") {
-      return (
-        state.telegramReadFailure ?? {
-          kind: "ok",
-          answer: { op, telegram: state.telegram },
-        }
-      );
-    }
-    if (op === "telegram.ticket") {
-      return (
-        state.telegramReadFailure ?? {
-          kind: "ok",
-          answer: { op, choice: state.telegramTicket },
-        }
-      );
-    }
+    expire();
+    if (op === "telegram.get" || op === "telegram.ticket")
+      return answerTelegramRead(state, op);
     if (op === "telegram.claim") {
       if (state.telegramClaimFailure !== null) {
         return state.telegramClaimFailure;
@@ -506,8 +550,10 @@ function telegramAnswers(
       claims += 1;
       const current = state.telegram.state;
       const setupId =
-        current.kind === "waiting" ? current.setupId : TELEGRAM_SETUP_ID;
+        current.kind === "waiting" ? current.setupId : newSetupId(current);
       const setupEndsAt = Date.now() + state.telegramSetupLifeMs;
+      const codeEndsAt = Date.now() + state.telegramCodeLifeMs;
+      if (request.write.kind === "person") codeEnds.set(setupId, codeEndsAt);
       move({
         kind: "waiting",
         setupId,
@@ -522,8 +568,8 @@ function telegramAnswers(
           code: {
             url: telegramCodeUrl(claims),
             setupId,
-            codeEndsAt: Date.now() + state.telegramCodeLifeMs,
-            setupEndsAt,
+            codeEndsAt: codeEndsAt - state.telegramClockAheadMs,
+            setupEndsAt: setupEndsAt - state.telegramClockAheadMs,
           },
         },
       };
@@ -532,11 +578,15 @@ function telegramAnswers(
     switch (op) {
       case "telegram.cancel":
       case "telegram.dismiss":
+        // Neither takes a bot that connected meanwhile out of Telegram.
+        if (state.telegram.state.kind === "connected")
+          return {
+            kind: "ok",
+            answer: { op, state: state.telegram.state },
+          };
+        return { kind: "ok", answer: { op, state: move({ kind: "none" }) } };
       case "telegram.remove":
-        return {
-          kind: "ok",
-          answer: { op, state: move({ kind: "none" }) },
-        };
+        return answerTelegramRemove(state, request, move);
       case "telegram.attach":
         return { kind: "ok", answer: { op, url: TELEGRAM_ATTACH_LINK } };
       case "telegram.finish":
@@ -1319,8 +1369,10 @@ export function createServer(init: Partial<ServerState>): Server {
     telegramWriteFailure: null,
     telegramCodeLifeMs: 10 * 60 * 1_000,
     telegramSetupLifeMs: 60 * 60 * 1_000,
+    telegramClockAheadMs: 0,
     telegramClaimGate: null,
     telegramWriteGate: null,
+    telegramReadGate: null,
     channelUpdateGate: null,
     bindingUpdateGate: null,
     audienceUpdateGate: null,
@@ -1438,7 +1490,8 @@ function telegramGateFor(
   state: ServerState,
   op: TelegramRequest["op"],
 ): Promise<void> | null {
-  if (op === "telegram.get" || op === "telegram.ticket") return null;
+  if (op === "telegram.get") return state.telegramReadGate;
+  if (op === "telegram.ticket") return null;
   return op === "telegram.claim"
     ? state.telegramClaimGate
     : state.telegramWriteGate;

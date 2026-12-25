@@ -24,8 +24,11 @@ import { setupBotChannelsHooks } from "./bot-channels-support";
 
 setupBotChannelsHooks();
 
-async function createTelegramBot(user: UserEvent): Promise<void> {
-  await user.click(buttonNamed("Connect Telegram"));
+/** The person comes back to the window, which reads the channel list again. */
+function returnToWindow(): void {
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
 }
 
 describe("Channels section visibility", () => {
@@ -365,7 +368,7 @@ describe("adding Slack", () => {
   });
 
   it.each(["edit", "install change"] as const)(
-    "keeps a refused Slack rename through a Telegram refresh, then clears it on %s",
+    "keeps a refused Slack rename through a reread on window focus, then clears it on %s",
     async (change) => {
       const server = createServer({
         channels: [
@@ -386,15 +389,14 @@ describe("adding Slack", () => {
       await openSlack(user);
       await screen.findByText("That handle is taken in Slack.");
       await user.click(buttonNamed("Close Slack"));
-      const readsBeforeClaim = opsOf(server, "channels.list").length;
+      const readsBeforeFocus = opsOf(server, "channels.list").length;
 
-      await createTelegramBot(user);
+      returnToWindow();
       await waitFor(() =>
         expect(opsOf(server, "channels.list").length).toBeGreaterThan(
-          readsBeforeClaim,
+          readsBeforeFocus,
         ),
       );
-      await user.click(buttonNamed("Close Telegram"));
       await openSlack(user);
       expect(screen.getByText("That handle is taken in Slack.")).not.toBeNull();
       expect(handleInput().getAttribute("aria-invalid")).toBe("true");
@@ -432,7 +434,7 @@ describe("adding Slack", () => {
       "Ask a Slack admin to allow managing user groups.",
     ],
   ] as const)(
-    "keeps Slack's %s guidance visible through a Telegram refresh",
+    "keeps Slack's %s guidance visible through a reread on window focus",
     async (code, guidance) => {
       const server = createServer({
         channels: [
@@ -449,15 +451,14 @@ describe("adding Slack", () => {
       await openSlack(user);
       await screen.findByText(guidance);
       await user.click(buttonNamed("Close Slack"));
-      const readsBeforeTelegram = opsOf(server, "channels.list").length;
+      const readsBeforeFocus = opsOf(server, "channels.list").length;
 
-      await createTelegramBot(user);
+      returnToWindow();
       await waitFor(() =>
         expect(opsOf(server, "channels.list").length).toBeGreaterThan(
-          readsBeforeTelegram,
+          readsBeforeFocus,
         ),
       );
-      await user.click(buttonNamed("Close Telegram"));
       await openSlack(user);
       expect(screen.getByText(guidance)).not.toBeNull();
     },

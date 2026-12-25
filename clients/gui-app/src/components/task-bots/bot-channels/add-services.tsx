@@ -22,6 +22,11 @@ const TILE_ORDER: readonly ChannelService[] = [
   "telegram",
 ];
 
+/** "Add" is the end of a list that scrolls: what it opens starts out of view. */
+function showOpened(tiles: HTMLDivElement | null): void {
+  tiles?.scrollIntoView({ block: "nearest" });
+}
+
 /**
  * A bot's services: the rows in `children`, then the ones it can be added to.
  * Those are tiles below the list while the bot is in no chat service, and wait
@@ -57,6 +62,7 @@ export function AddServices(props: {
       </div>
       {addable && (opened || !inChatService) ? (
         <div
+          ref={opened ? showOpened : undefined}
           id={id}
           role="group"
           aria-label="Add"
@@ -97,7 +103,7 @@ function ServiceTile(props: AddableService): ReactNode {
   return (
     <button
       type="button"
-      className="flex min-w-0 flex-col items-center gap-1.5 rounded-lg border border-border px-1 pt-2.5 pb-2 text-ui-sm text-foreground transition-colors outline-none hover:bg-foreground/5 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset active:press-scrim disabled:pointer-events-none disabled:opacity-50 sm:gap-2 sm:pt-3 sm:pb-2.5"
+      className="flex min-w-0 flex-col items-center gap-1.5 rounded-lg border border-border px-1 pt-2.5 pb-2 text-ui-sm text-foreground transition-colors outline-none hover:bg-foreground/5 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset active:press-scrim disabled:pointer-events-none disabled:opacity-50 sm:gap-2 sm:pt-3 sm:pb-2.5 sm:only:max-w-36"
       aria-label={`Add to ${name}`}
       disabled={props.disabled}
       onClick={props.onPress}

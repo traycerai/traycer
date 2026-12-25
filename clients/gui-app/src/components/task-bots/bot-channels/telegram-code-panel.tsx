@@ -15,8 +15,10 @@ import { BotEditorOverlay } from "../bot-editor-overlay";
 import { ChannelTitle } from "./channel-row";
 import { ChannelSubmenu } from "./channel-submenu";
 
+const MINUTE_MS = 60_000;
 /** Between two codes, whatever the two clocks say. */
-const SOONEST_RENEWAL_MS = 60_000;
+const SOONEST_RENEWAL_MS = MINUTE_MS;
+const LATEST_RENEWAL_MS = 9 * MINUTE_MS;
 
 /** Telegram's panel: beside its anchor in a window, a sheet on a phone. */
 export function TelegramPanel(props: {
@@ -75,15 +77,15 @@ export function TelegramScan(props: {
   );
 }
 
-function renewsIn(code: TelegramCode): number {
-  return (
-    Math.max(code.endsAt, code.claimedAt + SOONEST_RENEWAL_MS) - Date.now()
-  );
+/** A minute before the code ends: a later claim would start another setup. */
+function renewsIn({ claimedAt, endsAt }: TelegramCode): number {
+  const lasts = Math.min(endsAt - MINUTE_MS - claimedAt, LATEST_RENEWAL_MS);
+  return claimedAt + Math.max(lasts, SOONEST_RENEWAL_MS) - Date.now();
 }
 
 /**
  * The code that creates a bot's Telegram bot. While it is on screen a new one
- * takes its place when it ends, for as long as the setup lasts; one already
+ * takes its place before it ends, for as long as the setup lasts; one already
  * scanned keeps working.
  */
 export function TelegramCodePanel(props: {
@@ -91,6 +93,7 @@ export function TelegramCodePanel(props: {
   readonly anchor: HTMLElement | null;
   readonly onClose: () => void;
 }): ReactNode {
+  const { anchor } = props;
   const { code, renewCode } = props.telegram;
   const openLink = useOpenLink();
   const installed = useTelegramInstalledQuery();
@@ -100,9 +103,17 @@ export function TelegramCodePanel(props: {
     const timer = window.setTimeout(renew, Math.max(0, renewsIn(code)));
     return () => window.clearTimeout(timer);
   }, [code]);
+  useEffect(() => {
+    const controls = anchor?.parentElement;
+    return () => {
+      // The setup ended with the focus in here, and the row has other controls.
+      if (anchor?.isConnected === false)
+        controls?.querySelector("button")?.focus({ preventScroll: true });
+    };
+  }, [anchor]);
   return (
     <TelegramPanel
-      anchor={props.anchor}
+      anchor={anchor}
       title={<ChannelTitle provider="telegram" />}
       onClose={props.onClose}
     >

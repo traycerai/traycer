@@ -596,7 +596,7 @@ describe("the bot settings dialog's Channels section", () => {
     const channels = within(dialog).getByRole("region", { name: "Channels" });
 
     await user.click(
-      await within(channels).findByRole("button", { name: "Connect Telegram" }),
+      await within(channels).findByRole("button", { name: "Add to Telegram" }),
     );
     await screen.findByRole("img", {
       name: "Scan to create your Telegram bot",

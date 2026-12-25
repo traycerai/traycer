@@ -604,10 +604,10 @@ describe("botConnectorSettingsViaHttp routes", () => {
     {
       request: {
         op: "telegram.remove",
-        write: { ...BOT, installKey: TELEGRAM_ID },
+        write: { ...BOT, connectionId: TELEGRAM_ID },
       },
       path: "remove",
-      body: { ...BOT, installKey: TELEGRAM_ID },
+      body: { ...BOT, connectionId: TELEGRAM_ID },
       answered: { state: { kind: "none" } },
       answer: { op: "telegram.remove", state: { kind: "none" } },
     },
@@ -683,6 +683,30 @@ describe("botConnectorSettingsViaHttp routes", () => {
 
     expect(await call(transport, request)).toEqual({ kind: "not_found" });
   });
+
+  it.each([
+    ["no code", {}],
+    ["a code it cannot name", { code: "SOMETHING_ELSE" }],
+    ["another write's code", { code: "ALREADY_CONNECTED" }],
+  ])(
+    "reads a 409 with %s as stale on a Remove, and on no other write",
+    async (_name, body) => {
+      const { transport } = transportAnswering(json(409, body));
+
+      expect(
+        await call(transport, {
+          op: "telegram.remove",
+          write: { ...BOT, connectionId: TELEGRAM_ID },
+        }),
+      ).toEqual({ kind: "stale" });
+      expect(
+        await call(transport, {
+          op: "telegram.finish",
+          write: { ...BOT, setupId: TELEGRAM_ID },
+        }),
+      ).toEqual({ kind: "unavailable" });
+    },
+  );
 
   it("reads a bot already connected on a refused attach", async () => {
     const { transport } = transportAnswering(

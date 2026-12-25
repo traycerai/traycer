@@ -61,6 +61,7 @@ import {
   SlackAppChannel,
   type BotChannelConnectOptions,
 } from "./slack-app-channel";
+import { AddServices, type AddableService } from "./add-services";
 import { useTelegramChannel } from "./telegram-channel";
 import { BotAddToTeam } from "@/components/settings/environment/add-to-team-button";
 import { SandboxRemovedLine } from "../sandbox-removed-line";
@@ -468,8 +469,9 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
     form.bot,
     !props.disabled && mentions.installed.length > 0 && !mentions.pending,
   );
-  // Slack and Telegram draw from the channels read, the rest from the
-  // mentions read, so neither hides the other by failing.
+  // Slack draws from the channels read, which also says whether Telegram is
+  // offered, and the rest from reads of their own: none hides another by
+  // failing.
   const chats = channels.isError ? null : (channels.data ?? null);
   const mentionPart =
     mentions.services.length > 0 ||
@@ -548,6 +550,39 @@ function ownSlackShown(
   if (!slackApp.own || !sandboxRemoved) return slackApp.own;
   const { data } = slackApp.query;
   return data === undefined || "installKey" in data;
+}
+
+function ServiceList(props: {
+  readonly rows: readonly ServiceRow[];
+  /** Telegram, while the bot isn't there. The others have a row to connect. */
+  readonly tile: AddableService | null;
+  readonly inChatService: boolean;
+}): ReactNode {
+  const { rows, tile } = props;
+  if (rows.length === 0 && tile === null) return null;
+  return (
+    <AddServices
+      services={tile === null ? [] : [tile]}
+      inChatService={props.inChatService}
+    >
+      {rows.map(({ provider, row }) => (
+        <Fragment key={provider}>{row}</Fragment>
+      ))}
+    </AddServices>
+  );
+}
+
+/** The bot is in a chat service already, whatever Telegram says. */
+function inOtherChatService(
+  { slackApp }: BotChannelsForm,
+  channels: readonly BotChannel[],
+): boolean {
+  return (
+    slackApp.query.data?.state === "connected" ||
+    channels.some(
+      ({ provider, state }) => provider !== "telegram" && state === "connected",
+    )
+  );
 }
 
 /** Tall enough for a finger without making the row taller. */
@@ -651,13 +686,10 @@ function ChannelList(
     // Until the two reads agree, the mentions' row is the only one.
     if (mentions.services.some((service) => service.provider === provider))
       return null;
-    if (provider === "telegram") {
-      if (telegram.row !== null)
-        return { provider, connected: true, row: telegram.row };
-      return telegram.add === null
+    if (provider === "telegram")
+      return telegram.row === null
         ? null
-        : connectRow(provider, locked, telegram.add);
-    }
+        : { provider, connected: true, row: telegram.row };
     if (sandboxRemoved && entry.state === "connected" && !entry.enabled)
       return null;
     if (entry.state === "connected" && provider === "slack")
@@ -772,13 +804,18 @@ function ChannelList(
         locked={removeLocked}
         sandboxRemoved={sandboxRemoved}
       />
-      {rows.length === 0 ? null : (
-        <div className="flex min-w-0 flex-col divide-y divide-border/60 rounded-lg border border-border/60">
-          {rows.map(({ provider, row }) => (
-            <Fragment key={provider}>{row}</Fragment>
-          ))}
-        </div>
+      {/* While the mentions failed too, their Retry reads Telegram again. */}
+      {telegram.unread === null || mentions.failed ? null : (
+        <LoadFailed
+          fetching={telegram.unread.fetching}
+          onRetry={telegram.unread.retry}
+        />
       )}
+      <ServiceList
+        rows={rows}
+        tile={telegram.tile}
+        inChatService={inOtherChatService(form, channels)}
+      />
       {mentions.active ? (
         <MentionPanel
           {...mentionProps}

@@ -935,7 +935,7 @@ describe("while the read of the Slack app is out", () => {
       "not connected",
       { provider: "telegram", state: "not_connected" },
       "button",
-      "Connect Telegram",
+      "Add to Telegram",
     ],
   ])(
     "draws the rest with Telegram %s, and only the Slack row loads",

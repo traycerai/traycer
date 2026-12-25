@@ -32,15 +32,11 @@ import { setupBotChannelsHooks } from "./bot-channels-support";
 
 setupBotChannelsHooks();
 
-async function createTelegramBot(user: UserEvent): Promise<void> {
-  await closeSlackService(user);
-  const region = await sectionLoaded();
-  await user.click(
-    within(region).getByRole("button", { name: "Connect Telegram" }),
-  );
-  await user.click(
-    await screen.findByRole("button", { name: "Close Telegram" }),
-  );
+/** The person comes back to the window, which reads the channel list again. */
+function returnToWindow(): void {
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
 }
 
 async function openSlackService(user: UserEvent): Promise<HTMLElement> {
@@ -433,7 +429,7 @@ describe("a connected bot's channels", () => {
       "Ask a Slack admin to allow managing user groups.",
     ],
   ] as const)(
-    "keeps enabled Slack rename refusal %s through Telegram refresh and clears it on edit or install change",
+    "keeps enabled Slack rename refusal %s through a reread on window focus and clears it on edit or install change",
     async (code, guidance) => {
       for (const clearBy of ["edit", "install change"] as const) {
         const server = createServer({
@@ -471,12 +467,12 @@ describe("a connected bot's channels", () => {
         ]);
         expect(handleInput().getAttribute("aria-invalid")).toBe("false");
 
-        const readsBeforeTelegram = opsOf(server, "channels.list").length;
-        await createTelegramBot(user);
+        const readsBeforeFocus = opsOf(server, "channels.list").length;
+        returnToWindow();
         await openSlackService(user);
         await waitFor(() =>
           expect(opsOf(server, "channels.list").length).toBeGreaterThan(
-            readsBeforeTelegram,
+            readsBeforeFocus,
           ),
         );
         expect(screen.getByText(guidance)).not.toBeNull();
@@ -505,7 +501,7 @@ describe("a connected bot's channels", () => {
           });
           await waitFor(() =>
             expect(opsOf(server, "channels.list").length).toBeGreaterThan(
-              readsBeforeTelegram + 1,
+              readsBeforeFocus + 1,
             ),
           );
           expect(screen.queryByRole("dialog", { name: "Slack" })).toBeNull();

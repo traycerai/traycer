@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
@@ -24,6 +24,10 @@ import {
   NOT_CONNECTED_SLACK,
   opsOf,
   pendingFields,
+  buttonOf,
+  telegramConnected,
+  telegramRead,
+  TELEGRAM_SETUP_ID,
   sectionLoaded,
   UNCONNECTED_GITHUB,
   type Server,
@@ -819,4 +823,288 @@ describe("a GitLab project the bot names that is not connected", () => {
     expect(within(panel).getByText("Project 42")).toBeTruthy();
     expect(within(panel).getByText("Project 43")).toBeTruthy();
   });
+});
+
+const NOT_IN_TELEGRAM: BotChannel = {
+  provider: "telegram",
+  state: "not_connected",
+};
+const TELEGRAM_WAITING = telegramRead({
+  kind: "waiting",
+  setupId: TELEGRAM_SETUP_ID,
+  endsAt: Date.now() + 60 * 60_000,
+  startedByMe: true,
+  startedByName: "Sam",
+});
+
+function addTile(): HTMLElement | null {
+  return screen.queryByRole("button", { name: "Add to Telegram" });
+}
+
+async function idle(queryClient: QueryClient): Promise<void> {
+  await waitFor(() => {
+    expect(queryClient.isMutating()).toBe(0);
+    expect(queryClient.isFetching()).toBe(0);
+  });
+}
+
+describe("Telegram's tile", () => {
+  it("is in the group Add, below the other services' rows, which keep theirs", async () => {
+    mount(
+      createServer({
+        channels: [NOT_CONNECTED_SLACK, NOT_IN_TELEGRAM],
+        descriptors: [UNCONNECTED_GITHUB],
+      }),
+      EDITABLE,
+    );
+    await sectionLoaded();
+    const tile = await screen.findByRole("button", { name: "Add to Telegram" });
+    const slack = screen.getByRole("button", { name: "Connect Slack" });
+    const github = screen.getByRole("button", { name: "Connect GitHub" });
+    const group = screen.getByRole("group", { name: "Add" });
+
+    expect(group.contains(tile)).toBe(true);
+    for (const row of [slack, github]) {
+      expect(group.contains(row)).toBe(false);
+      expect(row.compareDocumentPosition(group)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+    }
+    expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
+  });
+
+  it("waits behind Add once the bot is in a chat service", async () => {
+    const user = userEvent.setup();
+    mount(
+      createServer({ channels: [ENABLED_SLACK, NOT_IN_TELEGRAM] }),
+      EDITABLE,
+    );
+    await sectionLoaded();
+    const add = await screen.findByRole("button", { name: "Add" });
+    expect(addTile()).toBeNull();
+
+    await user.click(add);
+
+    expect(addTile()).not.toBeNull();
+  });
+
+  it.each([
+    ["while Telegram waits", { telegram: TELEGRAM_WAITING }, true],
+    [
+      "once it is connected",
+      { telegram: telegramRead(telegramConnected({})) },
+      true,
+    ],
+    ["for someone who can't edit", {}, false],
+  ])("is not drawn %s", async (_name, init, canEdit) => {
+    const server = createServer({ channels: [NOT_IN_TELEGRAM], ...init });
+    const { queryClient } = mount(server, { ...EDITABLE, canEdit });
+    await sectionLoaded();
+    await waitFor(() => expect(opsOf(server, "telegram.get")).not.toEqual([]));
+    await idle(queryClient);
+
+    expect(addTile()).toBeNull();
+  });
+});
+
+describe("Telegram's first read failing", () => {
+  const FAILED = "Couldn't load Channels.";
+
+  function retry(): HTMLButtonElement {
+    return buttonOf(screen.getByRole("button", { name: /^Retry/ }));
+  }
+
+  it("says so with Retry, which keeps its place while it reads", async () => {
+    const server = createServer({
+      channels: [NOT_IN_TELEGRAM],
+      telegramReadFailure: { kind: "unavailable" },
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await screen.findByText(FAILED);
+    const gate = Promise.withResolvers<void>();
+    server.state.telegramReadFailure = null;
+    server.state.telegramReadGate = gate.promise;
+    const button = retry();
+
+    await user.click(button);
+
+    expect(retry()).toBe(button);
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText(FAILED)).not.toBeNull();
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+    expect(
+      await screen.findByRole("button", { name: "Add to Telegram" }),
+    ).not.toBeNull();
+    expect(screen.queryByText(FAILED)).toBeNull();
+  });
+
+  it("draws nothing at all for a refusal", async () => {
+    const server = createServer({
+      channels: [NOT_IN_TELEGRAM],
+      telegramReadFailure: { kind: "not_found" },
+    });
+    const { queryClient } = mount(server, EDITABLE);
+    await sectionLoaded();
+    await waitFor(() => expect(opsOf(server, "telegram.get")).not.toEqual([]));
+    await idle(queryClient);
+
+    expect(screen.queryByText(FAILED)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
+    expect(addTile()).toBeNull();
+  });
+
+  it("says it once when the mentions failed too", async () => {
+    const server = createServer({
+      channels: [NOT_IN_TELEGRAM],
+      descriptors: [UNCONNECTED_GITHUB],
+      telegramReadFailure: { kind: "unavailable" },
+      mentionsFailure: { kind: "unavailable" },
+    });
+    const { queryClient } = mount(server, EDITABLE);
+    await screen.findByText(FAILED);
+    await idle(queryClient);
+
+    expect(screen.getAllByText(FAILED)).toHaveLength(1);
+  });
+});
+
+describe("what a Telegram press reads again", () => {
+  const WAITING = { telegram: TELEGRAM_WAITING };
+  const RAN_OUT = {
+    telegram: telegramRead({ kind: "ran_out", setupId: TELEGRAM_SETUP_ID }),
+  };
+  const UNFINISHED = {
+    telegram: telegramRead({
+      kind: "unfinished",
+      setupId: TELEGRAM_SETUP_ID,
+      username: "triage_bot",
+    }),
+  };
+  const CONNECTED = { telegram: telegramRead(telegramConnected({})) };
+
+  type Press = (user: UserEvent, server: Server) => Promise<void>;
+
+  const press =
+    (name: string): Press =>
+    async (user) => {
+      await user.click(await screen.findByRole("button", { name }));
+    };
+
+  async function pressCopyLink(user: UserEvent): Promise<void> {
+    await press("Having trouble?")(user, createServer({}));
+    await user.click(screen.getByRole("menuitem", { name: "Copy link" }));
+  }
+
+  async function confirmRemove(user: UserEvent): Promise<void> {
+    await user.click(
+      await screen.findByRole("button", { name: "More for Telegram" }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Remove" }));
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+  }
+
+  async function cancelAfterItConnected(
+    user: UserEvent,
+    server: Server,
+  ): Promise<void> {
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+    server.state.telegram = CONNECTED.telegram;
+    await user.click(cancel);
+  }
+
+  async function pressSwitch(user: UserEvent): Promise<void> {
+    await user.click(await screen.findByRole("switch", { name: "Telegram" }));
+  }
+
+  async function opsAfter(init: Partial<Server["state"]>, act: Press) {
+    const server = createServer({
+      channels: [NOT_IN_TELEGRAM],
+      descriptors: [GITHUB_DESCRIPTOR],
+      mentions: [GITHUB_CHOICE],
+      ...init,
+    });
+    const user = userEvent.setup();
+    const { queryClient } = mount(server, EDITABLE);
+    await sectionLoaded();
+    await idle(queryClient);
+    const before = server.requests.length;
+
+    await act(user, server);
+    await waitFor(() =>
+      expect(
+        server.requests.slice(before).map((request) => request.op),
+      ).toContain("telegram.get"),
+    );
+    await idle(queryClient);
+    return server.requests.slice(before).map((request) => request.op);
+  }
+
+  function otherReads(ops: readonly string[]): readonly string[] {
+    return ops.filter(
+      (op) => !op.startsWith("telegram.") && op !== "channels.update",
+    );
+  }
+
+  it.each<[string, Partial<Server["state"]>, Press]>([
+    ["a code", {}, press("Add to Telegram")],
+    ["Copy link", WAITING, pressCopyLink],
+    ["Cancel", WAITING, press("Cancel")],
+    ["Dismiss", RAN_OUT, press("Dismiss")],
+  ])("is Telegram's alone after %s", async (_name, init, act) => {
+    expect(otherReads(await opsAfter(init, act))).toEqual([]);
+  });
+
+  it.each<[string, Partial<Server["state"]>, Press]>([
+    ["Finish", UNFINISHED, press("Finish")],
+    ["Remove", CONNECTED, confirmRemove],
+    ["the switch", CONNECTED, pressSwitch],
+    ["a Cancel answered with a connected bot", WAITING, cancelAfterItConnected],
+  ])("is the bot's others too after %s", async (_name, init, act) => {
+    expect(otherReads(await opsAfter(init, act))).toContain("channels.list");
+  });
+});
+
+describe("coming back to the channel list", () => {
+  it.each([
+    ["not in Telegram", {}],
+    ["waiting for Telegram", { telegram: TELEGRAM_WAITING }],
+    ["in Telegram", { telegram: telegramRead(telegramConnected({})) }],
+  ])(
+    "reads it again on focus and on an unlocked resume, with a bot %s",
+    async (_name, init) => {
+      const server = createServer({ channels: [NOT_IN_TELEGRAM], ...init });
+      const { queryClient, runnerHost } = mount(server, EDITABLE);
+      await sectionLoaded();
+      await idle(queryClient);
+      const reads = () => opsOf(server, "channels.list").length;
+      const first = reads();
+
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => expect(reads()).toBe(first + 1));
+      await idle(queryClient);
+
+      act(() => {
+        runnerHost.emitSystemResumed({
+          screenLocked: true,
+          backgroundedForMs: null,
+        });
+      });
+      await idle(queryClient);
+      expect(reads()).toBe(first + 1);
+
+      act(() => {
+        runnerHost.emitSystemResumed({
+          screenLocked: false,
+          backgroundedForMs: null,
+        });
+      });
+      await waitFor(() => expect(reads()).toBe(first + 2));
+    },
+  );
 });

@@ -232,6 +232,24 @@ describe("a bot whose sandbox was removed", () => {
     expect(buttonNames(triggers)).toEqual([]);
   });
 
+  it("offers no Telegram tile for a bot that isn't there yet", async () => {
+    taskHosts.view = listed(REMOVED_SANDBOX);
+    const server = createServer({
+      channels: [{ provider: "telegram", state: "not_connected" }],
+      descriptors: [],
+    });
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+
+    await waitFor(() => {
+      expect(opsOf(server, "telegram.get")).toHaveLength(1);
+      expect(dialogState.queryClient.isFetching()).toBe(0);
+    });
+
+    const channels = screen.getByRole("tabpanel", { name: "Channels" });
+    expect(channels.textContent).toBe(REMOVED);
+    expect(buttonNames(channels)).toEqual([]);
+  });
+
   it("keeps the line once the last connection is removed, and saves it without the bot's computer", async () => {
     taskHosts.view = listed(REMOVED_SANDBOX);
     host.methods.add("epic.setChatAppearance");
