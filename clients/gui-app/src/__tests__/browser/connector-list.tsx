@@ -6,6 +6,7 @@ import type {
   ConnectorReturnDelivery,
   ConnectorReturnStore,
 } from "@traycer-clients/shared/platform/connector-return";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
@@ -75,6 +76,27 @@ const ACME_FILES = {
   authType: "NO_AUTH",
 } as const;
 
+/** Three services with bots that say what they listen to. */
+function listening(lastEvent: ConnectorUsageBot["lastEvent"]): void {
+  world.connect("sentry", "Acme", 1);
+  world.connect("slack", "Acme", 2);
+  world.accounts = [githubAccount(1, "acme", {})];
+  world.setBots("github", 1);
+  world.firstBotName = "Incident triage";
+  world.connectedBy = "Sam Rivera";
+  world.editable = [["Incident triage", "On-call"]];
+  world.botDetails = {
+    canEdit: !viewer,
+    lastEvent,
+    triggers: [
+      {
+        bindingId: "binding-1",
+        line: "All projects · Issue created · All levels",
+      },
+    ],
+  };
+}
+
 /** What is connected, by the name the page's address gives. */
 const SCENES: Readonly<Record<string, () => void>> = {
   empty: () => undefined,
@@ -133,6 +155,24 @@ const SCENES: Readonly<Record<string, () => void>> = {
       githubAccount(5, "acme-infra", { repositorySelection: "all" }),
     ];
   },
+  noBots: () => {
+    world.connect("sentry", "Acme", 0);
+    world.connect("slack", "Acme", 0);
+    world.accounts = [githubAccount(1, "acme", {})];
+    world.setBots("github", 0);
+    world.editable = [
+      ["Incident triage", "On-call"],
+      ["Code review", "Checkout"],
+      ["Release notes", "Releases"],
+    ];
+  },
+  openNow: () => listening(null),
+  lastEvent: () =>
+    listening({
+      at: new Date(new Date().setHours(14, 20, 0, 0)).toISOString(),
+      chatId: "chat-0",
+      deliveryId: "delivery-1",
+    }),
   manyBots: () => {
     world.connect("slack", "Acme", 30);
     world.firstBotName =
@@ -168,12 +208,7 @@ const base = new ConnectorPageRunner({
     availability: "available",
   },
   onRequest: (request) => world.respond(request),
-  answerBots: () =>
-    Promise.resolve(
-      world.countsBots
-        ? { kind: "ok", answer: { op: "usage.list", usage: world.usage() } }
-        : { kind: "unavailable" },
-    ),
+  answerBots: (request) => Promise.resolve(world.respondToBots(request)),
 });
 
 const saved = new Map<string, ConnectorAttemptRecord>();

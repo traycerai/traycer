@@ -353,3 +353,47 @@ test("Disconnect keeps its buttons in view, however many bots it names", async (
   await names.last().scrollIntoViewIfNeeded();
   await expect(names.last()).toBeInViewport({ ratio: 1 });
 });
+
+test("a bot's row stays inside its connector on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await open(page, "openNow");
+  await buttonIn(page, "sentry", "1 bot").click();
+
+  const row = connector(page, "sentry");
+  const rowBox = await row.boundingBox();
+  if (rowBox === null) throw new Error("The connector has no box");
+  for (const part of [
+    row.getByText("Incident triage", { exact: true }),
+    row.getByText("All projects · Issue created · All levels"),
+    buttonIn(page, "sentry", "Edit Incident triage"),
+  ]) {
+    await expect(part).toBeVisible();
+    const box = await part.boundingBox();
+    if (box === null) throw new Error("A part of the row has no box");
+    expect(box.x).toBeGreaterThanOrEqual(rowBox.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
+  }
+  for (const scroller of [row, page.locator("html")]) {
+    expect(
+      await scroller.evaluate(
+        (element) => element.scrollWidth - element.clientWidth,
+      ),
+    ).toBeLessThanOrEqual(0);
+  }
+});
+
+test("a bot picked for a connector leaves focus off the page body", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "noBots");
+  await buttonIn(page, "sentry", "Add to a bot").click();
+
+  await page
+    .getByRole("menu", { name: "Add Sentry to a bot" })
+    .getByRole("menuitem", { name: /Incident triage/u })
+    .click();
+
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(page.locator("body")).not.toBeFocused();
+});

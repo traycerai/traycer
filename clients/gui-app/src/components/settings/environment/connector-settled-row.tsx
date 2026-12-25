@@ -19,6 +19,7 @@ import {
   canToggleConnector,
   connectorBots,
   disconnectRemovesServer,
+  listedBots,
   serverActionOffered,
   type ConnectorListing,
   type RenderedConnectorRows,
@@ -326,8 +327,9 @@ function SettledRow(
 ): ReactNode {
   const { listing, page, toolsServer } = props;
   const { service, catalogueId, name } = listing;
-  const bots = connectorBots(service, page.usage);
-  const [open, setOpen] = useRowPanel(bots);
+  const usedBy = connectorBots(service, page.usage);
+  const [open, setOpen] = useRowPanel(usedBy);
+  const listed = open === "bots" ? listedBots(usedBy) : null;
   const { difference, addToTeam } = rowExtras(listing, page);
   // A connector that is off still offers Tools; its panel says none are listed.
   const hasTools = toolsServer !== null;
@@ -356,7 +358,9 @@ function SettledRow(
               />
             )}
             <ConnectorBotsButton
-              bots={bots}
+              usedBy={usedBy}
+              catalogueId={catalogueId}
+              canEdit={page.canEdit}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
@@ -400,9 +404,13 @@ function SettledRow(
           canEdit={page.canEdit}
           held={page.held}
         />
-        {open === "bots" && Array.isArray(bots) ? (
-          <ConnectorBotList bots={bots} catalogueId={catalogueId} />
-        ) : null}
+        {listed === null ? null : (
+          <ConnectorBotList
+            usedBy={listed}
+            catalogueId={catalogueId}
+            canEdit={page.canEdit}
+          />
+        )}
         {open === "tools" && hasTools ? (
           <ConnectorToolsPanel
             // Another server starts afresh; a re-read of this one keeps the draft.

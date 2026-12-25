@@ -8,6 +8,14 @@ export interface BotConnectorOptionsScope {
   readonly scopeKind: string;
 }
 
+/** What a counts read asks: one number for some scopes of one install. */
+export interface BotConnectorCountsScope {
+  readonly provider: string;
+  readonly installKey: string;
+  readonly scopeKeys: readonly string[];
+  readonly want: string;
+}
+
 /**
  * Whose reads a key holds: the client they went through (a session's client
  * is one class instance, which `hashAppQueryKey` keys by identity) and the
@@ -48,6 +56,16 @@ export const botConnectorQueryKeys = {
   usagePrefix,
   usage: (scope: BotConnectorReadScope, environmentId: string | null) =>
     [...usagePrefix, ...scopeParts(scope), environmentId] as const,
+  /** The bots of an environment this person may change. */
+  editableBots: (
+    scope: BotConnectorReadScope,
+    environmentId: string,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "editable-bots",
+    ...scopeParts(scope),
+    environmentId,
+  ],
   proposal: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -80,6 +98,20 @@ export const botConnectorQueryKeys = {
     options.provider,
     options.installKey,
     options.scopeKind,
+  ],
+  counts: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    asked: BotConnectorCountsScope,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "counts",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    asked.provider,
+    asked.installKey,
+    asked.want,
+    asked.scopeKeys,
   ],
   mentions: (
     scope: BotConnectorReadScope,
