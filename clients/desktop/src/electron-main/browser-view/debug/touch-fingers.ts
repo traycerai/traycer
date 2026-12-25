@@ -26,6 +26,7 @@ export class TouchFingers {
   private lastUp: { readonly page: TouchPage; readonly id: number } | null =
     null;
   private hasScrolled = false;
+  private hasStepped = false;
 
   /** The number for the first finger of a gesture on `page`. */
   first(page: TouchPage): number {
@@ -33,6 +34,7 @@ export class TouchFingers {
       this.kept.set(this.lastUp.page, this.lastUp.id);
     this.lastUp = null;
     this.hasScrolled = false;
+    this.hasStepped = false;
     this.page = page;
     return this.kept.get(page) ?? 0;
   }
@@ -48,6 +50,20 @@ export class TouchFingers {
   /** A scroll began. With no finger down it is a wheel's. */
   noteScroll(): void {
     if (this.down.size > 0) this.hasScrolled = true;
+  }
+
+  /** The tab's own page scrolls, where a scroll can also begin and be refused. */
+  noteStep(): void {
+    if (this.down.size > 0) this.hasStepped = true;
+  }
+
+  /**
+   * Whether a scroll of the tab's own page began and scrolls nothing: the style
+   * refuses it. Chromium still counts the fingers' speed, and glides at the
+   * last lift. Of an embedded page's scroll only its script can tell.
+   */
+  isRefused(): boolean {
+    return this.page === undefined && this.hasScrolled && !this.hasStepped;
   }
 
   /** Takes a step about to be sent, and returns what to send, in order. */

@@ -389,6 +389,11 @@ export class BrowserDebugSession {
     this.touchFrames.noteScroll();
   }
 
+  /** As `notifyTouchScrollStarted`, but only where no style refuses it. */
+  notifyTouchScrollStepped(): void {
+    this.touchFrames.noteScrollStep();
+  }
+
   notifyTouchNavigationStarted(): void {
     this.touchZoom.navigationStarted();
     this.touchGestures.navigationStarted();

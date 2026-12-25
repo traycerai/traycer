@@ -165,6 +165,9 @@ export const UNUSED_TOUCH_ID = 31;
  */
 const TAP_SETTLE_MS = 350;
 
+/** Chromium takes a finger whose next move comes 40 ms later for stopped. */
+const STOPPED_SECONDS = 0.041;
+
 /**
  * Pins a desktop `<webview>` touch gesture's frame recipient (top document or
  * out-of-process iframe) from first finger-down (`0 -> 1` active contact)
@@ -201,6 +204,8 @@ export class DesktopTouchFrames {
   /** Chromium's number for each finger that is down, by the phone's id. */
   private active: ReadonlyMap<number, number> = new Map();
   private readonly fingers = new TouchFingers();
+  /** When Chromium was last told that a finger landed or moved. */
+  private lastPlacedAt: number | null = null;
   private readonly embedScroll: EmbedScroll;
   private readonly touchEnabledSessions = new Set<string>();
   /** Raised when the contacts are dropped: a plan made before is void. */
@@ -221,6 +226,11 @@ export class DesktopTouchFrames {
   /** The page scrolls under the finger. */
   noteScroll(): void {
     this.fingers.noteScroll();
+  }
+
+  /** As `noteScroll`, but only where no style refuses it. */
+  noteScrollStep(): void {
+    this.fingers.noteStep();
   }
 
   /** A script in the embedded page of `sessionId` reports. */
@@ -441,9 +451,23 @@ export class DesktopTouchFrames {
     const steps = isAnew
       ? this.fingers.landAnew(told.points)
       : this.fingers.take(type, told.points);
-    return steps.map((step) =>
-      told.seconds === null ? step : { ...step, timestamp: told.seconds },
-    );
+    const sentAt = told.seconds;
+    if (sentAt === null) return steps;
+    const placedAt = this.lastPlacedAt;
+    if (type === "touchStart" || type === "touchMove")
+      this.lastPlacedAt = sentAt;
+    // A glide there would scroll nothing and take the next tap. Only the move
+    // that goes before a lift says that the fingers rested, so the last lift is
+    // on time.
+    const isRefused = this.fingers.isRefused() || this.embedScroll.hasRefused();
+    const restedAt =
+      type === "touchEnd" && placedAt !== null && isRefused
+        ? Math.max(sentAt, placedAt + STOPPED_SECONDS)
+        : sentAt;
+    return steps.map((step) => ({
+      ...step,
+      timestamp: step.type === "touchMove" ? restedAt : sentAt,
+    }));
   }
 
   async plan(input: DesktopTouchInput): Promise<DesktopTouchPlan> {
