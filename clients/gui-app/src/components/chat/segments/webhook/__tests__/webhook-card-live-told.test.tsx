@@ -1,8 +1,14 @@
 import { screen } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
-import { ALERTS } from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
+import {
+  secondWebhookBindingId,
+  type WebhookStamp,
+} from "@traycer/protocol/environment/connector-webhooks";
+import {
+  ALERTS,
+  ALERTS_ID,
+} from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
 import {
   ADDED,
   BOT,
@@ -10,6 +16,7 @@ import {
   button,
   calls,
   hold,
+  maybeButton,
   mount,
   server,
   stamp,
@@ -54,6 +61,19 @@ describe("WebhookCardLive, a computer that never took the answer", () => {
       await vi.waitFor(() => expect(allowed()).toEqual([toldOf(block)]));
     },
   );
+
+  it("tells it once for a webhook added under the card's second id", async () => {
+    mount({
+      block: "second-id",
+      stamp: stamp({}),
+      webhooks: [{ ...ALERTS, bindingId: secondWebhookBindingId(ALERTS_ID) }],
+    });
+
+    await liveCard();
+
+    expect(maybeButton("Allow")).toBeNull();
+    await vi.waitFor(() => expect(allowed()).toEqual([toldOf("second-id")]));
+  });
 
   it("keeps a resume card Resumed when its webhook is paused again", async () => {
     const view = mount({
