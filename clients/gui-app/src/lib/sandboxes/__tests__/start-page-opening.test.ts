@@ -4,18 +4,22 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { createEpicRequestSchemaV15 } from "@traycer/protocol/host/epic/unary-schemas";
 import { reportChatTileComposing } from "@/components/chat/composer/composer-composition";
 import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { currentDraftOwner } from "@/lib/persist/draft-owner";
 import { openDesktopPreferences } from "@/lib/persist/preference-storage";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
+  loseStartPageAnswer,
+  sendStartPage,
+  stageTakesStartPage,
+  startPageCreateGoesOut,
+  type SentCreate,
+} from "@/lib/sandboxes/__tests__/start-page-send.fixture";
+import {
   deliverStartPageOpening,
   endStartPageOpeningBeforeCopy,
   followStartPageOpenings,
-  markStartPageSending,
-  openStartPageChat,
 } from "@/lib/sandboxes/start-page-opening";
 import { readWindowUnsyncedEdits } from "@/lib/windows/window-unsynced-edits";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
@@ -35,12 +39,7 @@ import {
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
-import {
-  draftRuntimeRegistry,
-  type DraftRuntime,
-  type DraftSubmissionAttempt,
-  type DraftSubmissionPlacement,
-} from "@/stores/home/draft-runtime-registry";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   resetLandingDraftsForTests,
   useLandingDraftStore,
@@ -67,12 +66,6 @@ const SCOPE: InitialChatHandoffScope = {
   hostId: TASK.hostId,
   userId: USER_ID,
   epicId: TASK.epicId,
-};
-const PLACEMENT: DraftSubmissionPlacement = {
-  refKey: "draft:start-draft",
-  activeItemId: "tab:draft:start-draft",
-  focusedRefKey: "draft:start-draft",
-  layoutRevision: "layout",
 };
 const NOT_SENT = "Your message wasn't sent. It's back in the composer.";
 
@@ -118,21 +111,11 @@ function ended(line: string | null): StartPagePhase {
 }
 
 function stageTakes(stagePhase: StagedSandboxPhase): void {
-  const stages = useStagedSandboxStore.getState();
-  stages.stage(SURFACE, STAGED_NEW_TARGET);
-  stages.report(SURFACE, {
-    phase: stagePhase,
-    ownerId: DRAFT_ID,
-    sendTaken: true,
-  });
+  stageTakesStartPage(DRAFT_ID, SURFACE, stagePhase);
 }
 
 function send(): void {
-  openStartPageChat({
-    draftId: DRAFT_ID,
-    content: MESSAGE,
-    settings: PICKED_SETTINGS,
-  });
+  sendStartPage(DRAFT_ID, MESSAGE);
 }
 
 /** Send was pressed, its stage took the message, and more was typed. */
@@ -145,60 +128,9 @@ function waiting(): void {
   });
 }
 
-interface SentCreate {
-  readonly runtime: DraftRuntime;
-  readonly attempt: DraftSubmissionAttempt;
-}
-
 /** The draft's create goes out, and the stage is done with it. */
 function createGoesOut(): SentCreate {
-  const runtime = draftRuntimeRegistry.attach(DRAFT_ID);
-  if (runtime === null) throw new Error("expected the draft's runtime");
-  const attempt = runtime.startSubmission(PLACEMENT, null);
-  if (attempt === null) throw new Error("expected a submission");
-  runtime.markCreateStarted(attempt);
-  markStartPageSending(DRAFT_ID, TASK);
-  useStagedSandboxStore.getState().clear(SURFACE);
-  return { runtime, attempt };
-}
-
-/** What the composer's actions leave behind a create whose answer was lost. */
-function loseTheAnswer(): void {
-  useInitialChatHandoffStore.getState().register({
-    ...SCOPE,
-    chatId: TASK.chatId,
-    content: MESSAGE,
-    settings: PICKED_SETTINGS,
-    worktreeIntent: null,
-    placement: null,
-    opensNewTask: false,
-    messageId: "message-1",
-    clientActionId: "action-1",
-    createdAt: 1,
-    opening: {
-      draftId: DRAFT_ID,
-      request: createEpicRequestSchemaV15.parse({
-        epic: {
-          id: TASK.epicId,
-          title: "Task",
-          initialUserPrompt: "fix the login bug",
-          ticketCount: 0,
-          specCount: 0,
-          storyCount: 0,
-          reviewCount: 0,
-          status: "todo",
-          createdAt: 1,
-          updatedAt: 1,
-          createdBy: USER_ID,
-          version: "2.0.0",
-        },
-        repoIdentifiers: [],
-        workspaces: [],
-      }),
-      intent: null,
-      committed: false,
-    },
-  });
+  return startPageCreateGoesOut(DRAFT_ID, SURFACE, TASK);
 }
 
 function taskTurnsOutToExist(): void {
@@ -225,7 +157,7 @@ function taskTurnsOutNotToExist(): void {
 function unanswered(): SentCreate {
   waiting();
   const sent = createGoesOut();
-  loseTheAnswer();
+  loseStartPageAnswer(DRAFT_ID, TASK, MESSAGE);
   draftRuntimeRegistry.complete(sent.attempt);
   return sent;
 }

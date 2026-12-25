@@ -393,13 +393,17 @@ export function useDraftOpenInNewWindowFlow(
         );
       };
       if (!accountCurrent()) return;
-      if (!endStartPageOpeningBeforeCopy(draftId)) return;
       const marked = beginMarkedMoveFor(bridge, draftId, scoped);
       if (marked === "refused") {
         toast.error("Couldn't move this draft.");
         return;
       }
       const scope = marked?.scope ?? null;
+      // Only now: a refused move leaves the start running.
+      if (!endStartPageOpeningBeforeCopy(draftId)) {
+        scope?.end();
+        return;
+      }
       const state: DraftMoveState = {
         confirmed: false,
         uncertain: false,

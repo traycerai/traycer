@@ -1,4 +1,7 @@
-import { afterChatTileComposing } from "@/components/chat/composer/composer-composition";
+import {
+  afterChatTileComposing,
+  readChatTileWord,
+} from "@/components/chat/composer/composer-composition";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import { contentHasInput } from "@/lib/composer/composer-content";
 import { handOverComposerFocus } from "@/lib/composer/composer-focus-handover";
@@ -59,12 +62,13 @@ export function markStartPageSending(
 /**
  * The draft's task exists: what was typed for the next message becomes its
  * chat's draft. Called before the task takes the Start page's place, which
- * takes the box away.
+ * takes the box away, and so with the word still being composed in it.
  */
 export function deliverStartPageOpening(
   draftId: string,
   task: StartPageTask,
 ): void {
+  readChatTileWord(draftId);
   const opening = readStartPageOpening(draftId);
   if (opening === null) return;
   if (opening.typed !== null)
@@ -80,6 +84,7 @@ export function deliverStartPageOpening(
  * copy would never learn.
  */
 export function endStartPageOpeningBeforeCopy(draftId: string): boolean {
+  readChatTileWord(draftId);
   const opening = readStartPageOpening(draftId);
   if (opening === null) return true;
   const { kind } = opening.phase;
@@ -229,6 +234,7 @@ function endStartPageOpening(draftId: string, line: string | null): void {
  * here, or the draft would survive holding a message its task has.
  */
 function closeStartPageOpening(draftId: string): void {
+  readChatTileWord(draftId);
   const opening = readStartPageOpening(draftId);
   const kind = opening?.phase.kind;
   if (opening === null || kind === "sending" || kind === "unanswered") return;
