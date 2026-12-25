@@ -1166,6 +1166,29 @@ describe("focused-copies cards", () => {
     expect(openApprovalCopy(block).connectorLine).toBeUndefined();
   });
 
+  it.each([
+    { gets: "all" as const },
+    { gets: ["Checkout API · Incident triggered · High urgency"] },
+    {},
+  ])("keeps what a receiver gets now: $gets", (received) => {
+    const line = {
+      kind: "receiver" as const,
+      provider: "pagerduty",
+      receiver: { chatId: "worker-1", name: "PagerDuty triage" },
+      ...received,
+    };
+    const block = {
+      ...parseApproval({
+        blockId: "ap-receiver",
+        connectorLine: line,
+        decision: { approved: true, reason: null },
+      }),
+      connectorLine: { ...line, later: "x" },
+    };
+
+    expect(decidedApprovalCopy(block).connectorLine).toEqual(line);
+  });
+
   it("keeps the events that waited for a computer, with their known keys", () => {
     const { provider, level: _level, ...tried } = TRIED_INCIDENT;
     const event = { ...tried, resolvedAt: tried.at + 1_140_000 };

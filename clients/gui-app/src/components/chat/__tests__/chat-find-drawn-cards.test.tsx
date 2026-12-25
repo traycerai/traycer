@@ -634,6 +634,17 @@ describe("a trigger line's counted words and its drawn ones", () => {
       },
       {
         isBot,
+        onReply: false,
+        line: {
+          kind: "receiver" as const,
+          provider: "pagerduty",
+          receiver: { chatId: "worker-1", name: "PagerDuty triage" },
+          gets: "all" as const,
+        },
+        counted: "PagerDuty triage",
+      },
+      {
+        isBot,
         onReply: true,
         line: {
           kind: "receiver" as const,

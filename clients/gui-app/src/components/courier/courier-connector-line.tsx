@@ -8,8 +8,12 @@ import {
   type WatchedRow,
 } from "@/components/chat/segments/trigger-watch-card";
 import { CourierChangeLine } from "@/components/courier/courier-change-line";
+import { CourierHandedCard } from "@/components/courier/courier-handed-card";
 import { CourierTriggerLine } from "@/components/courier/courier-trigger-line";
-import type { DrawnConnectorLine } from "@/components/courier/courier-connector-lines";
+import {
+  handedOver,
+  type DrawnConnectorLine,
+} from "@/components/courier/courier-connector-lines";
 import {
   useCardFind,
   type CardFind,
@@ -40,8 +44,14 @@ export function CourierConnectorLine(props: {
         />
       );
     }
-    case "receiver":
-      return <CourierTriggerLine line={line} findUnitId={findUnitId} />;
+    case "receiver": {
+      const handed = handedOver(line);
+      return handed === null ? (
+        <CourierTriggerLine line={line} findUnitId={findUnitId} />
+      ) : (
+        <CourierHandedCard handed={handed} findUnitId={findUnitId} />
+      );
+    }
   }
 }
 

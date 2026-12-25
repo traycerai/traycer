@@ -442,6 +442,7 @@ function connectorLineCopy(line: ConnectorLine): ConnectorLine {
         kind: "receiver",
         provider: line.provider,
         receiver: receiverCopy(line.receiver),
+        gets: Array.isArray(line.gets) ? [...line.gets] : line.gets,
       };
       return copy;
     }

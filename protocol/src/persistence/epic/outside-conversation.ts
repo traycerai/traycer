@@ -295,6 +295,9 @@ export const triedEventSchema = lazySchema(() =>
 );
 export type TriedEvent = z.infer<typeof triedEventSchema>;
 
+/** As many triggers as a receiver's card lists. */
+export const RECEIVED_TRIGGERS_MAX = 10;
+
 /**
  * The one quiet line a bot's tool call leaves in the conversation, or its list
  * of past events (`recent`, `waited`).
@@ -318,6 +321,19 @@ export const connectorLineSchema = lazySchema(() =>
       kind: z.literal("receiver"),
       provider: outsideIdSchema,
       receiver: connectorReceiverSchema.nullable(),
+      /**
+       * What the receiver gets from now on: everything new in the service, or
+       * the server's words for each of its running triggers. Absent from an
+       * older host, for a service without a card, and where no trigger runs or
+       * more do than a card lists.
+       */
+      gets: z
+        .union([
+          z.literal("all"),
+          z.array(outsideTextSchema).min(1).max(RECEIVED_TRIGGERS_MAX),
+        ])
+        .optional()
+        .catch(undefined),
     }),
     /** What became of a change the bot asked a person about. */
     z.object({

@@ -6790,6 +6790,24 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                           "type": "null"
                                                         }
                                                       ]
+                                                    },
+                                                    "gets": {
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "const": "all"
+                                                        },
+                                                        {
+                                                          "minItems": 1,
+                                                          "maxItems": 10,
+                                                          "type": "array",
+                                                          "items": {
+                                                            "type": "string",
+                                                            "minLength": 1,
+                                                            "maxLength": 1000
+                                                          }
+                                                        }
+                                                      ]
                                                     }
                                                   },
                                                   "required": [
@@ -8981,6 +8999,24 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                         },
                                                         {
                                                           "type": "null"
+                                                        }
+                                                      ]
+                                                    },
+                                                    "gets": {
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "const": "all"
+                                                        },
+                                                        {
+                                                          "minItems": 1,
+                                                          "maxItems": 10,
+                                                          "type": "array",
+                                                          "items": {
+                                                            "type": "string",
+                                                            "minLength": 1,
+                                                            "maxLength": 1000
+                                                          }
                                                         }
                                                       ]
                                                     }
