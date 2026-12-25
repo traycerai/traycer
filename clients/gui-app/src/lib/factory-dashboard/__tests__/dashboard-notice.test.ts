@@ -87,6 +87,25 @@ describe("which notice a tab shows", () => {
     expect(shownOn("work", [removedTab], [])).toBe("removed-tab");
   });
 
+  it("says nothing of a removed tab that is back, only the rest of its set", () => {
+    const shown = (notices: readonly FactoryDashboardNotice[]) =>
+      noticeForTab({
+        notices,
+        dismissed: new Set(),
+        tabIds: [...TAB_IDS, "usage"],
+        openTabId: "overview",
+      });
+    const onlyRemoved = notice("only-removed", [
+      wholeTab("removed", "usage", "Usage"),
+    ]);
+
+    expect(shown([onlyRemoved])).toBeNull();
+    expect(shown([removedTab])?.items).toEqual([
+      chart("added", "overview", "Overview", "Cost per day"),
+    ]);
+    expect(shownOn("overview", [onlyRemoved], [])).toBe("only-removed");
+  });
+
   it("shows a change to a tab that is gone on the open one", () => {
     const gone = notice("gone", [chart("changed", "spend", "Spend", "Cost")]);
 
