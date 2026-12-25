@@ -1,4 +1,10 @@
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { subscribeConnectorReveal } from "@/stores/settings/connectors-page-store";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   githubStandsConnected,
@@ -105,6 +111,7 @@ export function EnvironmentConnectorList(props: {
   const { page, search } = props;
   const { environmentId } = page;
   const [category, setCategory] = useState<ConnectorCategory>(null);
+  useEffect(() => subscribeConnectorReveal(() => setCategory(null)), []);
   /** The connectors this visit has connected or tried to, the latest first. */
   const [touched, setTouched] = useState<readonly string[]>([]);
   const returns = useSyncExternalStore(subscribeReturns, () =>
@@ -323,38 +330,34 @@ function listingEntry(
       },
     };
   }
-  const approval = approvalRow(listing, page);
-  if (approval !== null) return { ...entry, row: approval };
-  const asked = slack.request !== null;
-  if (standing === "absent" && !asked && slack.leftBehind.length === 0)
+  if (standing === "absent" && !slackHasRow(slack))
     return { ...entry, row: null };
+  const wait = connectorApprovalWait(listing.service);
+  if (standing === "approval" && wait !== null) {
+    const approved = wait.phase === "approved";
+    return {
+      ...entry,
+      row: {
+        rank: NEEDS_THE_PERSON,
+        // The admin's yes lights the row up, as a finished connection does.
+        connecting: !approved,
+        connected: approved,
+        attempted: false,
+        content: (
+          <ConnectorApprovalRow listing={listing} page={page} wait={wait} />
+        ),
+      },
+    };
+  }
   return {
     ...entry,
     row: {
-      rank: asked ? NEEDS_THE_PERSON : standingRank(listing),
+      rank: standingRank(listing, slack),
       connecting: false,
       connected,
       attempted: false,
       content: <SettledConnector listing={listing} page={page} />,
     },
-  };
-}
-
-/** The row of a connection that waits for the service's own admin. */
-function approvalRow(
-  listing: ConnectorListing,
-  page: ConnectorListPage,
-): Entry["row"] {
-  const wait = connectorApprovalWait(listing.service);
-  if (listing.standing !== "approval" || wait === null) return null;
-  const approved = wait.phase === "approved";
-  return {
-    rank: NEEDS_THE_PERSON,
-    // The admin's yes lights the row up, as a finished connection does.
-    connecting: !approved,
-    connected: approved,
-    attempted: false,
-    content: <ConnectorApprovalRow listing={listing} page={page} wait={wait} />,
   };
 }
 
@@ -373,8 +376,17 @@ function standsWithoutAttempt(
   );
 }
 
-function standingRank({ standing, service }: ConnectorListing): number {
+/** Slack keeps its row unconnected while it waits, or while bots are left there. */
+function slackHasRow({ request, leftBehind }: SlackStanding): boolean {
+  return request !== null || leftBehind.length > 0;
+}
+
+function standingRank(
+  { standing, service }: ConnectorListing,
+  slack: SlackStanding,
+): number {
   if (
+    slack.request !== null ||
     standing === "unfinished" ||
     standing === "lost" ||
     connectorApprovalEnded(service)

@@ -21,7 +21,7 @@ import {
   useListedChoices,
 } from "@/hooks/bot-triggers/use-listed-choices";
 import {
-  sumCounts,
+  sumLevels,
   useTriggerCounts,
   type TriggerCountSource,
 } from "@/hooks/bot-triggers/use-trigger-counts";
@@ -52,8 +52,7 @@ export function FixedChoiceField(
     want: "levels",
     scopeKeys: opened && scopeKey !== null ? [scopeKey] : [],
   });
-  const byLevel =
-    scopeKey === null ? null : (levels.get(scopeKey)?.byLevel ?? null);
+  const placeCounts = scopeKey === null ? undefined : levels.get(scopeKey);
   // A stored value this app doesn't know stays, so that no edit drops it.
   const unknown = (stored ?? []).filter(
     (value) => !choices.items.some((choice) => choice.value === value),
@@ -64,7 +63,7 @@ export function FixedChoiceField(
   ].map(({ value, label }): PickManyOption => ({
     value,
     label,
-    detail: sumCounts([byLevel?.[value]]),
+    detail: sumLevels(placeCounts, [value]),
     note: null,
     fix: null,
   }));

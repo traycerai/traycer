@@ -55,6 +55,13 @@ export function proposedEventLabel(
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** Whether a person paused this trigger, and the bot asks to turn it on again. */
+export function resumesTrigger(
+  proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
+): boolean {
+  return "heldBecause" in proposal && proposal.heldBecause === "paused";
+}
+
 const unavailable: ProposalView = { action: "none", status: "Unavailable" };
 
 export function triggerProposalView(input: ProposalRead): ProposalView {
@@ -63,24 +70,13 @@ export function triggerProposalView(input: ProposalRead): ProposalView {
   if (list === undefined || decision === undefined) return unavailable;
   switch (decision.state) {
     case "bound": {
-      // A duplicate can have a manual origin or a different proposalRef.
       const matches = list.bindings.filter(
         (row) => row.id === decision.bindingId,
       );
       const binding = matches[0];
       if (matches.length !== 1 || binding.createdAt !== decision.createdAt)
         return unavailable;
-      if (binding.paused) return { action: "manage", status: "Paused" };
-      const duplicate =
-        binding.id === input.duplicateId ||
-        binding.origin === "manual" ||
-        (binding.originRef !== null &&
-          binding.originRef !== undefined &&
-          binding.originRef !== input.blockId);
-      return {
-        action: "manage",
-        status: duplicate ? "Already added" : "Trigger added",
-      };
+      return { action: "manage", status: boundStatus(input, binding) };
     }
     case "removed":
       return { action: "none", status: "Removed" };
@@ -89,6 +85,22 @@ export function triggerProposalView(input: ProposalRead): ProposalView {
     case "unseen":
       return unseenView(input);
   }
+}
+
+function boundStatus(
+  { proposal, blockId, duplicateId }: ProposalRead,
+  binding: BotBindingsList["bindings"][number],
+): string {
+  if (binding.paused) return "Paused";
+  if (resumesTrigger(proposal)) return "Trigger resumed";
+  // A duplicate can have a manual origin or a different proposalRef.
+  const duplicate =
+    binding.id === duplicateId ||
+    binding.origin === "manual" ||
+    (binding.originRef !== null &&
+      binding.originRef !== undefined &&
+      binding.originRef !== blockId);
+  return duplicate ? "Already added" : "Trigger added";
 }
 
 function unseenView({

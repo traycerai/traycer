@@ -19,6 +19,7 @@ export {
   chatFindAnnotationsUnitId,
   chatFindNextStepsUnitId,
   chatFindSegmentUnitId,
+  chatFindConnectorLineUnitId,
   chatFindBackgroundCommandUnitId,
   chatFindToolImageGalleryUnitId,
   chatFindActivityGroupChildHeaderUnitId,

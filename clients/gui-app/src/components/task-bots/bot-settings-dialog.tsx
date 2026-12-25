@@ -1,7 +1,6 @@
 import {
   lazy,
   Suspense,
-  use,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -47,8 +46,12 @@ import {
 } from "@/hooks/bot-triggers/use-bot-triggers";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
-import { connectorSettingsIntent } from "@/lib/settings-navigation";
+import {
+  closeSystemOverlay,
+  connectorSettingsIntent,
+} from "@/lib/settings-navigation";
 import type { ConnectorSettingsIntent } from "@/stores/tabs/settings-open-intent-store";
+import { useTriggersOpening } from "@/hooks/bot-triggers/use-triggers-opening";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
@@ -61,6 +64,7 @@ import {
   closeBotSettings,
   settleUsageBotSettings,
   type PendingUsage,
+  type TriggersOpening,
   useBotSettingsDialogStore,
   type BotSettingsAnchorLease,
 } from "@/components/task-bots/bot-settings-dialog-store";
@@ -93,9 +97,9 @@ import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-t
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import { CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 
-import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import { useEpicStore } from "@/hooks/use-epic-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useUsageBotStatus } from "./use-usage-bot-status";
 import { taskChatRowOf } from "./task-panel/task-bots-model";
 import { openBotWithDraft } from "./task-panel/task-panel-open";
 import { botsForPane, classifiableChat } from "@/lib/bots-in-tasks";
@@ -113,8 +117,6 @@ import {
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
-/** Missing chats are conclusive only after the session has projected its
- * first list. A failed re-point may still be establishing a successor. */
 function PendingUsageEditor({
   request,
   tabId,
@@ -122,7 +124,6 @@ function PendingUsageEditor({
   readonly request: PendingUsage;
   readonly tabId: string;
 }): ReactNode {
-  const presentation = use(EpicSessionPresentationContext);
   // Mounted only once the destination is focused. Retire the request on
   // departure, allowing Strict Mode's immediate effect replay to reclaim it.
   const active = useRef(false);
@@ -135,28 +136,11 @@ function PendingUsageEditor({
       });
     };
   }, [request]);
-  const { bot } = request;
-  const status = useMaybeEpicStore((state) => {
-    if (state.chatRecordListFailed) return "failed";
-    if (!state.snapshotLoaded || !state.chatRecordListAuthoritative)
-      return "pending";
-    const chat = chatRow(state.chats.byId, bot.botChatId);
-    return chat !== null &&
-      chat.userId === bot.botOwnerKey &&
-      chat.archivedAt === null
-      ? "ready"
-      : "failed";
-  }, "pending");
+  const status = useUsageBotStatus(request.bot);
   useEffect(() => {
-    if (presentation?.kind === "establishing") return;
-    if (presentation?.kind === "failed") {
-      if (!presentation.successorPending && !presentation.retryAtCapacity)
-        settleUsageBotSettings(request, null);
-      return;
-    }
     if (status !== "pending")
       settleUsageBotSettings(request, status === "ready" ? tabId : null);
-  }, [request, tabId, status, presentation]);
+  }, [request, tabId, status]);
   return null;
 }
 
@@ -182,7 +166,7 @@ export function BotSettingsDialogMount(props: {
   }
   if (
     target === null ||
-    (target.usageTabId !== undefined && target.usageTabId !== viewTabId) ||
+    (target.holderId ?? target.usageTabId ?? viewTabId) !== viewTabId ||
     target.taskId !== props.epicId ||
     viewTabId === null ||
     handle === null
@@ -207,6 +191,7 @@ export function BotSettingsDialogMount(props: {
       key={target.opening}
       botOwnerKey={target.botOwnerKey}
       initialTab={target.initialTab ?? null}
+      triggersOn={target.triggersOn}
       opening={target.opening}
       epicId={props.epicId}
       viewTabId={viewTabId}
@@ -220,6 +205,7 @@ export function BotSettingsDialogMount(props: {
 function BotSettingsDialog(props: {
   readonly botOwnerKey: string | undefined;
   readonly initialTab: string | null;
+  readonly triggersOn: TriggersOpening | null;
   readonly epicId: string;
   readonly viewTabId: string;
   readonly botChatId: string;
@@ -260,6 +246,7 @@ function BotSettingsDialog(props: {
 }
 function BotSettingsEditor(props: {
   readonly initialTab: string | null;
+  readonly triggersOn: TriggersOpening | null;
   readonly epicId: string;
   readonly opening: number;
   readonly viewTabId: string;
@@ -272,6 +259,7 @@ function BotSettingsEditor(props: {
   const { chat, hostId, sheet, viewTabId } = props;
   const formProps: BotSettingsFormProps = {
     initialTab: chat.userId === null ? "profile" : props.initialTab,
+    triggersOn: props.triggersOn,
     sheet,
     opener: props.opener,
     anchor: props.anchor,
@@ -478,6 +466,7 @@ interface BotConnectorForms {
 interface BotSettingsFormProps {
   /** Null for a window opened on no tab in particular. */
   readonly initialTab: string | null;
+  readonly triggersOn: TriggersOpening | null;
   readonly sheet: boolean;
   readonly opener: HTMLElement | null;
   readonly anchor: BotSettingsAnchorLease;
@@ -584,6 +573,9 @@ function ConnectorSections(props: {
   /** A write of this window is under way, so nothing else may start. */
   readonly busy: boolean;
   readonly name: string;
+  readonly triggersOn: TriggersOpening | null;
+  /** Closes the window, once what it holds unsaved is settled. */
+  readonly onLeave: () => void;
   readonly visit: EditorVisit | null;
   readonly connect: (
     provider: ConnectorProviderId,
@@ -603,6 +595,7 @@ function ConnectorSections(props: {
     onHandle: () => channels.setPanel("slack"),
   });
   const { visit, connect } = props;
+  useTriggersOpening(props.triggersOn, triggers, props.onLeave);
   const visitAllowed = channels.canEdit || triggers.canEdit;
   useEffect(() => {
     if (visit !== null && !visitAllowed) visit.onReturn(false);
@@ -876,6 +869,7 @@ function useAskInChat(
       return;
     if (take("ask") === null) return;
     closeSettingsOf(epicId, chat.id, props.opening);
+    closeSystemOverlay();
     openBotWithDraft(
       epicId,
       taskChatRowOf(current, state.chatRecordStarters),
@@ -1283,13 +1277,18 @@ function useWindowTab(
 
 /**
  * Gives the keyboard back to a pressed control that turned off, once nothing
- * is being written. A browser drops the focus of a disabled control.
+ * is being written. A browser drops the focus of a disabled control. `opener`
+ * is behind the window, and closing the window sees to that one.
  */
-function useFocusKept(writing: boolean): void {
+function useFocusKept(writing: boolean, opener: HTMLElement | null): void {
   const dropped = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const focused = document.activeElement;
-    if (focused instanceof HTMLElement && focused.matches(":disabled")) {
+    if (
+      focused instanceof HTMLElement &&
+      focused !== opener &&
+      focused.matches(":disabled")
+    ) {
       dropped.current = focused;
     }
     if (writing || dropped.current === null) return;
@@ -1588,7 +1587,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       ),
   });
   const nameTaken = useNameTakenByOtherBot(chat, profile.values.name);
-  useFocusKept(busy);
+  useFocusKept(busy, props.opener);
   const saveDisabled = busy || nameTaken || profile.nameMissing;
   const settled = !busy && !dirty && visit === null;
   const onAsk = useAskInChat(
@@ -1664,6 +1663,8 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
               busy={busy}
               visit={visit}
               connect={connect}
+              triggersOn={props.triggersOn}
+              onLeave={requestClose}
               onRename={() => {
                 nameWanted.current = true;
                 showTab("profile");
