@@ -533,6 +533,28 @@ describe("who sees what", () => {
     expect(screen.queryByText("Couldn't load Triggers.")).toBeNull();
   });
 
+  it("does not ask a server without webhooks again, by the clock or on focus", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const server = serverWith([]);
+    server.state.webhooks.failures["webhooks.list"] = { kind: "not_found" };
+    open(server);
+    await screen.findByText("Event triggers");
+    await settled();
+    const asked = opsOf(server, "webhooks.list").length;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_100);
+      fireEvent.focus(window);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    expect(asked).toBeGreaterThan(0);
+    expect(opsOf(server, "webhooks.list")).toHaveLength(asked);
+  });
+
   it("says Triggers couldn't load in an outage, and reads them again on Retry", async () => {
     const server = serverWith([ALERTS]);
     server.state.webhooks.failures["webhooks.list"] = { kind: "unavailable" };

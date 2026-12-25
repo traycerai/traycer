@@ -17,6 +17,7 @@ import { useLiveFlag } from "@/components/settings/environment/configuration-sou
 import {
   BotConnectorSettingsError,
   botConnectorReadsOf,
+  isBotConnectorNotFound,
   refreshBotConnectorReads,
   retryBotConnectorRead,
   sendBotConnectorCall,
@@ -45,7 +46,9 @@ const AWAITED_FOR_MS = 15_000;
  * `GET /api/connector-bindings/webhooks`: every webhook of the bot, in one
  * read its cards and rows share. It is asked again every ten seconds while one
  * of them is drawn, and when the window is focused. A person who may not edit
- * the bot gets no address and no key hint.
+ * the bot gets no address and no key hint. A server without webhooks answers
+ * "not found" and is not asked again while the same screen is open: each ask
+ * would show as a first load.
  */
 export function useBotWebhooksQuery(
   bot: ConnectorBotKey,
@@ -63,20 +66,29 @@ export function useBotWebhooksQuery(
       enabled: live,
       retry: retryBotConnectorRead,
       staleTime: WEBHOOKS_POLL_MS,
-      refetchInterval: WEBHOOKS_POLL_MS,
+      refetchInterval: ({ state }) =>
+        isWithoutWebhooks(state) ? false : WEBHOOKS_POLL_MS,
     }),
   );
   const fetching = useLiveFlag(query.isFetching);
   const { refetch } = query;
+  const watched = live && !isWithoutWebhooks(query);
   useEffect(() => {
-    if (!live) return;
+    if (!watched) return;
     const onFocus = (): void => {
       if (!fetching()) void refetch({ cancelRefetch: false });
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [live, fetching, refetch]);
+  }, [watched, fetching, refetch]);
   return query;
+}
+
+function isWithoutWebhooks(read: {
+  readonly data: ReadonlyArray<ConnectorWebhook> | undefined;
+  readonly error: Error | null;
+}): boolean {
+  return read.data === undefined && isBotConnectorNotFound(read.error);
 }
 
 /** A request a person just sent to the bot, by Send to bot or by Test. */
