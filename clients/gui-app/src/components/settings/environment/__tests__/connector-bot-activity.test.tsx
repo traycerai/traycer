@@ -944,6 +944,23 @@ describe("adding a connector no bot uses to one", () => {
     expect(server.sent("bots.list")).toHaveLength(1);
   });
 
+  it("opens no choice over an open bot, nor once that bot closes", async () => {
+    await draw(NO_READS, <Row {...unused} />);
+    await userEvent.click(addButton());
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: /Release bot/u }),
+    );
+    expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
+    expect(picker()).toBeNull();
+
+    askFor("sentry");
+    expect(useConnectorsPageStore.getState().botChoice).toBeNull();
+    expect(picker()).toBeNull();
+    act(() => closeBotSettings());
+
+    expect(picker()).toBeNull();
+  });
+
   it("leaves another service's choice closed", async () => {
     const { server } = await draw(NO_READS, <Row {...unused} />);
 

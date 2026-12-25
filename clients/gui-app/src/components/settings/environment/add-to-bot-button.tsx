@@ -1,7 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
-import type { TriggersOpening } from "@/components/task-bots/bot-settings-dialog-store";
+import {
+  useBotSettingsDialogStore,
+  type TriggersOpening,
+} from "@/components/task-bots/bot-settings-dialog-store";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useEditableBots } from "@/hooks/bot-connectors/use-editable-bots-query";
@@ -27,7 +30,11 @@ export function AddToBotButton(props: {
   const [pickedFrom, setPickedFrom] = useState<HTMLElement | null>(null);
   const bots = pickable(useEditableBots(environmentId, open));
   useEffect(
-    () => subscribeBotChoice(environmentId, catalogueId, () => setOpen(true)),
+    () =>
+      subscribeBotChoice(environmentId, catalogueId, () => {
+        // A pick does nothing while a bot is open, as the button is off then.
+        if (useBotSettingsDialogStore.getState().target === null) setOpen(true);
+      }),
     [environmentId, catalogueId],
   );
   return (
