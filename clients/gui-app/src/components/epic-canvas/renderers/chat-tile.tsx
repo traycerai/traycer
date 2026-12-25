@@ -96,6 +96,7 @@ import { RestoredComposerContext } from "@/components/chat/composer/restored-cha
 import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import {
   boxSandboxOf,
+  UNREACHABLE_SANDBOX_COPY_NOTICE,
   footerReplacesBox,
   resolveChatSandbox,
   type ChatBoxSandbox,
@@ -393,6 +394,7 @@ import {
   type ChatSessionStoreHandle,
   type PreSnapshotRetryEvidence,
 } from "@/stores/chats/chat-session-store";
+import { sleepWasAsked } from "@/stores/chats/asked-chat-sleeps";
 import { useRememberLiveUsage } from "@/stores/chats/last-live-chat";
 import { ownerControlAnswer } from "@/stores/chats/subscriber-may-act";
 import type { ChatStopConfirmationTarget } from "@/stores/chats/chat-turn-lifecycle";
@@ -2336,8 +2338,18 @@ function useChatTileSandboxPresentation(input: {
     readOnlyNotice:
       line !== null && closesToItsSandbox(line, ownerSessionReady)
         ? line.text
-        : poolReadOnlyNotice,
+        : besideSandboxLine(line, poolReadOnlyNotice),
   };
+}
+
+/** The copy's own notice, which must not call a running sandbox offline. */
+function besideSandboxLine(
+  line: ChatSandboxLine | null,
+  copyNotice: string | null,
+): string | null {
+  return copyNotice !== null && line?.state.kind === "unreachable"
+    ? UNREACHABLE_SANDBOX_COPY_NOTICE
+    : copyNotice;
 }
 
 /** Whether a tile leaves its sandbox alone while the chat has this line. */
@@ -3081,8 +3093,10 @@ function useMoveToPickedHost(input: {
   );
 }
 
-/** Whether the tile shows a message box whose first edit starts its sandbox. */
+/** Whether the tile shows a message box whose next edit starts its sandbox. */
 function typingStartsSandbox(input: {
+  readonly epicId: string;
+  readonly chatId: string;
   readonly sandbox: ChatBoxSandbox | undefined;
   readonly runtime: ChatLowerRuntimeState;
   readonly subagentView: SubagentDockView | null;
@@ -3093,6 +3107,7 @@ function typingStartsSandbox(input: {
 }): boolean {
   return (
     input.sandbox?.kind === "resting" &&
+    !sleepWasAsked(input, input.sandbox.sandbox) &&
     showChatComposer(input.runtime) &&
     input.subagentView === null &&
     !input.access.isViewer &&
@@ -4167,6 +4182,8 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                 <ChatSandboxFooter
                   line={footerLine}
                   typingStarts={typingStartsSandbox({
+                    epicId: view.currentEpicId,
+                    chatId: view.node.id,
                     sandbox: props.restingSandbox,
                     runtime: composerRuntime,
                     subagentView: subagentDockView,
@@ -7071,15 +7088,31 @@ function useChatTileSessionViewModel(
   });
   // Over a sleeping sandbox these send as the message box does there.
   const sendsHeld = sandboxSleeps && canParkCreatorMessage;
-  const canSendOnceReady =
-    (canAct || sendsHeld) &&
+  const takesSends =
     !inputClosed &&
     !turnStopBusy &&
     !composerHasBlockingApprovals(
       state.pendingApprovals,
       state.pendingFileEditApprovals.length,
     );
+  const canSendOnceReady = (canAct || sendsHeld) && takesSends;
   const canSendNextStep = canSendOnceReady && !sendWait.waits;
+  // What a staged folder change would stop, only the running sandbox can say:
+  // the press starts it, and the next one asks.
+  const submitHeldMessage = useCallback(
+    (submit: ChatComposerSubmitInput): boolean => {
+      if (judgeGatedSend(STAGED_SEND_FOLDERS)?.commitsRebind === true) {
+        startAsleepSandbox?.();
+        return false;
+      }
+      return submitBoundSandboxMessage(submit);
+    },
+    [judgeGatedSend, startAsleepSandbox, submitBoundSandboxMessage],
+  );
+  // Where nothing can go out yet, only a sandbox on its way is worth a reason.
+  const sendOffReason = canSendOnceReady
+    ? sendWait.reason
+    : sandboxSend.refusal;
   // `canSendNextStep`, re-derived from LIVE store state for the consent
   // dialog's deferred dispatch. The render-scope boolean above is what the
   // click checked, and it can be a whole open dialog stale by confirm time —
@@ -7133,7 +7166,7 @@ function useChatTileSessionViewModel(
         restore: { content, browserAnnotations: [] },
         restartConfirmed: false,
       };
-      if (sendsHeld) return submitBoundSandboxMessage(submit);
+      if (sendsHeld) return submitHeldMessage(submit);
       // An armed send is not yet a send: the dialog's confirm dispatches it.
       return submitThroughRebindGate({
         submit,
@@ -7151,7 +7184,7 @@ function useChatTileSessionViewModel(
       profile,
       sendsHeld,
       slashCatalog,
-      submitBoundSandboxMessage,
+      submitHeldMessage,
       submitThroughRebindGate,
     ],
   );
@@ -7196,7 +7229,7 @@ function useChatTileSessionViewModel(
       restore: { content, browserAnnotations: [] },
       restartConfirmed: false,
     };
-    if (sendsHeld) return submitBoundSandboxMessage(submit);
+    if (sendsHeld) return submitHeldMessage(submit);
     const outcome = submitThroughRebindGate({
       submit,
       dispatch: dispatchUserSend,
@@ -7213,7 +7246,7 @@ function useChatTileSessionViewModel(
     profile,
     sendsHeld,
     slashCatalog,
-    submitBoundSandboxMessage,
+    submitHeldMessage,
     submitThroughRebindGate,
   ]);
   const planActions = useMemo<ChatPlanActionsContextValue>(
@@ -7487,14 +7520,15 @@ function useChatTileSessionViewModel(
     state.snapshotLoaded &&
     profile !== null &&
     state.subscriberMayAct !== true;
+  const readsOnly =
+    (accessFlags.isViewer || restingViewer) && !canParkCreatorMessage;
   const sandboxesReadOnly = servedByPool || ownerAnswer !== true;
   const lowerAccess = useMemo(
     () => ({
       ownerHostId: props.ownerHostId,
       ownerUserId: sourceOwnerUserId,
       isCopy: isCopy || isPoolAtRest,
-      isViewer:
-        (accessFlags.isViewer || restingViewer) && !canParkCreatorMessage,
+      isViewer: readsOnly,
       sandboxesReadOnly,
       canAct,
       readOnlyNotice: props.readOnlyNotice,
@@ -7509,10 +7543,8 @@ function useChatTileSessionViewModel(
     [
       isCopy,
       isPoolAtRest,
-      accessFlags.isViewer,
-      restingViewer,
+      readsOnly,
       sandboxesReadOnly,
-      canParkCreatorMessage,
       canAct,
       props.ownerHostId,
       sourceOwnerUserId,
@@ -8010,7 +8042,7 @@ function useChatTileSessionViewModel(
     restoreContext,
     messages: pinnedTodoRenderState.messages,
     reactions: reactionsValue,
-    sendOffReason: canSendOnceReady ? sendWait.reason : null,
+    sendOffReason: takesSends && !readsOnly ? sendOffReason : null,
     pendingInlineEditMessageId: uiState.inlineEdit?.pendingMessageId ?? null,
     reopenedInlineEditTargetMessageId:
       uiState.inlineEdit?.pendingMessageId &&

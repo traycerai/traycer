@@ -707,6 +707,45 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
     },
   );
 
+  it.each([
+    { list: "fails", data: undefined, error: new Error("cloud list failed") },
+    { list: "is empty", data: [], error: null },
+  ])(
+    "starts no sleeping sandbox for a Traycer picker when the cloud's list $list",
+    async ({ data, error }) => {
+      mocks.cloud.data = data;
+      mocks.cloud.error = error;
+      const start = vi.fn<() => void>();
+
+      render(
+        <AsleepSandboxContext
+          value={{
+            hostId: SANDBOX_HOST_ID,
+            name: "test-box",
+            listsFromIt: true,
+            start,
+          }}
+        >
+          <SurfaceActivityProvider active>
+            <TooltipProvider delayDuration={0}>
+              <SandboxComposerPicker
+                hostId={SANDBOX_HOST_ID}
+                target="resting"
+                pick={TRAYCER_PICK}
+              />
+            </TooltipProvider>
+          </SurfaceActivityProvider>
+        </AsleepSandboxContext>,
+      );
+      act(() => {
+        expect(openActiveModelPickerForHarness("traycer", null)).toBe(true);
+      });
+      await screen.findByRole("textbox", { name: /^Search/ });
+
+      expect(start).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps the models and their refresh on a connected computer that runs an older Traycer", async () => {
     listOldMac();
     onTestFinished(resetNegotiatedManifests);

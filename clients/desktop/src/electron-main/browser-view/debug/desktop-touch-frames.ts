@@ -321,12 +321,32 @@ export class DesktopTouchFrames {
 
   /** Cancels the touch for the page; the phone's fingers may stay down. */
   async sendCancel(sessionId: string | undefined): Promise<void> {
+    await this.sendLast(sessionId, "touchCancel", null);
+  }
+
+  /** As `sendCancel`, but the page hears the touch end, at `timestamp`. */
+  async sendLift(
+    sessionId: string | undefined,
+    timestamp: number,
+  ): Promise<void> {
+    await this.sendLast(sessionId, "touchEnd", timestamp);
+  }
+
+  private async sendLast(
+    sessionId: string | undefined,
+    type: "touchCancel" | "touchEnd",
+    timestamp: number | null,
+  ): Promise<void> {
     await Promise.all(
       this.fingers
-        .take("touchCancel", [])
+        .take(type, [])
         .map((step) =>
           this.port
-            .send("Input.dispatchTouchEvent", { ...step }, sessionId)
+            .send(
+              "Input.dispatchTouchEvent",
+              timestamp === null ? { ...step } : { ...step, timestamp },
+              sessionId,
+            )
             .catch(() => undefined),
         ),
     );

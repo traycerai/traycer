@@ -6,6 +6,7 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useChatSandboxStart } from "@/hooks/sandboxes/use-chat-sandbox-start";
 import { sandboxMutationKeys } from "@/lib/query-keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
   ChatSandboxState,
   HeldChatMessage,
@@ -40,13 +41,7 @@ interface Box {
 }
 
 let queryClient = new QueryClient();
-let chats = 0;
-
-/** A chat no other case has asked for: the memory of asks outlives a test. */
-function nextChat(): { readonly epicId: string; readonly chatId: string } {
-  chats += 1;
-  return { epicId: "epic-1", chatId: `chat-${chats}` };
-}
+const CHAT = { epicId: "epic-1", chatId: "chat-1" };
 
 function stateOf(sandbox: SandboxSummary): ChatSandboxState {
   return sandbox.state === "suspended" || sandbox.state === "stopped"
@@ -97,6 +92,9 @@ function failStart(box: {
 }
 
 beforeEach(() => {
+  // A sign-in empties the memory of asked sleeps, which outlives a test.
+  useAuthStore.setState({ status: "signing-in" });
+  useAuthStore.setState(useAuthStore.getInitialState());
   queryClient = new QueryClient();
   vi.mocked(startSandboxWake).mockClear();
 });
@@ -108,22 +106,21 @@ afterEach(() => {
 
 describe("a chat's box starts its sandbox once in a sleep", () => {
   it("asks for the first edit only, in any tab of the chat, mounted then or later", async () => {
-    const chat = nextChat();
-    const box = mountBox(chat, SLEEPING);
+    const box = mountBox(CHAT, SLEEPING);
 
     await box.edit();
     await box.edit();
-    const secondTab = mountBox(chat, SLEEPING);
+    const secondTab = mountBox(CHAT, SLEEPING);
     await secondTab.edit();
     box.unmount();
     secondTab.unmount();
-    await mountBox(chat, SLEEPING).edit();
+    await mountBox(CHAT, SLEEPING).edit();
 
     expect(wakes()).toBe(1);
   });
 
   it("leaves a start that failed to Send", async () => {
-    const box = mountBox(nextChat(), SLEEPING);
+    const box = mountBox(CHAT, SLEEPING);
     await box.edit();
     failStart(box);
 
@@ -143,7 +140,7 @@ describe("a chat's box starts its sandbox once in a sleep", () => {
         ...SLEEPING,
         restingSince: restingSince === null ? null : SLEEPING.restingSince,
       };
-      const box = mountBox(nextChat(), first);
+      const box = mountBox(CHAT, first);
       await box.edit();
       box.show({ ...first, state: "awake", restingSince: null });
       box.show({ ...first, restingSince, lastTransitionAt });
@@ -155,14 +152,14 @@ describe("a chat's box starts its sandbox once in a sleep", () => {
   );
 
   it("keeps another chat on the same sandbox its own ask", async () => {
-    await mountBox(nextChat(), SLEEPING).edit();
-    await mountBox(nextChat(), SLEEPING).edit();
+    await mountBox(CHAT, SLEEPING).edit();
+    await mountBox({ ...CHAT, chatId: "chat-2" }, SLEEPING).edit();
 
     expect(wakes()).toBe(2);
   });
 
   it("asks nothing for an edit while the sandbox is out of credits", async () => {
-    const box = mountBox(nextChat(), { ...SLEEPING, frozen: true });
+    const box = mountBox(CHAT, { ...SLEEPING, frozen: true });
 
     await box.edit();
 
@@ -170,7 +167,7 @@ describe("a chat's box starts its sandbox once in a sleep", () => {
   });
 
   it("gives the wake no reason for an edit, and Send's for a Send", async () => {
-    const box = mountBox(nextChat(), SLEEPING);
+    const box = mountBox(CHAT, SLEEPING);
 
     await box.edit();
     await box.send();
@@ -184,7 +181,7 @@ describe("a chat's box starts its sandbox once in a sleep", () => {
   });
 
   it("asks nothing after a held message's start failed", async () => {
-    const box = mountBox(nextChat(), SLEEPING);
+    const box = mountBox(CHAT, SLEEPING);
     box.hold("starting");
     box.hold("waiting");
 
@@ -194,7 +191,7 @@ describe("a chat's box starts its sandbox once in a sleep", () => {
   });
 
   it("asks nothing after a Resume that failed", async () => {
-    const box = mountBox(nextChat(), SLEEPING);
+    const box = mountBox(CHAT, SLEEPING);
     let fail: () => void = () => {
       throw new Error("the resume never started");
     };

@@ -70,6 +70,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import type { ChatSessionAddress } from "@/stores/chats/session-registry";
+import { proposalFindUnitId } from "./proposal-card-text";
 import type { RenderProposalRequest } from "./request-shell";
 import { ConnectorProposalCard } from "./connector-proposal-card";
 import {
@@ -743,11 +744,12 @@ function LiveCard(
 
   if (view.kind === "hidden") {
     return dismissed
-      ? dismissedConnector(catalogueId, props.renderRequest)
+      ? dismissedConnector(blockId, catalogueId, props.renderRequest)
       : null;
   }
   return (
     <ConnectorProposalCard
+      blockId={blockId}
       readOnly={readOnly}
       renderRequest={props.renderRequest}
       name={view.name}
@@ -778,6 +780,7 @@ function LiveCard(
 }
 
 function dismissedConnector(
+  blockId: string,
   catalogueId: string,
   renderRequest: RenderProposalRequest | undefined,
 ) {
@@ -788,7 +791,14 @@ function dismissedConnector(
     readOnly: true,
     subject: name,
     verdict: "Dismissed",
-    body: <span data-testid="connector-proposal">{name}</span>,
+    body: (
+      <span
+        data-testid="connector-proposal"
+        data-chat-find-unit={proposalFindUnitId(blockId)}
+      >
+        {name}
+      </span>
+    ),
     footer: null,
   });
 }

@@ -5,7 +5,11 @@ import {
   presentationForUntypedCode,
   type AgentFailurePresentation,
 } from "@traycer/protocol/host/agent/gui/agent-failure-presentation";
-import { sandboxRefusalCopyFor } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
+import {
+  FROZEN_ENDED_TURN,
+  isSandboxFrozenRefusal,
+  sandboxRefusalCopyFor,
+} from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
 import { visibleErrorMessage } from "@/stores/chats/hidden-transcript-notices";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 
@@ -36,14 +40,44 @@ export function errorRowPresentation(
   };
 }
 
-/** An error's words in a bot's conversation: its heading, then what it folds. */
-export function conversationErrorText(
-  segment: Extract<MessageSegment, { kind: "error" }>,
-): string {
+type ErrorMessageSegment = Extract<MessageSegment, { kind: "error" }>;
+
+/**
+ * An error's words in the full transcript: its heading or its code, then what
+ * went wrong. The fixed "Error" beside a code is not among them.
+ */
+export function transcriptErrorText(segment: ErrorMessageSegment): string {
   const { code, message } = segment;
+  const refusal = sandboxRefusalText(segment);
+  if (refusal !== null) return refusal;
+  const { presentation, headline } = errorRowPresentation(
+    segment.failure?.reason ?? null,
+    code,
+  );
+  return [
+    presentation === "interrupted" && headline !== null ? headline : code,
+    visibleErrorMessage(code, message),
+  ].join("\n");
+}
+
+/** The words of an error a sandbox's refusal caused, `null` for any other. */
+function sandboxRefusalText({
+  code,
+  message,
+}: ErrorMessageSegment): string | null {
   const refusal = sandboxRefusalCopyFor(code, message);
-  if (refusal !== null)
-    return [refusal.headline, refusal.description].join("\n");
+  if (refusal === null) return null;
+  // Its heading and remedy are worded for whoever pays, which only the drawn
+  // row knows. This sentence opens every wording.
+  if (isSandboxFrozenRefusal(code, message)) return FROZEN_ENDED_TURN;
+  return [refusal.headline, refusal.description, refusal.hostDetail].join("\n");
+}
+
+/** An error's words in a bot's conversation: its heading, then what it folds. */
+export function conversationErrorText(segment: ErrorMessageSegment): string {
+  const { code, message } = segment;
+  const refusal = sandboxRefusalText(segment);
+  if (refusal !== null) return refusal;
   const { presentation, headline } = errorRowPresentation(
     segment.failure?.reason ?? null,
     code,

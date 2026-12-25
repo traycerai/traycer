@@ -1082,6 +1082,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     targetHostId,
     harnessesLoading: catalogHarnessesLoading,
     entry: activeProvider,
+    cloudTraycer,
   });
   const harnessesFailed = harnessListFailed(
     catalog.harnessesError !== null,
@@ -2630,13 +2631,20 @@ function useModelListNotes(input: {
   readonly targetHostId: string | null;
   readonly harnessesLoading: boolean;
   readonly entry: GuiHarnessCatalogEntry | null;
+  /** Traycer's cloud rows, which no sandbox is asked for. */
+  readonly cloudTraycer: CloudTraycerModels | null;
 }): {
   readonly listUnavailableLabel: string | null;
   readonly refreshDisabledReason: string | undefined;
 } {
   const asleep = useHostAsleep(input.targetHostId);
   const label = "Models are listed once this sandbox is running.";
-  const listUnavailableLabel = restingModelsLabel({ ...input, asleep, label });
+  const listUnavailableLabel = restingModelsLabel({
+    ...input,
+    fromCloud: input.cloudTraycer !== null && input.entry?.id === "traycer",
+    asleep,
+    label,
+  });
   const start = use(AsleepSandboxContext)?.start ?? null;
   const needsSandbox =
     input.open &&
@@ -2660,13 +2668,15 @@ function restingModelsLabel(args: {
   readonly target: SandboxRunTarget;
   readonly harnessesLoading: boolean;
   readonly entry: GuiHarnessCatalogEntry | null;
+  readonly fromCloud: boolean;
   /** Whether the lists are the sandbox's own, which is asked nothing now. */
   readonly asleep: boolean;
   readonly label: string;
 }): string | null {
   const { entry, label } = args;
   if (args.hostUnavailableLabel !== null) return args.hostUnavailableLabel;
-  if (args.target !== "resting" || args.harnessesLoading) return null;
+  if (args.target !== "resting" || args.fromCloud || args.harnessesLoading)
+    return null;
   if (entry === null || entry.modelsError !== null) return label;
   const unread =
     entry.available && !entry.modelsLoading && entry.models.length === 0;
