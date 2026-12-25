@@ -224,7 +224,9 @@ function externalFactsEq(
   );
 }
 
-function chatOldHistoryKey(oldHistory: ChatOldHistory | undefined): string {
+export function chatOldHistoryKey(
+  oldHistory: ChatOldHistory | undefined,
+): string {
   if (oldHistory === undefined) return "";
   if (oldHistory.state === "folded") {
     return `folded:${oldHistory.messageId}:${String(oldHistory.at)}`;

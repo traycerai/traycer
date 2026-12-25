@@ -39,6 +39,13 @@ export const RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS = {
   fallbackWireVersions: [],
 } as const;
 
+/** The pool's methods for the drafts of a computer that keeps none itself. */
+export const CLOUD_DRAFT_OPTIONS = {
+  ...releasedDraftDispatchOptions,
+  callerVersion: { major: 1, minor: 0 },
+  fallbackWireVersions: [],
+} as const;
+
 export function isDraftsCapabilityMissing(error: unknown): boolean {
   return error instanceof HostRpcError && isUnservedMethodCode(error.code);
 }

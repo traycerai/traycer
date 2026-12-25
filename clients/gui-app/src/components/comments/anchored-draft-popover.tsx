@@ -26,7 +26,6 @@ import { cn } from "@/lib/utils";
 import type { CommentAnchor } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   useContext,
-  useCallback,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -167,7 +166,8 @@ export function AnchoredDraftPopover(
     readonly artifactId: string;
     readonly hostClient: HostClient<HostRpcRegistry> | null;
     readonly onCreated: (threadId: string) => void;
-    readonly onClosed: () => void;
+    /** `yielded` when the box closed for an opener, not by the reader's hand. */
+    readonly onClosed: (yielded: boolean) => void;
     readonly anchorElement?: HTMLElement;
     /** Brings what the draft is on into view, where no `anchorElement` can. */
     readonly keepInView?: (draft: AnchoredCommentDraft) => void;
@@ -216,7 +216,7 @@ export function AnchoredDraftPopover(
     edit.isPending,
   );
   const savingComment = pending && !sendingToChat;
-  const dismiss = useCallback((): boolean => {
+  const close = (yielded: boolean): boolean => {
     if (draft === null || pending) return false;
     if (
       composer.current?.isDirty() &&
@@ -228,9 +228,10 @@ export function AnchoredDraftPopover(
       return false;
     }
     useAnchoredDraftStore.getState().clearDraft(epicId, draft.draftId);
-    onClosed();
+    onClosed(yielded);
     return true;
-  }, [draft, epicId, onClosed, pending]);
+  };
+  const dismiss = (): boolean => close(false);
   const keyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented) return;
     event.preventDefault();
@@ -309,7 +310,7 @@ export function AnchoredDraftPopover(
     onCreated,
   });
   useOpenDraftBox(epicId, draft, {
-    dismiss,
+    dismiss: () => close(true),
     focus: () => composer.current?.focus(),
   });
   // The composer below is the only copy of what the reader typed, so a
@@ -491,7 +492,7 @@ export function AnchoredDraftPopover(
     }
     clearDraft(epicId, target.draftId);
     box.onPosted(saved.threadId);
-    onClosed();
+    onClosed(false);
     return true;
   };
   const submit = async (content: JsonContent): Promise<void> => {
@@ -569,7 +570,7 @@ export function AnchoredDraftPopover(
         });
         useAnchoredDraftStore.getState().clearDraft(epicId, draft.draftId);
         box.onPosted(result.threadId);
-        onClosed();
+        onClosed(false);
       })
       .catch((error: unknown) => {
         if (outcomeUnknown) return;
@@ -676,7 +677,7 @@ export function AnchoredDraftPopover(
               useAnchoredDraftStore
                 .getState()
                 .clearDraft(epicId, draft.draftId);
-              onClosed();
+              onClosed(false);
             }}
             onFailure={(text) => setFailure({ draftId: draft.draftId, text })}
           />

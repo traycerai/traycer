@@ -89,12 +89,14 @@ export function SandboxSetupScriptRow(props: {
               />
             )}
             {changed ? (
-              <ScriptDiff
-                diffId={diffId}
-                filePath={filePath}
-                before={before}
-                after={after}
-              />
+              <div className="@max-md:-ml-4">
+                <SandboxSetupScriptDiff
+                  diffId={diffId}
+                  filePath={filePath}
+                  before={before}
+                  after={after}
+                />
+              </div>
             ) : null}
           </>
         ) : null
@@ -147,7 +149,8 @@ function ScriptComparisonSwitch(props: {
   );
 }
 
-function ScriptDiff(props: {
+export function SandboxSetupScriptDiff(props: {
+  /** The viewer's id of this diff, one per pair of scripts compared. */
   readonly diffId: string;
   readonly filePath: string;
   readonly before: string;
@@ -169,26 +172,24 @@ function ScriptDiff(props: {
     [after, before, filePath, ignoreWhitespace],
   );
   return (
-    <div className="@max-md:-ml-4">
-      <DiffContentFrame
-        sizing="content"
-        banner={null}
-        scrollContainerRef={null}
-        onScroll={null}
-        fileIdentity={null}
-      >
-        <DiffContentPrimitive
-          patch={patch}
-          cacheScope={props.diffId}
-          mode="unified"
-          wordWrap={false}
-          backgrounds={preferences.backgrounds}
-          lineNumbers={lineNumbers}
-          indicatorStyle={preferences.indicatorStyle}
-          fileHeaders={false}
-          isEmptyFile={false}
-        />
-      </DiffContentFrame>
-    </div>
+    <DiffContentFrame
+      sizing="content"
+      banner={null}
+      scrollContainerRef={null}
+      onScroll={null}
+      fileIdentity={null}
+    >
+      <DiffContentPrimitive
+        patch={patch}
+        cacheScope={props.diffId}
+        mode="unified"
+        wordWrap={false}
+        backgrounds={preferences.backgrounds}
+        lineNumbers={lineNumbers}
+        indicatorStyle={preferences.indicatorStyle}
+        fileHeaders={false}
+        isEmptyFile={false}
+      />
+    </DiffContentFrame>
   );
 }

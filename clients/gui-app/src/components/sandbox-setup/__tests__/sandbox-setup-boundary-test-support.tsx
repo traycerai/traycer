@@ -52,6 +52,8 @@ const state = vi.hoisted(() => ({
     | "hung"
     | "wire",
   writeReply: "ok" as "ok" | "route-missing",
+  /** The version an accepted "Use this version" saves. */
+  savedVersionId: "",
   rebuilds: [] as Array<{ readonly approvalNumber: number }>,
   logPages: new Map<string | null, SandboxSetupBuildLogPage>(),
   logReadGates: new Map<
@@ -181,7 +183,10 @@ vi.mock("@/hooks/host/use-host-query", () => ({
   }),
 }));
 
-vi.mock("@/components/diff/diff-content-primitive", () => ({
+vi.mock("@/components/diff/diff-content-primitive", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/diff/diff-content-primitive")
+  >()),
   DiffContentPrimitive: (props: {
     readonly cacheScope: string;
     readonly patch: string;
@@ -404,7 +409,19 @@ export function makeAuth(cloud: EnvironmentCloud) {
     ) => {
       state.selectedBuilds.push({ environmentId, buildId, turnOnCount });
       notifyCallListeners();
-      return Promise.resolve({ kind: state.writeReply });
+      return Promise.resolve(
+        state.writeReply === "ok"
+          ? {
+              kind: state.writeReply,
+              value: {
+                os: "linux" as const,
+                turnOnCount,
+                approvalNumber: 4,
+                versionId: state.savedVersionId,
+              },
+            }
+          : { kind: state.writeReply },
+      );
     },
   };
 }
@@ -438,6 +455,15 @@ export function renderSettings(client: QueryClient) {
 }
 
 export type PlatformLabel = "Linux" | "Windows";
+
+/** Opens History and the builds of the version it shows first, the newest. */
+export async function openHistoryBuilds(): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByRole("button", { name: "History" }));
+  fireEvent.mouseDown(screen.getByRole("tab", { name: /^Builds/ }), {
+    button: 0,
+  });
+  return screen.getByRole("tabpanel", { name: /^Builds/ });
+}
 
 export function scriptEditor(label: PlatformLabel): HTMLElement {
   return screen.getByRole("textbox", { name: `Setup script (${label})` });
@@ -737,6 +763,7 @@ export function installSandboxSetupHooks(): void {
     state.buildListCalls.length = 0;
     state.buildsReply = "ok";
     state.writeReply = "ok";
+    state.savedVersionId = "55555555-1111-4111-8111-111111111111";
     state.rebuilds.length = 0;
     state.logPages.clear();
     state.logReadGates.clear();
