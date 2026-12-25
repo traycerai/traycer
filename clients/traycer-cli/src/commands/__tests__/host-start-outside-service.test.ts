@@ -99,8 +99,8 @@ describe("`traycer host start` on a sandbox", () => {
     expect(seen.serviceStarts).toEqual([]);
   });
 
-  it.each(["--transition-id", "--probe-nonce"])(
-    "refuses a probe that carries only %s, and starts no service for it",
+  it.each(["--transition-id", "--probe-nonce", "--adoption-nonce"])(
+    "refuses a start that carries only %s, and starts no service for it",
     async (flag) => {
       await expect(hostStart([flag, "value-1"])).rejects.toMatchObject({
         code: CLI_ERROR_CODES.INVALID_ARGUMENT,
