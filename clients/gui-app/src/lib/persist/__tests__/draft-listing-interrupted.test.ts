@@ -84,6 +84,71 @@ it("does not land a composer row when a Clear is accepted while its image is rea
   expect(landedIds(renderer)).toEqual(["listed-0"]);
 });
 
+type ImagelessKind = "new-chat" | "interview";
+
+/**
+ * Lists a composer row with an image and then a `kind` row without one, and
+ * answers whether the second landed. With `clear`, main accepts a Clear during
+ * the image read, which this window has not heard of.
+ */
+async function landsAfterImageRead(
+  kind: ImagelessKind,
+  clear: boolean,
+): Promise<boolean> {
+  const { renderer, bridge } = await openWindow();
+  const [composer] = await listedRows("composer", 1);
+  const { newChatDocument, interviewDocument } =
+    await import("@/lib/drafts/__tests__/draft-listing-test-support");
+  const { useNewConversationModalStore } =
+    await import("@/stores/epics/new-conversation-modal-store");
+  const draftId = "listed-imageless";
+  const imageless = {
+    ...(kind === "new-chat"
+      ? newChatDocument(draftId, 1, "task")
+      : interviewDocument(
+          draftId,
+          1,
+          { epicId: "task", chatId: "interviewed-chat" },
+          "block-1",
+        )),
+    ownerHostId: composer.ownerHostId,
+    adoption: composer.adoption,
+  };
+  const accepted = bridge.currentClearRevision() + 1;
+  let imageReads = 0;
+  const host = connect(renderer, [withImage(composer), imageless], () => {
+    imageReads += 1;
+    if (clear)
+      vi.spyOn(bridge, "currentClearRevision").mockReturnValue(accepted);
+    return Promise.reject(new Error("no such blob"));
+  });
+
+  // Returns once the first listing is over.
+  await host.session.refresh();
+
+  expect(imageReads).toBeGreaterThan(0);
+  return kind === "new-chat"
+    ? useNewConversationModalStore.getState().draftPatchesByEpicId.task
+        ?.draftId === draftId
+    : JSON.stringify(
+        renderer.interview.useInterviewDraftStore.getState().draftsByAddress,
+      ).includes(draftId);
+}
+
+it.each(["new-chat", "interview"] as const)(
+  "lands a listed %s row that follows a composer row's image read",
+  async (kind) => {
+    expect(await landsAfterImageRead(kind, false)).toBe(true);
+  },
+);
+
+it.each(["new-chat", "interview"] as const)(
+  "does not land a listed %s row when a Clear is accepted during an earlier row's image read",
+  async (kind) => {
+    expect(await landsAfterImageRead(kind, true)).toBe(false);
+  },
+);
+
 it("does not acknowledge an unsynced landing edit whose draft main retired", async () => {
   const { renderer } = await openWindow();
   const rows = await listedRows("landing", 3);

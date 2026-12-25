@@ -1656,6 +1656,23 @@ function dispatchAppliedHostDocument(
   return applyNewChatHostDocumentForOwner(document, sessionOwner);
 }
 
+/**
+ * Chat-composer and landing rows of a listing ask main again when they install
+ * with the rows around them. Every other document is written right after these
+ * checks, so they ask main.
+ */
+function checksBeforeDispatch(
+  document: DraftDocument,
+  { queue, stillCurrent }: HostDocumentApplyContext,
+): Pick<ListingRowContext, "admitted" | "stillCurrent"> {
+  if (
+    queue === null ||
+    (document.kind !== "chat-composer" && document.kind !== "landing")
+  )
+    return { admitted: null, stillCurrent };
+  return { admitted: queue.admitted, stillCurrent: queue.stillHeld };
+}
+
 async function applyHeldHostDocument(
   document: DraftDocument,
   context: HostDocumentApplyContext,
@@ -1691,14 +1708,12 @@ async function applyHeldHostDocument(
   if (prefetched === "abandoned") return false;
   // A stash row WAS converted into a landing draft, so its hashes are rooted.
   if (prefetched === "ingested") return true;
+  const last = checksBeforeDispatch(document, context);
   if (
-    applyWasAbandoned(
-      queue === null ? stillCurrent : queue.stillHeld,
-      document,
-    ) ||
+    applyWasAbandoned(last.stillCurrent, document) ||
     sessionOwner === null ||
     currentDraftBlobOwnerId() !== sessionOwner ||
-    rejectRetiredDraftDocument(document, admitted)
+    rejectRetiredDraftDocument(document, last.admitted)
   ) {
     return false;
   }
@@ -1811,6 +1826,8 @@ function installLandingTurn(rows: ReadonlyArray<WaitingLandingRow>): void {
       } else if (row.document.supersedes === null) {
         plain.push(row);
       } else {
+        // The rows after these writes ask again.
+        answers.clear();
         installPlain();
         row.settle(
           installLandingSuccessor(row.document, row.document.supersedes),

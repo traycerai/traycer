@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { harness } from "./mirrored-draft-delivery.fixture";
 import {
   afterBatch,
   connect,
@@ -48,3 +49,25 @@ it.each(["composer", "landing"] as const)(
     expect(landedIds(renderer)).toEqual(["listed-0", "listed-2"]);
   },
 );
+
+it("asks main again for the landing rows after a successor's writes", async () => {
+  const { renderer, bridge } = await openWindow();
+  const [first, second, third] = await listedRows("landing", 3);
+  // A successor installs between the plain rows, so the first is written alone.
+  const successor = { ...second, supersedes: "superseded-draft" };
+  const accepted = bridge.currentClearRevision() + 1;
+  const unsubscribe = renderer.landingDrafts.useLandingDraftStore.subscribe(
+    ({ drafts }) => {
+      if (!drafts.some((draft) => draft.id === first.draftId)) return;
+      unsubscribe();
+      vi.spyOn(bridge, "currentClearRevision").mockReturnValue(accepted);
+    },
+  );
+  harness.cleanup.push(unsubscribe);
+  const host = connect(renderer, [first, successor, third], noBlobs);
+
+  await host.session.refresh();
+
+  expect(landedIds(renderer)).toContain(first.draftId);
+  expect(landedIds(renderer)).not.toContain(third.draftId);
+});
