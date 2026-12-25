@@ -603,7 +603,7 @@ function channelLocks(props: ChannelSectionProps) {
   return {
     sandboxRemoved,
     /**
-     * Holds a service's tile. Slack's row and the Connectors page say who can
+     * Holds a service's tile. Its own row or the Connectors page says who can
      * connect it to somebody who can't.
      */
     addLocked,
@@ -673,6 +673,7 @@ function ChannelList(
     hostId: props.hostId,
     mentions,
     disabled: props.disabled,
+    addLocked,
     locked,
     removeLocked,
     sandboxRemoved,

@@ -26,6 +26,8 @@ export interface LinearChannelArgs {
   readonly mentions: BotMentionsForm;
   /** The window holds every control. */
   readonly disabled: boolean;
+  /** Linear can't be asked for here, not even to learn who can connect it. */
+  readonly addLocked: boolean;
   /** Nothing here can be changed. */
   readonly locked: boolean;
   /** Not even the bot's place in Linear can be taken away. */
