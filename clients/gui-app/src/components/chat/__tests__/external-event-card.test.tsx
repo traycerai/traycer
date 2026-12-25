@@ -2,6 +2,7 @@ import "../../../../__tests__/test-browser-apis";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { triedEventContent } from "@traycer/protocol/host/courier/tried-event";
 import type { ExternalEvent } from "@/components/chat/external-sender-label";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import {
@@ -11,9 +12,11 @@ import {
 import { queryMountedChatFindUnit } from "@/components/chat/chat-find-highlighter";
 import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
 import { PLAIN_FIND_RENDERING } from "./chat-find-rendering-fixture";
+import { tryEventPrompt } from "@/components/chat/segments/past-events";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { CourierThreadContext } from "@/components/courier/courier-thread-context";
+import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import { LayoutOverrideContext } from "@/lib/layout-overrides";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { formatAbsoluteDateTime, formatClockTime } from "@/lib/relative-time";
@@ -25,6 +28,11 @@ import {
   render,
   SENT_AT,
 } from "./chat-message-user-body-fixtures";
+import {
+  INCIDENT,
+  incidentMessage,
+  recentIncidents,
+} from "./incident-fixtures";
 
 const openLink = vi.hoisted(() => vi.fn<OpenLink>(() => Promise.resolve()));
 
@@ -103,6 +111,16 @@ function draw(message: ChatMessageModel): void {
   render(
     <TooltipProvider>
       <UserMessageBody actions={null} message={message} />
+    </TooltipProvider>,
+  );
+}
+
+function drawInBotChat(message: ChatMessageModel): void {
+  render(
+    <TooltipProvider>
+      <ChatTitleKindContext value="bot">
+        <UserMessageBody actions={null} message={message} />
+      </ChatTitleKindContext>
     </TooltipProvider>,
   );
 }
@@ -260,6 +278,58 @@ describe("<UserMessageBody /> on an event a trigger brought", () => {
   });
 });
 
+describe("<UserMessageBody /> on a PagerDuty incident", () => {
+  const FACTS = `Incident triggered · ${courierClockLabel(SENT_AT)} · High · checkout-api`;
+
+  it.each([
+    { view: "the Detailed view", bubbles: false },
+    { view: "a bot's conversation", bubbles: true },
+  ])("gives its time once, among the facts, in $view", ({ bubbles }) => {
+    drawStamped(incidentMessage(1, SENT_AT, INCIDENT), {
+      bubbles,
+      hidden: false,
+    });
+
+    screen.getByText(INCIDENT.title);
+    screen.getByText(FACTS);
+    expect(screen.queryByTestId("chat-message-timestamp")).toBeNull();
+    expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+  });
+
+  it("opens the incident, and names no trigger in the bot's own chat", () => {
+    drawInBotChat(incidentMessage(1, SENT_AT, INCIDENT));
+
+    fireEvent.click(screen.getByRole("button", { name: "Open in PagerDuty" }));
+
+    expect(openLink).toHaveBeenCalledExactlyOnceWith(
+      INCIDENT.url,
+      "markdown",
+      expect.anything(),
+    );
+    expect(screen.queryByText(/^Trigger/)).toBeNull();
+  });
+
+  it("draws the past incident a person's message has the bot try, in place of its words", () => {
+    const [incident] = recentIncidents(Date.now()).events;
+    const tried = { ...incident, provider: "pagerduty" };
+    const words = tryEventPrompt(tried);
+    drawInBotChat({
+      ...plainUserMessage(words),
+      structuredContent: triedEventContent(tried, words),
+    });
+
+    screen.getByRole("group", { name: "Trying a past incident" });
+    screen.getByText("Payments webhook retries");
+    screen.getByText(
+      `Trying a past incident · Yesterday ${courierClockLabel(incident.at)} · High · payments`,
+    );
+    expect(screen.queryByText("page nobody", { exact: false })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Open in PagerDuty" }));
+    expect(openLink.mock.calls[0]?.[0]).toBe(incident.url);
+  });
+});
+
 describe("<UserMessageBody /> on one message about several events", () => {
   const LATER = new Date(2026, 11, 25, 11, 40).getTime();
   const NEXT_DAY = new Date(2026, 11, 26, 11, 40).getTime();
@@ -341,6 +411,10 @@ describe("<UserMessageBody /> on one message about several events", () => {
     "https://evil.example/acme.sentry.io",
     "http://acme.sentry.io/issues/1",
     "https://a.b.sentry.io/x",
+    "http://acme.pagerduty.com/incidents/Q1",
+    "https://acme.pagerduty.com.evil.example/incidents/Q1",
+    "https://evilpagerduty.com/incidents/Q1",
+    "https://acme@evil.example/pagerduty.com",
     `${REFUSED_URL} was seen again`,
   ])("makes no link where a line ends on %s", (ending) => {
     const line = `CHECKOUT-43 · Error · Payment was refused ${ending}`;
@@ -350,8 +424,12 @@ describe("<UserMessageBody /> on one message about several events", () => {
     expect(screen.queryByRole("link")).toBeNull();
   });
 
-  it("links an address on sentry.io itself", () => {
-    const address = "https://sentry.io/organizations/acme/issues/43/";
+  it.each([
+    "https://sentry.io/organizations/acme/issues/43/",
+    "https://pagerduty.com/incidents/Q1",
+    "https://acme.pagerduty.com/incidents/Q1",
+    "https://acme.eu.pagerduty.com/incidents/Q1",
+  ])("links %s at the end of a line", (address) => {
     drawOpened([`CHECKOUT-43 · Error · Payment was refused ${address}`]);
 
     expect(screen.getByRole("link").getAttribute("href")).toBe(address);

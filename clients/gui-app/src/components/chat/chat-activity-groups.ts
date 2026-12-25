@@ -10,6 +10,7 @@ import {
   isKnownInterviewDisplayToolName,
   toolUseIdFromInterviewBlockId,
 } from "@traycer/protocol/host/agent/gui/interview-tools";
+import { pastEventsOf } from "@/components/chat/segments/past-events";
 import { drawnConnectorLine } from "@/components/courier/courier-connector-lines";
 import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { filePathFromInputDetail } from "@/lib/segment-summary";
@@ -592,11 +593,15 @@ function isProposalCard(segment: ToolSegment): boolean {
 
 /**
  * A card the host wrote itself rather than a call the agent made: a proposal
- * or a changed skill (whose card is the change's only mark). None folds into
- * "Used N tools".
+ * or a changed skill (whose card is the change's only mark), or past events
+ * the person can have the bot try. None folds into "Used N tools".
  */
 function isHostMadeCard(segment: ToolSegment): boolean {
-  return isProposalCard(segment) || segment.skillChange !== undefined;
+  return (
+    isProposalCard(segment) ||
+    segment.skillChange !== undefined ||
+    pastEventsOf(segment) !== null
+  );
 }
 
 /**
