@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type {
   DiscordBot,
   DiscordBotAdd,
@@ -25,6 +26,8 @@ export interface DiscordAddRequest {
   readonly bot: ConnectorBotKey;
   /** The bot's name in Traycer, which Discord's page shows. */
   readonly botName: string;
+  /** The look a list gave, for a bot whose task is not open; else undefined. */
+  readonly listed: ChatAppearance | null | undefined;
   /** Null: the person picks a server on Discord's page. */
   readonly server: Pick<DiscordServer, "serverId" | "name"> | null;
   /** The row it has already, or its wait for one. Null for a new one. */
@@ -122,7 +125,10 @@ export function useDiscordConnect(
     const started: DiscordWork = { kind: "add", state: "sending", request };
     begin(started);
     const answer: DiscordBotAddResponse | null = await adding
-      .mutateAsync({ ...request.bot, ...target, name: request.name })
+      .mutateAsync({
+        write: { ...request.bot, ...target, name: request.name },
+        listed: request.listed,
+      })
       .catch(() => null);
     if (answer?.kind === "install_needed" && !returned) {
       const { install, waitingId } = answer;
@@ -141,12 +147,15 @@ export function useDiscordConnect(
         // One that doesn't come back says so in its own row.
         await adding
           .mutateAsync({
-            taskId,
-            botOwnerKey,
-            botChatId,
-            serverId: answer.serverId,
-            waitingId: null,
-            name: nameToKeep(other),
+            write: {
+              taskId,
+              botOwnerKey,
+              botChatId,
+              serverId: answer.serverId,
+              waitingId: null,
+              name: nameToKeep(other),
+            },
+            listed: other.appearance ?? null,
           })
           .catch(() => null);
       }
@@ -249,6 +258,7 @@ export function useDiscordConnect(
         {
           bot: { taskId, botOwnerKey, botChatId },
           botName: title,
+          listed: first.appearance ?? null,
           server,
           rowId: id,
           name: nameToKeep(first),

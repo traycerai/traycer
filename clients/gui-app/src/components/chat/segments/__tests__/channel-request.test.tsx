@@ -20,6 +20,7 @@ import type {
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { BotDiscordWorld } from "@/__tests__/browser/bot-discord-world";
+import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import {
   recordNegotiatedHostMethods,
@@ -44,6 +45,7 @@ import {
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
 import {
+  opsOf,
   signIn,
   signOut,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
@@ -738,6 +740,30 @@ describe("a request to add the bot to a Discord server", () => {
       expect.objectContaining({ botChatId: BOT_ID, serverId: ACME.id }),
     ]);
     expect(discordPage.starts).toEqual([]);
+  });
+
+  it("stores the bot's picture before Allow adds it", async () => {
+    const server = discordServer("known");
+    const gate = Promise.withResolvers<void>();
+    server.base.state.pictureUpdateGate = gate.promise;
+    mount(server, asksFor(ACME), CONVERSATION);
+    await waitFor(() => expect(button("Allow").disabled).toBe(false));
+
+    fireEvent.click(button("Allow"));
+
+    await waitFor(() =>
+      expect(opsOf(server.base, "picture.update")).toHaveLength(1),
+    );
+    expect(opsOf(server.base, "picture.stage")).toMatchObject([
+      {
+        upload: { botChatId: BOT_ID, source: await botPictureSourceOf(null) },
+      },
+    ]);
+    expect(adds(server)).toEqual([]);
+    act(() => gate.resolve());
+
+    await screen.findByText("Added to Discord");
+    expect(adds(server)).toHaveLength(1);
   });
 
   it("still asks for one server where the bot is in another", async () => {

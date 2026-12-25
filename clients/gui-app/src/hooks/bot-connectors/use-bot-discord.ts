@@ -8,6 +8,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type {
   DiscordBotAdd,
   DiscordBotAddResponse,
@@ -23,6 +24,7 @@ import {
   useReadOnFocus,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { sendConnectPicture } from "@/hooks/bot-connectors/bot-picture-upload";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
@@ -143,21 +145,35 @@ function botOf(write: ConnectorBotKey): ConnectorBotKey {
   return { taskId, botOwnerKey, botChatId };
 }
 
-/** `POST add`. Settles once the lists show the bot in its server. */
+/** An add, with the look its picture is drawn from if its task is not open. */
+interface DiscordAddCall {
+  readonly write: DiscordBotAdd;
+  readonly listed: ChatAppearance | null | undefined;
+}
+
+/**
+ * `POST add`, after the bot's picture, so its first post carries it. Settles
+ * once the lists show the bot in its server.
+ */
 export function useDiscordAdd(
   environmentId: string | null,
-): UseMutationResult<DiscordBotAddResponse, Error, DiscordBotAdd> {
+): UseMutationResult<DiscordBotAddResponse, Error, DiscordAddCall> {
   const viewer = useBotConnectorViewer();
   const queryClient = useQueryClient();
   return usePressCapturedMutation<
     DiscordBotAddResponse,
     Error,
-    DiscordBotAdd,
+    DiscordAddCall,
     PressedDiscord
   >(() => ({ queryClient, viewer }), {
     mutationKey: botConnectorMutationKeys.writeDiscord(viewer, environmentId),
-    mutationFn: async (write, pressed) => {
+    mutationFn: async ({ write, listed }, pressed) => {
       const refresh = (): Promise<void> => refreshAfter(pressed, botOf(write));
+      await sendConnectPicture({
+        viewer: pressed.viewer,
+        bot: botOf(write),
+        listed,
+      });
       const added = await sendBotConnectorRead(pressed.viewer, {
         op: "discord.add",
         write,
