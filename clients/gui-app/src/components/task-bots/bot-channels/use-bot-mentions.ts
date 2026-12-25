@@ -46,6 +46,8 @@ export interface BotMentionsForm {
   readonly installed: readonly MentionService[];
   /** The server answers Discord and Teams, connected or not. */
   readonly answersChats: boolean;
+  /** False for a bot's owner who may not change what it is connected to. */
+  readonly canEdit: boolean;
   readonly active: MentionService | null;
   readonly names: MentionNames;
   readonly failed: boolean;
@@ -111,6 +113,16 @@ function readServices(
   return { rows: stands ? stored : [], lastKnown: stored ?? [] };
 }
 
+/** What the answer says for the whole tab. Until it is here, nothing is refused. */
+function factsOf(
+  listing: MentionListing | undefined,
+): Pick<BotMentionsForm, "answersChats" | "canEdit"> {
+  return {
+    answersChats: Boolean(listing?.chatMentions),
+    canEdit: listing?.canEdit !== false,
+  };
+}
+
 /** What the server says about the bot's mentions, as stored. */
 export function useMentionReads(bot: ConnectorBotKey) {
   const viewer = useBotConnectorViewer();
@@ -132,9 +144,20 @@ export function useMentionReads(bot: ConnectorBotKey) {
       enabled: viewer.ready && supported,
       retry: retryBotConnectorRead,
       queryFn: async (): Promise<MentionListing> => {
-        const { mentions, gitlabProjects, chatMentions, gitlabConnected } =
-          await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
-        return { mentions, gitlabProjects, chatMentions, gitlabConnected };
+        const {
+          mentions,
+          gitlabProjects,
+          chatMentions,
+          gitlabConnected,
+          canEdit,
+        } = await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
+        return {
+          mentions,
+          gitlabProjects,
+          chatMentions,
+          gitlabConnected,
+          canEdit,
+        };
       },
     }),
   );
@@ -157,7 +180,7 @@ export function useMentionReads(bot: ConnectorBotKey) {
     queryKey,
     stamp,
     failed,
-    answersChats: Boolean(mentions.data?.chatMentions),
+    facts: factsOf(mentions.data),
     notFound: isBotConnectorNotFound(descriptors.error ?? mentions.error),
     pending,
     live:
@@ -241,7 +264,7 @@ export function useBotMentions(
     queryKey,
     stamp,
     failed,
-    answersChats,
+    facts,
     notFound,
     pending,
     live,
@@ -425,7 +448,7 @@ export function useBotMentions(
   return {
     services,
     installed,
-    answersChats,
+    ...facts,
     active,
     names,
     failed,

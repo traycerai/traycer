@@ -270,7 +270,7 @@ function SetPlaces(
     readonly onAll: () => void;
   },
 ): ReactNode {
-  const { bot, provider, locked } = props;
+  const { bot, provider } = props;
   const read = useBotSetPlacesQuery(bot, provider, true);
   useRefetchOnWindowFocus(read.refetch);
   const page = read.data;
@@ -283,6 +283,7 @@ function SetPlaces(
       />
     );
   const rows = [...page.places, ...page.threads];
+  const locked = props.locked || page.canEdit === false;
   const everything = [
     counted(page.counts.places, "channel", "channels") ?? [],
     counted(page.counts.threads, "thread", "threads") ?? [],
@@ -331,7 +332,7 @@ function SetPlaces(
 }
 
 function AllPlaces(props: PlacesProps): ReactNode {
-  const { bot, provider, locked } = props;
+  const { bot, provider } = props;
   const [search, setSearch] = useState("");
   const read = useBotAllPlacesQuery(bot, provider);
   useRefetchOnWindowFocus(read.refetch);
@@ -344,6 +345,7 @@ function AllPlaces(props: PlacesProps): ReactNode {
       />
     );
   const { pages } = read.data;
+  const locked = props.locked || pages[0].canEdit === false;
   const text = search.trim().toLowerCase();
   const found = (row: ConnectorPlaceRow): boolean =>
     rowName(row).toLowerCase().includes(text) ||

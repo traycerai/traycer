@@ -81,7 +81,7 @@ export function persistedCompaction(
   };
 }
 
-function assistantWith(block: ContentBlock): Message {
+function assistantWith(block: ContentBlock, imageResolutions: []): Message {
   return {
     role: "assistant",
     messageId: "turn-1",
@@ -94,7 +94,27 @@ function assistantWith(block: ContentBlock): Message {
     reasoningEffort: null,
     serviceTier: null,
     envCredentialVar: null,
-    imageResolutions: [],
+    imageResolutions,
+  };
+}
+
+/** The mapper over one assistant row, which `redraw` hands the block's next copy. */
+export function renderBlock(persisted: Record<string, unknown>) {
+  // One list for every copy, as a live turn keeps: a new one redraws the row.
+  const images: [] = [];
+  const valueOf = (record: Record<string, unknown>): RenderedMessagesInput => ({
+    ...CANONICAL_INPUT,
+    messages: [assistantWith(contentBlockSchema.parse(record), images)],
+  });
+  const { result, rerender } = renderHook(
+    ({ value }: { value: RenderedMessagesInput }) =>
+      useRenderedMessages(value, DISPLAY_CONTEXT),
+    { initialProps: { value: valueOf(persisted) } },
+  );
+  return {
+    result,
+    redraw: (next: Record<string, unknown>) =>
+      rerender({ value: valueOf(next) }),
   };
 }
 
@@ -102,17 +122,7 @@ function assistantWith(block: ContentBlock): Message {
 export function renderedCompactionMessages(
   persisted: Record<string, unknown>,
 ): ReadonlyArray<ChatMessageModel> {
-  const block = contentBlockSchema.parse(persisted);
-  const { result } = renderHook(
-    ({ value }: { value: RenderedMessagesInput }) =>
-      useRenderedMessages(value, DISPLAY_CONTEXT),
-    {
-      initialProps: {
-        value: { ...CANONICAL_INPUT, messages: [assistantWith(block)] },
-      },
-    },
-  );
-  return result.current;
+  return renderBlock(persisted).result.current;
 }
 
 export type CompactionSegmentValue = Extract<

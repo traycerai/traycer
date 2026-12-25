@@ -1,8 +1,11 @@
 import type { ReactNode } from "react";
 import { openBotTab } from "@/components/task-bots/bot-settings-dialog-store";
 import { JiraRowInChat } from "./jira-service-row";
-import type { ServiceRowProps } from "./service-row-view";
-import { SlackRowInChat } from "./slack-service-row";
+import type {
+  ServiceRequestReaderProps,
+  ServiceRowProps,
+} from "./service-row-view";
+import { SlackRequestReader, SlackRowInChat } from "./slack-service-row";
 
 /**
  * Where a chat service hands over its own row, by its id in the catalogue: for
@@ -20,6 +23,19 @@ export function ServiceRowFor(
       return <JiraRowInChat {...row} />;
     default:
       return <ChannelsServiceRow {...row} />;
+  }
+}
+
+/** What a request to add the bot says to somebody who can't change the bot. */
+export function ServiceRequestReader(
+  props: ServiceRequestReaderProps & { readonly catalogueId: string },
+): ReactNode {
+  const { catalogueId, ...reader } = props;
+  switch (catalogueId) {
+    case "slack":
+      return <SlackRequestReader {...reader} />;
+    default:
+      return reader.children(null);
   }
 }
 

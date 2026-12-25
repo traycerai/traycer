@@ -483,6 +483,28 @@ describe("picking a level", () => {
     expect(levelOf("#eng").hasAttribute("disabled")).toBe(true);
     expect(screen.queryByRole("option")).toBeNull();
   });
+
+  it("shows the levels, unopenable, to an owner the server keeps from them", async () => {
+    const server = slackServer([ENG]);
+    const refused = placesPage({
+      ...server.state.places,
+      canEdit: false,
+    });
+    server.state.places = refused;
+    server.state.allPlaces = { root: refused };
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    const panel = await loadedPanel(user);
+
+    expect(levelOf("#eng").textContent).toBe("Everything");
+    expect(levelOf("#eng").hasAttribute("disabled")).toBe(true);
+
+    await user.click(
+      within(panel).getByRole("button", { name: "5 channels, 12 threads" }),
+    );
+    await within(panel).findByRole("list", { name: "Channels" });
+    expect(levelOf("#eng").hasAttribute("disabled")).toBe(true);
+  });
 });
 
 describe("every channel and thread", () => {

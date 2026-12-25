@@ -202,6 +202,7 @@ function host(options: {
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     connectorReturns: null,
     fileSave: null,
     canCopyImages: true,

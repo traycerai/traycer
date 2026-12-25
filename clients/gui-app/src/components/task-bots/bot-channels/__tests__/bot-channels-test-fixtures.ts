@@ -7,8 +7,6 @@ import type {
   BotConnectorSettingsFailure,
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
-  BotWebhook,
-  IssuedBotWebhook,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type {
   ConnectorBotAudienceResponse,
@@ -55,6 +53,11 @@ import {
 } from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import { MarkTask } from "@/components/task-bots/__tests__/mark-task";
 import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
+import {
+  answerWebhookRequest,
+  webhookServer,
+  type WebhookServer,
+} from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
 import {
   sameSignIn,
   type BotConnectorSettingsClient,
@@ -295,6 +298,8 @@ interface ServerState extends PlacesState {
   chatMentions: ConnectorChatMention[] | null;
   /** Every connected GitLab project; null is a server that cannot list them. */
   gitlabConnected: ConnectorGitlabConnected[] | null;
+  /** False for a bot's owner who may not change what it is connected to. */
+  canEditMentions: boolean;
   mentionsFailure: BotConnectorSettingsFailure | null;
   mentionsUpdateFailure: BotConnectorSettingsFailure | null;
   mentionName: ConnectorMentionNameResponse;
@@ -304,11 +309,8 @@ interface ServerState extends PlacesState {
   mentionNameFailureByInstall: Partial<
     Record<string, BotConnectorSettingsFailure>
   >;
-  webhook: BotWebhook | null;
-  webhookFailure: BotConnectorSettingsFailure | null;
-  /** Only the next create may return this synthetic issue. */
-  nextWebhook: IssuedBotWebhook | null;
-  webhookWriteGate: Promise<void> | null;
+  /** The bot's webhooks, and how their calls are answered. */
+  webhooks: WebhookServer;
   /** The picture the bot's settings name; `updatedAt` is the settings version. */
   picture: ConnectorBotPictureResponse;
   /** Fails each picture.get with this. */
@@ -766,43 +768,6 @@ function answerWhoCanMessage(
   }
 }
 
-/** The webhook lifecycle changes both the bot's address and its advertised install. */
-function setWebhook(state: ServerState, address: BotWebhook | null): void {
-  state.webhook = address;
-  const installs =
-    address === null
-      ? []
-      : [{ installKey: address.installKey, accountDisplayName: null }];
-  state.descriptors = state.descriptors.map((descriptor) =>
-    descriptor.provider === "webhook"
-      ? { ...descriptor, installs }
-      : descriptor,
-  );
-}
-
-function answerWebhook(
-  state: ServerState,
-  op: "webhook.get" | "webhook.create" | "webhook.remove",
-): BotConnectorSettingsResult {
-  if (op === "webhook.get") {
-    return (
-      state.webhookFailure ?? {
-        kind: "ok",
-        answer: { op, webhook: state.webhook },
-      }
-    );
-  }
-  if (op === "webhook.remove") {
-    setWebhook(state, null);
-    return { kind: "ok", answer: { op } };
-  }
-  const issued = state.nextWebhook;
-  if (issued === null) return { kind: "unavailable" };
-  state.nextWebhook = null;
-  setWebhook(state, { installKey: issued.installKey, url: issued.url });
-  return { kind: "ok", answer: { op, webhook: issued } };
-}
-
 /** The trigger descriptors the server lists, unless told to fail. */
 function answerDescriptors(state: ServerState): BotConnectorSettingsResult {
   return (
@@ -990,6 +955,7 @@ function answerMentions(
             gitlabProjects: state.gitlabProjects,
             chatMentions: state.chatMentions,
             gitlabConnected: state.gitlabConnected,
+            canEdit: state.canEditMentions,
           },
         }
       );
@@ -1083,19 +1049,6 @@ function isMentionSettingsRequest(
     request.op === "mention-name.get" ||
     request.op === "mention-name.check" ||
     request.op === "mention-name.update"
-  );
-}
-
-function isWebhookRequest(
-  request: BotConnectorSettingsRequest,
-): request is Extract<
-  BotConnectorSettingsRequest,
-  { op: "webhook.get" | "webhook.create" | "webhook.remove" }
-> {
-  return (
-    request.op === "webhook.get" ||
-    request.op === "webhook.create" ||
-    request.op === "webhook.remove"
   );
 }
 
@@ -1224,7 +1177,6 @@ function answerSettings(
   if (isMentionSettingsRequest(request)) return answerMentions(state, request);
   if (isWhoCanMessageRequest(request))
     return answerWhoCanMessage(state, request);
-  if (isWebhookRequest(request)) return answerWebhook(state, request.op);
   if (isPlacesRequest(request)) return answerPlaces(state, request);
   return { kind: "unavailable" };
 }
@@ -1291,6 +1243,7 @@ export function createServer(init: Partial<ServerState>): Server {
     gitlabProjects: null,
     chatMentions: null,
     gitlabConnected: null,
+    canEditMentions: true,
     mentionsFailure: null,
     mentionsUpdateFailure: null,
     mentionName: {
@@ -1304,10 +1257,7 @@ export function createServer(init: Partial<ServerState>): Server {
     mentionNameUpdateFailure: null,
     mentionNameByInstall: {},
     mentionNameFailureByInstall: {},
-    webhook: null,
-    webhookFailure: null,
-    nextWebhook: null,
-    webhookWriteGate: null,
+    webhooks: webhookServer([]),
     picture: {
       pictureId: null,
       pictureUrl: null,
@@ -1349,6 +1299,8 @@ export function createServer(init: Partial<ServerState>): Server {
     requests.push(request);
     const jira = state.jiraApp(request);
     if (jira !== null) return jira;
+    const webhook = answerWebhookRequest(state.webhooks, request);
+    if (webhook !== null) return webhook;
     if (request.op === "bindings.list") {
       // The answer is what the server held when the read was asked.
       const asked = answer(request);
@@ -1420,9 +1372,6 @@ function gateFor(
   request: BotConnectorSettingsRequest,
 ): Promise<void> | null {
   switch (request.op) {
-    case "webhook.create":
-    case "webhook.remove":
-      return state.webhookWriteGate;
     case "descriptors.list":
       return state.descriptorsGate;
     case "options.list":

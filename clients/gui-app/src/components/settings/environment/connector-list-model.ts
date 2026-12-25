@@ -734,6 +734,18 @@ export function connectorBots(
   return bots.length === 0 ? null : bots;
 }
 
+/** Whether the bots were read, and none uses it. */
+export function hasNoBots(
+  service: EnvironmentConnectorSummary | undefined,
+  usage: ConnectorUsageRead,
+): boolean {
+  return (
+    service !== undefined &&
+    usage !== "loading" &&
+    connectorUsageBots(service, usage)?.length === 0
+  );
+}
+
 /** Whether a GitHub account's tools can be listed and switched. */
 export function hasGithubTools(server: ConfigurationConnectorServer): boolean {
   const { item, managedGithub } = server;

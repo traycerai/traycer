@@ -10,7 +10,10 @@ import {
 import { useOpenLink } from "@/lib/links/open-link";
 import { useConfigurationIsPersonal } from "./configuration-source";
 import { canConnectTools, type ConnectorListing } from "./connector-list-model";
-import type { ConnectorMenuItem } from "./connector-list-row";
+import type {
+  ConnectorMenuEntry,
+  ConnectorMenuItem,
+} from "./connector-list-row";
 import { jiraBotsOf } from "./connector-selection";
 import { useConfigurationName } from "./mcp-servers-model";
 
@@ -23,8 +26,8 @@ export function useJiraBotsMenu(
     /** Starts today's sign-in, for the tools alone. */
     readonly onPress: (listing: ConnectorListing, opener: HTMLElement) => void;
   },
-  items: readonly ConnectorMenuItem[],
-): readonly ConnectorMenuItem[] {
+  items: readonly ConnectorMenuEntry[],
+): readonly ConnectorMenuEntry[] {
   const openLink = useOpenLink();
   const personal = useConfigurationIsPersonal();
   const team = useConfigurationName();

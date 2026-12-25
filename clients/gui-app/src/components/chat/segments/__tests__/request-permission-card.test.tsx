@@ -21,6 +21,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   chatTranscriptJumpKey,
@@ -85,6 +86,7 @@ afterEach(() => {
   resetNegotiatedManifests();
   session.handle.dispose();
   mockSession.handle = null;
+  useAuthStore.setState({ profile: null });
   vi.useRealTimers();
 });
 
@@ -210,6 +212,36 @@ describe("RequestPermissionCard open", () => {
 
     expect(screen.getByText("Run this command?")).toBeDefined();
     expect(screen.getAllByText(command)).toHaveLength(1);
+  });
+
+  it("heads a bot post with its question, shows what it sends below, and keeps Full input", () => {
+    const request = permissionRequest("post-open", {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    const stamp = stampOf(request.id, null, null);
+    render(
+      cardOf(stamp, {
+        id: "approval-block",
+        kind: "approval",
+        toolName: "mcp__traycer_a2a__traycer_post",
+        description: "Post in #run-4?\n\nDeployed.",
+        inputSummary: null,
+        inputDetail: {
+          kind: "fields",
+          entries: [
+            { key: "service", label: "Service", value: "slack" },
+            { key: "place", label: "Place", value: "C1" },
+            { key: "text", label: "Text", value: "Deployed." },
+          ],
+        },
+        decision: null,
+        request: stamp,
+      }),
+    );
+
+    expect(screen.getByText(markedLine("Post in #run-4?"))).toBeDefined();
+    expect(screen.queryByText(/Use /)).toBeNull();
+    expect(screen.getByText("Deployed.")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Full input" })).toBeDefined();
   });
 
   it("shows a Codex command as its model typed it, a multi-line one in the mono block", () => {
@@ -513,6 +545,34 @@ describe("RequestPermissionCard settled", () => {
     },
   );
 
+  it("does not call a colleague's note the viewer's", () => {
+    useAuthStore.setState({
+      profile: {
+        userId: REQUEST_IDS.userId,
+        userName: "Priya",
+        email: "priya@example.com",
+      },
+    });
+    seatRequests(session, OWNER_ACCESS, []);
+    render(
+      card(
+        stampOf(
+          "settled",
+          null,
+          settlement({
+            outcome: "denied",
+            note: "too risky",
+            by: "owner",
+            byName: "Omar Farouk",
+            byUserId: "user-omar",
+          }),
+        ),
+      ),
+    );
+
+    expect(screen.getByText(markedLine("Note: too risky"))).toBeDefined();
+  });
+
   it("stays decided when the request closes before its settled row is read", () => {
     const request = open("closed-first", OWNER_ACCESS, {});
     act(() => {
@@ -536,6 +596,42 @@ describe("RequestPermissionCard settled", () => {
     expect(
       screen.getByRole("button", { expanded: false, name: /Allowed once/ }),
     ).toBeDefined();
+  });
+
+  it("names the question on a settled bot post's closed line", () => {
+    seatRequests(session, OWNER_ACCESS, []);
+    const stamp = stampOf(
+      "settled-post",
+      null,
+      settlement({ outcome: "allowedOnce", by: "owner" }),
+    );
+    render(
+      cardOf(stamp, {
+        id: "approval-block",
+        kind: "approval",
+        toolName: "mcp__traycer_a2a__traycer_post",
+        description: "Post in #run-4?\n\nDeployed.",
+        inputSummary: null,
+        inputDetail: {
+          kind: "fields",
+          entries: [
+            { key: "service", label: "Service", value: "slack" },
+            { key: "place", label: "Place", value: "C1" },
+            { key: "text", label: "Text", value: "Deployed." },
+          ],
+        },
+        decision: null,
+        request: stamp,
+      }),
+    );
+
+    const toggle = screen.getByRole("button", {
+      expanded: false,
+      name: /Allowed once/,
+    });
+    expect(within(toggle).getByText("Allowed once")).toBeDefined();
+    expect(within(toggle).getByText("Post in #run-4?")).toBeDefined();
+    expect(toggle.textContent).not.toContain("traycer_post");
   });
 
   it("says an allow in this chat lets the agent run it again, and names no Settings path that may not reach its host", () => {
