@@ -33,6 +33,7 @@ import {
 } from "@/lib/sandboxes/pending-sandbox-send";
 import { takeReturnedSandboxRestored } from "@/lib/sandboxes/returned-sandbox";
 import {
+  newBotSurfaceKey,
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -1701,6 +1702,7 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
  */
 describe("a message given back to its task's composer on its sandbox", () => {
   const TASK_SURFACE = newConversationSurfaceKey("epic-1");
+  const TASK_PIN = newBotSurfaceKey("epic-1");
   const SANDBOX: Extract<StagedSandboxTarget, { kind: "existing" }> = {
     kind: "existing",
     hostId: "sandbox-host",
@@ -1754,7 +1756,7 @@ describe("a message given back to its task's composer on its sandbox", () => {
     ]?.returnedSandbox;
   }
 
-  it("records an awake sandbox on the task draft and makes it the composer's host, staging nothing", async () => {
+  it("records an awake sandbox on the task draft and as the host chosen for the task's next bot, staging nothing", async () => {
     const release = await owned();
 
     expect(
@@ -1768,9 +1770,9 @@ describe("a message given back to its task's composer on its sandbox", () => {
       target: SANDBOX,
       clientRequestId: null,
     });
-    expect(
-      useSurfaceHostSelectionStore.getState().selections[TASK_SURFACE],
-    ).toBe(SANDBOX.hostId);
+    expect(useSurfaceHostSelectionStore.getState().selections[TASK_PIN]).toBe(
+      SANDBOX.hostId,
+    );
     expect(readStagedSandbox(TASK_SURFACE)).toBeNull();
     release();
   });
@@ -1802,7 +1804,7 @@ describe("a message given back to its task's composer on its sandbox", () => {
         false,
       );
       expect(
-        useSurfaceHostSelectionStore.getState().selections[TASK_SURFACE],
+        useSurfaceHostSelectionStore.getState().selections[TASK_PIN],
       ).toBeUndefined();
       release();
     },

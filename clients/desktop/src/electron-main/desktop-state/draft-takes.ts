@@ -10,6 +10,7 @@ import {
   parseMirroredDraftRow,
   type DraftRestoreExpectation,
 } from "@traycer-clients/shared/landing-send-operations";
+import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 
 export interface DraftTakeSlot {
   readonly draftId: string;
@@ -57,14 +58,29 @@ export function returnBesidePick(
   picked: Readonly<Record<string, unknown>> & { readonly draftId: string },
   editId: string,
 ): string {
-  const { accountFollowsDefault, ...message } = submitted;
+  const {
+    accountFollowsDefault,
+    workspace,
+    keptWorkspace,
+    placedHost,
+    returnedSandbox,
+    ...message
+  } = submitted;
   const settings = picked.settings ?? null;
   const follows =
     settings === null ? accountFollowsDefault : picked.accountFollowsDefault;
   return JSON.stringify({
     ...message,
     settings: settings ?? message.settings,
-    workspace: picked.workspace ?? message.workspace,
+    // Folders set aside are the draft's too, so the two go together.
+    ...((picked.workspace ?? picked.keptWorkspace ?? null) === null
+      ? { workspace, keptWorkspace }
+      : { workspace: picked.workspace, keptWorkspace: picked.keptWorkspace }),
+    // Only one of them says where the draft goes; a held host is no pick.
+    ...(isFieldRecord(picked.placedHost) &&
+    picked.placedHost.chosenBy === "person"
+      ? { placedHost: picked.placedHost }
+      : { placedHost: placedHost ?? picked.placedHost, returnedSandbox }),
     ...(follows === undefined ? {} : { accountFollowsDefault: follows }),
     selection: null,
     draftId: picked.draftId,

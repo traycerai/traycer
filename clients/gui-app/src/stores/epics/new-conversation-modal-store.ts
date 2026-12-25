@@ -70,6 +70,7 @@ import {
   notifyDraftLocalEdit,
 } from "@/lib/drafts/draft-local-edits";
 import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
+import { markDraftOnSandbox } from "@/stores/host/in-use-sandboxes";
 import {
   mergeLandingDraftWorkspaceFolders,
   parseChatRunSettings,
@@ -88,6 +89,10 @@ import {
   type StoredReturnedSandbox,
 } from "@/lib/sandboxes/returned-sandbox";
 import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-store";
+import {
+  parseNewBotDraftHost,
+  type NewBotDraftHost,
+} from "@/lib/composer/new-bot-draft-host";
 
 export const createEmptyNewConversationContent = (): JsonContent => ({
   type: "doc",
@@ -150,6 +155,14 @@ export interface NewConversationModalDraftPatch {
    * this device, like the stage it restores; absent on any other draft.
    */
   readonly returnedSandbox?: StoredReturnedSandbox;
+  /** Local to this device: the host this draft keeps; absent while it follows. */
+  readonly placedHost?: NewBotDraftHost;
+  /**
+   * Local to this device: the computer's folders, set aside while the draft
+   * is on a sandbox it was moved to by itself, which has none of them. `null`
+   * once its document has none; absent when `workspace` is the computer's.
+   */
+  readonly keptWorkspace?: LandingDraftWorkspaceSnapshot | null;
   /** Local to this device: a draft without it whose settings are set counts as chosen and never moves. */
   readonly accountFollowsDefault?: true;
 }
@@ -167,6 +180,20 @@ export function isNewConversationDraftOccupied(
     draft !== undefined &&
     ((draft.content !== null && !isEmptyLandingDraftContent(draft.content)) ||
       annotationsFor(draft, userId).length > 0)
+  );
+}
+
+/** Whether the person put anything in the draft, so that it keeps its host. */
+export function isNewConversationDraftBegun(
+  draft: NewConversationModalDraftPatch | undefined,
+  userId: string | null,
+): boolean {
+  return (
+    draft !== undefined &&
+    (draft.settings !== null ||
+      draft.workspace !== null ||
+      (draft.keptWorkspace ?? null) !== null ||
+      isNewConversationDraftOccupied(draft, userId))
   );
 }
 
@@ -248,6 +275,15 @@ interface NewConversationModalStore {
     epicId: string,
     returned: ReturnedSandbox | StoredReturnedSandbox | null,
   ) => void;
+  /** Keeps `host` for the draft, or lets it follow again. Not an edit, and no draft is made for it. */
+  readonly setPlacedHost: (
+    epicId: string,
+    host: NewBotDraftHost | null,
+  ) => void;
+  /** Sets a computer's folders aside while the draft is on a sandbox. */
+  readonly keepWorkspaceAside: (epicId: string) => void;
+  /** Puts the folders {@link keepWorkspaceAside} set aside back. */
+  readonly restoreKeptWorkspace: (epicId: string) => void;
   readonly resetForTests: () => void;
 }
 
@@ -534,11 +570,14 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
             state.draftPatchesByEpicId;
           return { draftPatchesByEpicId };
         });
+        markDraftOnSandbox(epicId, null);
         sendDraftRemoval(epicId);
         // Keep the route after removal so the host waits for local persistence.
         if (id !== null) notifyDraftLocalDelete({ draftId: id, epicId }, press);
       },
-      setReturnedSandbox: (epicId, given) =>
+      setReturnedSandbox: (epicId, given) => {
+        // Its stage names the sandbox; the draft keeps no host of its own.
+        if (given !== null) markDraftOnSandbox(epicId, null);
         set((state) => {
           const current = state.draftPatchesByEpicId[epicId];
           const returned = given === null ? null : storeReturnedSandbox(given);
@@ -547,17 +586,50 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
             sameStoredReturnedSandbox(current.returnedSandbox ?? null, returned)
           )
             return state;
-          const { returnedSandbox: _previous, ...rest } = current;
+          const { returnedSandbox: _previous, placedHost, ...rest } = current;
           return {
             draftPatchesByEpicId: {
               ...state.draftPatchesByEpicId,
               [epicId]:
                 returned === null
-                  ? rest
+                  ? { ...rest, ...(placedHost && { placedHost }) }
                   : { ...rest, returnedSandbox: returned },
             },
           };
-        }),
+        });
+      },
+      setPlacedHost: (epicId, host) => {
+        const current = get().draftPatchesByEpicId[epicId];
+        if (
+          current === undefined ||
+          (current.placedHost?.hostId === host?.hostId &&
+            current.placedHost?.chosenBy === host?.chosenBy)
+        )
+          return;
+        const { placedHost: _previous, ...rest } = current;
+        set((state) => ({
+          draftPatchesByEpicId: {
+            ...state.draftPatchesByEpicId,
+            [epicId]: host === null ? rest : { ...rest, placedHost: host },
+          },
+        }));
+        markDraftOnSandbox(epicId, host?.hostId ?? null);
+      },
+      keepWorkspaceAside: (epicId) => {
+        const draft = get().draftPatchesByEpicId[epicId];
+        if (!draft?.workspace) return;
+        moveNewChatFolders(epicId, {
+          ...draft,
+          workspace: null,
+          keptWorkspace: draft.workspace,
+        });
+      },
+      restoreKeptWorkspace: (epicId) => {
+        const draft = get().draftPatchesByEpicId[epicId];
+        if (draft?.keptWorkspace === undefined) return;
+        const { keptWorkspace, ...rest } = draft;
+        moveNewChatFolders(epicId, { ...rest, workspace: keptWorkspace });
+      },
       resetForTests: () => {
         retiredNewChatDraftIds.clear();
         set({ draftPatchesByEpicId: {} });
@@ -668,6 +740,17 @@ export function useNewConversationAnnotations(epicId: string) {
   );
 }
 
+/** Folders set aside are the draft's too, so the two go together. */
+function pickedFolders(
+  picked: NewConversationModalDraftPatch | undefined,
+): Pick<NewConversationModalDraftPatch, "workspace" | "keptWorkspace"> {
+  if (picked === undefined) return { workspace: null };
+  const { workspace, keptWorkspace } = picked;
+  return keptWorkspace === undefined
+    ? { workspace }
+    : { workspace, keptWorkspace };
+}
+
 /** Keep the prompt, captures and settings in one journal operation. A
  * restart must never mistake a partially restored message for a new draft. */
 export function restorePhoneNewChat(
@@ -693,15 +776,16 @@ export function restorePhoneNewChat(
       ...(pickedSettings !== null && picked?.accountFollowsDefault === true
         ? { accountFollowsDefault: true }
         : {}),
-      workspace: picked?.workspace ?? null,
+      ...pickedFolders(picked),
       captures,
       selection: null,
       ...(destination === null
-        ? {}
+        ? picked?.placedHost && { placedHost: picked.placedHost }
         : { returnedSandbox: storeReturnedSandbox(destination) }),
     },
     true,
   );
+  if (destination !== null) markDraftOnSandbox(epicId, null);
   notifyDraftLocalEdit(draftId);
   const pickedId = picked?.draftId ?? null;
   if (pickedId === null || pickedId === draftId) return;
@@ -1033,6 +1117,41 @@ function applyNewChatLocalPatch(
   return draftId;
 }
 
+/**
+ * The folders a draft's host document carries: a computer's, also while they
+ * are set aside. A sandbox's own stay on this device.
+ */
+export function newChatDocumentWorkspace(
+  draft: Pick<NewConversationModalDraftPatch, "workspace" | "keptWorkspace">,
+): LandingDraftWorkspaceSnapshot | null {
+  return draft.keptWorkspace === undefined
+    ? draft.workspace
+    : draft.keptWorkspace;
+}
+
+/**
+ * Not an edit: {@link newChatDocumentWorkspace} stays the same, and a draft
+ * counted as edited here would win over newer text from its host.
+ */
+function moveNewChatFolders(
+  epicId: string,
+  draft: NewConversationModalDraftPatch,
+): void {
+  useNewConversationModalStore.setState((state) => ({
+    draftPatchesByEpicId: { ...state.draftPatchesByEpicId, [epicId]: draft },
+  }));
+}
+
+/** Where a host document's folders go: aside while the draft's own are. */
+function foldersFromNewChatDocument(
+  draft: NewConversationModalDraftPatch,
+  workspace: LandingDraftWorkspaceSnapshot | null,
+): Pick<NewConversationModalDraftPatch, "workspace" | "keptWorkspace"> {
+  return draft.keptWorkspace === undefined
+    ? { workspace }
+    : { workspace: draft.workspace, keptWorkspace: workspace };
+}
+
 export function newChatDraftIsDirty(draftId: string): boolean {
   const found = findNewChatByDraftId(draftId);
   if (found === null) return false;
@@ -1127,11 +1246,19 @@ function parsePersistedNewChatPatch(
         : undefined,
   };
   const returnedSandbox = parseReturnedSandbox(raw.returnedSandbox);
-  const withSandbox =
-    returnedSandbox === null ? patch : { ...patch, returnedSandbox };
-  return raw.accountFollowsDefault === true
-    ? { ...withSandbox, accountFollowsDefault: true }
-    : withSandbox;
+  const placedHost = parseNewBotDraftHost(raw.placedHost);
+  const keptWorkspace = parsePersistedWorkspace(raw.keptWorkspace);
+  return {
+    ...patch,
+    ...(returnedSandbox === null ? {} : { returnedSandbox }),
+    ...(placedHost === null ? {} : { placedHost }),
+    ...(keptWorkspace === null && raw.keptWorkspace !== null
+      ? {}
+      : { keptWorkspace }),
+    ...(raw.accountFollowsDefault === true
+      ? { accountFollowsDefault: true as const }
+      : {}),
+  };
 }
 
 function isOlderNewChatHostRevision(
@@ -1233,10 +1360,9 @@ function applyNewChatHostDocumentChecked(
     document.portable.runSettings,
     current.draftId === document.draftId ? current.settings : null,
   );
-  const base = keptAccountProvenance(
-    dropReturnedSandboxOnNewLine(current, document.draftId),
-    document,
-  );
+  const line = dropDestinationOnNewLine(current, document.draftId);
+  if (line.placedHost !== current.placedHost) markDraftOnSandbox(epicId, null);
+  const base = keptAccountProvenance(line, document);
   // A copy whose content equals the clean draft's keeps the local caret: it
   // reaches the host with the next content edit.
   const sameContent = sameNewChatHostContent(current, document, settings);
@@ -1256,7 +1382,7 @@ function applyNewChatHostDocumentChecked(
           ? current.selection
           : document.portable.selection,
         settings,
-        workspace: document.workspace,
+        ...foldersFromNewChatDocument(base, document.workspace),
         lastTouchedAt: sameContent
           ? Math.max(current.lastTouchedAt, document.lastTouchedAt)
           : document.lastTouchedAt,
@@ -1311,11 +1437,12 @@ function sameNewChatHostContent(
   { portable, workspace }: Extract<DraftDocument, { kind: "new-chat" }>,
   settings: ChatRunSettings | null,
 ): boolean {
+  const held = newChatDocumentWorkspace(current);
   const sameWorkspace =
-    current.workspace === workspace ||
-    (current.workspace !== null &&
+    held === workspace ||
+    (held !== null &&
       workspace !== null &&
-      sameLandingDraftWorkspace(current.workspace, workspace));
+      sameLandingDraftWorkspace(held, workspace));
   return (
     current.content !== null &&
     sameDraftHostContent(current.content, portable.content) &&
@@ -1361,12 +1488,17 @@ function keptAccountProvenance(
 }
 
 /** Another draft line's text does not inherit this line's destination. */
-function dropReturnedSandboxOnNewLine(
+function dropDestinationOnNewLine(
   current: NewConversationModalDraftPatch,
   draftId: string,
 ): NewConversationModalDraftPatch {
   if (current.draftId === draftId) return current;
-  const { returnedSandbox: _dropped, ...rest } = current;
+  const {
+    returnedSandbox: _sandbox,
+    placedHost: _host,
+    keptWorkspace: _workspace,
+    ...rest
+  } = current;
   return rest;
 }
 
@@ -1381,6 +1513,7 @@ export function applyNewChatHostDelete(draftId: string): void {
       state.draftPatchesByEpicId;
     return { draftPatchesByEpicId };
   });
+  markDraftOnSandbox(found.epicId, null);
   releaseDeletedDraftSlot({ kind: "new-chat", key: found.epicId }, draftId);
   sendDraftRemoval(found.epicId);
 }

@@ -6,6 +6,7 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { stageTakingTerminal } from "@/lib/sandboxes/staged-terminal-target";
 import { letGoOfPickedSandbox } from "@/lib/composer/composer-host-snapshot";
+import { letGoOfStagedNewBotHost } from "@/lib/composer/new-bot-pick";
 import type { WritePress } from "@/hooks/use-write-press";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { StagedStopFailure } from "@/components/composer/staged-sandbox-stop-failure";
@@ -629,6 +630,7 @@ export function useStagedSandboxSend(input: {
             ),
             onChooseAnotherHost: () => {
               letGoOfPickedSandbox(surfaceKey, null);
+              letGoOfStagedNewBotHost(surfaceKey);
               void useStagedSandboxStore
                 .getState()
                 .pick(surfaceKey, null, null);
