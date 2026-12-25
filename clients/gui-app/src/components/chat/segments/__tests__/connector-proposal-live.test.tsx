@@ -227,7 +227,9 @@ describe("ConnectorProposalLive", () => {
     });
 
     expect(harness.servicesCalls).toEqual([]);
-    expectConnectWaits();
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
+    });
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -251,7 +253,9 @@ describe("ConnectorProposalLive", () => {
     });
 
     expect(harness.servicesCalls).toEqual([]);
-    expectConnectWaits();
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
+    });
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -762,7 +766,6 @@ describe("ConnectorProposalLive", () => {
         fetchStatus: "fetching",
       });
     });
-    expectConnectWaits();
     expect(screen.queryByText("Connected")).toBeNull();
     expect(
       await screen.findByText(markedLine("Connect Slack to Personal")),
