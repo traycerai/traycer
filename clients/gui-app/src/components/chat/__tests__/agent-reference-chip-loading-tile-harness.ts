@@ -18,6 +18,7 @@ import { TestRouterProvider } from "@/__tests__/with-test-router";
 
 import { EpicSessionControllerBridge } from "@/providers/epic-session-controller-bridge";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { NO_CONNECTOR_ACCOUNT } from "@/components/epic-canvas/__tests__/chat-tile-queue-edit-captures";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
@@ -174,6 +175,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
     useHostBinding: () => ({
       hostClient: activeHostClient,
       directory: hostDirectory,
+      auth: NO_CONNECTOR_ACCOUNT,
     }),
     useHostClient: () => activeHostClient,
     useHostDirectory: () => hostDirectory,
@@ -191,6 +193,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
     useHostBinding: () => ({
       hostClient: activeHostClient,
       directory: hostDirectory,
+      auth: NO_CONNECTOR_ACCOUNT,
     }),
     useHostClient: () => activeHostClient,
     // A separate export from `useHostClient`; the real one needs a provider.
