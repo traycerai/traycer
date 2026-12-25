@@ -84,7 +84,7 @@ export function useEnvironmentSecretsCreateMutation(
       const toSend = readToSend();
       const request = { ...toSend.request, environmentId };
       const sent = { name: request.name, draft: toSend.draft, limits: [] };
-      const before = listNow.lastRead(environmentId);
+      const before = listNow.lastNamed(environmentId);
       try {
         return await listNow.sendCreate(environmentId, sent, () =>
           sendFollowed("environment.secrets.create", request, (outcome) => {
@@ -102,7 +102,7 @@ export function useEnvironmentSecretsCreateMutation(
         const saved =
           list === null
             ? null
-            : listNow.savedBy(environmentId, sent, before, list);
+            : listNow.savedBy(environmentId, sent, before, list.secrets);
         if (saved === null) throw error;
         if (environmentId !== null) {
           handOver(environmentId);

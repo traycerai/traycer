@@ -73,6 +73,8 @@ export interface DesktopZoomedDragPort {
     sessionId: string | undefined,
     seconds: number,
   ) => Promise<void>;
+  /** Whether the finger's way is certain to scroll something in an embedded page. */
+  readonly scrollsEmbed: () => boolean;
   /** The page has no fingers any more, and a second one starts a pinch. */
   readonly handToPinch: () => void;
   readonly reportGlide: (active: boolean) => void;
@@ -117,6 +119,8 @@ type DragPhase = "watching" | "judging" | "page" | "ahead" | "taken" | "spent";
 interface ZoomedDrag {
   readonly startMs: number;
   readonly start: Point;
+  /** Elsewhere the finger only stops a glide. */
+  readonly isOnZoomedPage: boolean;
   /** Known once the page has answered for the landing. */
   readonly under: Promise<NodeUnderFinger | null>;
   /** From the finger to the tab's own page. Null when part of it is hidden. */
@@ -208,10 +212,9 @@ const IS_REFUSED = String.raw`globalThis.traycerZoomedDrag.moveHeard.then(() => 
 const JUDGE_DRAG = String.raw`function (fingerX, fingerY, watched, sureHosts) {
   const kept = { verdict: "page", isOnSlider: false, locked: null };
   if (watched && globalThis.traycerZoomedDrag?.refused !== false) return kept;
-  // What such an element shows is not in this page.
-  if (watched && ["iframe", "frame", "embed", "object", "fencedframe"].includes(this.localName)) return kept;
-  if (watched) globalThis.traycerZoomedDrag.awaitMove();
   ${SCROLL_ROOM}
+  if (watched && isFrame(this)) return kept;
+  if (watched) globalThis.traycerZoomedDrag.awaitMove();
   // Chromium asks a touch-action for the longer way only, and scrolls the
   // shorter one along unless that is refused. A box with room that way gets the
   // drag when the two are nearly as long, even if it then may not scroll.
@@ -292,6 +295,14 @@ export class DesktopZoomedDrag {
   dispose(): void {
     this.reset();
     this.unlistenRenewed();
+  }
+
+  /** Whether the finger that is down was asked about here, and not left alone. */
+  hasFinger(): boolean {
+    const { drag } = this;
+    if (drag === null || !drag.isOnZoomedPage || drag.phase === "watching")
+      return false;
+    return drag.phase !== "page" || drag.ahead !== null;
   }
 
   /** What follows would move the page that comes next. */
@@ -457,6 +468,7 @@ export class DesktopZoomedDrag {
     this.drag = {
       startMs,
       start: finger,
+      isOnZoomedPage: zoomed,
       under,
       ways: under.then((node) =>
         node === null ? null : this.lookOutward(node, plan),
@@ -502,6 +514,7 @@ export class DesktopZoomedDrag {
     )
       return input;
     if (
+      this.port.scrollsEmbed() ||
       drag.aim === null ||
       !(drag.shownScale > 0) ||
       drag.aim.wheelScale >= FULL_SIZE
@@ -906,7 +919,9 @@ function fingerOnTile(
   return { x: point.x * scale, y: point.y * scale };
 }
 
-function isZoomed(viewport: DesktopTouchViewportMetrics | null): boolean {
+export function isZoomed(
+  viewport: DesktopTouchViewportMetrics | null,
+): boolean {
   return (
     viewport !== null &&
     (viewport.clientWidth < viewport.layoutWidth - 1 ||

@@ -370,6 +370,7 @@ export interface InstallLandingDraftInput {
   readonly selection: DraftSelection | null;
   readonly lastTouchedAt: number;
   readonly settings: ChatRunSettings | null;
+  readonly accountFollowsDefault?: true;
   readonly workspace: LandingDraftWorkspaceSnapshot;
   readonly closed: boolean;
   /**
@@ -2691,6 +2692,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           workspaceSeedPending: input.workspaceSeedPending ?? false,
           ...freshLandingMirrorState(),
           ...installedLandingContent(),
+          accountFollowsDefault: input.accountFollowsDefault === true,
           closed: input.closed,
           returnedSandbox:
             input.returnedSandbox === null
@@ -2731,7 +2733,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           writeDesktopDraftRunSelection(
             input.runSettingsKey ?? input.id,
             initialSettings,
-            false,
+            input.accountFollowsDefault === true,
           );
         notifyDraftLocalEdit(input.id);
         scheduleLandingImageReconcile();

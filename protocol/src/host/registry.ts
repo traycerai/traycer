@@ -1294,6 +1294,7 @@ import {
   browserScreencastV210,
   browserScreencastV211,
   browserScreencastV212,
+  browserScreencastV213,
 } from "@traycer/protocol/host/browser/contracts";
 import {
   BROWSER_SESSIONS_STREAM_DEFINITION,
@@ -17478,7 +17479,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 12,
+      latestMinor: 13,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -17507,6 +17508,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         10: { contract: browserScreencastV210 },
         11: { contract: browserScreencastV211 },
         12: { contract: browserScreencastV212 },
+        13: { contract: browserScreencastV213 },
       },
     },
   },

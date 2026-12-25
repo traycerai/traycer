@@ -2650,6 +2650,9 @@ function ComputerNewConversationModalBody(
               ...(delivery === null ? {} : { draftDeliveries: [delivery] }),
               text: composerDisplayPlainText(content),
               settings,
+              ...(!toolbar.accountChosen
+                ? { accountFollowsDefault: true as const }
+                : {}),
               epicConfirmed: true,
               now: Date.now(),
             });
