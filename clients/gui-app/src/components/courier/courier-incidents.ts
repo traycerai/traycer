@@ -101,7 +101,11 @@ function rowOf(run: ReadonlyArray<ChatMessage>): ChatMessage {
   )
     return held.row;
   // A segments array of its own, which the list compares.
-  const row = { ...first, segments: [...first.segments] };
+  const row = {
+    ...first,
+    segments: [...first.segments],
+    externalMessage: cardMessage(run),
+  };
   cards.set(row, {
     shown: run.slice(0, SHOWN_INCIDENTS).flatMap(incidentOf),
     more: moreLine(run.slice(SHOWN_INCIDENTS)),
@@ -109,6 +113,23 @@ function rowOf(run: ReadonlyArray<ChatMessage>): ChatMessage {
   });
   heldRuns.set(first, { run, row });
   return row;
+}
+
+/**
+ * The first incident's message as the card carries it: ended, so that it folds
+ * away, only when the work on every incident of the card is over.
+ */
+function cardMessage(
+  run: ReadonlyArray<ChatMessage>,
+): ChatMessage["externalMessage"] {
+  const message = run[0].externalMessage;
+  if (
+    message === undefined ||
+    run.every((row) => row.externalMessage?.ended === true)
+  )
+    return message;
+  const { ended: _ended, ...going } = message;
+  return going;
 }
 
 function incidentOf(row: ChatMessage): CourierIncident[] {

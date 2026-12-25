@@ -3,6 +3,7 @@ import {
   isExternalNoteLine,
 } from "@/components/chat/external-sender-label";
 import { requestStampOf } from "@/components/chat/segments/request-answer-links";
+import { courierIncidentsOf } from "@/components/courier/courier-incidents";
 import { isCourierLine } from "@/components/courier/courier-lines";
 import {
   courierAnsweredEvent,
@@ -106,7 +107,7 @@ function finishedExchanges(
     const external = row.model.externalMessage;
     if (external?.ended !== true) continue;
     const label = externalWriterAndPlace(external);
-    exchanges.set(row.model.id, {
+    const exchange: Exchange = {
       event: row,
       label,
       placeKey: JSON.stringify([
@@ -116,9 +117,18 @@ function finishedExchanges(
       ]),
       asked: external.place?.asked !== false,
       items: [],
-    });
+    };
+    // A card of many incidents is one exchange: the bot's work on any of them
+    // is part of it.
+    for (const id of messagesOf(row)) exchanges.set(id, exchange);
   }
   return exchanges;
+}
+
+/** The messages a row stands for. */
+function messagesOf(row: HydratedRow): ReadonlyArray<string> {
+  const incidents = courierIncidentsOf(row.model);
+  return incidents === null ? [row.model.id] : [...incidents.messageIds];
 }
 
 /**
@@ -254,7 +264,7 @@ function drawGroup(
   const head = {
     events,
     label: group[0].label,
-    count: messages.length,
+    count: messages.flatMap(({ event }) => messagesOf(event)).length,
     open,
   };
   if (!open) {
