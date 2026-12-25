@@ -57,7 +57,10 @@ export const connectorBindingOptionsQuerySchema = lazySchema(() =>
   connectorBotKeySchema.extend({
     provider: connectorProviderIdSchema,
     installKey: identifier,
+    /** A kind of scope, or a trigger filter such as Linear's `status`. */
     scopeKind: identifier,
+    /** Only for a trigger filter: the scope whose values it can take. */
+    scopeKey: identifier.optional(),
     cursor: z.string().min(1).max(2_048).optional(),
   }),
 );
@@ -428,6 +431,8 @@ export const CONNECTOR_NOT_CONNECTED = "CONNECTOR_NOT_CONNECTED";
 /** The 409 codes a versioned write answers when the version it read is no longer current. */
 export const CONNECTOR_BOT_SETTINGS_STALE = "CONNECTOR_BOT_SETTINGS_STALE";
 export const CONNECTOR_BINDING_STALE = "CONNECTOR_BINDING_STALE";
+/** 400: a trigger filter the service doesn't take. `error` is the sentence for the person. */
+export const CONNECTOR_FILTER_REFUSED = "CONNECTOR_FILTER_REFUSED";
 
 /**
  * `POST /api/connector-bindings/channels/telegram/claim` answers the link

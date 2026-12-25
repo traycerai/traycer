@@ -25,6 +25,7 @@ import {
 } from "@traycer/protocol/environment/connector-bot-people";
 import {
   CONNECTOR_BINDING_STALE,
+  CONNECTOR_FILTER_REFUSED,
   CONNECTOR_NOT_CONNECTED,
   CONNECTOR_BOT_SETTINGS_STALE,
   botChannelAnswerReaderSchema,
@@ -461,6 +462,8 @@ export type BotConnectorSettingsAnswer =
  *                         server's sentence for the person (409 on a place).
  *  - `not_connected`    — the install a channel write named is gone or no
  *                         longer the environment's current one (409).
+ *  - `filter_refused`   — the service doesn't take a trigger's filter; `message`
+ *                         is the sentence for the person (400).
  *  - `invalid`          — the server will not take this picture: not a PNG it
  *                         accepts, or too large (400, 413 on a picture call).
  *  - `unsupported`      — an older server, which holds one audience for the
@@ -477,6 +480,7 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "channel_refused"; readonly code: SlackChannelRefusal }
   | { readonly kind: "place_refused"; readonly message: string }
   | { readonly kind: "not_connected" }
+  | { readonly kind: "filter_refused"; readonly message: string }
   | { readonly kind: "invalid" }
   | { readonly kind: "unsupported" }
   | { readonly kind: "unavailable" };
@@ -499,6 +503,10 @@ const staleBodySchema = z.object({
 const notConnectedBodySchema = z.object({
   code: z.literal(CONNECTOR_NOT_CONNECTED),
 });
+const filterRefusedBodySchema = z.object({
+  code: z.literal(CONNECTOR_FILTER_REFUSED),
+  error: z.string().min(1),
+});
 
 function botQuery(bot: ConnectorBotKey): Record<string, string> {
   return {
@@ -511,12 +519,16 @@ function botQuery(bot: ConnectorBotKey): Record<string, string> {
 function routeOf(request: BotConnectorSettingsRequest): RouteCall {
   switch (request.op) {
     case "options.list": {
-      const { cursor, ...rest } = request.query;
+      const { scopeKey, cursor, ...rest } = request.query;
       return {
         root: "connector-bindings",
         method: "GET",
         path: "options",
-        query: cursor === undefined ? rest : { ...rest, cursor },
+        query: {
+          ...rest,
+          ...(scopeKey !== undefined && { scopeKey }),
+          ...(cursor !== undefined && { cursor }),
+        },
         body: null,
       };
     }
@@ -1131,6 +1143,12 @@ function failureOf(
     return { kind: "unsupported" };
   }
   switch (status) {
+    case 400: {
+      const refusal = filterRefusedBodySchema.safeParse(body);
+      return refusal.success
+        ? { kind: "filter_refused", message: refusal.data.error }
+        : { kind: "unavailable" };
+    }
     case 401:
       return { kind: "unauthorized" };
     case 403:

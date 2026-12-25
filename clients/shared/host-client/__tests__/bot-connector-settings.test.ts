@@ -195,7 +195,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
     });
   });
 
-  it("lists channel options with the cursor only when one is given", async () => {
+  it("lists options with the cursor and the scope key only when given", async () => {
     const page = {
       options: [{ key: "channel:C1", label: "general" }],
       nextCursor: "c2",
@@ -216,6 +216,16 @@ describe("botConnectorSettingsViaHttp routes", () => {
       op: "options.list",
       query: { ...query, cursor: "c1" },
     });
+    const statuses = transportAnswering(json(200, page));
+    await call(statuses.transport, {
+      op: "options.list",
+      query: {
+        ...query,
+        provider: "linear",
+        scopeKind: "status",
+        scopeKey: "all",
+      },
+    });
 
     expect(firstResult).toEqual({
       kind: "ok",
@@ -234,6 +244,15 @@ describe("botConnectorSettingsViaHttp routes", () => {
     expect(
       Object.fromEntries(second.sent[0]?.url.searchParams ?? []).cursor,
     ).toBe("c1");
+    expect(
+      Object.fromEntries(statuses.sent[0]?.url.searchParams ?? []),
+    ).toEqual({
+      ...BOT_QUERY,
+      provider: "linear",
+      installKey: "T1",
+      scopeKind: "status",
+      scopeKey: "all",
+    });
   });
 
   it("keeps the selected Teams or Discord destination from the options answer", async () => {
@@ -856,6 +875,37 @@ describe("botConnectorSettingsViaHttp failures", () => {
 
     expect(await call(transport, request)).toEqual({ kind: "not_connected" });
   });
+
+  const sentence = 'Linear has no status named "Shipped".';
+
+  it.each<[string, { readonly kind: string; readonly message?: string }]>([
+    ["CONNECTOR_FILTER_REFUSED", { kind: "filter_refused", message: sentence }],
+    ["INVALID_REQUEST", { kind: "unavailable" }],
+  ])(
+    "reads a 400 %s for a status list and a new binding",
+    async (code, expected) => {
+      const requests: BotConnectorSettingsRequest[] = [
+        {
+          op: "options.list",
+          query: {
+            ...BOT,
+            provider: "linear",
+            installKey: "T1",
+            scopeKind: "status",
+            scopeKey: "all",
+          },
+        },
+        { op: "bindings.create", binding: BINDING_WRITE },
+      ];
+      for (const sent of requests) {
+        const { transport } = transportAnswering(
+          json(400, { code, error: sentence }),
+        );
+
+        expect(await call(transport, sent)).toEqual(expected);
+      }
+    },
+  );
 
   it("treats a 409 it cannot name as unavailable, not as a refusal", async () => {
     for (const text of [
