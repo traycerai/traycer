@@ -1,15 +1,15 @@
 import type { KeyboardEvent, ReactNode } from "react";
 import { ChevronRight, TriangleAlert } from "lucide-react";
+import { SelectionCheckbox } from "@/components/settings/controls/selection-checkbox";
 import { ignoreHeldEnter } from "@/components/settings/secrets/use-secret-value-draft";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
 
 /*
  * The environment form's one list. The list owns the columns and every row is
- * a subgrid of it, so the chevron, name, detail, state, date and menu sit on
- * the same lines in every row whatever the names' lengths. The edge tracks
+ * a subgrid of it, so the chevron, name, state, date and menu sit on the same
+ * lines in every row whatever the names' lengths. The edge tracks
  * carry the row's own padding, which a subgrid takes out of them. On a phone
  * the date and the menu stay on the name's line and the rest drops under it.
  *
@@ -25,7 +25,7 @@ const LIST_FRAME = cn(
 );
 
 const LIST_ROW =
-  "group/secret-row col-span-full grid grid-cols-subgrid items-center pr-1 pl-[calc((--spacing(3))+var(--secrets-select))] sm:pr-2 sm:pl-[calc((--spacing(4))+var(--secrets-select))]";
+  "group/selectable-row relative col-span-full grid grid-cols-subgrid items-center pr-1 pl-[calc((--spacing(3))+var(--secrets-select))] sm:pr-2 sm:pl-[calc((--spacing(4))+var(--secrets-select))]";
 
 const NOT_SELECTABLE = "[--secrets-select:0px]";
 // The bar over the selected secrets covers the foot of the scroller: a control
@@ -53,17 +53,12 @@ export function SecretsListFrame(props: {
 /** One row of the list; `tinted` while it is opened or holds a panel. */
 export function SecretsListRow(props: {
   readonly tinted: boolean;
-  readonly className: string | undefined;
   readonly attributes: Readonly<Record<`data-${string}`, string>>;
   readonly children: ReactNode;
 }): ReactNode {
   return (
     <li
-      className={cn(
-        LIST_ROW,
-        props.tinted && "bg-foreground/4",
-        props.className,
-      )}
+      className={cn(LIST_ROW, props.tinted && "bg-foreground/4")}
       {...props.attributes}
     >
       {props.children}
@@ -72,84 +67,107 @@ export function SecretsListRow(props: {
 }
 
 /**
- * The row's box, faint until the row is hovered or focused or the box is
- * checked, as on Worktrees.
+ * The row's box. Until the list is being selected from only its place is
+ * there, and the box comes with the pointer or the focus: a touch, which has
+ * no hover, passes it by.
  */
 export function SecretsListRowSelect(props: {
   readonly name: string;
   readonly checked: boolean;
-  readonly disabled: boolean;
+  readonly canSelect: boolean;
+  readonly selecting: boolean;
   readonly onToggle: () => void;
 }): ReactNode {
   return (
     <span
       className={cn(
-        "relative col-start-1 row-start-1 -ml-(--secrets-select) flex w-4 justify-self-start transition-opacity",
-        !props.checked &&
-          "opacity-40 group-focus-within/secret-row:opacity-100 group-hover/secret-row:opacity-100",
+        "relative z-10 col-start-1 row-start-1 -ml-(--secrets-select) flex w-4 justify-self-start",
+        !props.selecting &&
+          !props.checked &&
+          "pointer-events-none group-hover/selectable-row:pointer-events-auto",
       )}
     >
-      <Checkbox
+      <SelectionCheckbox
+        label={`Select ${props.name}`}
+        description={null}
+        testId="secret-row-select"
         checked={props.checked}
-        disabled={props.disabled}
-        aria-label={`Select ${props.name}`}
-        className="after:absolute after:-inset-x-2.5 after:-inset-y-3.5"
-        onCheckedChange={props.onToggle}
-        data-testid="secret-row-select"
+        canSelect={props.canSelect}
+        atRest={props.selecting ? "shown" : "hidden"}
+        onToggle={props.onToggle}
       />
     </span>
   );
 }
 
+/** What a press on a row does while the list is being selected from. */
+export interface SecretsListRowTick {
+  readonly canSelect: boolean;
+  readonly onToggle: () => void;
+}
+
 /**
  * The chevron and the name: one button over the first two columns. It cannot
- * be a subgrid, so its gap restates the list's column gap.
+ * be a subgrid, so its gap restates the list's column gap. It opens the row;
+ * with a `tick` it is the whole row's line, and a press there ticks the row.
  */
 export function SecretsListRowOpener(props: {
   readonly name: string;
-  /** The name in the app's code face; a removed-keys summary is words. */
-  readonly code: boolean;
-  readonly muted: boolean;
   readonly expanded: boolean;
+  /** There is nothing to open. */
   readonly disabled: boolean;
-  readonly ariaLabel: string | undefined;
-  /** Focus waits here while a control in the row is disabled for its write. */
-  readonly pendingFocus: boolean;
+  readonly tick: SecretsListRowTick | null;
   readonly testId: string;
   readonly onToggle: () => void;
 }): ReactNode {
+  const { name, tick } = props;
+  const dim = tick === null ? props.disabled : !tick.canSelect;
   return (
     <button
       type="button"
-      className="col-[1/3] row-start-1 flex min-h-11 min-w-0 items-center gap-2.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default sm:gap-3"
-      aria-expanded={props.expanded}
-      aria-label={props.ariaLabel}
-      disabled={props.disabled}
-      onClick={props.onToggle}
+      className={cn(
+        "col-[1/3] row-start-1 flex min-h-11 min-w-0 items-center gap-2.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default aria-disabled:cursor-not-allowed sm:gap-3",
+        tick !== null &&
+          "after:absolute after:inset-x-0 after:top-0 after:h-11",
+      )}
+      aria-expanded={tick === null ? props.expanded : undefined}
+      aria-label={openerLabel(name, tick)}
+      aria-disabled={tick?.canSelect === false || undefined}
+      disabled={tick === null && props.disabled}
+      onClick={() => {
+        if (tick === null) props.onToggle();
+        else if (tick.canSelect) tick.onToggle();
+      }}
       onKeyDown={ignoreHeldEnter}
-      data-pending-focus={props.pendingFocus ? "" : undefined}
       data-testid={props.testId}
     >
       <ChevronRight
         className={cn(
           "size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none",
           props.expanded && "rotate-90",
-          props.disabled && "opacity-55",
+          // A press ticks the row, so nothing says it would open it.
+          tick !== null && !props.expanded && "invisible",
+          dim && "opacity-55",
         )}
         aria-hidden
       />
       <span
         className={cn(
-          "min-w-0 truncate",
-          props.code ? "font-mono text-ui-sm" : "text-ui-sm",
-          props.muted ? "text-muted-foreground" : "text-foreground",
-          props.disabled && "opacity-55",
+          "min-w-0 truncate font-mono text-ui-sm text-foreground",
+          dim && "opacity-55",
         )}
       >
-        {props.name}
+        {name}
       </span>
     </button>
   );
+}
+
+function openerLabel(name: string, tick: SecretsListRowTick | null): string {
+  if (tick === null) return `Details for ${name}`;
+  return tick.canSelect
+    ? `Toggle selection for ${name}`
+    : `Cannot select ${name}`;
 }
 
 /**
@@ -193,17 +211,6 @@ export function SecretsFormSubmit(props: {
   );
 }
 
-/** Quiet words beside the name: a removed key's copies, the removed summary. */
-export function SecretsListRowDetail(props: {
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <span className="col-[2/-1] row-start-2 -mt-2 min-w-0 pb-2.5 text-ui-xs text-muted-foreground sm:col-[3/4] sm:row-start-1 sm:mt-0 sm:truncate sm:pb-0">
-      {props.children}
-    </span>
-  );
-}
-
 /** The state slot beside the date. A screen reader hears the key's name with it. */
 export function SecretsListRowState(props: {
   readonly subject: string;
@@ -214,7 +221,7 @@ export function SecretsListRowState(props: {
     <span
       role="status"
       className={cn(
-        "col-[2/-1] row-start-3 -mt-2 inline-flex flex-wrap items-center gap-1.5 justify-self-start pb-2.5 text-ui-xs sm:col-[4/5] sm:row-start-1 sm:mt-0 sm:flex-nowrap sm:justify-self-end sm:pb-0 sm:whitespace-nowrap",
+        "relative z-10 col-[2/-1] row-start-3 -mt-2 inline-flex flex-wrap items-center gap-1.5 justify-self-start pb-2.5 text-ui-xs sm:col-[4/5] sm:row-start-1 sm:mt-0 sm:flex-nowrap sm:justify-self-end sm:pb-0 sm:whitespace-nowrap",
         props.tone === "muted" && "text-muted-foreground",
         props.tone === "success" && "text-success-foreground",
         props.tone === "foreground" && "text-foreground",
@@ -241,7 +248,7 @@ export function SecretsListRowMenu(props: {
   readonly children: ReactNode;
 }): ReactNode {
   return (
-    <div className="col-start-4 row-start-1 flex justify-end sm:col-start-6">
+    <div className="relative z-10 col-start-4 row-start-1 flex justify-end sm:col-start-6">
       {props.children}
     </div>
   );

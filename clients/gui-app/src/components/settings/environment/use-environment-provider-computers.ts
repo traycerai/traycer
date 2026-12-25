@@ -24,6 +24,7 @@ import type {
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
+import { hostListKeyIdentity } from "@/hooks/environment/environment-host-list-key";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { useConnectableHostIds } from "@/hooks/host/use-connectable-host-ids";
 import { hostQueryOptions } from "@/hooks/host/use-host-queries";
@@ -236,7 +237,7 @@ export function useEnvironmentProviderComputers(
         "environment.host.list",
         { environmentId: scope.environmentId },
         scope.viewerId,
-        [],
+        hostListKeyIdentity("left-out"),
       ).queryKey,
     [scope.environmentId, scope.viewerId],
   );

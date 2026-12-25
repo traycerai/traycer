@@ -9,7 +9,9 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import type {
   EnvironmentHostSummaries,
   EnvironmentHostSummary,
+  IdleSandboxes,
 } from "@traycer-clients/shared/environment/configuration-hosts";
+import { hostListKeyIdentity } from "@/hooks/environment/environment-host-list-key";
 import {
   beginEnvironmentCloudAnswers,
   environmentCloudQuery,
@@ -54,6 +56,7 @@ export interface EnvironmentHostLists {
 export function useEnvironmentHostLists(
   environmentIds: ReadonlyArray<string>,
   enabled: boolean,
+  idleSandboxes: IdleSandboxes,
 ): EnvironmentHostLists {
   const cloud = useEnvironmentCloud();
   const viewerUserId = useCloudChatViewerId();
@@ -108,9 +111,17 @@ export function useEnvironmentHostLists(
         // it would refetch on its identity alone.
         // eslint-disable-next-line @tanstack/query/exhaustive-deps
       >({
-        ...environmentCloudQuery(METHOD, { environmentId }, viewerUserId, []),
+        ...environmentCloudQuery(
+          METHOD,
+          { environmentId },
+          viewerUserId,
+          hostListKeyIdentity(idleSandboxes),
+        ),
         queryFn: () =>
-          beginEnvironmentCloudAnswers(cloud).hostList(environmentId),
+          beginEnvironmentCloudAnswers(cloud).hostList(
+            environmentId,
+            idleSandboxes,
+          ),
         enabled:
           enabled && cloud !== null && viewerUserId.length > 0 && authorized,
         refetchOnWindowFocus: false,

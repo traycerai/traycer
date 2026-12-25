@@ -6,7 +6,7 @@ export interface SandboxRowFacts {
   /** `sandboxRowAwake`. */
   readonly awake: boolean;
   /**
-   * Its host's live report counts no session; `null` until an awake one's
+   * Its host's last report counts no session; `null` until an awake one's
    * host has answered.
    */
   readonly nothingRunning: boolean | null;

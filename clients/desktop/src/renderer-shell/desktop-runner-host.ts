@@ -1712,7 +1712,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   ): Promise<SandboxLifecycleVerbFetchResult> {
     const args = [bearerToken, sandboxId, verb, gesture, timeoutMs] as const;
     const wait = waitForCapacity === true && this.supportsCapacityWait();
-    if (verb === "suspend" && force === true)
+    if ((verb === "suspend" || verb === "stop") && force === true)
       return this.bridge.runSandboxVerb(
         ...args,
         false,

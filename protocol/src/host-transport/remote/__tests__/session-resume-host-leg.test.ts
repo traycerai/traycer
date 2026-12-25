@@ -35,6 +35,7 @@ import {
   STREAM_DECLARATION_REQUIRES_SELECTION,
 } from "../stream-codec";
 import { loopbackTunnelOpenForSessionV10 } from "../../../host/loopback-tunnel";
+import { pageEgressOpenForSessionV10 } from "../../../host/page-egress";
 import { streamMethodIsTunnel } from "../../../host/tunnel-stream";
 import {
   defineStreamRpcContract,
@@ -159,6 +160,12 @@ const streamRegistry: VersionedStreamRpcRegistry =
       1: {
         latestMinor: 0,
         versions: { 0: { contract: loopbackTunnelOpenForSessionV10 } },
+      },
+    },
+    "pageEgress.openForSession": {
+      1: {
+        latestMinor: 0,
+        versions: { 0: { contract: pageEgressOpenForSessionV10 } },
       },
     },
     "cursor.subscribe": {
@@ -1323,81 +1330,101 @@ describe("RemoteSession host-leg resume", () => {
     expect(subscribe?.qos).toBe(QosClass.BULK);
   });
 
-  it("sends loopbackTunnel.openForSession frames at BULK QoS and refuses chunked server frames on it", async () => {
-    const fixture = await readyFixture({
-      ...LIVE,
-      advertiseTunnelStreams: true,
-    });
-    const subscribedBefore = fixture.host.subscribedStreams.length;
-    const stream = fixture.session.subscribe("loopbackTunnel.openForSession", {
-      port: 3000,
-      address: "127.0.0.1",
-    });
-    const transitions: Array<{
-      status: StreamConnectionStatus;
-      reason: unknown;
-    }> = [];
-    const receivedKinds: string[] = [];
-    stream.onStatusChange((status, reason) =>
-      transitions.push({ status, reason }),
-    );
-    stream.onServerFrame((envelope) => {
-      if (typeof envelope.kind === "string") receivedKinds.push(envelope.kind);
-    });
-    await until(
-      () => fixture.host.subscribedStreams.length === subscribedBefore + 1,
-    );
-    const streamId = fixture.host.subscribedStreams.at(-1);
-    if (streamId === undefined) throw new Error("expected subscribed streamId");
+  it.each([
+    {
+      method: "loopbackTunnel.openForSession",
+      open: (session: Fixture["session"]) =>
+        session.subscribe("loopbackTunnel.openForSession", {
+          port: 3000,
+          address: "127.0.0.1",
+        }),
+    },
+    {
+      method: "pageEgress.openForSession",
+      open: (session: Fixture["session"]) =>
+        session.subscribe("pageEgress.openForSession", {
+          host: "example.com",
+          port: 443,
+        }),
+    },
+  ])(
+    "sends $method frames at BULK QoS and refuses chunked server frames on it",
+    async ({ open }) => {
+      const fixture = await readyFixture({
+        ...LIVE,
+        advertiseTunnelStreams: true,
+      });
+      const subscribedBefore = fixture.host.subscribedStreams.length;
+      const stream = open(fixture.session);
+      const transitions: Array<{
+        status: StreamConnectionStatus;
+        reason: unknown;
+      }> = [];
+      const receivedKinds: string[] = [];
+      stream.onStatusChange((status, reason) =>
+        transitions.push({ status, reason }),
+      );
+      stream.onServerFrame((envelope) => {
+        if (typeof envelope.kind === "string")
+          receivedKinds.push(envelope.kind);
+      });
+      await until(
+        () => fixture.host.subscribedStreams.length === subscribedBefore + 1,
+      );
+      const streamId = fixture.host.subscribedStreams.at(-1);
+      if (streamId === undefined)
+        throw new Error("expected subscribed streamId");
 
-    await fixture.host.sendServerStreamFrame(streamId, {
-      kind: "accept",
-      hasBinaryPayload: false,
-    });
-    await until(() => receivedKinds.includes("accept"));
+      await fixture.host.sendServerStreamFrame(streamId, {
+        kind: "accept",
+        hasBinaryPayload: false,
+      });
+      await until(() => receivedKinds.includes("accept"));
 
-    stream.sendClientFrame(
-      { kind: "data", hasBinaryPayload: true },
-      new Uint8Array([9]),
-    );
-    await until(() =>
-      fixture.host.clientFrames.some(
+      stream.sendClientFrame(
+        { kind: "data", hasBinaryPayload: true },
+        new Uint8Array([9]),
+      );
+      await until(() =>
+        fixture.host.clientFrames.some(
+          (frame) =>
+            frame.type === MuxFrameType.STREAM_FRAME &&
+            frame.streamId === streamId,
+        ),
+      );
+      const clientData = fixture.host.clientFrames.findLast(
         (frame) =>
           frame.type === MuxFrameType.STREAM_FRAME &&
           frame.streamId === streamId,
-      ),
-    );
-    const clientData = fixture.host.clientFrames.findLast(
-      (frame) =>
-        frame.type === MuxFrameType.STREAM_FRAME && frame.streamId === streamId,
-    );
-    expect(clientData?.qos).toBe(QosClass.BULK);
+      );
+      expect(clientData?.qos).toBe(QosClass.BULK);
 
-    await fixture.host.sendRawServerFrame({
-      type: MuxFrameType.STREAM_FRAME,
-      streamId,
-      seq: 1,
-      qos: QosClass.BULK,
-      chunked: true,
-      chunkFirst: true,
-      chunkLast: false,
-      compressed: false,
-      json: null,
-      binary: new Uint8Array([1, 2, 3]),
-    });
-    await until(() => transitions.some((entry) => entry.status === "closed"));
-    expect(transitions).toContainEqual(
-      expect.objectContaining({
-        status: "closed",
-        reason: expect.objectContaining({
-          kind: "fatalError",
-          details: expect.objectContaining({
-            code: "STREAM_FRAME_NOT_ALLOWED",
+      await fixture.host.sendRawServerFrame({
+        type: MuxFrameType.STREAM_FRAME,
+        streamId,
+        seq: 1,
+        qos: QosClass.BULK,
+        chunked: true,
+        chunkFirst: true,
+        chunkLast: false,
+        compressed: false,
+        json: null,
+        binary: new Uint8Array([1, 2, 3]),
+      });
+      await until(() => transitions.some((entry) => entry.status === "closed"));
+      expect(transitions).toContainEqual(
+        expect.objectContaining({
+          status: "closed",
+          reason: expect.objectContaining({
+            kind: "fatalError",
+            details: expect.objectContaining({
+              code: "STREAM_FRAME_NOT_ALLOWED",
+            }),
           }),
         }),
-      }),
-    );
-  });
+      );
+    },
+  );
 
   describe("resume on host_attached", () => {
     it("host_detached then host_attached resolves an in-flight unary and keeps a subscription's frame order, on the same socket and Noise session", async () => {

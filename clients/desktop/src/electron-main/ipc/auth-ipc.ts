@@ -1143,7 +1143,7 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
       const wait =
         waitForCapacity === true &&
         (parsedVerb === "start" || parsedVerb === "resume");
-      if (parsedVerb === "suspend" && force === true)
+      if ((parsedVerb === "suspend" || parsedVerb === "stop") && force === true)
         return runSandboxVerbViaHttp(
           ...args,
           false,
