@@ -300,7 +300,7 @@ const callbackDiscordSchema = lazySchema(() =>
     serverId: z.string().regex(/^[1-9]\d{0,19}$/),
     serverName: z.string().min(1).max(100),
     waitingId: z.uuid().nullable(),
-    botName: z.string().min(1).max(256).nullable(),
+    botName: z.string().min(1).max(1_000).nullable(),
   }),
 );
 export const connectorInstallCallbackResponseSchema = lazySchema(() =>

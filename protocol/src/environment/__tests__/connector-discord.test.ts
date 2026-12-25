@@ -8,6 +8,10 @@ import {
   discordAdminLinkForReturnReaderSchema,
   discordAdminLinkForReturnSchema,
 } from "../connector-discord-pages";
+import {
+  connectorInstallCallbackResponseSchema,
+  connectorInstallStartBodySchema,
+} from "../connector-installs";
 import { connectorReturnSelectionSchema } from "../connector-returns";
 
 const waitingId = "0b7f6a3e-1f2d-4c5b-8a9e-6d7c8b9a0f1e";
@@ -19,6 +23,28 @@ const install = {
 };
 
 describe("the bot an install is started for", () => {
+  it("comes back with its whole name, however long its title is", () => {
+    const discord = { waitingId, botName: "J".repeat(1_000) };
+    const start = {
+      actionSnapshot: { tools: null, install: null },
+      discord,
+    };
+    expect(connectorInstallStartBodySchema.parse(start)).toEqual(start);
+    const answer = {
+      installKey: install.installKey,
+      credentialRevision: 1,
+      target: { kind: "personal" },
+      discord: {
+        serverId: "1100000000000000001",
+        serverName: "Acme",
+        ...discord,
+      },
+    };
+    expect(connectorInstallCallbackResponseSchema.parse(answer)).toEqual(
+      answer,
+    );
+  });
+
   const selection = {
     catalogueId: "discord",
     part: "events",
