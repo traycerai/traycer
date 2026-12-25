@@ -1,6 +1,10 @@
 import { act, screen, within, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import {
+  secondWebhookBindingId,
+  type WebhookStamp,
+} from "@traycer/protocol/environment/connector-webhooks";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import {
   ALERTS,
@@ -30,7 +34,37 @@ import {
   findButton,
 } from "./webhook-card-live-test-support";
 
+/** The same add, under the id that replaces an ended one. */
+function secondOf<Create extends { readonly write: { bindingId: string } }>(
+  create: Create,
+) {
+  return {
+    ...create,
+    write: {
+      ...create.write,
+      bindingId: secondWebhookBindingId(create.write.bindingId),
+    },
+  };
+}
+
 describe("WebhookCardLive, asking", () => {
+  it("keeps its words while a list it could not read is asked again", async () => {
+    server.failures["webhooks.list"] = { kind: "not_found" };
+    const view = mount({ stamp: ADDED });
+    await card("Webhook", "Alerts");
+    server.holds["webhooks.list"] = hold().held;
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(queryClient.isFetching()).toBe(1);
+    view.redraw([{ stamp: ADDED }]);
+
+    expect(
+      screen.getByRole("region", { name: "Webhook: Alerts" }),
+    ).not.toBeNull();
+  });
+
   it("adds once for two quick presses, then tells the computer", async () => {
     const gate = hold();
     server.holds["webhooks.create"] = gate.held;
@@ -94,7 +128,7 @@ describe("WebhookCardLive, asking", () => {
       op: "webhooks.create",
       write: { ...ADD_WRITE, keyKind: "key", always: true },
     };
-    expect(writes().slice(0, 2)).toEqual([create, create]);
+    expect(writes().slice(0, 3)).toEqual([create, secondOf(create), create]);
   });
 
   it("keeps Always allow for Try again when an Allow press is held back", async () => {
@@ -122,7 +156,12 @@ describe("WebhookCardLive, asking", () => {
       op: "webhooks.create",
       write: { ...ADD_WRITE, keyKind: "key", always: true },
     };
-    expect(writes()).toEqual([create, create, { ...TOLD, action: "allowed" }]);
+    expect(writes()).toEqual([
+      create,
+      secondOf(create),
+      create,
+      { ...TOLD, action: "allowed" },
+    ]);
   });
 
   it("asks every time for a webhook without a key", async () => {
@@ -144,7 +183,7 @@ describe("WebhookCardLive, asking", () => {
       failure: { kind: "unavailable" },
       said: "Couldn’t add the webhook · no connection",
     },
-    { failure: { kind: "not_found" }, said: "Couldn’t add the webhook" },
+    { failure: { kind: "invalid" }, said: "Couldn’t add the webhook" },
   ])(
     "says $said for $failure.kind and adds the same one on Try again",
     async ({ failure, said }) => {
@@ -171,6 +210,103 @@ describe("WebhookCardLive, asking", () => {
       ]);
     },
   );
+
+  it.each<{
+    press: string;
+    kind: WebhookStamp["kind"];
+    chosen:
+      | { readonly keyKind: "key"; readonly always: true }
+      | { readonly keyKind: "none" };
+  }>([
+    {
+      press: "Always allow",
+      kind: "ask",
+      chosen: { keyKind: "key", always: true },
+    },
+    { press: "Allow", kind: "no-key", chosen: { keyKind: "none" } },
+  ])(
+    "adds under the second id on one $press of a $kind card whose own id has ended",
+    async ({ press, kind, chosen }) => {
+      const user = userEvent.setup();
+      server.ended = [ALERTS_ID];
+      mount({ stamp: stamp({ kind, receiverChatId: WORKER_ID }) });
+
+      await user.click(await findButton(press));
+
+      await card("Webhook added", "Alerts");
+      expect(
+        await screen.findByRole("button", { name: "More for Alerts" }),
+      ).toBeTruthy();
+      const create = {
+        op: "webhooks.create",
+        write: { ...ADD_WRITE, ...chosen, receiverChatId: WORKER_ID },
+      };
+      expect(writes()).toEqual([
+        create,
+        secondOf(create),
+        { ...TOLD, action: "allowed" },
+      ]);
+    },
+  );
+
+  it("stays busy through both adds", async () => {
+    const user = userEvent.setup();
+    const own = hold();
+    const second = hold();
+    server.ended = [ALERTS_ID];
+    server.holds["webhooks.create"] = own.held;
+    mount({});
+    await user.click(await findButton("Allow"));
+
+    server.holds["webhooks.create"] = second.held;
+    await own.release();
+    await vi.waitFor(() => expect(writes()).toHaveLength(2));
+
+    expect(button("Adding").hasAttribute("disabled")).toBe(true);
+    expect(maybeButton("Allow")).toBeNull();
+    expect(maybeButton("Try again")).toBeNull();
+    await second.release();
+    await card("Webhook added", "Alerts");
+    expect(writes()).toHaveLength(3);
+  });
+
+  it("says it could not add once the second id has ended too", async () => {
+    const user = userEvent.setup();
+    server.ended = [ALERTS_ID, secondWebhookBindingId(ALERTS_ID)];
+    mount({});
+
+    await user.click(await findButton("Allow"));
+
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Couldn’t add the webhook",
+    );
+    expect(button("Try again")).toBeTruthy();
+    const create = {
+      op: "webhooks.create",
+      write: { ...ADD_WRITE, keyKind: "key" },
+    };
+    expect(writes()).toEqual([create, secondOf(create)]);
+  });
+
+  it("adds one webhook on Try again after the second add's answer was lost", async () => {
+    const user = userEvent.setup();
+    server.ended = [ALERTS_ID];
+    server.lost = [secondWebhookBindingId(ALERTS_ID)];
+    // A list that had been read would show the webhook, with nothing to retry.
+    server.holds["webhooks.list"] = hold().held;
+    mount({});
+    await user.click(await findButton("Allow"));
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Couldn’t add the webhook · no connection",
+    );
+
+    await user.click(button("Try again"));
+
+    await card("Webhook added", "Alerts");
+    expect(server.webhooks.map((webhook) => webhook.bindingId)).toEqual([
+      secondWebhookBindingId(ALERTS_ID),
+    ]);
+  });
 
   it("drops its own failure once the computer says it was added", async () => {
     const user = userEvent.setup();

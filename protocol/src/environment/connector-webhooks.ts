@@ -1,3 +1,4 @@
+import { v5 as uuidv5 } from "uuid";
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { connectorBotKeySchema } from "@traycer/protocol/environment/connector-bot-settings";
@@ -453,3 +454,27 @@ export const webhookStampSchema = lazySchema(() =>
   }),
 );
 export type WebhookStamp = z.infer<typeof webhookStampSchema>;
+
+/** Fixed for good: another value would add a card's webhook a second time. */
+const SECOND_WEBHOOK_NAMESPACE = "32c7b4d1-15c5-4c09-898e-70985bda0e37";
+
+/**
+ * The id a card's webhook is added under once the server has ended the card's
+ * own: ending an add nobody finished ends its id for good. Derived, so every
+ * press, window and computer arrives at the one webhook.
+ */
+export function secondWebhookBindingId(cardBindingId: string): string {
+  return uuidv5(cardBindingId, SECOND_WEBHOOK_NAMESPACE);
+}
+
+/** A card's webhook in its bot's list, under the card's own id or the second. */
+export function findWebhookOfCard<
+  Webhook extends { readonly bindingId: string },
+>(
+  webhooks: ReadonlyArray<Webhook>,
+  cardBindingId: string,
+): Webhook | undefined {
+  const under = (id: string) =>
+    webhooks.find((webhook) => webhook.bindingId === id);
+  return under(cardBindingId) ?? under(secondWebhookBindingId(cardBindingId));
+}
