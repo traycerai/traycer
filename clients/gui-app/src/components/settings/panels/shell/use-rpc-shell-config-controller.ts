@@ -9,6 +9,8 @@ import { toastFromHostError } from "@/lib/host-error-toast";
 import type {
   ConfigEnvDeleteRequest,
   ConfigEnvDeleteResponse,
+  ConfigEnvEntry,
+  ConfigEnvListResponse,
   ConfigEnvSetRequest,
   ConfigEnvSetResponse,
   ConfigShellProbeResponse,
@@ -47,9 +49,17 @@ import {
 import type { SettingsSave } from "@traycer/protocol/host/environment/settings-save-mapping";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import {
+  useKeptSettingsSave,
   useSettingsSave,
-  type PrepareSettingsSave,
+  type PrepareKeptSettingsSave,
 } from "@/hooks/environment/use-settings-save";
+import { useWithKeptSaves } from "@/hooks/environment/use-kept-saves";
+import {
+  isSaveKept,
+  keptVariableSaves,
+  withVariable,
+  type KeptChange,
+} from "@/lib/environment/kept-saves";
 import {
   sendFollowedSave,
   SettingsSaveSignInEndedError,
@@ -59,7 +69,7 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
 interface PressedEnvRename {
   readonly write: WritePress;
-  readonly prepare: PrepareSettingsSave;
+  readonly prepare: PrepareKeptSettingsSave<ConfigEnvListResponse>;
   readonly origin: SettingsSaveOrigin;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
@@ -75,7 +85,20 @@ interface PressedEnvRename {
  */
 const SHELL_LIST_STALE_MS = Number.POSITIVE_INFINITY;
 
-const SAVED_KINDS = ["shell", "variable"] as const;
+const SHELL_KINDS = ["shell"] as const;
+const VARIABLE_KINDS = ["variable"] as const;
+
+/** Null for a variable that was removed. */
+function variableChange(
+  key: string,
+  entry: ConfigEnvEntry | null,
+): KeptChange<ConfigEnvListResponse> {
+  return {
+    row: key,
+    show: (list) => ({ entries: withVariable(list.entries, key, entry) }),
+    alsoRead: [],
+  };
+}
 
 // A variable the service saved is answered as the host answers one it saved.
 function envSetAnswer(request: ConfigEnvSetRequest): ConfigEnvSetResponse {
@@ -161,7 +184,13 @@ export function useRpcShellConfigController(props: {
     options: { enabled: props.enabled },
   });
 
-  const prepareSave = useSettingsSave(client, SAVED_KINDS);
+  const prepareSave = useSettingsSave(client, SHELL_KINDS);
+  const prepareVariable = useKeptSettingsSave(
+    client,
+    VARIABLE_KINDS,
+    keptVariableSaves,
+  );
+  const withKeptVariables = useWithKeptSaves(keptVariableSaves, hostId);
 
   const cloudSource = useEnvironmentCloud();
   const setMutation = useHostScopedMutationForClient(client, {
@@ -250,10 +279,11 @@ export function useRpcShellConfigController(props: {
     followSettingsSave: {
       source: cloudSource,
       follow: (request, sentOn, pressedOn) =>
-        prepareSave(
+        prepareVariable(
           { method: "config.env.set", request },
           sentOn.getActiveHostId(),
           pressedOn,
+          variableChange(request.key, envSetAnswer(request)),
         ),
       answerSaved: ({ request }) => Promise.resolve(envSetAnswer(request)),
     },
@@ -266,10 +296,11 @@ export function useRpcShellConfigController(props: {
     followSettingsSave: {
       source: cloudSource,
       follow: (request, sentOn, pressedOn) =>
-        prepareSave(
+        prepareVariable(
           { method: "config.env.delete", request },
           sentOn.getActiveHostId(),
           pressedOn,
+          variableChange(request.key, null),
         ),
       answerSaved: ({ request }) => Promise.resolve(envDeleteAnswer(request)),
     },
@@ -294,7 +325,7 @@ export function useRpcShellConfigController(props: {
   >(
     () => ({
       write: pressWrite(),
-      prepare: prepareSave,
+      prepare: prepareVariable,
       origin: captureSettingsSaveOrigin(cloudSource),
       client,
       hostId: client?.getActiveHostId() ?? null,
@@ -311,8 +342,11 @@ export function useRpcShellConfigController(props: {
             "config.env.set",
           );
         }
-        const prepare = (save: SettingsSave): Promise<PendingSettingsSave> =>
-          pressed.prepare(save, sentOn, pressed.origin);
+        const prepare = (
+          save: SettingsSave,
+          change: KeptChange<ConfigEnvListResponse>,
+        ): Promise<PendingSettingsSave> =>
+          pressed.prepare(save, sentOn, pressed.origin, change);
         const set = {
           key: rename.newKey,
           value: rename.value,
@@ -322,7 +356,10 @@ export function useRpcShellConfigController(props: {
           sendFollowedSave(
             pendingOnPress(
               write,
-              await prepare({ method: "config.env.set", request: set }),
+              await prepare(
+                { method: "config.env.set", request: set },
+                variableChange(set.key, envSetAnswer(set)),
+              ),
             ),
             () =>
               sendOnPress(write, "config.env.set", null, () =>
@@ -340,7 +377,10 @@ export function useRpcShellConfigController(props: {
               laterLegSave(
                 write,
                 "config.env.delete",
-                await prepare({ method: "config.env.delete", request: remove }),
+                await prepare(
+                  { method: "config.env.delete", request: remove },
+                  variableChange(remove.key, null),
+                ),
               ),
             ),
             () =>
@@ -387,11 +427,17 @@ export function useRpcShellConfigController(props: {
   );
 
   // Invalidation starts the post-write read; success means that read has also
-  // finished, including when structural sharing retains the original array.
+  // finished, including when structural sharing retains the original array. A
+  // kept save is drawn already.
   const afterEnvRead = (
+    savedKey: string,
     callbacks: ShellCommandCallbacks,
   ): ShellCommandCallbacks => ({
     onSuccess: () => {
+      if (hostId !== null && isSaveKept(keptVariableSaves, hostId, savedKey)) {
+        callbacks.onSuccess();
+        return;
+      }
       void waitForShellEnvRead(
         queryClient,
         queryKeys.hostMethodScope(hostId, "config.env.list"),
@@ -414,7 +460,10 @@ export function useRpcShellConfigController(props: {
       void shellListQuery.refetch();
     },
     shellsRefreshing: shellListQuery.isFetching,
-    overrides: envListQuery.data?.entries ?? [],
+    overrides:
+      envListQuery.data === undefined
+        ? []
+        : withKeptVariables(envListQuery.data).entries,
     shellPending:
       setMutation.isPending ||
       resetMutation.isPending ||
@@ -469,7 +518,7 @@ export function useRpcShellConfigController(props: {
     setEnv: (entry, callbacks) =>
       envSetMutation.mutate(
         { ...entry, executableWriteGrant: null },
-        afterEnvRead(callbacks),
+        afterEnvRead(entry.key, callbacks),
       ),
     setEnvAsync: async (entry) => {
       await envSetMutation.mutateAsync({
@@ -478,9 +527,9 @@ export function useRpcShellConfigController(props: {
       });
     },
     deleteEnv: (key, callbacks) =>
-      envDeleteMutation.mutate({ key }, afterEnvRead(callbacks)),
+      envDeleteMutation.mutate({ key }, afterEnvRead(key, callbacks)),
     renameEnv: (rename, callbacks) =>
-      envRenameMutation.mutate(rename, afterEnvRead(callbacks)),
+      envRenameMutation.mutate(rename, afterEnvRead(rename.newKey, callbacks)),
   };
 }
 

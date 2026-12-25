@@ -81,6 +81,7 @@ describe("environment hand-over", () => {
         outcome: "saved",
         revision: null,
         refusedAt: null,
+        movedTo: null,
       });
       expect(f.scoped).toHaveBeenCalledExactlyOnceWith("environment.readNow", {
         environmentId: "env-1",
@@ -96,7 +97,12 @@ describe("environment hand-over", () => {
     });
     expect(
       await result.current()("environment.configuration.items.put", put),
-    ).toEqual({ outcome: "saved", revision: null, refusedAt: null });
+    ).toEqual({
+      outcome: "saved",
+      revision: null,
+      refusedAt: null,
+      movedTo: null,
+    });
     expect(f.toast).not.toHaveBeenCalled();
   });
   it("does not hand over a read", async () => {
@@ -118,7 +124,7 @@ describe("environment hand-over", () => {
     });
     expect(
       await result.current()("environment.configuration.items.put", put),
-    ).toEqual({ outcome: "forbidden", refusedAt: null });
+    ).toEqual({ outcome: "forbidden", refusedAt: null, movedTo: null });
     expect(f.scoped).toHaveBeenCalledExactlyOnceWith("environment.readNow", {
       environmentId: "env-1",
     });
@@ -146,7 +152,12 @@ describe("environment hand-over", () => {
 
       expect(
         await result.current()("environment.configuration.items.put", put),
-      ).toEqual({ outcome: "saved", revision: null, refusedAt: null });
+      ).toEqual({
+        outcome: "saved",
+        revision: null,
+        refusedAt: null,
+        movedTo: null,
+      });
 
       expect(f.scoped).toHaveBeenCalledOnce();
     },

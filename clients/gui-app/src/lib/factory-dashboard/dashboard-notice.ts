@@ -73,26 +73,22 @@ export function noticeSentence(
   return rest === null ? said : `${said} ${rest}`;
 }
 
-const TAB_VERBS: Readonly<Record<NoticeAction, string>> = {
+const VERBS: Readonly<Record<NoticeAction, string>> = {
   added: "added",
   changed: "changed",
   hidden: "hid",
-  renamed: "renamed a tab to",
+  renamed: "renamed",
   moved: "moved",
   removed: "removed",
   restored: "brought back",
 };
 
-const CHART_VERBS: Readonly<Record<NoticeAction, string>> = {
-  ...TAB_VERBS,
-  renamed: "renamed",
-};
-
 function tabPart(items: readonly NoticeItem[]): string {
   const [{ action }] = items;
   const names = listed(items.map((item) => item.tabTitle));
-  if (action === "renamed") return `${TAB_VERBS.renamed} ${names}`;
-  return `${TAB_VERBS[action]} the ${names} tab${items.length === 1 ? "" : "s"}`;
+  if (action === "renamed")
+    return `${VERBS.renamed} ${items.length === 1 ? "a tab" : "tabs"} to ${names}`;
+  return `${VERBS[action]} the ${names} tab${items.length === 1 ? "" : "s"}`;
 }
 
 function chartPart(items: readonly NoticeItem[]): string {
@@ -100,7 +96,7 @@ function chartPart(items: readonly NoticeItem[]): string {
   const names = listed(
     items.map((item) => quoted(item.widgetTitle ?? "Untitled")),
   );
-  return `${CHART_VERBS[action]} the chart${items.length === 1 ? "" : "s"} ${names}`;
+  return `${VERBS[action]} the chart${items.length === 1 ? "" : "s"} ${names}`;
 }
 
 function place(item: NoticeItem, openTabId: string): string {

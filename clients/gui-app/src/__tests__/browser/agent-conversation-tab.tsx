@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { HostCommunicationGraphCloudFeedCursor } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -18,6 +18,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
+import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -38,6 +39,7 @@ declare global {
     __pairPageLoadOlder?: () => void;
     __pairPageReleaseOlder?: () => void;
     __pairPageRequests?: ReadonlyArray<HostCommunicationGraphCloudFeedCursor | null>;
+    __pairPageSelect?: (selected: boolean) => void;
   }
 }
 
@@ -46,7 +48,8 @@ declare global {
  * `AgentConversationView` over messages two bots of an open task sent each
  * other, as the task's communication log holds them, yesterday and today, one
  * with a code block and one from a thread of the other bot. `?theme=light` or
- * `dark`; `?pair` drives the real pair paging hook with deferred older reads.
+ * `dark`; `?pair` drives the real pair paging hook with deferred older reads,
+ * and can put the tab behind another one, which hides it as `TabGroupView` does.
  */
 
 const EPIC_ID = "agent-conversation-epic";
@@ -333,13 +336,14 @@ function fixtureContent(): ReactNode {
 }
 
 function PairConversationBrowserFixture(): ReactNode {
+  const [selected, setSelected] = useState(true);
   const pair = usePairConversation({
     epicId: EPIC_ID,
     sides: SIDES,
     relayHostId: HOST_ID,
     client: pairBrowserClient,
     opener: () => ({ close: () => undefined }),
-    visible: true,
+    visible: selected,
   });
   const conversation = agentConversation(pair.events, SIDES, null);
   const loadOlderRef = useRef(pair.loadOlder);
@@ -349,9 +353,11 @@ function PairConversationBrowserFixture(): ReactNode {
   useEffect(() => {
     window.__pairPageRequests = pairPageRequests;
     window.__pairPageLoadOlder = () => loadOlderRef.current();
+    window.__pairPageSelect = setSelected;
     return () => {
       delete window.__pairPageRequests;
       delete window.__pairPageLoadOlder;
+      delete window.__pairPageSelect;
       delete window.__pairPageReleaseOlder;
     };
   }, []);
@@ -360,19 +366,23 @@ function PairConversationBrowserFixture(): ReactNode {
       <output data-testid="pair-fixture-row-count">
         {String(pair.events.length)} rows
       </output>
-      <AgentConversationView
-        node={NODE}
-        tileId={NODE.instanceId}
-        active
-        visible
-        conversation={conversation}
-        history={pair.status === "ready" ? "complete" : "loading"}
-        landing={LANDING}
-        older={{
-          loading: pair.loadingOlder,
-          onStartVisibleChange: () => undefined,
-        }}
-      />
+      <div
+        className={cn("flex min-h-0 flex-1 flex-col", !selected && "hidden")}
+      >
+        <AgentConversationView
+          node={NODE}
+          tileId={NODE.instanceId}
+          active={selected}
+          visible={selected}
+          conversation={conversation}
+          history={pair.status === "ready" ? "complete" : "loading"}
+          landing={LANDING}
+          older={{
+            loading: pair.loadingOlder,
+            onStartVisibleChange: () => undefined,
+          }}
+        />
+      </div>
     </>
   );
 }

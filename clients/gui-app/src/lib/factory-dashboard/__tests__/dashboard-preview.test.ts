@@ -217,6 +217,31 @@ describe("what a preview says it adds and takes away", () => {
     ).toBe("Renames the tab “Usage” to “Costs”.");
   });
 
+  it.each([
+    {
+      name: "the last of two names",
+      titles: ["Spend", "Costs"],
+      said: "Renames the tab “Usage” to “Costs”.",
+      counted: "1 tab renamed",
+    },
+    {
+      name: "nothing for a name taken back",
+      titles: ["Spend", "Usage"],
+      said: null,
+      counted: null,
+    },
+  ])("says and counts $name", async ({ titles, said, counted }) => {
+    const preview = await previewOf(
+      BUILT_IN_TABS,
+      titles.map((title) => ({ op: "renameTab", tabId: "usage", title })),
+    );
+
+    expect(
+      previewSentence({ preview, tabs: BUILT_IN_TABS, openTabId: "usage" }),
+    ).toBe(said);
+    expect(previewCounts(preview, BUILT_IN_TABS)).toBe(counted);
+  });
+
   it("says and counts nothing for an edit that changes nothing", async () => {
     const preview = await previewOf(BUILT_IN_TABS, [put("usage", tokens)]);
 

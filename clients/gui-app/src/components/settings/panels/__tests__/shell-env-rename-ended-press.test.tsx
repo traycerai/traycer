@@ -36,10 +36,11 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => held.binding,
 }));
-vi.mock("@/hooks/environment/use-settings-save", () => ({
-  useSettingsSave: () => (save: { readonly method: string }) =>
-    held.prepare?.(save.method),
-}));
+vi.mock("@/hooks/environment/use-settings-save", () => {
+  const prepare = () => (save: { readonly method: string }) =>
+    held.prepare?.(save.method);
+  return { useSettingsSave: prepare, useKeptSettingsSave: prepare };
+});
 
 import type { ShellConfigController } from "@/components/settings/panels/shell/shell-config-controller";
 import { useRpcShellConfigController } from "@/components/settings/panels/shell/use-rpc-shell-config-controller";

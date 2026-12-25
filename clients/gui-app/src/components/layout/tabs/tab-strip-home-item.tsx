@@ -1,7 +1,7 @@
 import { type ReactNode, type Ref } from "react";
 import { House } from "lucide-react";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
-import { HomeTabContextMenu } from "./tab-strip-context-menu";
+import { FixedTabContextMenu } from "./tab-strip-context-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { TabChrome } from "@/components/layout/tabs/header-tab-visual";
@@ -25,12 +25,12 @@ interface TabStripHomeItemProps {
  */
 export function HomeStripSlot(props: TabStripHomeItemProps): ReactNode {
   return (
-    <HomeTabContextMenu>
+    <FixedTabContextMenu regionId="homeTab">
       <TabStripHomeItem
         isActive={props.isActive}
         onActivate={props.onActivate}
       />
-    </HomeTabContextMenu>
+    </FixedTabContextMenu>
   );
 }
 

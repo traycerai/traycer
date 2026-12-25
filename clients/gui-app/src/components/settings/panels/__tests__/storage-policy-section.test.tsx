@@ -1085,6 +1085,7 @@ describe("<StoragePolicySection />", () => {
     expect(
       within(groupOf(SNAPSHOT_GROUP)).getByTestId("storage-policy-saving"),
     ).toBeTruthy();
+    expect(readCalls).toBe(1);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(READ_BOUND_MS - 1);
@@ -1099,12 +1100,10 @@ describe("<StoragePolicySection />", () => {
     expect(snapshotsSelect().hasAttribute("disabled")).toBe(false);
     expect(screen.queryByTestId("storage-policy-saving")).toBeNull();
     expect(readCalls).toBe(2);
-    expect(invalidateReads).toHaveBeenCalledTimes(2);
-    const [saveInvalidation, expiryInvalidation] = invalidateReads.mock.calls;
-    expect(saveInvalidation[1]).toBe(PERSONAL_ENV);
-    expect(saveInvalidation[2]).toEqual(["environment.configuration.items"]);
-    expect(expiryInvalidation[1]).toBe(saveInvalidation[1]);
-    expect(expiryInvalidation[2]).toEqual(saveInvalidation[2]);
+    expect(invalidateReads).toHaveBeenCalledTimes(1);
+    const [[, expiredEnvironment, expiredReads]] = invalidateReads.mock.calls;
+    expect(expiredEnvironment).toBe(PERSONAL_ENV);
+    expect(expiredReads).toEqual(["environment.configuration.items"]);
   });
 
   it("keeps a newer hold on the other item when an older hold expires, and ends it at its own bound", async () => {
