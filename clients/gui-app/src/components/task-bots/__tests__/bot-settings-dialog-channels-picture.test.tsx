@@ -30,6 +30,7 @@ import {
   DISABLED_SLACK,
   ENABLED_SLACK,
   STAMP,
+  statusLine,
   storedPicture,
   createServer,
   opsOf,
@@ -672,7 +673,7 @@ describe("rereading a bot's own Teams app when Profile saves", () => {
 
       await user.click(within(dialog).getByRole("tab", { name: "Channels" }));
 
-      await within(dialog).findByText(expectedLine);
+      await within(dialog).findByText(statusLine(expectedLine));
     },
   );
 });

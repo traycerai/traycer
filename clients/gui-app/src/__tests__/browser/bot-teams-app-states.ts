@@ -385,6 +385,13 @@ export const TEAMS_PAGE_STATES: Readonly<Record<string, TeamsPageState>> = {
     listening: DEFAULT_LISTENING,
   },
   soon: shows({ ...CONNECTED, reached: false }, {}),
+  "long-line": shows(
+    { ...CONNECTED, name: "Customer support triage helper" },
+    {
+      bot: { name: "Customer support triage helper", description: null },
+      everythingIn: [`${LONG_TEAM} › Alerts`],
+    },
+  ),
   "not-in": shows(
     {
       ...CONNECTED,

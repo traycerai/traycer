@@ -34,6 +34,8 @@ export type TeamsRowStep =
 export interface TeamsRow {
   readonly tone: ServiceRowStatus["tone"];
   readonly line: string;
+  /** Said after the bot's name in `line`, and cut where there is no room. */
+  readonly detail: string | null;
   /** What Copy request copies. */
   readonly request: string | null;
   readonly action: {
@@ -69,6 +71,8 @@ export interface TeamsRowInput {
   readonly removalsOnly: boolean;
   /** Somebody pressed Teams for this bot and hasn't left it since. */
   readonly adding: boolean;
+  /** An administrator has answered for the bot, whoever asked and wherever. */
+  readonly answered: boolean;
   readonly pending: readonly TeamsAppWrite[];
   readonly failed: TeamsAppWrite | null;
   /** The refusal is from before the last press. */
@@ -81,6 +85,7 @@ export interface TeamsRowInput {
 
 /** Every part of a row that says nothing and offers nothing. */
 const BARE: Omit<TeamsRow, "tone" | "line"> = {
+  detail: null,
   request: null,
   action: null,
   end: null,
@@ -233,10 +238,10 @@ function connectedRow(input: TeamsRowInput, app: ConnectedTeamsApp): TeamsRow {
       request: app.request === null ? null : requestText(app.request, bot),
     };
   if (app.change === "sent" || !app.reached)
-    return { ...inTeams, line: COPY.canTakeHours(app.name) };
+    return { ...inTeams, detail: ` · ${COPY.canTakeHours}` };
   if (app.name !== bot.name)
     return { ...inTeams, line: COPY.stillShows(app.name) };
-  return { ...inTeams, line: connectedLine(app, input.everythingIn) };
+  return { ...inTeams, detail: connectedDetail(app, input.everythingIn) };
 }
 
 /** The teams the bot is in, without those that are still adding it. */
@@ -244,16 +249,16 @@ export function addedTeams(app: ConnectedTeamsApp): ConnectedTeamsApp["teams"] {
   return app.teams.filter((team) => team.state === "added");
 }
 
-function connectedLine(
+function connectedDetail(
   app: ConnectedTeamsApp,
   everythingIn: readonly string[],
-): string {
+): string | null {
   const added = addedTeams(app);
   const limited = added.filter((team) => !team.hearsAll);
   // Such a team hears no whole channel, whatever is set for the channel.
   if (limited.length > 0 && limited.length === added.length)
-    return `@${app.name} · ${COPY.mentionsOnly}`;
-  const parts = [`@${app.name}`];
+    return ` · ${COPY.mentionsOnly}`;
+  const parts: string[] = [];
   if (everythingIn.length === 1)
     parts.push(COPY.everythingInOne(everythingIn[0]));
   else if (everythingIn.length > 1)
@@ -261,7 +266,7 @@ function connectedLine(
   if (limited.length === 1) parts.push(COPY.mentionsOnlyInOne(limited[0].name));
   else if (limited.length > 1)
     parts.push(COPY.mentionsOnlyInMany(limited.length));
-  return parts.join(" · ");
+  return parts.length === 0 ? null : ` · ${parts.join(" · ")}`;
 }
 
 /** The app is in the organization, and in none of its teams. */
@@ -317,7 +322,7 @@ function askingRow(
   input: TeamsRowInput,
   app: UnaddedTeamsApp,
 ): TeamsRow | null {
-  if (!input.adding) return null;
+  if (!input.adding && !input.answered) return null;
   const row = standingRow({ ...input, refusalSeen: false }, app);
   return row === null || row.request === null
     ? null
@@ -331,7 +336,7 @@ function unaddedRow(
   const { bot, failed } = input;
   if (input.pending.some((write) => write.op !== "disconnect"))
     return addingRow(bot.name, null);
-  if (!input.adding) return null;
+  if (!input.adding && !input.answered) return null;
   if (!fitsTeams(bot.name))
     return {
       ...BARE,
@@ -368,6 +373,7 @@ function standingRow(
             request: teamsConnectRequestText(
               input.environment ?? "our environment",
               bot.name,
+              input.canEdit,
             ),
             end: PUT_AWAY,
           };
@@ -453,7 +459,7 @@ function signInRow(
 }
 
 function noAppRow(
-  { bot, refusalSeen, noTeams }: TeamsRowInput,
+  { bot, adding, refusalSeen, noTeams }: TeamsRowInput,
   app: Extract<TeamsAppState, { readonly state: "none" }>,
 ): TeamsRow {
   const { refusal, refusalName, request } = app;
@@ -473,7 +479,20 @@ function noAppRow(
       end: PUT_AWAY,
     };
   }
-  if (app.access === "each") return addingRow(bot.name, null);
+  if (app.access === "each")
+    // Only a bot that somebody is adding here goes in without another press.
+    return adding
+      ? addingRow(bot.name, null)
+      : {
+          ...BARE,
+          tone: "done",
+          line: COPY.approved,
+          action: primary(COPY.addToTeams, {
+            kind: "write",
+            write: { op: "submit" },
+          }),
+          end: LEAVE,
+        };
   if (noTeams !== null)
     return {
       ...BARE,

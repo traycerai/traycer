@@ -17,8 +17,11 @@ export interface TeamsRequestSubject {
 export function teamsConnectRequestText(
   environment: string,
   bot: string,
+  /** The person who asks may add the bot once Teams is connected. */
+  mayAdd: boolean,
 ): string {
-  return `Please connect Teams to ${environment} in Traycer, so that I can add ${bot}: Settings, Connectors, Teams.`;
+  const then = mayAdd ? `I can add ${bot}` : `${bot} can be added`;
+  return `Please connect Teams to ${environment} in Traycer, so that ${then}: Settings, Connectors, Teams.`;
 }
 
 /** The message a person sends to whoever has to act in Microsoft's pages. */

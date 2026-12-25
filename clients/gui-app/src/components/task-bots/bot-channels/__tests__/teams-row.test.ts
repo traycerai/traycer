@@ -28,6 +28,7 @@ function rowOf(
     canEdit: true,
     removalsOnly: false,
     adding: true,
+    answered: false,
     pending: [],
     failed: null,
     refusalSeen: false,
@@ -50,7 +51,7 @@ function drawn(row: TeamsRow | null): Drawn {
   if (row === null) throw new Error("no row");
   const { action, end } = row;
   return {
-    line: row.line,
+    line: `${row.line}${row.detail ?? ""}`,
     tone: row.tone,
     button:
       action === null
@@ -384,6 +385,20 @@ describe("a bot's Teams row", () => {
     });
   });
 
+  it.each([
+    { who: "an editor", canEdit: true, then: "I can add Reviewer" },
+    { who: "a viewer", canEdit: false, then: "Reviewer can be added" },
+  ])(
+    "writes $who's request to connect Teams in their own words",
+    ({ canEdit, then }) => {
+      const row = rowOf(TEAMS_PAGE_STATES.teammate, { canEdit });
+
+      expect(row?.request).toBe(
+        `Please connect Teams to Acme in Traycer, so that ${then}: Settings, Connectors, Teams.`,
+      );
+    },
+  );
+
   it("counts a name's UTF-16 code units, an emoji as two, against Teams' 30", () => {
     const thirty = `🤖${"a".repeat(28)}`;
     const rowFor = (name: string) =>
@@ -460,6 +475,35 @@ describe("a bot's Teams row", () => {
       expect(rowOf(TEAMS_PAGE_STATES[name], { adding: false })).toBeNull();
     },
   );
+
+  it("offers a bot an administrator approved to add, and doesn't say it is being added", () => {
+    const app: OwnTeamsAppState = {
+      state: "none",
+      access: "each",
+      refusal: null,
+      refusalName: null,
+      request: null,
+    };
+
+    expect(
+      drawn(
+        rowOf(
+          { ...TEAMS_PAGE_STATES.pick, app },
+          { adding: false, answered: true },
+        ),
+      ),
+    ).toEqual({
+      line: "Approved",
+      tone: "done",
+      button: [
+        "Add to Teams",
+        "primary",
+        { kind: "write", write: { op: "submit" } },
+      ],
+      wayOut: ["Cancel", LEAVE],
+      request: false,
+    });
+  });
 
   it("tells whether the bot's Teams app is in Teams", () => {
     const { app } = TEAMS_PAGE_STATES.on;
