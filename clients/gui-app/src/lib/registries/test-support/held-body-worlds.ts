@@ -89,6 +89,8 @@ export interface World {
   readonly closeTab: () => void;
   /** The controller's Retry for the task, in this world. */
   readonly retryTask: () => void;
+  /** The device copy has written, or deleted, all it was told to so far. */
+  readonly journalSettles: () => Promise<void>;
   readonly bindAccount: (accountId: string | null) => void;
   readonly Bridge: BridgeModule["EpicSessionLifecycleBridge"];
   readonly authStore: AuthModule["useAuthStore"];
@@ -108,9 +110,9 @@ export async function startWorld(options: WorldOptions): Promise<World> {
   const controllerModule =
     await import("@/lib/registries/epic-session-controller");
   const preferencesModule = await import("@/lib/persist/preference-storage");
+  const journalModule = await import("@/lib/persist/held-body-journal");
   if (options.observeHeldBodyTake !== undefined) {
     const observeHeldBodyTake = options.observeHeldBodyTake;
-    const journalModule = await import("@/lib/persist/held-body-journal");
     const take = journalModule.heldBodyJournal.take.bind(
       journalModule.heldBodyJournal,
     );
@@ -175,6 +177,7 @@ export async function startWorld(options: WorldOptions): Promise<World> {
       registryModule.__getOpenEpicRegistryForTests().peek(epicId),
     retryTask: () =>
       controllerModule.getEpicSessionController().retry(`epic-${options.name}`),
+    journalSettles: () => journalModule.heldBodyJournal.flush(),
     closeTab: () => tabsModule.closeTestEpicTab(`tab-${options.name}`),
     bindAccount: (accountId) =>
       preferencesModule.bindAccountPreferences(

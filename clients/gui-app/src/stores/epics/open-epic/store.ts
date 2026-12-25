@@ -4265,6 +4265,9 @@ export function createOpenEpicStore(
                 const commit = {
                   ...request,
                   update: carried.update,
+                  ...(carried.parts === undefined
+                    ? {}
+                    : { parts: carried.parts }),
                   admission: "commit",
                   ...(placed === undefined ? {} : { placed }),
                 } as const;
@@ -5943,6 +5946,7 @@ export function createOpenEpicStore(
             docGuid: target.docGuid,
             generation,
             update: staged.update,
+            ...(staged.parts === undefined ? {} : { parts: staged.parts }),
             seedSnapshot: staged.seedSnapshot,
             ...(placing === undefined ? {} : { placed: placing }),
           };

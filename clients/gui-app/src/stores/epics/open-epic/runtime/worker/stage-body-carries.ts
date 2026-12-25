@@ -43,6 +43,8 @@ interface BodyCarryPlacement {
 export interface StagedBodyCarryBatch<Placement> {
   readonly seedSnapshot: Uint8Array;
   readonly update: Uint8Array | null;
+  /** `update` as the edits it was joined from, when it was joined from several. */
+  readonly parts?: readonly Uint8Array[];
   readonly placedCarries: readonly Placement[];
   readonly unplacedCarries: Placement[];
   /** What can be stated of the earlier documents with this batch. */
@@ -165,12 +167,12 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
   }
 
   result(): StagedBodyCarryBatch<Placement> {
+    const writes = this.accounted.wrote || this.sequenceBytes.length > 0;
+    const parts = writes ? this.output.parts(this.sequenceBytes) : [];
     return {
       seedSnapshot: this.seedSnapshot,
-      update:
-        this.accounted.wrote || this.sequenceBytes.length > 0
-          ? this.output.merged(this.sequenceBytes)
-          : null,
+      update: writes ? this.output.merged(this.sequenceBytes) : null,
+      ...(parts.length > 1 ? { parts } : {}),
       placedCarries: [...this.arrivedCarries, ...this.placedCarries],
       unplacedCarries: [...this.unplacedCarries],
       readPlaced: () => {

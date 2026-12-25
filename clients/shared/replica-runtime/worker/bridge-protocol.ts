@@ -1367,6 +1367,11 @@ export interface RuntimeWorkerCallMap {
       readonly docGuid: string;
       readonly generation: number;
       readonly update: Uint8Array | null;
+      /**
+       * `update` as the edits it was joined from, in their order. The body's
+       * queue sends them apart where one write would be too large.
+       */
+      readonly parts?: readonly Uint8Array[];
       readonly seedSnapshot: Uint8Array;
       /** What `update` places of earlier documents, when that can be said. */
       readonly placed?: ArtifactPlacing;

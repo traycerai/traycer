@@ -161,14 +161,22 @@ export class PassOutput {
     return this.chunks.length;
   }
 
-  /** An authority difference contained in a later one adds nothing to it. */
-  merged(extra: readonly Uint8Array[]): Uint8Array {
+  /**
+   * The bytes one by one, with `extra` after them. An authority difference
+   * contained in a later one adds nothing to it.
+   */
+  parts(extra: readonly Uint8Array[]): Uint8Array[] {
     const kept = this.chunks.flatMap((chunk) =>
       chunk instanceof AuthorityDiff && this.covered.has(chunk)
         ? []
         : [chunkBytes(chunk)],
     );
     kept.push(...extra);
+    return kept;
+  }
+
+  merged(extra: readonly Uint8Array[]): Uint8Array {
+    const kept = this.parts(extra);
     return kept.length === 1 ? kept[0] : Y.mergeUpdates(kept);
   }
 

@@ -91,6 +91,16 @@ function paragraphElement(text: string): Y.XmlElement {
   return paragraph;
 }
 
+function textWithin(element: Y.XmlFragment): string {
+  const parts: string[] = [];
+  for (let index = 0; index < element.length; index += 1) {
+    const child: unknown = element.get(index);
+    if (child instanceof Y.XmlText) parts.push(contentOf(child));
+    else if (child instanceof Y.XmlElement) parts.push(textWithin(child));
+  }
+  return parts.join("|");
+}
+
 function contentOf(text: Y.XmlText): string {
   const content: unknown = text.toJSON();
   if (typeof content !== "string")
@@ -106,9 +116,10 @@ export function paragraphTexts(fragment: Y.XmlFragment): string[] {
       throw new Error("expected a body paragraph");
     }
     const text: unknown = paragraph.get(0);
-    if (!(text instanceof Y.XmlText))
-      throw new Error("expected paragraph text");
-    paragraphs.push(contentOf(text));
+    // A block that is not a paragraph reads as the text of all it holds.
+    paragraphs.push(
+      text instanceof Y.XmlText ? contentOf(text) : textWithin(paragraph),
+    );
   }
   return paragraphs;
 }
@@ -387,6 +398,27 @@ export interface ReleaseRig {
   readonly poolServesAgain: (position: number) => Promise<boolean>;
   /** The pool ends the document again, on the newest subscription the window opened. */
   readonly poolEndsNewestSubscription: () => Promise<void>;
+  /**
+   * As `poolServesAgain`, but the pool serves a document rebuilt from its
+   * saved content: another `docGuid` and a fresh history. The window opens
+   * the task again for it, and the pool serves the rebuilt document there.
+   */
+  readonly poolServesAgainRebuilt: (position: number) => Promise<boolean>;
+  /** The pool's connection drops; the session stays. */
+  readonly poolConnectionDrops: () => Promise<void>;
+  /** The pool's connection comes back, on the same session. */
+  readonly poolConnectionComesBack: () => Promise<void>;
+  /**
+   * The pool's subscription, still open after a dropped connection, is
+   * connected again and the pool serves its copy on it.
+   */
+  readonly poolSubscriptionReturns: (position: number) => Promise<void>;
+  /** The pool saves what the window sent; its answer never arrives. */
+  readonly poolSavesWithoutAnswering: () => Promise<void>;
+  /** The sizes, in bytes, of the writes the window sent on the pool's current subscription. */
+  readonly poolWriteSizes: () => readonly number[];
+  /** For each of those writes, whether it stated what it places of earlier documents. */
+  readonly poolWriteStatements: () => readonly boolean[];
   /** That computer's lane drops. */
   readonly sameComputerAway: () => void;
   /** Its lane comes back and serves the same document, as it is there now. */
@@ -988,7 +1020,7 @@ export async function openReleaseRig(
   source.releaseFirstLease();
 
   // w2 on the pool.
-  const poolDoc = startsOnPool
+  let poolDoc = startsOnPool
     ? sourceDoc
     : served(base + 1, initialParagraphs, undefined);
   const poolBeforeOtherWindow = { vector: Y.encodeStateVector(poolDoc) };
@@ -1736,6 +1768,85 @@ export async function openReleaseRig(
       await flushAll();
       return true;
     },
+    poolServesAgainRebuilt: async (position) => {
+      const current = pool();
+      await flushAll();
+      const reopened = current.session.bodyLanes.findLast(
+        (lane) =>
+          lane.artifactId === artifactId &&
+          !lane.closed &&
+          lane !== current.lane,
+      );
+      if (reopened === undefined) return false;
+      const guid = `${current.guid}-rebuilt`;
+      // Built from the saved content under a client id nobody held before.
+      poolDoc = served(base + 31, paragraphTexts(bodyOf(poolDoc)), undefined);
+      const sessionsBefore = spy.sessions.length;
+      await act(async () => {
+        sendDoc(reopened, guid, poolDoc, { position, receipt: undefined });
+        await current.worker.flush();
+      });
+      await flushAll();
+      await waitFor(() =>
+        expect(spy.sessions.length).toBeGreaterThan(sessionsBefore),
+      );
+      const next = await openHost(POOL_HOST_ID, sessionsBefore, current.epoch);
+      poolSession = { ...next, guid };
+      poolTaken = 0;
+      await act(async () => {
+        sendDoc(next.lane, guid, poolDoc, { position, receipt: undefined });
+        await next.worker.flush();
+      });
+      await flushAll();
+      return true;
+    },
+    poolConnectionDrops: async () => {
+      const { session, lane } = pool();
+      act(() => {
+        if (!lane.closed)
+          lane.callbacks.onConnectionStatus("reconnecting", null, null, null);
+        session.state.onConnectionStatus("reconnecting", null, null, null);
+        session.status.onConnectionStatus("reconnecting", null, null, null);
+      });
+      await flushAll();
+    },
+    poolConnectionComesBack: async () => {
+      const { session, epoch } = pool();
+      act(() => {
+        session.status.onConnectionStatus("open", null, null, null);
+        session.state.onConnectionStatus("open", null, null, null);
+        session.status.onSnapshot(statusSnapshot(epoch), true);
+        session.state.onSnapshot(stateSnapshot(epoch));
+      });
+      await flushAll();
+    },
+    poolSubscriptionReturns: async (position) => {
+      const current = pool();
+      poolTaken = current.lane.updates.length;
+      act(() =>
+        current.lane.callbacks.onConnectionStatus("open", null, null, null),
+      );
+      await act(async () => {
+        sendDoc(current.lane, current.guid, poolDoc, {
+          position,
+          receipt: undefined,
+        });
+        await current.worker.flush();
+      });
+      await flushAll();
+    },
+    poolSavesWithoutAnswering: async () => {
+      await waitFor(() =>
+        expect(pool().lane.updates.length).toBeGreaterThan(poolTaken),
+      );
+      for (const { update } of pool().lane.updates.slice(poolTaken))
+        Y.applyUpdate(poolDoc, update);
+      poolTaken = pool().lane.updates.length;
+    },
+    poolWriteSizes: () =>
+      pool().lane.updates.map(({ update }) => update.byteLength),
+    poolWriteStatements: () =>
+      pool().lane.updates.map(({ placed }) => placed !== null),
     poolEndsNewestSubscription: async () => {
       const current = pool();
       const newest = current.session.bodyLanes.findLast(
