@@ -74,6 +74,8 @@ export interface ConnectorReturnAdmission {
   readonly provider: ConnectorReturnProvider;
   /** The server can collect this service's tools and events approvals in one trip. */
   readonly continuesToEvents: boolean;
+  /** The service connects one Discord server beside another, for a named bot. */
+  readonly discordBots: boolean;
 }
 
 function checked<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -189,6 +191,7 @@ export async function requireConnectorReturnCapability(
       capabilities.continuesToEvents === true &&
       eventsProvider !== null &&
       capabilities.providers.includes(eventsProvider),
+    discordBots: capabilities.discordBots === true,
   };
 }
 

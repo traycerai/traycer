@@ -1,0 +1,273 @@
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  DiscordBot,
+  DiscordBotAdd,
+  DiscordBotAddResponse,
+  DiscordBotRefusal,
+  DiscordServer,
+  DiscordServersResponse,
+  DiscordWaitingBot,
+} from "@traycer/protocol/environment/connector-discord-bots";
+import type {
+  ConnectorAttemptRecord,
+  ConnectorReturnStore,
+} from "@traycer-clients/shared/platform/connector-return";
+import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { ConnectorListWorld, ENVIRONMENT_ID } from "./connector-list-world";
+import { ConnectorPageRunner } from "./connector-page-runner";
+
+const INSTALLED: Readonly<Record<string, string>> = {
+  "Acme HQ": "55555555-0000-4000-8000-00000000000a",
+  "Acme Community": "55555555-0000-4000-8000-00000000000b",
+};
+const SERVER_IDS: Readonly<Record<string, string>> = {
+  "Acme HQ": "1001",
+  "Acme Community": "1002",
+};
+const WAITING_ID = "66666666-0000-4000-8000-000000000001";
+const SINCE = new Date();
+SINCE.setHours(11, 2, 0, 0);
+
+function serverNamed(name: string): DiscordServer {
+  return {
+    serverId: SERVER_IDS[name],
+    name,
+    state: "connected",
+    install: {
+      installKey: INSTALLED[name],
+      ownershipGeneration: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      credentialRevision: 1,
+    },
+    openUrl: `https://discord.com/channels/${SERVER_IDS[name]}`,
+    reconnectingSince: null,
+    answersAsTraycer: false,
+    bots: [],
+    botCount: 0,
+  };
+}
+
+/**
+ * One bot in Discord as its server holds it, with the real way there and back.
+ * `scene` names the state a page starts in; see `#start`.
+ */
+export class BotDiscordWorld {
+  readonly #connectors = new ConnectorListWorld();
+  readonly #opened: string[] = [];
+  readonly #bot: ConnectorBotKey;
+  readonly #title: string;
+  #servers: DiscordServer[] = [];
+  #waiting: DiscordWaitingBot[] = [];
+  /** The server that the next finished trip adds. */
+  #approved: string | null = null;
+  readonly runner: ConnectorPageRunner;
+
+  constructor(scene: string, bot: ConnectorBotKey, title: string) {
+    this.#bot = bot;
+    this.#title = title;
+    this.#start(scene);
+    const saved = new Map<string, ConnectorAttemptRecord>();
+    const store: ConnectorReturnStore = {
+      save: (_scope, record) => {
+        saved.set(record.attemptId, record);
+        return Promise.resolve();
+      },
+      remove: (_scope, attemptId) => {
+        saved.delete(attemptId);
+        return Promise.resolve();
+      },
+      restore: () => Promise.resolve([...saved.values()]),
+    };
+    const base = new ConnectorPageRunner({
+      localHost: null,
+      onRequest: (request) => this.#connectors.respond(request),
+      answerBots: () => Promise.resolve({ kind: "unavailable" }),
+    });
+    this.runner = new Proxy<ConnectorPageRunner>(base, {
+      get: (target, property) => {
+        switch (property) {
+          case "connectorReturnStore":
+            return store;
+          case "connectorReturnScheme":
+            return "traycer-dev";
+          case "onConnectorReturn":
+            return () => ({ dispose: () => undefined });
+          case "openExternalLink":
+            return (url: string): Promise<void> => {
+              this.#opened.push(url);
+              return Promise.resolve();
+            };
+          default: {
+            const value: unknown = Reflect.get(target, property, target);
+            return typeof value === "function"
+              ? (...given: readonly unknown[]): unknown =>
+                  Reflect.apply(value, target, given)
+              : value;
+          }
+        }
+      },
+    });
+  }
+
+  opened(): readonly string[] {
+    return this.#opened;
+  }
+
+  /** Ends the open trip with Traycer in `name`, as Discord's page would. */
+  approve(name: string): void {
+    this.#approved = name;
+    this.#servers = [...this.#servers, serverNamed(name)];
+    this.#connectors.finish("discord", name, 0);
+  }
+
+  answer(
+    request: BotConnectorSettingsRequest,
+  ): BotConnectorSettingsResult | null {
+    switch (request.op) {
+      case "discord.servers":
+        return {
+          kind: "ok",
+          answer: { op: request.op, discord: this.#read() },
+        };
+      case "discord.add":
+        return {
+          kind: "ok",
+          answer: { op: request.op, added: this.#add(request.write) },
+        };
+      case "discord.remove": {
+        const { id } = request.write;
+        this.#waiting = this.#waiting.filter((wait) => wait.id !== id);
+        this.#servers = this.#servers.map((server) => ({
+          ...server,
+          bots: server.bots.filter((bot) => bot.id !== id),
+        }));
+        return { kind: "ok", answer: { op: request.op, state: "ended" } };
+      }
+      // Slack's row reads "Loading" until this is answered.
+      case "chat-services.list":
+        return { kind: "ok", answer: { op: request.op, services: null } };
+      default:
+        return null;
+    }
+  }
+
+  #read(): DiscordServersResponse {
+    return {
+      environmentId: ENVIRONMENT_ID,
+      servers: this.#servers,
+      waiting: this.#waiting,
+      readsAllMessages: true,
+    };
+  }
+
+  #botIn(serverName: string, over: Partial<DiscordBot>): DiscordBot {
+    return {
+      ...this.#bot,
+      id: `77777777-0000-4000-8000-00000000${SERVER_IDS[serverName]}`,
+      title: this.#title,
+      canEdit: true,
+      state: "live",
+      name: this.#title,
+      refusal: null,
+      ...over,
+    };
+  }
+
+  #join(serverName: string, over: Partial<DiscordBot>): DiscordBot {
+    const bot = this.#botIn(serverName, over);
+    this.#servers = this.#servers.map((server) =>
+      server.name === serverName ? { ...server, bots: [bot] } : server,
+    );
+    return bot;
+  }
+
+  #add({ name, serverId, waitingId }: DiscordBotAdd): DiscordBotAddResponse {
+    const known = this.#servers.find(
+      (server) =>
+        server.serverId === serverId ||
+        (waitingId !== null && server.name === this.#approved),
+    );
+    if (known === undefined) {
+      this.#waiting = [this.#wait("person")];
+      return { kind: "install_needed", waitingId: WAITING_ID, install: null };
+    }
+    this.#approved = null;
+    this.#waiting = [];
+    return {
+      kind: "added",
+      serverId: known.serverId,
+      serverName: known.name,
+      bot: this.#join(known.name, name === null ? {} : { name }),
+    };
+  }
+
+  #wait(whom: DiscordWaitingBot["for"]): DiscordWaitingBot {
+    return {
+      ...this.#bot,
+      id: WAITING_ID,
+      title: this.#title,
+      canEdit: true,
+      for: whom,
+    };
+  }
+
+  #start(scene: string): void {
+    const acme = serverNamed("Acme HQ");
+    const community = serverNamed("Acme Community");
+    const { install, name: serverName } = acme;
+    const refuse = (refusal: DiscordBotRefusal): void => {
+      this.#join(acme.name, { state: "adding", refusal });
+    };
+    this.#servers = [acme];
+    switch (scene) {
+      case "off":
+        this.#servers = [];
+        return;
+      case "known":
+        return;
+      case "two-known":
+        this.#servers = [acme, community];
+        return;
+      case "on":
+        this.#join(acme.name, {});
+        return;
+      case "on-two":
+        this.#servers = [acme, community];
+        this.#join(acme.name, {});
+        this.#join(community.name, {});
+        return;
+      case "admin":
+        this.#servers = [];
+        this.#waiting = [this.#wait("admin")];
+        return;
+      case "adding":
+        this.#join(acme.name, { state: "adding" });
+        return;
+      case "name-taken":
+        refuse({
+          kind: "name_taken",
+          name: this.#title,
+          suggestion: `Acme ${this.#title}`,
+          serverName,
+        });
+        return;
+      case "full":
+        refuse({ kind: "no_room", serverName });
+        return;
+      case "permission":
+        refuse({ kind: "needs_permission", serverName, install });
+        return;
+      case "removed":
+        this.#join(acme.name, { state: "lost" });
+        return;
+      case "reconnecting":
+        this.#servers = [{ ...acme, reconnectingSince: SINCE.toISOString() }];
+        this.#join(acme.name, {});
+        return;
+      default:
+        throw new Error(`no scene ${scene}`);
+    }
+  }
+}

@@ -1,0 +1,293 @@
+import { useId, useRef, useState, type ReactNode } from "react";
+import { ArrowUpRight, X } from "lucide-react";
+import {
+  AttemptWaysOn,
+  ReturnCodeEntry,
+} from "@/components/settings/environment/connector-attempt";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
+import { Button } from "@/components/ui/button";
+import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { Input } from "@/components/ui/input";
+import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
+import type { ChannelRowMenu } from "../channel-row";
+import { BotListeningPanel } from "../listening/bot-listening-panel";
+import { useBotListening } from "../listening/use-bot-listening";
+import { ServiceRow, ServiceRowActions } from "../service-row";
+import { useCodeEntry } from "../use-slack-row";
+import {
+  DISCORD_NAME_LIMIT,
+  type DiscordPress,
+  type DiscordRowState,
+} from "./discord-row-model";
+
+export interface DiscordRow {
+  readonly id: string;
+  readonly state: DiscordRowState;
+  /** The bot's name in that server. */
+  readonly name: string;
+  readonly server: string | null;
+  /** The bot is in the server, so it has something to listen to there. */
+  readonly live: boolean;
+  /** A press is on its way, so no other may start. */
+  readonly busy: boolean;
+  readonly press: (press: DiscordPress) => void;
+  /** Adds the bot under another name than its own. */
+  readonly addAs: (name: string) => void;
+  readonly leave: () => void;
+  readonly anotherServer: () => void;
+  readonly remove: () => Promise<void>;
+}
+
+interface DiscordRowProps {
+  readonly row: DiscordRow;
+  /** The bot's name in Traycer, which stays its own whatever a server calls it. */
+  readonly botName: string;
+  /** The window holds every control. */
+  readonly locked: boolean;
+  /** Holds what works on after the bot's sandbox is gone: ✕ and Remove. */
+  readonly removeLocked: boolean;
+}
+
+/** One of a bot's Discord servers among its channels, and what opens from it. */
+export function DiscordChannel(
+  props: DiscordRowProps & {
+    readonly bot: ConnectorBotKey;
+    readonly disabled: boolean;
+    /** Closes the editor's other panels, then runs `then`. */
+    readonly leaveOthers: (then: () => void) => void;
+  },
+): ReactNode {
+  const { bot, disabled, leaveOthers, ...shown } = props;
+  const listening = useBotListening({
+    bot,
+    provider: "discord",
+    connected: shown.row.live,
+    disabled,
+    locked: shown.locked,
+    leaveOthers,
+  });
+  return (
+    <>
+      <DiscordServiceRow {...shown} menu={listening.menu} />
+      {listening.panel === null ? null : (
+        <BotListeningPanel {...listening.panel} />
+      )}
+    </>
+  );
+}
+
+function DiscordServiceRow(
+  props: DiscordRowProps & {
+    /** Opens what the bot listens to there. */
+    readonly menu: ChannelRowMenu | null;
+  },
+): ReactNode {
+  const { row } = props;
+  const { state } = row;
+  const phone = useBotEditorSheet();
+  const code = useCodeEntry(state.attempt);
+  const buttons = <DiscordRowButtons {...props} onEnterCode={code.open} />;
+  // A short button keeps its place beside the status on a phone, too.
+  const beside = !phone || state.button?.press === "open";
+  return (
+    <ServiceRow
+      provider="discord"
+      status={
+        phone && state.button?.press === "open" && row.server !== null
+          ? { ...state.status, text: row.server }
+          : state.status
+      }
+      menu={props.menu}
+      below={
+        <DiscordRowBelow
+          {...props}
+          code={code.view}
+          onBack={code.close}
+          buttons={beside ? null : buttons}
+        />
+      }
+    >
+      <div className="flex items-center gap-1.5 empty:hidden">
+        {beside && code.view === null ? buttons : null}
+        <DiscordRowEnd {...props} />
+      </div>
+    </ServiceRow>
+  );
+}
+
+/** What can be done about the row's line, as words. */
+function DiscordRowButtons(
+  props: DiscordRowProps & { readonly onEnterCode: () => void },
+): ReactNode {
+  const { row } = props;
+  const { attempt, button } = row.state;
+  if (attempt !== null)
+    return <AttemptWaysOn view={attempt} onEnterCode={props.onEnterCode} />;
+  return button === null || button.below ? null : (
+    <DiscordRowButton {...props} button={button} />
+  );
+}
+
+function DiscordRowButton(
+  props: DiscordRowProps & {
+    readonly button: NonNullable<DiscordRowState["button"]>;
+  },
+): ReactNode {
+  const { button, row } = props;
+  const phone = useBotEditorSheet();
+  const opens = button.press === "open";
+  return (
+    <Button
+      type="button"
+      variant={button.next ? "default" : "outline"}
+      size={phone ? "touch" : "sm"}
+      aria-label={button.label}
+      disabled={!opens && (props.locked || row.busy)}
+      onClick={() => row.press(button.press)}
+    >
+      {phone && opens ? "Open" : button.label}
+      {button.external ? <ArrowUpRight aria-hidden /> : null}
+    </Button>
+  );
+}
+
+function DiscordRowBelow(
+  props: DiscordRowProps & {
+    readonly code: ReturnView | null;
+    readonly onBack: () => void;
+    readonly buttons: ReactNode;
+  },
+): ReactNode {
+  const { row } = props;
+  const { button, suggestedName } = row.state;
+  if (props.code !== null)
+    return (
+      <ReturnCodeEntry view={props.code} name="Discord" onBack={props.onBack} />
+    );
+  if (suggestedName !== null)
+    return (
+      <NameInDiscord
+        key={suggestedName}
+        suggested={suggestedName}
+        locked={props.locked || row.busy}
+        onAdd={row.addAs}
+      />
+    );
+  const shown =
+    button?.below === true ? (
+      <DiscordRowButton {...props} button={button} />
+    ) : (
+      props.buttons
+    );
+  return shown === null ? null : (
+    <div className="flex flex-wrap gap-2 empty:hidden">{shown}</div>
+  );
+}
+
+/** Another name for a bot whose own a server already has. */
+function NameInDiscord(props: {
+  readonly suggested: string;
+  readonly locked: boolean;
+  readonly onAdd: (name: string) => void;
+}): ReactNode {
+  const id = useId();
+  const [name, setName] = useState(props.suggested);
+  const typed = name.trim();
+  return (
+    <form
+      className="flex flex-col gap-1.5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (typed !== "" && !props.locked) props.onAdd(typed);
+      }}
+    >
+      <label htmlFor={id} className="text-ui-xs font-medium">
+        Name in Discord
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <Input
+          id={id}
+          className="flex-1 basis-36"
+          value={name}
+          maxLength={DISCORD_NAME_LIMIT}
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(event) => setName(event.target.value)}
+        />
+        <Button type="submit" disabled={props.locked || typed === ""}>
+          Add
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** The row's "⋯" and ✕. */
+function DiscordRowEnd(props: DiscordRowProps): ReactNode {
+  const { botName, removeLocked, row } = props;
+  const { menu, leaves } = row.state;
+  const phone = useBotEditorSheet();
+  const [asking, setAsking] = useState(false);
+  const end = useRef<HTMLDivElement>(null);
+  if (!menu && !leaves) return null;
+  return (
+    <div ref={end} className="-mr-1.5 -ml-1 flex items-center">
+      {menu ? (
+        <ServiceRowActions
+          provider="discord"
+          handle={
+            row.server === null
+              ? `@${row.name}`
+              : `@${row.name} · ${row.server}`
+          }
+          actions={[
+            {
+              icon: null,
+              label: "Add to another server",
+              external: false,
+              destructive: false,
+              disabled: props.locked || row.busy,
+              onSelect: row.anotherServer,
+            },
+            {
+              icon: null,
+              label: "Remove from Discord",
+              external: false,
+              destructive: true,
+              disabled: removeLocked || row.busy,
+              onSelect: () => setAsking(true),
+            },
+          ]}
+        />
+      ) : null}
+      {leaves ? (
+        <Button
+          type="button"
+          variant="muted"
+          size={phone ? "icon-sm-touch" : "icon"}
+          aria-label="Cancel"
+          disabled={removeLocked || row.busy}
+          onClick={row.leave}
+        >
+          <X aria-hidden />
+        </Button>
+      ) : null}
+      <ConfirmDestructiveDialog
+        open={menu ? asking : false}
+        onOpenChange={setAsking}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          end.current?.querySelector("button")?.focus();
+        }}
+        title={`Remove ${botName} from Discord?`}
+        description={`It stops answering in ${row.server ?? "Discord"}. Its messages there stay. Where people wrote its name, Discord shows @deleted-role.`}
+        cascadeSummary={null}
+        blockedReason={null}
+        actionLabel="Remove"
+        isPending={row.busy}
+        onConfirm={() => void row.remove().then(() => setAsking(false))}
+      />
+    </div>
+  );
+}

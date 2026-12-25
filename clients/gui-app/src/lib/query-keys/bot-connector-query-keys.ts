@@ -36,6 +36,10 @@ function botParts(bot: ConnectorBotKey): readonly string[] {
 
 const bindingsPrefix = ["bot-connector-settings", "bindings"] as const;
 const usagePrefix = ["bot-connector-settings", "usage"] as const;
+const discordServersPrefix = [
+  "bot-connector-settings",
+  "discord-servers",
+] as const;
 const taskChatServicesPrefix = [
   "bot-connector-settings",
   "task-chat-services",
@@ -156,6 +160,25 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  /** An environment's Discord servers, with every bot in them. */
+  discordServers: (
+    scope: BotConnectorReadScope,
+    environmentId: string | null,
+  ): readonly unknown[] => [
+    ...discordServersPrefix,
+    ...scopeParts(scope),
+    environmentId,
+  ],
+  /** The Discord servers of the bot's environment, and the bot in them. */
+  discord: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "discord",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
   /** `set`: what somebody set or asked for. `all`: every place and thread. */
   places: (
     scope: BotConnectorReadScope,
@@ -242,7 +265,8 @@ function readOwner(
   scope: BotConnectorReadScope,
   bot: ConnectorBotKey,
 ): readonly unknown[] {
-  if (kind === usagePrefix[1]) return scopeParts(scope);
+  if (kind === usagePrefix[1] || kind === discordServersPrefix[1])
+    return scopeParts(scope);
   if (kind === taskChatServicesPrefix[1]) {
     return [...scopeParts(scope), bot.taskId];
   }
@@ -308,6 +332,14 @@ export const botConnectorMutationKeys = {
     [
       "bot-connector-settings.writeChatService",
       hashAppQueryKey(botConnectorQueryKeys.chatServices(scope, bot)),
+    ] as const,
+  /** Any bot of an environment: the environment's servers are one list. */
+  writeDiscord: (scope: BotConnectorReadScope, environmentId: string | null) =>
+    [
+      "bot-connector-settings.writeDiscord",
+      hashAppQueryKey(
+        botConnectorQueryKeys.discordServers(scope, environmentId),
+      ),
     ] as const,
   saveAudience: (
     scope: BotConnectorReadScope,

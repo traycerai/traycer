@@ -13,7 +13,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, type UseQueryResult } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
@@ -32,6 +32,7 @@ import {
   type BotMentionsForm,
 } from "./bot-channels/use-bot-mentions";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
+import { useDiscordRows } from "@/components/task-bots/bot-channels/discord/use-discord-rows";
 import { useSlackRow } from "@/components/task-bots/bot-channels/use-slack-row";
 import {
   HANDLE_FIELD,
@@ -85,6 +86,10 @@ import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appeara
 import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-description-mutation";
 import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
+import {
+  useBotDiscordQuery,
+  type DiscordRead,
+} from "@/hooks/bot-connectors/use-bot-discord";
 import {
   useHostSupportsMethod,
   useNegotiatedStreamMethodVersion,
@@ -470,6 +475,7 @@ const SHEET_FORM_BOXES: FormBoxes = {
 interface BotConnectorForms {
   readonly mentions: BotMentionsForm;
   readonly channels: BotChannelsForm;
+  readonly discord: UseQueryResult<DiscordRead>;
   readonly triggers: BotTriggersController;
   /** The bot's sandbox was destroyed: only removing a connection still works. */
   readonly sandboxRemoved: boolean;
@@ -523,18 +529,24 @@ function heldTriggers(connectors: BotConnectorForms | null) {
 function openingTab(
   connectors: BotConnectorForms,
 ): "profile" | "channels" | null {
-  const { mentions, sandboxRemoved } = connectors;
+  const { discord, mentions, sandboxRemoved } = connectors;
   const { channels, slackApp } = connectors.channels;
+  const inDiscord =
+    discord.data?.servers.some((server) => server.bots.length > 0) === true;
   const reads = slackApp.own ? [channels, slackApp.query] : [channels];
   if (sandboxRemoved || mentions.failed || reads.some((read) => read.isError))
     return "profile";
-  if (!channels.isSuccess || mentions.pending || slackApp.query.isLoading)
+  if (
+    !channels.isSuccess ||
+    mentions.pending ||
+    slackApp.query.isLoading ||
+    discord.isLoading
+  )
     return null;
   const offered = slackApp.own || channels.data.length > 0;
   const inSlack = slackApp.own && slackApp.query.data?.state === "connected";
-  return !offered || inSlack || inChatService(channels.data, mentions)
-    ? "profile"
-    : "channels";
+  const inChats = [inSlack, inDiscord, inChatService(channels.data, mentions)];
+  return !offered || inChats.includes(true) ? "profile" : "channels";
 }
 
 const ConnectorSettingsVisit = lazy(
@@ -592,7 +604,7 @@ function ConnectorSections(props: {
   readonly onRename: () => void;
 }): ReactNode {
   const { channels, triggers, sandboxRemoved } = props.connectors;
-  // Here and not in its tab, whose end would lose a trip to Slack's page.
+  // Here and not in their tab, whose end would lose a trip to a service's page.
   const slack = useSlackRow({
     bot: channels.bot,
     botName: props.name,
@@ -601,6 +613,11 @@ function ConnectorSections(props: {
     canEdit: channels.canEdit,
     onRename: props.onRename,
     onHandle: () => channels.setPanel("slack"),
+  });
+  const discord = useDiscordRows({
+    bot: channels.bot,
+    botName: props.name,
+    canEdit: channels.canEdit,
   });
   const { visit, connect } = props;
   const visitAllowed = channels.canEdit || triggers.canEdit;
@@ -612,6 +629,7 @@ function ConnectorSections(props: {
       <TabsContent value="channels" className="min-w-0">
         <BotChannelsSection
           slack={slack}
+          discord={discord}
           mentions={props.connectors.mentions}
           profile={props.name}
           sandboxRemoved={sandboxRemoved}
@@ -701,6 +719,7 @@ function BotSettingsFormWithConnectors(
     canEdit,
     removalsOnly: sandboxRemoved,
   });
+  const discord = useBotDiscordQuery(bot);
   const triggers = useBotTriggers({
     bot,
     services: [],
@@ -712,7 +731,7 @@ function BotSettingsFormWithConnectors(
   return (
     <BotSettingsForm
       {...formProps}
-      connectors={{ channels, triggers, mentions, sandboxRemoved }}
+      connectors={{ channels, discord, triggers, mentions, sandboxRemoved }}
     />
   );
 }
