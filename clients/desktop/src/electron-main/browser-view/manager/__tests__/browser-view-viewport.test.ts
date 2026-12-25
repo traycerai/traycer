@@ -1934,10 +1934,15 @@ interface FakeFrame {
   /** The renderer it lives in. */
   readonly processId: number;
   readonly parent: FakeFrame | null;
+  readonly isDestroyed: () => boolean;
 }
 
 /** The tab's page with no other page embedded in it. */
-const LONE_FRAME: FakeFrame = { processId: 1, parent: null };
+const LONE_FRAME: FakeFrame = {
+  processId: 1,
+  parent: null,
+  isDestroyed: () => false,
+};
 
 class PhoneDensityWebContents extends FakeWebContents {
   zoomFactorCalls: number[] = [];
@@ -1965,6 +1970,7 @@ class PhoneDensityWebContents extends FakeWebContents {
     Object.defineProperty(this, "mainFrame", {
       value: {
         processId: 1,
+        isDestroyed: () => false,
         framesInSubtree: this.frames,
         executeJavaScript: (script: string, userGesture: boolean) =>
           this.executeJavaScript(script, userGesture),
@@ -2805,11 +2811,20 @@ describe("BrowserViewViewport phone density", () => {
       pageKind: "responsive",
     });
     const { webContents } = harness;
-    const main: FakeFrame = { processId: 1, parent: null };
-    const child: FakeFrame = { processId: 2, parent: main };
+    const main: FakeFrame = {
+      processId: 1,
+      parent: null,
+      isDestroyed: () => false,
+    };
+    const child: FakeFrame = {
+      processId: 2,
+      parent: main,
+      isDestroyed: () => false,
+    };
     webContents.frames.splice(0, 1, main, child, {
       processId: process,
       parent: child,
+      isDestroyed: () => false,
     });
     const read = webContents.executeJavaScript.bind(webContents);
     vi.spyOn(webContents, "executeJavaScript").mockImplementation(

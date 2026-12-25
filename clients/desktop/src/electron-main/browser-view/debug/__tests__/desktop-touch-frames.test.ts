@@ -69,6 +69,7 @@ interface FrameFake {
   readonly processId: number;
   readonly url: string;
   readonly frames: readonly FrameFake[];
+  readonly isDestroyed: () => boolean;
 }
 
 let lastFrameTreeNodeId = 0;
@@ -80,6 +81,7 @@ function frameOf(processId: number, frames: readonly FrameFake[]): FrameFake {
     processId,
     url: "",
     frames,
+    isDestroyed: () => false,
   };
 }
 
@@ -139,6 +141,7 @@ class TouchSceneHarness {
       value: {
         processId: 1,
         url: "https://example.test/root",
+        isDestroyed: () => this.isPageGone,
         get frames(): FrameFake[] {
           return read();
         },
@@ -200,6 +203,8 @@ class TouchSceneHarness {
   /** The next page comes, and takes the old one's frames with it. */
   replacePage(): void {
     this.isPageGone = true;
+    for (const frame of this.frames.flatMap(subtreeOf))
+      Object.assign(frame, { isDestroyed: () => true });
     this.commitNavigation();
   }
 

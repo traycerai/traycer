@@ -151,7 +151,11 @@ class TouchZoomVmHarness {
       isPageChanging: () => this.pageChanging,
     });
     Object.defineProperty(this.webContents, "mainFrame", {
-      value: { processId: 1, framesInSubtree: [{ processId: 1 }] },
+      value: {
+        processId: 1,
+        isDestroyed: () => false,
+        framesInSubtree: [{ processId: 1, isDestroyed: () => false }],
+      },
     });
     const sink: DesktopTouchZoomObserverSink = {
       pageScale: (pageScaleFactor, ended) => {
@@ -3209,7 +3213,11 @@ describe("one finger dragging a zoomed page a phone holds", () => {
     const harness = createHarness();
     const debug = harness.webContents.debugger;
     Object.defineProperty(harness.webContents, "mainFrame", {
-      value: { processId: 1, framesInSubtree: [{ processId: 1 }] },
+      value: {
+        processId: 1,
+        isDestroyed: () => false,
+        framesInSubtree: [{ processId: 1, isDestroyed: () => false }],
+      },
     });
     let scrolled = 0;
     debug.onSendCommand = (command) => {

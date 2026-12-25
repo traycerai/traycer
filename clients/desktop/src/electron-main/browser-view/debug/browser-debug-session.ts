@@ -68,6 +68,7 @@ import {
 } from "./guest-embed-question";
 import { isViewerWheel } from "./viewer-wheel";
 import { windowTouchOf } from "./window-touch";
+import { UnansweredInput } from "./unanswered-input";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue, stringValue } from "../guards";
 import { isNear } from "../manager/browser-view-mouse-aim";
@@ -197,6 +198,7 @@ export class BrowserDebugSession {
   private readonly touchZoom: DesktopTouchZoom;
   private readonly touchGestures: DesktopTouchGestures;
   private readonly zoomedDrag: DesktopZoomedDrag;
+  private readonly unansweredInput: UnansweredInput;
   private contextMenuDispatcher: LongPressContextMenuDispatcher | null = null;
   private readonly bindingCalledListeners = new Set<
     (params: Record<string, unknown>) => void
@@ -286,6 +288,7 @@ export class BrowserDebugSession {
     this.onDetached = options.onDetached;
     this.interceptFileChooser = options.interceptFileChooser;
     this.isPageChanging = options.isPageChanging;
+    this.unansweredInput = new UnansweredInput(options.webContents);
     this.fileChooser = new FileChooserInterception({
       live: () => this.isAttached(),
       desired: () => this.interceptsFileChooser(),
@@ -313,7 +316,7 @@ export class BrowserDebugSession {
         method: string,
         params: Record<string, unknown>,
         sessionId: string | undefined,
-      ) => this.sendCommand(method, params, sessionId),
+      ) => this.sendToDocument(method, params, sessionId),
       frameSession: (
         frameId: string,
         parentFrameId: string,
@@ -718,7 +721,7 @@ export class BrowserDebugSession {
     sessionId: string | undefined,
   ): Promise<unknown> {
     if (!this.isReady()) throw new Error("Browser debugger is not ready.");
-    return this.webContents.debugger.sendCommand(method, params, sessionId);
+    return this.sendToTab(method, params, sessionId);
   }
 
   notifyTouchNavigationSettled(): void {
@@ -952,6 +955,19 @@ export class BrowserDebugSession {
     this.notePhysicalAttachmentRetired();
   }
 
+  /** Chromium never answers some input whose document goes; this does. */
+  private sendToTab(
+    method: string,
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): Promise<unknown> {
+    const send = (): Promise<unknown> =>
+      this.webContents.debugger.sendCommand(method, params, sessionId);
+    return method.startsWith("Input.")
+      ? this.unansweredInput.settled(send)
+      : send();
+  }
+
   /** Internal desktop consumers share this attachment owner. */
   async sendCommand(
     method: string,
@@ -963,7 +979,7 @@ export class BrowserDebugSession {
     }
     try {
       return await this.raceWithAttachmentEnd(
-        this.webContents.debugger.sendCommand(method, params, sessionId),
+        this.sendToTab(method, params, sessionId),
         "Browser debugger detached during command",
       );
     } finally {
@@ -1007,7 +1023,7 @@ export class BrowserDebugSession {
         this.mutationRetireListeners.add(retired);
         try {
           browserDebugger.on("detach", onDetach);
-          void browserDebugger.sendCommand(method, params, sessionId).then(
+          void this.sendToTab(method, params, sessionId).then(
             (value) => finish(() => resolve(value)),
             (error: unknown) => finish(() => reject(error)),
           );
@@ -1302,11 +1318,7 @@ export class BrowserDebugSession {
           const sessionId = route.sessionId ?? undefined;
           if (method === "Input.dispatchKeyEvent")
             this.isLetterDue = dispatchParams["type"] === "rawKeyDown";
-          const answer = this.webContents.debugger.sendCommand(
-            method,
-            dispatchParams,
-            sessionId,
-          );
+          const answer = this.sendToTab(method, dispatchParams, sessionId);
           const sent = await (isWheel
             ? this.untilDocumentEnds(answer, sessionId)
             : answer);
@@ -1572,11 +1584,7 @@ export class BrowserDebugSession {
                 this.touchZoom.tabPinch(touchInput, plan),
               )
               .map((step) =>
-                this.webContents.debugger.sendCommand(
-                  method,
-                  { ...params, ...step },
-                  plan.sessionId,
-                ),
+                this.sendToTab(method, { ...params, ...step }, plan.sessionId),
               );
             const sent = Promise.all(answers);
             this.touchFrames.noteWent(rawTouchInput);
@@ -1743,13 +1751,11 @@ export class BrowserDebugSession {
                 )
               : sessionPoint(move);
           // Hover only: a frame that went away in between has no hover to end.
-          await this.webContents.debugger
-            .sendCommand(
-              method,
-              { ...params, x: hoverPoint.x, y: hoverPoint.y },
-              move.sessionId,
-            )
-            .catch(() => undefined);
+          await this.sendToTab(
+            method,
+            { ...params, x: hoverPoint.x, y: hoverPoint.y },
+            move.sessionId,
+          ).catch(() => undefined);
         }
         ensureSendable();
         if (
@@ -1782,7 +1788,7 @@ export class BrowserDebugSession {
             plan.commit();
             const sent =
               targetPoint.sessionId === undefined
-                ? this.webContents.debugger.sendCommand(
+                ? this.sendToTab(
                     method,
                     method === "Input.dispatchMouseEvent"
                       ? scaleRootMouseParams(
@@ -1792,7 +1798,7 @@ export class BrowserDebugSession {
                       : dispatchParams,
                     undefined,
                   )
-                : this.webContents.debugger.sendCommand(
+                : this.sendToTab(
                     method,
                     { ...dispatchParams, ...sessionPoint(targetPoint) },
                     targetPoint.sessionId,
@@ -2660,6 +2666,7 @@ export class BrowserDebugSession {
     this.zoomedDrag.dispose();
     this.contextMenuDispatcher = null;
     this.disposed = true;
+    this.unansweredInput.dispose();
     this.enablePromise = null;
     const browserDebugger = this.liveDebugger();
     if (browserDebugger === null || !browserDebugger.isAttached()) {
@@ -2889,6 +2896,7 @@ export class BrowserDebugSession {
     this.attachedBySession = false;
     this.attachmentGeneration += 1;
     this.isLetterDue = false;
+    this.unansweredInput.reset();
     this.forgetViewportDensityApplied();
     this.touchApplied = null;
     this.touchPending = null;

@@ -327,7 +327,11 @@ class TouchGesturesVmHarness {
       isPageChanging: () => this.pageChanging,
     });
     Object.defineProperty(this.webContents, "mainFrame", {
-      value: { processId: 1, framesInSubtree: [{ processId: 1 }] },
+      value: {
+        processId: 1,
+        isDestroyed: () => false,
+        framesInSubtree: [{ processId: 1, isDestroyed: () => false }],
+      },
     });
     const sink: DesktopTouchGesturesObserverSink = {
       touchGesture: (report) => {
