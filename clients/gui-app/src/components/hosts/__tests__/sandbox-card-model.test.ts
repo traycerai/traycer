@@ -287,6 +287,81 @@ describe("sandboxHeaderFailureLine", () => {
     ).toBe("The sandbox image failed verification. The sandbox was stopped.");
   });
 
+  it.each([
+    ["stopped", "start:firecracker-node-unanswered"],
+    ["suspended", "resume:firecracker-node-unanswered"],
+  ] as const)(
+    "tells a %s row whose wake went unanswered (%s) that it may still start",
+    (state, failureCode) => {
+      expect(lineOf(state, { failureCode }, false)).toBe(
+        "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.",
+      );
+    },
+  );
+
+  it.each([
+    ["stopped", "start:firecracker-node-slot-unavailable"],
+    ["suspended", "resume:firecracker-node-slot-unavailable"],
+  ] as const)(
+    "distinguishes files still saving from plain no-room on a %s row (%s)",
+    (state, failureCode) => {
+      expect(
+        lineOf(
+          state,
+          {
+            failureCode,
+            operation: sandboxOperationFixture({
+              state,
+              outcomeCause: "failure",
+              outcomeDetail: failureCode,
+              filesStillSaving: true,
+            }),
+          },
+          false,
+        ),
+      ).toBe(
+        "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.",
+      );
+      expect(
+        lineOf(
+          state,
+          {
+            failureCode,
+            operation: sandboxOperationFixture({
+              state,
+              outcomeCause: "failure",
+              outcomeDetail: failureCode,
+            }),
+          },
+          false,
+        ),
+      ).toBe("No room to start this sandbox right now. Its files are safe.");
+      expect(lineOf(state, { failureCode, operation: null }, false)).toBe(
+        "No room to start this sandbox right now. Its files are safe.",
+      );
+    },
+  );
+
+  it("leaves a suspended row silent for unrelated, missing, cancelled or frozen failure codes", () => {
+    expect(
+      lineOf("suspended", { failureCode: "resume:provider-timeout" }, false),
+    ).toBeNull();
+    expect(
+      lineOf("suspended", { failureCode: "suspend-unanswered" }, false),
+    ).toBeNull();
+    expect(
+      lineOf("suspended", { failureCode: "capacity-wait-cancelled" }, false),
+    ).toBeNull();
+    expect(lineOf("suspended", { failureCode: null }, false)).toBeNull();
+    expect(
+      lineOf(
+        "suspended",
+        { failureCode: "resume:firecracker-node-unanswered" },
+        true,
+      ),
+    ).toBeNull();
+  });
+
   it("says nothing for a stopped row with no failure code", () => {
     expect(lineOf("stopped", null, false)).toBeNull();
     expect(lineOf("stopped", { failureCode: null }, false)).toBeNull();
