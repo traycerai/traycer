@@ -506,6 +506,7 @@ export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
               variant="muted"
               size="icon"
               aria-label={COPY.dismiss}
+              data-connector-corner="dismiss"
               onClick={() => dismissFailedReturn(view)}
             >
               <X />
