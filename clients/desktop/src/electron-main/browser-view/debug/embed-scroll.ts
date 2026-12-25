@@ -7,7 +7,7 @@ const EMBED_SCROLL_WORLD = "traycerEmbedScroll";
 const EMBED_SCROLL_BINDING = "traycerEmbedScrollReport";
 
 /** Chromium lets a page glide on after a lift unless the finger rested this long. */
-const REST_MS = 80;
+export const REST_MS = 80;
 
 /**
  * Runs in every frame of an embedded page, for the one around the finger's can
@@ -39,7 +39,7 @@ const EMBED_SCROLL_SOURCE = `(() => {
   const { port1, port2 } = new MessageChannel();
   const heard = [];
   port1.onmessage = () => {
-    if (heard.shift().defaultPrevented) tellKept();
+    if (heard.shift()?.defaultPrevented) tellKept();
   };
   const tellIfRefused = (event) => {
     heard.push(event);
@@ -107,6 +107,8 @@ const EMBED_SCROLL_SOURCE = `(() => {
     const way = { x: 0, y: 0 };
     finger = { clientX, clientY, way, takenWay: way, places, landings: [event] };
     told = false;
+    // What is still unheard belongs to the gesture before.
+    heard.fill(null);
     report("landed");
   }, options);
   addEventListener("touchmove", (event) => {

@@ -342,6 +342,32 @@ describe("openBrowserSessionsTransport", () => {
 });
 
 describe("openRemoteTunnelSession", () => {
+  it.each<[string, "personal" | "sandbox" | "team", string | null]>([
+    ["a personal computer", "personal", "user-1"],
+    ["a personal sandbox", "sandbox", null],
+  ])("opens a session for %s", (_label, kind, ownerId) => {
+    const port = openRemoteTunnelSession(
+      remoteEntry(kind, ownerId),
+      "user-1",
+      DEPS,
+    );
+
+    expect(port).not.toBeNull();
+    expect(remote.createRemoteHostTransport).toHaveBeenCalledTimes(1);
+    port?.close();
+  });
+
+  it("opens none for a team's computer", () => {
+    const port = openRemoteTunnelSession(
+      remoteEntry("team", null),
+      "user-1",
+      DEPS,
+    );
+
+    expect(port).toBeNull();
+    expect(remote.createRemoteHostTransport).not.toHaveBeenCalled();
+  });
+
   it("reads the host attached, not readiness, and wakes held tunnels on the host-attached edge", () => {
     // Ready, with the host away inside the session's resume mask.
     remote.state.ready = true;

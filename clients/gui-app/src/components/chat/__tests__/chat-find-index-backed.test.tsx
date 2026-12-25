@@ -11,6 +11,7 @@
  * and card text - never tool output, subagent bodies or reasoning) and matches
  * it with the product's matcher.
  */
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import {
@@ -508,6 +509,7 @@ function renderFind(input: {
       requestIndexJump: input.requestIndexJump,
       requestIndexRead: input.requestIndexRead,
       rowIndexByKeyRef,
+      getFirstRowKey: () => null,
       revealRowInSlice: NOTHING_OUTSIDE_THE_LIST,
       openFoldOverRow: () => undefined,
       getScroller,
@@ -573,13 +575,12 @@ function renderFind(input: {
 
 /** Mounts `message` the way the list renders it: a row with its find units. */
 function mountRow(scroller: HTMLElement, message: ChatMessageModel): string {
-  const [row] = buildChatFindRows([message], TILE_INSTANCE_ID, EMPTY_PROMOTED, {
-    hideReasoning: false,
-    queuePauseReasonProtocolSupported: null,
-    splitLongTurns: true,
-    drawnReplyQuote: null,
-    isBotConversationRow: () => false,
-  });
+  const [row] = buildChatFindRows(
+    [message],
+    TILE_INSTANCE_ID,
+    EMPTY_PROMOTED,
+    PLAIN_FIND_RENDERING,
+  );
   const element = document.createElement("div");
   element.dataset.messageId = message.id;
   for (const unit of row.units) {

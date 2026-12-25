@@ -8,8 +8,10 @@ import {
 } from "@/lib/chats/chat-tab-ownership";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
 import { useChatTileComposing } from "@/components/chat/composer/composer-composition";
+import { useChatTileKeepsScreen } from "@/lib/chats/chat-tile-flag";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
+import { holdsItselfReadOnly } from "@/components/epic-canvas/canvas/tile-read-only";
 import { tabRemoval, useArtifactTabAnswer } from "./use-artifact-tab-answer";
 import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
@@ -720,7 +722,7 @@ function PaneTabBodies(props: PaneTabBodiesProps): ReactNode {
           !selected && !keepsBox && "hidden",
         )}
         aria-hidden={selected ? undefined : true}
-        inert={readOnly ? !isMarkdownArtifactKind(tab.type) : undefined}
+        inert={readOnly ? !holdsItselfReadOnly(tab.type) : undefined}
       >
         <TabBodySelectedContext.Provider value={selected}>
           <ActiveTabBody
@@ -2213,6 +2215,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
   const tabServing = useChatTabServing(activeTab, epicId);
   const identity = useFallbackIdentity(args, tabServing.servingUnreachable);
   const holdingForLiveMove = useTabLiveMoveHold(activeTab, epicId);
+  const liveTileKeepsScreen = useChatTileKeepsScreen(activeTab.instanceId);
   const suppressNotVisibleForMove = useMovedChatRedirectOnNotVisible({
     activeTab,
     epicId,
@@ -2275,6 +2278,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
     isChat,
     isSameHost,
     holdingForLiveMove,
+    liveTileKeepsScreen,
     suppressNotVisibleForMove,
     servingHostId,
     handshake,
@@ -2311,6 +2315,7 @@ function decidePublishedFallback(input: {
   readonly isChat: boolean;
   readonly isSameHost: boolean;
   readonly holdingForLiveMove: boolean;
+  readonly liveTileKeepsScreen: boolean;
   readonly suppressNotVisibleForMove: boolean;
   readonly servingHostId: string | null;
   readonly handshake: PoolChatStreamHandshake | null;
@@ -2324,7 +2329,8 @@ function decidePublishedFallback(input: {
   return resolveChatFallbackDecision({
     isChat: input.isChat,
     isSameHost: input.isSameHost,
-    hostUnreachable: allowFallback && identity.hostUnreachable,
+    hostUnreachable:
+      allowFallback && identity.hostUnreachable && !input.liveTileKeepsScreen,
     poolReady: input.servingHostId === POOL_HOST_ID || input.handshake !== null,
     confirmedAbsent:
       identity.confirmedAbsent &&
@@ -3063,7 +3069,11 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     poolIdentityMismatch,
     tagged: activeTab.type === "chat" && activeTab.ownerUserId !== undefined,
   });
-  const isActive = role !== null && props.selected && props.globallyActive;
+  // An opening chat's box needs no role: what is typed in it is this window's.
+  const isActive =
+    (role !== null || activeTab.type === "chat-opening") &&
+    props.selected &&
+    props.globallyActive;
 
   // Reports the SAME isRemoteDeleted value this render already uses for the
   // inline DeletedArtifactBody branch below, into the outside-React registry

@@ -1547,12 +1547,47 @@ leaves them without a credential; any that need one stop working until you pick
 another secret on MCP servers."), whose "MCP servers" opens that page
 (`secretUsedByLine`).
 
+**Secrets on computers.** While the capabilities answer says
+`environmentSecretsReachComputers` (`useSecretsReachComputers`), a secret that is
+one value also goes to the environment's computers, and the page's list says of
+each secret whether it does and which computers received it
+(`secrets/secret-computers.ts`). With the field
+missing or false, or no answer known, as after a failed read, nothing on the
+page speaks of computers and every sentence above stands. Turned on: the
+sentence under a value being saved or replaced ends "Programs on your computers
+can read it.", or a team's "Anyone who can run work on one of its computers can
+read it.", in both forms, unless the secret stays on sandboxes; for one not
+saved yet it goes on ", unless its name changes how programs run or where they
+send requests.", as the server keeps such a name from computers. A secret that
+stays says why, "Sandboxes only: this name changes how programs run or where
+they send requests.", on its row, or in the opened row of the environment form;
+Remove adds "Computers stop getting it. A program already running may still have
+it, so also replace it at the service it belongs to." and "2 computers have
+received this value: studio and build-box.", which the leak steps name too; the
+empty and team texts name computers; and the page ends with a line on Cursor
+agents. A connector's secret pick follows the same answer for a team's saved
+secret.
+
+**Removing a member lists computers.** While the server gives secrets to
+computers (`useEnvironmentSecretsReachComputersOnceRead`), the removal's preview
+(`members/remove-preview.tsx`) gets one more row, "Computers Priya gave", with
+"None." when there are none, and under "Not known who gave these" every team
+computer whose giver isn't known (`members/removal-computers.tsx`). Each has
+"Claim this computer", which asks first, in the dialog of the Computers list
+below the members (`team/team-computer-claim-dialog.tsx`); a claim reads the
+preview again and removes nobody. "Can't be recalled" then also names the
+secrets those computers got. The preview keeps loading, with Remove off, until
+that answer is in or has failed. With the switch off, an older service, or someone
+who never joined, the preview has its three rows as before. The preview asks
+for the computers in its query (`include=computers`), as an older service
+refuses a body key it doesn't know.
+
 **What Secrets asks for.** One list answers every reader of
 `environment.secrets.list` (`clients/shared/environment/configuration-secrets.ts`).
 It leaves out who holds each secret and each removal's per-host progress
 (`omit=holders,removal_targets`), and adds each key's type and limits, failed
-cleanups and value dates (`include=access,cleanup_failure,version_dates`). An
-older server ignores a name it doesn't know and answers in full, and the page
+cleanups, what computers get of each secret and value dates
+(`include=access,cleanup_failure,computers,version_dates`). An older server ignores a name it doesn't know and answers in full, and the page
 draws the same from both. A second read of the limits alone
 (`include=access&omit=holders,removed`) starts when Domain limits opens, or when
 a delivery failed and its Retry needs the newest ones; the answer with the
@@ -1577,8 +1612,9 @@ unseen. The released form still reads every row's versions.
 
 A write's re-read starts at the server's answer, and the form or
 panel moves on at that answer too, refused or not: the hand-over to the
-computers is started beside it and never waited for. Only Retry cleanup waits
-for it, since the computers' own copies are what it clears. A Remove or an Add whose
+computers is started beside it and never waited for. Only a Retry cleanup that
+went through waits for it, since the computers' own copies are what it clears. A
+Remove or an Add whose
 answer was lost asks the list once (`useSecretsListNow`) and goes by the newest
 list the page then has: reads are ordered by when they were asked, so an earlier
 one never replaces a later one, whichever answers last. A key gone from it, or
@@ -1592,7 +1628,7 @@ confirm STRIPE_KEY was saved. Try again." Any other change left unanswered reads
 
 **Removing several secrets.** Where the environment takes keys by name and value
 and its capabilities answer `bulkRemove` (asked with
-`include=enabled,bulk_remove`), a person who may change keys selects rows and
+`include=enabled,bulk_remove,computers`), a person who may change keys selects rows and
 removes them together (`secrets/use-secrets-selection.ts`,
 `secrets/use-secrets-remove.ts`). Anywhere else the page draws no box and keeps
 no place for one.
@@ -6499,7 +6535,13 @@ set-state-in-effect` forbids the effect form, and an effect would also
   The read-only list shows live secret names and their declared variables,
   excluding provider keys and removals. Applied variables come from that
   host's report in the same environment. Neither list shows values or grants
-  access. Costs holds the awake rate and the storage rate and, for a
+  access. While the server gives secrets to computers
+  (`useEnvironmentSecretsReachComputers`), a computer whose report has
+  `computerSecrets` no longer says "Viewing these names doesn’t grant this host
+  access.", and each secret it doesn't have says why: "Not on this computer: too
+  long.", or the Secrets page's "Sandboxes only: …". An older host keeps the
+  line, and so does a computer that holds no secrets and names none it lacks.
+  Costs holds the awake rate and the storage rate and, for a
   personal sandbox, today's charge
   and the ledger. A team's sandbox keeps the rate lines and skips the
   ledger.
@@ -7780,7 +7822,7 @@ level`, `Host log level` and the host's log tails described the selected host.
     computation, e.g. reasoning tokens/cache-savings multiple render only
     when the known sum is actually positive); and a Model/Day toggle on the
     harness/model breakdown table (`buildUsageDayBreakdownRows` folds the
-    same buckets by day instead). A window-wide note ("Excludes N turns with
+    same buckets by day instead). A window-wide note ("Leaves out N turns with
     no usage reported") appears under the stat tiles whenever
     `usageCompletenessBreakdown.absent > 0` - those turns still contribute
     silent zeros to every token sum, which would otherwise misread as "no

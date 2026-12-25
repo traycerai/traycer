@@ -34,6 +34,7 @@ import {
   unconfirmedAccessNotice,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
+import { useHostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 import {
@@ -191,6 +192,7 @@ import type { WorkspaceComposerAvailability } from "@/lib/composer/workspace-com
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { usePortForwardsForChat } from "@/stores/port-forwards/port-forwards-for-chat";
 import { useChatAgentSandboxes } from "@/hooks/sandboxes/use-chat-agent-sandboxes";
+import type { ChatSandboxStart } from "@/hooks/sandboxes/use-chat-sandbox-start";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import {
@@ -310,7 +312,7 @@ export interface ChatLowerAccessState {
   readonly restingSandbox?: ChatBoxSandbox;
   /** Why nobody sends from this box now because of its sandbox. */
   readonly sandboxSendRefusal?: string | null;
-  readonly onStartSandbox?: () => void;
+  readonly onStartSandbox?: ChatSandboxStart["start"];
   /**
    * Whether a message is parked while the host brings the chat's records back
    * (`useEvictedChatSend`), so the composer takes one even from the pool's
@@ -1751,7 +1753,8 @@ function ComposerSurface(props: {
     underDock: boolean,
   ): ReactNode {
     return (
-      <ComposerCompositionContext value={composition.report}>
+      // The same box with and without a card above it.
+      <ComposerCompositionContext key="message-box" value={composition.report}>
         <ComposerTopJoinContext
           value={underDock && escapeHatch === null ? topJoin : null}
         >
@@ -2360,7 +2363,8 @@ function ViewerComposerSurface(props: {
 /**
  * Whether the composer's send is blocked, and the tooltip saying why. A
  * resting sandbox's message and an evicted chat's parked one are taken even
- * though the serving session cannot act.
+ * though the serving session cannot act. Over an open edit of a waiting
+ * message, Send starts the resting sandbox and leaves the edit open.
  */
 function composerSendGate(
   model: ComposerSurfaceModel,
@@ -2372,7 +2376,7 @@ function composerSendGate(
 } {
   if (heldForComposition) return { disabled: true, hint: null };
   const editing = model.queue.editingItem !== null;
-  const restingMessage = model.access.restingSandbox !== undefined && !editing;
+  const overSandbox = model.access.restingSandbox !== undefined;
   const evictedMessage = model.access.parksEvictedSend === true && !editing;
   // Before the chat can take it, a message queues behind the first one.
   const openingMessage = model.runtime.opening === true && !editing;
@@ -2380,11 +2384,11 @@ function composerSendGate(
     disabled:
       model.access.isViewer ||
       (!sendOpen(model.access) &&
-        !restingMessage &&
+        !overSandbox &&
         !evictedMessage &&
         !openingMessage),
     hint:
-      restingMessage || evictedMessage || openingMessage
+      overSandbox || evictedMessage || openingMessage
         ? null
         : chatSendDisabledHint(model.access, chatKind),
   };
@@ -2401,6 +2405,7 @@ type ChatLiveMoveComposerBanner =
       readonly errorMessage: string | null;
       readonly retry: (() => void) | null;
       readonly sourceHostId: string;
+      readonly targetHostId: string;
     };
 
 function movingStatusCopy(targetLabel: string | null): string {
@@ -2460,6 +2465,7 @@ function useChatLiveMoveComposerState(
       errorMessage: liveMove.errorMessage,
       retry: liveMove.retry,
       sourceHostId: liveMove.sourceHostId,
+      targetHostId: liveMove.targetHostId,
     };
   }
   return null;
@@ -2472,6 +2478,7 @@ function ChatLiveMoveFailedNotice(props: {
   readonly onChangeHost: () => void;
 }): ReactNode {
   const { banner, epicId, chatId } = props;
+  const targetAnswers = useHostAnswersNow(banner.targetHostId);
   const failedHeadline =
     banner.targetLabel !== null && banner.targetLabel.length > 0
       ? `Couldn't move to ${banner.targetLabel}.`
@@ -2492,7 +2499,7 @@ function ChatLiveMoveFailedNotice(props: {
           type="button"
           variant="outline"
           size="xs"
-          onClick={banner.retry}
+          onClick={targetAnswers ? banner.retry : props.onChangeHost}
           data-testid="chat-live-move-retry"
         >
           Retry

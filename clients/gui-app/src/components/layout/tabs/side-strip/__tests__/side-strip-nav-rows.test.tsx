@@ -220,6 +220,7 @@ describe("the phone shell's top row", () => {
     cleanup();
     useAuthStore.getState().setSignedOut();
     useMobileHeaderStore.getState().setNotificationSlot(null);
+    useMobileHeaderStore.getState().setRailNotificationSlot(null);
     useMobileNavStore.setState({ open: false });
     resetSharedState();
   });
@@ -266,6 +267,36 @@ describe("the phone shell's top row", () => {
       );
     } finally {
       slot.remove();
+    }
+  });
+
+  it("draws the one bell on the Duo's rail, sidebar open, hidden or slid over", async () => {
+    const rail = document.createElement("div");
+    document.body.append(rail);
+    useMobileHeaderStore.getState().setRailNotificationSlot(rail);
+    try {
+      renderStrip("expanded");
+      const strip = await screen.findByTestId("side-tab-strip");
+      expect(rail.contains(screen.getByTestId("notifications-bell"))).toBe(
+        true,
+      );
+      expect(strip.querySelector(".lucide-bell")).toBeNull();
+
+      act(() => {
+        useMobileNavStore.getState().setOpen(true);
+      });
+      expect(rail.contains(screen.getByTestId("notifications-bell"))).toBe(
+        true,
+      );
+
+      act(() => {
+        useMobileHeaderStore.getState().setRailNotificationSlot(null);
+      });
+      expect(strip.contains(screen.getByTestId("notifications-bell"))).toBe(
+        true,
+      );
+    } finally {
+      rail.remove();
     }
   });
 

@@ -43,6 +43,7 @@ import {
   DesktopTouchFrames,
   mapTouchPointsForDispatch,
   UNUSED_TOUCH_ID,
+  wheelScaleOf,
   type DesktopTouchEmbed,
   type DesktopTouchInput,
   type DesktopTouchPlan,
@@ -357,6 +358,8 @@ export class BrowserDebugSession {
       readViewportMetrics: (sessionId) =>
         this.touchFrames.readViewportMetrics(sessionId),
       cancelTouch: (sessionId) => this.touchFrames.sendCancel(sessionId),
+      liftTouch: (sessionId, seconds) =>
+        this.touchFrames.sendLift(sessionId, seconds),
       handToPinch: () => {
         this.touchZoom.takeGesture();
       },
@@ -1182,11 +1185,10 @@ export class BrowserDebugSession {
     };
     // The command itself: a long press knows its finger's start by it.
     const rawTouchInput: DesktopTouchInput = command;
-    let lateStep = this.touchZoom.whenLateStepDone(rawTouchInput.type);
-    while (lateStep !== null) {
-      await lateStep;
-      lateStep = this.touchZoom.whenLateStepDone(rawTouchInput.type);
-    }
+    const caughtUp = await this.touchZoom.catchUpBefore(
+      rawTouchInput.type,
+      ensureSendable,
+    );
     const owedPlace = await this.zoomedDrag.placeOwedBefore(rawTouchInput);
     // Without it the step itself still goes: a lift left out keeps the finger.
     if (owedPlace !== null && this.touchFrames.hasActiveContacts())
@@ -1207,6 +1209,7 @@ export class BrowserDebugSession {
     const dragStep = await this.zoomedDrag.beforeTouchDispatch(
       gesturePre.effectiveInput,
       initialPlan,
+      command.timestamp,
     );
     const touchInput = dragStep.input;
     const plan =
@@ -1292,17 +1295,17 @@ export class BrowserDebugSession {
       this.embedZoom(),
     );
     if (gesturePre.consumedByLongPress || dragStep.stoppedGlide) {
-      return {};
+      return caughtUp;
     }
-    return await this.touchZoom.afterTouchDispatched(
+    const outcome = await this.touchZoom.afterTouchDispatched(
       touchInput,
       plan,
       command.timestamp,
       appliedGuestScale,
       appliedDensityScale,
       this.isPhoneLayoutHeld(),
-      ensureSendable,
     );
+    return { ...caughtUp, ...outcome };
   }
 
   /**
@@ -2649,7 +2652,7 @@ class StalePointerSessionError extends Error {
   }
 }
 
-/** Scales wheel deltas by `guestScale` without mutating `params`. */
+/** Scales wheel deltas for a page drawn at `guestScale` without mutating `params`. */
 function scaleWheelParams(
   command: Extract<
     BrowserCdpCommand,
@@ -2658,12 +2661,10 @@ function scaleWheelParams(
   params: Record<string, unknown>,
   guestScale: number,
 ): Record<string, unknown> {
-  if (!Number.isFinite(guestScale) || guestScale <= 0 || guestScale === 1) {
-    return params;
-  }
+  const scale = wheelScaleOf(guestScale);
   const scaled = { ...params };
-  if (command.deltaX !== null) scaled.deltaX = command.deltaX * guestScale;
-  if (command.deltaY !== null) scaled.deltaY = command.deltaY * guestScale;
+  if (command.deltaX !== null) scaled.deltaX = command.deltaX * scale;
+  if (command.deltaY !== null) scaled.deltaY = command.deltaY * scale;
   return scaled;
 }
 

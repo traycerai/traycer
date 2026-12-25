@@ -191,6 +191,8 @@ function createComposerPlacement(
     binding,
     pendingDraft: {
       mayEdit: binding.mayEdit,
+      mayKeep: binding.mayKeep,
+      awaitsChat: () => !settled && binding.mayEdit(),
       onConfirmation(callback) {
         confirm = callback;
         return () => {
@@ -326,6 +328,11 @@ export type OpeningComposerPreLive = Pick<
   | "onSubmitMessage"
   | "topSpacing"
   | "restoredDraft"
+  | "sendDisabled"
+  | "sendDisabledHint"
+  | "sendDisabledNotice"
+  | "activeTurnStatus"
+  | "stopDisabled"
 >;
 
 /**
@@ -397,12 +404,6 @@ export function OpeningChatComposerOwner(props: {
             ...pendingComposerInput(binding),
             ...preLive,
             restoredDraft: preLive.restoredDraft,
-            sendDisabled: false,
-            // The first message is on its way, as a running turn: Stop is
-            // drawn as one, and it is inert until the chat's own box, which
-            // can act on it, takes the box's place.
-            activeTurnStatus: "running",
-            stopDisabled: false,
           },
     [binding, preLive],
   );

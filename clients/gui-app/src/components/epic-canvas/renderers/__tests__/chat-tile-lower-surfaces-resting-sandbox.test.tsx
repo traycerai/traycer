@@ -332,7 +332,7 @@ describe("the composer of a chat on a resting sandbox", () => {
     expect(composerProps).toEqual([]);
   });
 
-  it("keeps a queue edit that was already open blocked on a resting sandbox, so Save cannot send a duplicate, while Cancel edit stays", () => {
+  it("keeps an open queue edit on a resting sandbox, with Send on to start it and Cancel edit there", () => {
     const editing: OpenChatQueuedPromptItem = {
       kind: "prompt",
       queueItemId: "queue-edit-1",
@@ -370,10 +370,10 @@ describe("the composer of a chat on a resting sandbox", () => {
 
     expect(lastComposer()).toMatchObject({
       editingQueueItemId: "queue-edit-1",
-      sendDisabled: true,
+      sendDisabled: false,
+      hint: null,
       canCancelEdit: true,
     });
-    expect(lastComposer()?.hint).not.toBeNull();
   });
 });
 

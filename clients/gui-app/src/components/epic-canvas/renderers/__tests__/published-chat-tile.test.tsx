@@ -107,6 +107,7 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -1721,6 +1722,11 @@ describe("PublishedChatTile - conversion to the live tile", () => {
     status: "reachable",
     hostLabel: "Ada's Mac",
   };
+  const PUBLISHED_HEAD = {
+    headSha256: "a".repeat(64),
+    throughRecordSeq: 1,
+    publishedAt: 1,
+  };
   /** A witness that has heard nothing: its presence is all the hook reads. */
   const WITNESS: RetainingChatServingWitness = {
     verdictFor: () => "unknown",
@@ -1875,6 +1881,45 @@ describe("PublishedChatTile - conversion to the live tile", () => {
 
     expect(openTabs()).toEqual([SAME_HOST_NODE]);
   });
+
+  it.each([
+    { copy: "a published chat", head: PUBLISHED_HEAD, owner: NODE.ownerUserId },
+    { copy: "a chat never published", head: null, owner: undefined },
+  ])(
+    "names the owner of a personal sandbox's chat in the live tab for $copy: $owner",
+    async ({ head, owner }) => {
+      environments.pool = true;
+      seedChatRecord(NODE.ownerHostId);
+      if (head !== null) {
+        session.store.setState({
+          chatRecordHeads: {
+            [chatRecordKey(NODE.ownerUserId, NODE.ownerHostId, NODE.chatId)]:
+              head,
+          },
+        });
+      }
+      const sandboxRow = remoteEntry(NODE.ownerHostId, sandboxFacts(null));
+      installHostConnectionRegistrySource({
+        directory: {
+          findById: (hostId) =>
+            hostId === sandboxRow.hostId ? { ...sandboxRow } : null,
+          onDirectoryChanged: () => ({ dispose: () => undefined }),
+        },
+        leases: null,
+      });
+      const paneId = openPublishedTab(NODE);
+
+      renderCopy(NODE, paneId, WITNESS);
+
+      await waitFor(() => {
+        expect(openTabs().map((tab) => tab.type)).toEqual(["chat"]);
+      });
+      const [live] = openTabs();
+      expect(live.type === "chat" ? live.ownerUserId : "no chat tab").toBe(
+        owner,
+      );
+    },
+  );
 
   it("converts for an unreachable owner that is a team sandbox at rest, as the row opens it live", async () => {
     environments.pool = true;
@@ -2262,7 +2307,7 @@ describe("PublishedChatTile - a sandbox chat's state, by precedence", () => {
       expect(screen.getByTestId("chat-tile-session-view").textContent).toBe(
         line,
       );
-      expect(document.body.textContent).not.toContain("your next message");
+      expect(document.body.textContent).not.toContain("when you type");
       expect(document.body.textContent).not.toContain("isn't available");
     },
   );
@@ -2305,6 +2350,21 @@ describe("PublishedChatTile - a sandbox chat's state, by precedence", () => {
       );
     },
   );
+
+  it("puts the chat's own actions beside a failed sandbox's", () => {
+    sandboxSurface.sources = {
+      taskHosts: { kind: "none" },
+      sandboxes: [listed({ state: "failed" })],
+      entry: null,
+    };
+    mountOwnCopy();
+
+    const line = within(screen.getByTestId("chat-tile-session-view"));
+    expect(line.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(
+      line.getByTestId("sandbox-end-actions").getAttribute("data-source-host"),
+    ).toBe(NODE.ownerHostId);
+  });
 });
 
 /**

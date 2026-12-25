@@ -8,6 +8,23 @@ afterEach(() => {
 });
 
 describe("what one test file leaves for the next", () => {
+  // First, so that no other case's reset has run before the "before" reading.
+  it("keeps what jsdom answers :focus-visible from", () => {
+    const focusVisibleFromTextInput = (): boolean => {
+      const input = document.createElement("input");
+      const button = document.createElement("button");
+      document.body.append(input, button);
+      input.focus();
+      button.focus();
+      return button.matches(":focus-visible");
+    };
+    const before = focusVisibleFromTextInput();
+
+    resetTestFileState();
+
+    expect([before, focusVisibleFromTextInput()]).toEqual([true, true]);
+  });
+
   it("removes a global the file added and restores one it replaced", () => {
     const realFetch = globalThis.fetch;
     Reflect.set(globalThis, KEY, 1);

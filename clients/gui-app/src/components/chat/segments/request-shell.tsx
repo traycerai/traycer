@@ -12,7 +12,10 @@ import {
 import { useLiveActivityPromote } from "@/components/chat/segments/live-activity-promote-context";
 import { useMessageTime } from "@/lib/relative-time";
 import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
-import type { CardFind } from "@/stores/chats/chat-find-force-store-context";
+import {
+  useCardFind,
+  type CardFind,
+} from "@/stores/chats/chat-find-force-store-context";
 import { cn } from "@/lib/utils";
 
 /**
@@ -28,10 +31,11 @@ export type RequestKindLabel =
   | "Question"
   | "Secret"
   | "Trigger"
-  | "Connector";
+  | "Connector"
+  | "Dashboard";
 
 interface ProposalRequest {
-  readonly kind: "Trigger" | "Connector";
+  readonly kind: "Trigger" | "Connector" | "Dashboard";
   readonly readOnly: boolean;
   readonly subject: string;
   readonly verdict: string | null;
@@ -41,27 +45,38 @@ interface ProposalRequest {
   readonly footer: ReactNode;
 }
 
+const PROPOSAL_LABEL: Record<ProposalRequest["kind"], string> = {
+  Trigger: "Proposed trigger",
+  Connector: "Proposed connector",
+  Dashboard: "Dashboard request",
+};
+
 export type RenderProposalRequest = (request: ProposalRequest) => ReactNode;
 
 export function ProposalRequestShell({
+  blockId,
   request,
   askedAt,
 }: {
+  readonly blockId: string;
   readonly request: ProposalRequest;
   readonly askedAt: number | null;
 }) {
+  const find = useCardFind(blockId);
   const { kind, readOnly, verdict, subject, body, footer, verdictNotice } =
     request;
   const muted =
     verdict === "Dismissed" ||
     verdict === "Removed" ||
     verdict === "Disconnected" ||
-    verdict === "Paused";
+    verdict === "Paused" ||
+    verdict === "Discarded" ||
+    verdict === "Closed";
   return (
     <RequestShell
-      find={null}
+      find={find}
       readOnly={readOnly}
-      label={kind === "Trigger" ? "Proposed trigger" : "Proposed connector"}
+      label={PROPOSAL_LABEL[kind]}
       kind={kind}
       askedAt={askedAt}
       aside={null}
@@ -209,9 +224,7 @@ function SettledShell(props: {
   readonly find: CardFind | null;
 }): ReactNode {
   const { find, settled } = props;
-  const [open, setOpen] = useState(false);
-  // A match opens the card as a press would, so it stays open after find.
-  if (find?.forcedOpen === true && !open) setOpen(true);
+  const [open, setOpen] = useOpenedByFind(find, useState(false));
   const bodyId = useId();
   const Icon = settled.icon;
   return (
@@ -237,10 +250,7 @@ function SettledShell(props: {
           data-settled-toggle=""
           aria-expanded={open}
           aria-controls={bodyId}
-          onClick={() => {
-            if (open) find?.release();
-            setOpen(!open);
-          }}
+          onClick={() => setOpen(!open)}
           // The hit area is the whole row; the answer link sits above it.
           className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none after:absolute after:inset-0 after:content-['']"
         >
@@ -477,13 +487,18 @@ export function OutcomeLine(props: {
    * true later opens the line; turning false leaves it as the reader has it.
    */
   readonly initiallyOpen: boolean;
+  /** How find opens the line, `null` for one whose details it does not read. */
+  readonly find: CardFind | null;
   /**
-   * The row's find unit, for a line find indexes (its verdict and subject);
+   * The row's find unit, for a line whose subject find indexes;
    * `null` keeps the whole line out of find.
    */
   readonly findUnitId: string | null;
 }): ReactNode {
-  const [open, setOpen] = useLineOpen(props.initiallyOpen);
+  const [open, setOpen] = useOpenedByFind(
+    props.find,
+    useLineOpen(props.initiallyOpen),
+  );
   // In an activity group's bounded live window the line does not open where
   // it stands: the click opens the group with this line opened in it.
   const promote = useLiveActivityPromote();
@@ -584,6 +599,24 @@ export function OutcomeLine(props: {
   );
 }
 
+/**
+ * A card's open state, which a match inside opens as a press would: it stays
+ * open after find. Closing it lets go of the match, so the next one opens it.
+ */
+function useOpenedByFind(
+  find: CardFind | null,
+  [open, setOpen]: readonly [boolean, (open: boolean) => void],
+): readonly [boolean, (open: boolean) => void] {
+  if (find?.forcedOpen === true && !open) setOpen(true);
+  return [
+    open,
+    (next) => {
+      if (!next) find?.release();
+      setOpen(next);
+    },
+  ];
+}
+
 function useLineOpen(initiallyOpen: boolean) {
   const [open, setOpen] = useState(initiallyOpen);
   const [asked, setAsked] = useState(initiallyOpen);
@@ -612,6 +645,8 @@ function OutcomeText(props: {
           fit.verdict,
           VERDICT_CLASS[props.verdictKind],
         )}
+        // How it came out, which find leaves out as every card's verdict is.
+        data-find-skip=""
       >
         {props.verdict}
       </span>

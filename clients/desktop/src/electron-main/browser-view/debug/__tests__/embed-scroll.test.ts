@@ -640,6 +640,26 @@ describe("the script of an embedded page", () => {
     expect(page.reports.slice(3)).toEqual(["landed", "joined"]);
   });
 
+  it("says nothing of the gesture before, whose refused move it looks at only after the next landing", () => {
+    const page = embeddedPage(0, 1);
+    const pinch = (): void => {
+      page.swipe([box()], UP);
+      page.join([box()], false);
+    };
+    pinch();
+    page.turn();
+    page.emit("touchmove", {
+      touches: [...page.finger(UP), ...page.finger(ON)],
+      defaultPrevented: true,
+    });
+    page.emit("touchend", { touches: [] });
+
+    pinch();
+    page.turn();
+
+    expect(page.reports).toEqual(["landed", "joined", "landed", "joined"]);
+  });
+
   it("says again at a third finger that the page refused the second", () => {
     const page = embeddedPage(0, 1);
     page.swipe([box()], UP);

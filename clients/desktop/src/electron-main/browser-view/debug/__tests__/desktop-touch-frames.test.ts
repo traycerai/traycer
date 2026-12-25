@@ -563,7 +563,11 @@ async function zoomedEmbedTab(verdicts: ReadonlyMap<number, "outer" | "page">) {
       return String(params["functionDeclaration"]).includes("fingerX")
         ? {
             result: {
-              value: verdicts.get(Number(params["objectId"])) ?? "top",
+              value: {
+                verdict: verdicts.get(Number(params["objectId"])) ?? "top",
+                isOnSlider: false,
+                locked: null,
+              },
             },
           }
         : { result: { objectId: "hosts" } };
@@ -579,17 +583,17 @@ async function zoomedEmbedTab(verdicts: ReadonlyMap<number, "outer" | "page">) {
   const send = async (
     type: TouchCommand["type"],
     points: TouchCommand["touchPoints"],
-  ): Promise<void> => {
-    await expect(
-      session.dispatchAround(
-        ROOT_TARGET,
-        touchCommand(type, points),
-        session.inputResetCount(),
-        // The window draws the page at half size.
-        (dispatch) => dispatch(0.5),
-        () => null,
-      ),
-    ).resolves.toMatchObject({ ok: true });
+  ) => {
+    const outcome = await session.dispatchAround(
+      ROOT_TARGET,
+      touchCommand(type, points),
+      session.inputResetCount(),
+      // The window draws the page at half size.
+      (dispatch) => dispatch(0.5),
+      () => null,
+    );
+    expect(outcome).toMatchObject({ ok: true });
+    return outcome;
   };
   /** Without the lifts that only set Chromium's finger count right. */
   const touches = () =>
@@ -2127,17 +2131,19 @@ describe("a pinch on an embedded page that is busy", () => {
         ({ method }) => method === "Emulation.setPageScaleFactor",
       );
     const done: string[] = [];
-    const lift = (finger: typeof left, name: string) =>
-      send("touchEnd", [finger]).then(() => {
-        done.push(name);
-      });
-    return { harness, report, zooms, lift, done, scales };
+    const lift = async (finger: typeof left, name: string) => {
+      const outcome = await send("touchEnd", [finger]);
+      done.push(name);
+      return outcome;
+    };
+    const move = (points: Array<typeof left>) => send("touchMove", points);
+    return { harness, report, zooms, lift, move, done, scales };
   }
 
   /** Runs all that is due without a timer. */
   const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-  it("zooms before anything of the lifts that wait for the page's word, which then keep their order", async () => {
+  it("zooms before anything of the lift that waits for the page's word, and answers it with the new scale", async () => {
     const tab = await spreadOnBusyEmbed();
     const { webContents } = tab.harness;
     const reached = Promise.withResolvers<void>();
@@ -2154,8 +2160,7 @@ describe("a pinch on an embedded page that is busy", () => {
     const types = () =>
       tab.harness.touchCommands().map(({ params }) => params["type"]);
     const before = types();
-    const first = tab.lift(right, "first");
-    const second = tab.lift(left, "second");
+    const lifted = tab.lift(right, "first");
     await flush();
     expect(tab.zooms()).toEqual([]);
     expect(types()).toEqual(before);
@@ -2170,14 +2175,30 @@ describe("a pinch on an embedded page that is busy", () => {
     const cancelled = [...before, "touchMove", "touchCancel"];
     expect(types()).toEqual(cancelled);
     released.resolve();
-    await Promise.all([first, second]);
-    expect(tab.done).toEqual(["first", "second"]);
+    await expect(lifted).resolves.toMatchObject({
+      ok: true,
+      pageScaleFactor: 4,
+    });
     expect(tab.zooms().map(({ params }) => params["pageScaleFactor"])).toEqual([
       4,
     ]);
     expect(tab.scales[0]).toEqual([4, false]);
     // A pinch took the fingers, so their lifts are not the embedded page's.
+    await tab.lift(left, "second");
     expect(types()).toEqual(cancelled);
+  });
+
+  it("doesn't zoom for two fingers that scroll and come one after the other, the page's word between them", async () => {
+    const tab = await spreadOnBusyEmbed();
+    tab.report(["taken", "taken"]);
+
+    await tab.move([
+      { ...left, x: 60 },
+      { ...right, x: 100 },
+    ]);
+    await tab.lift(right, "first");
+
+    expect(tab.zooms()).toEqual([]);
   });
 
   it("lets a lift go as soon as the page keeps the fingers", async () => {

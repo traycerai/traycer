@@ -33,6 +33,10 @@ export type SandboxMovingState =
  *   the team configuration it bills under resolves.
  * - `moving` - between two states, or destroyed before the task records the
  *   end. `configuration` as in `resting`.
+ * - `connecting` - awake as far as the list says, and this chat waits for its
+ *   own host's copy: after a wake, or while the list is read again because the
+ *   connection dropped. `late` once that takes too long. `otherwise` is the
+ *   state for whoever cannot wait in a message box.
  * - `pending` - a sandbox the task or the directory names, its state not
  *   known here.
  */
@@ -44,6 +48,15 @@ export type ChatSandboxState =
       readonly sandbox: SandboxSummary;
       readonly state: SandboxMovingState;
       readonly configuration: StageConfiguration | null;
+    }
+  | {
+      readonly kind: "connecting";
+      readonly sandbox: SandboxSummary;
+      readonly configuration: StageConfiguration | null;
+      readonly late: boolean;
+      /** When the directory last saw it, epoch ms; `null` when it never has. */
+      readonly lastSeenAt: number | null;
+      readonly otherwise: ChatSandboxState;
     }
   | { readonly kind: "failed"; readonly sandbox: SandboxSummary }
   | { readonly kind: "released"; readonly sandbox: SandboxSummary }
@@ -69,13 +82,16 @@ export type RestingChatSandbox = Extract<
   { readonly kind: "resting" }
 > & { readonly configuration: StageConfiguration };
 
-/** A sandbox being started, or on its way to rest: nobody sends until it ends. */
+/**
+ * A sandbox being started, on its way to rest, or awake and not connected yet:
+ * nobody sends until that ends.
+ */
 export interface WaitingChatSandbox {
   readonly kind: "waiting";
   readonly sandbox: SandboxSummary;
   readonly configuration: StageConfiguration;
   /** `settled`: it is going to rest, and runs on when that fails. */
-  readonly until: "awake" | "settled";
+  readonly until: "awake" | "settled" | "connected";
 }
 
 /** The sandbox a chat's message box stands over: its sends go by it. */
@@ -87,6 +103,11 @@ type UnreachableChatSandbox = Extract<
 >;
 
 type MovingChatSandbox = Extract<ChatSandboxState, { readonly kind: "moving" }>;
+
+export type ConnectingChatSandbox = Extract<
+  ChatSandboxState,
+  { readonly kind: "connecting" }
+>;
 
 /**
  * A sandbox chat's one line. `slot` takes the composer's place for every
@@ -107,7 +128,8 @@ export type ChatSandboxLine =
       readonly state:
         | RestingChatSandbox
         | UnreachableChatSandbox
-        | MovingChatSandbox;
+        | MovingChatSandbox
+        | ConnectingChatSandbox;
       readonly allowsPoolActions: boolean;
     };
 
@@ -162,6 +184,8 @@ export function resolveChatSandbox(
         : slotLine(state, unknownSandboxLine(state.name));
     case "moving":
       return movingView(state, viewer);
+    case "connecting":
+      return connectingView(state, viewer);
     case "failed":
       return slotLine(state, sandboxFailedChatLine(state.sandbox));
     case "released":
@@ -180,7 +204,7 @@ export function resolveChatSandbox(
       return {
         line: {
           place: "footer",
-          text: `${state.sandbox.displayName} is running, but Traycer can’t connect`,
+          text: unreachableSandboxLine(state.sandbox),
           state,
           allowsPoolActions: true,
         },
@@ -272,6 +296,33 @@ function movingView(
   };
 }
 
+function connectingView(
+  state: ConnectingChatSandbox,
+  viewer: ChatSandboxViewer,
+): ChatSandboxView {
+  const { sandbox, configuration } = state;
+  if (configuration === null || !mayWake(viewer))
+    return resolveChatSandbox(state.otherwise, viewer);
+  return {
+    line: {
+      place: "footer",
+      text: state.late
+        ? unreachableSandboxLine(sandbox)
+        : `Connecting to ${sandbox.displayName}…`,
+      state,
+      allowsPoolActions: false,
+    },
+    composer: {
+      kind: "waiting",
+      sandbox: { kind: "waiting", sandbox, configuration, until: "connected" },
+    },
+  };
+}
+
+function unreachableSandboxLine(sandbox: SandboxSummary): string {
+  return `${sandbox.displayName} is running, but Traycer can’t connect`;
+}
+
 function waitsUntil(
   state: SandboxMovingState,
 ): WaitingChatSandbox["until"] | null {
@@ -332,9 +383,15 @@ function waitingSendRefusal(waiting: WaitingChatSandbox): string {
   const { sandbox, until } = waiting;
   if (until === "awake")
     return `You can send once ${sandbox.displayName} is awake.`;
+  if (until === "connected")
+    return `You can send once Traycer is connected to ${sandbox.displayName}.`;
   const word = sandbox.state === "stopping" ? "stopping" : "suspending";
   return `${sandbox.displayName} is ${word}. You can send again in a moment.`;
 }
+
+/** A copy's notice beside the line of a sandbox Traycer can't connect to. */
+export const UNREACHABLE_SANDBOX_COPY_NOTICE =
+  "This conversation stays readable while its sandbox reconnects.";
 
 /** A sandbox whose state this device cannot tell yet. */
 function unknownSandboxLine(name: string): string {

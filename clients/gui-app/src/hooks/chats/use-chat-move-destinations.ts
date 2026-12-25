@@ -9,6 +9,7 @@ import {
   pickableHostOptions,
 } from "@/components/settings/host-scope/host-option-model";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
+import type { CloneSourceOwner } from "@/hooks/chats/use-clone-source-owner";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
@@ -36,11 +37,13 @@ export interface ChatMoveDestinations {
   readonly hosts: readonly HostScopeOption[];
   /** Those of `hosts` that are running, or asleep and can be woken. */
   readonly offered: readonly HostScopeOption[];
+  /** One of the person's own hosts is known to be in another environment, or none. */
+  readonly ownComputerLeftOut: boolean;
   /** The chat's current host, `null` when it is not in this account's list. */
   readonly source: HostScopeOption | null;
   /** The chat's host runs and is known to be too old to hand a chat over. */
   readonly sourceCannotGive: boolean;
-  /** The chat belongs to a team's environment, not to the viewer. */
+  /** The chat belongs to a team's environment, not to a person. */
   readonly teamOwned: boolean;
   /** Something that could still add a host has not answered. */
   readonly isLoading: boolean;
@@ -66,6 +69,12 @@ export function useHostGone(hostId: string): boolean {
 /** Whether a request can go to `host` now, without waking it first. */
 export function hostAnswersNow(host: HostScopeOption): boolean {
   return host.connectable && !isSleepingSandboxPick(host);
+}
+
+/** {@link hostAnswersNow} for a host by its id; an unlisted one does not. */
+export function useHostAnswersNow(hostId: string): boolean {
+  const host = useHostOptions().hosts.find((row) => row.hostId === hostId);
+  return host !== undefined && hostAnswersNow(host);
 }
 
 /**
@@ -97,12 +106,14 @@ function listedInChatEnvironment(
 export function useChatMoveDestinations(input: {
   readonly sourceHostId: string;
   /** The chat's owner: a person, or a team's environment. */
-  readonly ownerUserId: string | null;
+  readonly owner: CloneSourceOwner;
 }): ChatMoveDestinations {
   const { sourceHostId } = input;
   const viewerUserId = useCloudChatViewerId();
-  // An owner nobody has named yet is the viewer's own chat.
-  const owner = input.ownerUserId || viewerUserId;
+  // A chat nobody names an owner for is the viewer's own.
+  const owner = input.owner.isLoading
+    ? null
+    : input.owner.ownerUserId || viewerUserId;
   const options = useHostOptions();
   const list = useEnvironmentListQuery(true);
   const environment: ListedEnvironment | null =
@@ -120,7 +131,7 @@ export function useChatMoveDestinations(input: {
   );
   // Only a person's own chat has a host whose rows do not say where it stands.
   // With no pool the read goes to the host itself, which has to be there.
-  const personal = owner === viewerUserId;
+  const personal = owner !== null && owner === viewerUserId;
   const readFromHost = !readsHostBindingsFromPool();
   const unplacedIds = personal
     ? candidates
@@ -146,14 +157,18 @@ export function useChatMoveDestinations(input: {
   const source =
     options.hosts.find((host) => host.hostId === sourceHostId) ?? null;
 
-  const inChatEnvironment = (host: HostScopeOption): boolean => {
+  /** `null` while nothing that answered says where the host stands. */
+  const inChatEnvironment = (host: HostScopeOption): boolean | null => {
     const listed = listedInChatEnvironment(host, environment);
     if (listed !== null) return listed;
     const bound = bindings.byHostId.get(host.hostId)?.environment;
-    return bound?.ownerKind === "user" && bound.ownerId === owner;
+    if (bound !== undefined)
+      return bound.ownerKind === "user" && bound.ownerId === owner;
+    return bindings.ownSettingsHostIds.includes(host.hostId) ? false : null;
   };
   const hosts = candidates.filter(
-    (host) => inChatEnvironment(host) && receives.get(host.hostId) !== false,
+    (host) =>
+      inChatEnvironment(host) === true && receives.get(host.hostId) !== false,
   );
   const answeredIds = new Set([
     ...bindings.byHostId.keys(),
@@ -165,13 +180,18 @@ export function useChatMoveDestinations(input: {
     offered: hosts.filter((host) =>
       isHostOptionSelectable(host, "pin", AVAILABLE_HOST_ROW_SURFACE_STATE),
     ),
+    ownComputerLeftOut: candidates.some(
+      (host) =>
+        hostOptionTeamOwner(host) === null && inChatEnvironment(host) === false,
+    ),
     source,
     sourceCannotGive:
       source !== null &&
       hostAnswersNow(source) &&
       gives.get(sourceHostId) === false,
-    teamOwned: !personal,
+    teamOwned: environment?.ownerKind === "organization",
     isLoading:
+      input.owner.isLoading ||
       options.isLoading ||
       list.isLoading ||
       unplacedIds.some((hostId) => !answeredIds.has(hostId)),
