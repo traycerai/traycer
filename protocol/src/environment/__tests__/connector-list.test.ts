@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CONNECTOR_LIST_SERVICES,
   connectorAddress,
   connectorFailureLine,
   shownCommandLine,
@@ -340,6 +341,14 @@ const CASES: ReadonlyArray<
   [failure("broker_unavailable", {}), SLACK, retriable(UNKNOWN)],
   [failure("a_code_added_later", {}), SLACK, retriable(UNKNOWN)],
 ];
+
+describe("CONNECTOR_LIST_SERVICES", () => {
+  it("lists Telegram right after Discord", () => {
+    const ids = CONNECTOR_LIST_SERVICES.map(({ id }) => id);
+
+    expect(ids[ids.indexOf("discord") + 1]).toBe("telegram");
+  });
+});
 
 describe("connectorFailureLine", () => {
   it.each(CASES)("%o for %o", (refused, connector, expected) => {
