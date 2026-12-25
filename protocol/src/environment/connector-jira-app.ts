@@ -28,9 +28,9 @@ export type JiraAppRefusal = z.infer<typeof jiraAppRefusalSchema>;
 const installKey = lazySchema(() => z.string().uuid());
 /** Atlassian's own page, where an admin of the Jira site installs the bot. */
 const installUrl = lazySchema(() =>
-  z.url({ protocol: /^https$/, hostname: /^developer\.atlassian\.com$/ }).max(
-    4096,
-  ),
+  z
+    .url({ protocol: /^https$/, hostname: /^developer\.atlassian\.com$/ })
+    .max(4096),
 );
 const siteUrl = lazySchema(() =>
   z.url({ protocol: /^https$/, hostname: /^[a-z0-9.-]+$/ }).max(2048),
@@ -170,3 +170,61 @@ export const jiraAppBotsResponseReaderSchema = lazySchema(() =>
   }),
 );
 export type JiraAppBotsResponse = z.infer<typeof jiraAppBotsResponseSchema>;
+
+/** "Reviewer, Triage and 4 more": the bots by name, as far as they are known. */
+function botNames(names: readonly string[], count: number): string {
+  const shown = names.slice(0, 3);
+  if (shown.length === 0) return count === 1 ? "1 bot" : `${count} bots`;
+  const parts =
+    count > shown.length ? [...shown, `${count - shown.length} more`] : shown;
+  return parts.length === 1
+    ? parts[0]
+    : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
+/** A Jira site by its whole address: "acme.atlassian.net". */
+export function jiraSiteAddress(siteUrl: string): string {
+  return new URL(siteUrl).hostname;
+}
+
+/** What the app and the dashboard say about a bot in Jira. */
+export const JIRA_APP_COPY = {
+  whichBot: "Which bot should be in Jira?",
+  add: "Add",
+  addBot: "Add a bot",
+  noBots: "There is no bot you can add.",
+  botsFailed: "Couldn't load your bots.",
+  connectTools: "Connect tools",
+  ownName: "Give it its own name",
+  adding: (bot: string) => `Add ${bot} to Jira`,
+  creating: "Getting Atlassian's page ready",
+  install: "Press Get app and Install on Atlassian's page",
+  /** To someone who can't change the bot. */
+  waiting: "Waiting for a Jira admin",
+  openPage: "Open Atlassian's page",
+  copyLink: "Copy link for a Jira admin",
+  confirm: (siteUrl: string) =>
+    `Installed in ${jiraSiteAddress(siteUrl)}. Is this your Jira?`,
+  confirmOne: "Installed in several Jiras. Which is yours?",
+  confirmed: "Yes, connect",
+  connected: (name: string, siteUrl: string) =>
+    `@${name} · ${jiraSiteAddress(siteUrl)}`,
+  copyMention: (name: string) => `Copy @${name}`,
+  openApps: "Open Jira's apps",
+  remove: "Remove from Jira",
+  removeAsked: (name: string) => `Remove ${name} from Jira?`,
+  disconnectAsked: (team: string | null) =>
+    team === null ? "Disconnect Jira?" : `Disconnect Jira for ${team}?`,
+  /** What Remove and Disconnect cost. `openApps` follows it as a link. */
+  leaving: (names: readonly string[], count: number) =>
+    count === 1
+      ? `${botNames(names, count)} stops answering in Jira now. Its name stays in Jira's @ list until a Jira admin uninstalls it.`
+      : `${botNames(names, count)} stop answering in Jira now. Their names stay in Jira's @ list until a Jira admin uninstalls them.`,
+  refused: {
+    app_limit: "Traycer can't add another bot to Jira right now",
+    name_unusable: "This name can't be shown in Jira",
+    not_added: "Couldn't add it to Jira",
+    removed_in_jira: "Removed in Jira",
+  } satisfies Record<JiraAppRefusal, string>,
+  addAgain: "Add again",
+} as const;
