@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import { runtimeEventSchema } from "@traycer/protocol/host/agent/gui/agent-runtime";
-import type { ContentBlock } from "@traycer/protocol/persistence/epic/schemas";
-import { STAMPS } from "./outside-conversations-fixtures";
+import {
+  contentBlockSchema,
+  type ContentBlock,
+} from "@traycer/protocol/persistence/epic/schemas";
+import { toolCallBlock } from "./chat-subscribe-frame-fixtures";
+import { APPROVAL_BLOCK, STAMPS } from "./outside-conversations-fixtures";
 
 const STARTED = runtimeEventSchema.parse({
   type: "tool_call.started",
@@ -122,5 +126,83 @@ describe("a post completed twice", () => {
     expect(complete(after(first), { connectorPost: next })).toMatchObject({
       connectorPost: next,
     });
+  });
+});
+
+describe("accumulating a connector line stamped later", () => {
+  const toolCall = contentBlockSchema.parse(toolCallBlock("card-1", {}));
+  const approval = contentBlockSchema.parse(APPROVAL_BLOCK);
+  const later = { ...STAMPS.connectorLine, level: "mentions" };
+
+  function stamp(
+    blocks: ContentBlock[],
+    event: Record<string, unknown>,
+  ): ContentBlock[] {
+    return accumulateEvent(
+      blocks,
+      runtimeEventSchema.parse({
+        type: "connector_line.stamped",
+        blockId: "card-1",
+        timestamp: 6,
+        ...event,
+      }),
+    );
+  }
+
+  it.each([
+    { blockType: "tool_call", block: toolCall },
+    { blockType: "approval", block: approval },
+  ])("puts it on the $blockType block", ({ blockType, block }) => {
+    expect(
+      stamp([block], { blockType, connectorLine: STAMPS.connectorLine }),
+    ).toEqual([{ ...block, connectorLine: STAMPS.connectorLine }]);
+  });
+
+  it.each([
+    {
+      case: "for a block it doesn't have",
+      block: toolCall,
+      event: {
+        blockId: "card-2",
+        blockType: "tool_call",
+        connectorLine: STAMPS.connectorLine,
+      },
+    },
+    {
+      case: "for the other type of block with that id",
+      block: toolCall,
+      event: { blockType: "approval", connectorLine: STAMPS.connectorLine },
+    },
+    {
+      case: "for a block that has a line",
+      block: contentBlockSchema.parse({
+        ...APPROVAL_BLOCK,
+        connectorLine: STAMPS.connectorLine,
+      }),
+      event: { blockType: "approval", connectorLine: later },
+    },
+    {
+      case: "for a waiting trigger card",
+      block: contentBlockSchema.parse(
+        toolCallBlock("card-1", {
+          deferredTriggerProposal: {
+            catalogueId: "sentry",
+            scopeKey: "project:checkout-web",
+            eventKind: "issue.created",
+            filters: {},
+            reason: "Find fatal checkout errors.",
+            state: "waiting",
+          },
+        }),
+      ),
+      event: { blockType: "tool_call", connectorLine: STAMPS.connectorLine },
+    },
+    {
+      case: "without a line",
+      block: toolCall,
+      event: { blockType: "tool_call" },
+    },
+  ])("changes nothing $case", ({ block, event }) => {
+    expect(stamp([block], event)).toStrictEqual([block]);
   });
 });

@@ -950,6 +950,10 @@ export function decidedApprovalCopy(block: ApprovalBlock): ApprovalBlock {
         ? null
         : decisionCopy(block.decision, request === null),
     request: request === null ? null : permissionStampCopy(request),
+    connectorLine:
+      block.connectorLine === undefined
+        ? undefined
+        : connectorLineCopy(block.connectorLine),
   };
   return copy;
 }
@@ -1020,6 +1024,7 @@ export function openApprovalCopy(block: ApprovalBlock): ApprovalBlock {
     inputDetail: null,
     decision: null,
     request: null,
+    connectorLine: undefined,
   };
   return copy;
 }

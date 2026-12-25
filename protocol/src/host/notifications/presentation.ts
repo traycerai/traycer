@@ -358,6 +358,17 @@ export function formatKnownHostNotificationPresentation(
     }
     case "setup.proposal.sent":
       return setupProposalSentPresentation(known);
+    case "bot.told":
+      return known?.kind === "bot_told"
+        ? { title: known.title, body: known.message }
+        : { title: "Your bot has an answer", body: "Open the chat to read it" };
+    case "connector.approved":
+      return known?.kind === "connector_approved"
+        ? { title: known.title, body: known.message }
+        : {
+            title: "A connector was approved",
+            body: "Connect it under Connectors in Settings",
+          };
   }
 }
 
@@ -1022,6 +1033,8 @@ export function hostOperationKnownCopy(
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return null;
     // The host no longer writes the worktree operations; readers drop them.
     case "worktree_deletion": {
@@ -1193,6 +1206,8 @@ function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return null;
   }
 }
@@ -1247,6 +1262,8 @@ function knownAgentName(payload: HostNotificationKnownPayload): string | null {
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return null;
   }
 }
@@ -1301,6 +1318,8 @@ function knownChatTitle(payload: HostNotificationKnownPayload): string | null {
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return null;
   }
 }
@@ -1360,6 +1379,8 @@ function knownStoppedReason(
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return null;
   }
 }
@@ -1418,6 +1439,8 @@ function knownProviderId(
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return null;
   }
 }
@@ -1495,6 +1518,8 @@ function knownUnverified(payload: HostNotificationKnownPayload): boolean {
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return false;
   }
 }
@@ -1555,6 +1580,8 @@ function knownAgentStoppedPending(
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return "none";
   }
 }

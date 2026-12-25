@@ -1,4 +1,7 @@
+import { z } from "zod";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ProjectedChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
+import { snapshotFrame } from "./chat-subscribe-frame-fixtures";
 
 export const PLACE = { id: "C1", name: "#eng", kind: "public" } as const;
 
@@ -71,6 +74,20 @@ export const EXTERNAL_MESSAGE = {
   ended: true,
 } as const;
 
+/** A decided approval as the host stores it, without a connector line. */
+export const APPROVAL_BLOCK = {
+  type: "approval",
+  blockId: "card-1",
+  status: "completed",
+  timestamp: 5,
+  toolName: "traycer_post",
+  description: "Change in a service",
+  inputSummary: null,
+  inputDetail: null,
+  decision: null,
+  request: null,
+} as const;
+
 /** The stored user row that holds an outside message. */
 export function externalRow(message: Record<string, unknown>) {
   return {
@@ -80,5 +97,23 @@ export function externalRow(message: Record<string, unknown>) {
     message,
     timestamp: 5,
     sessionAnchor: null,
+  };
+}
+
+// A snapshot as the live line requires it.
+export function liveSnapshot(
+  message: Record<string, unknown>,
+): ProjectedChatSubscribeServerFrame {
+  const base = snapshotFrame(message);
+  return {
+    ...base,
+    snapshot: {
+      ...z.record(z.string(), z.unknown()).parse(base.snapshot),
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
+      history: { value: { version: 1, state: "new" }, revision: 0 },
+      codexGoal: null,
+    },
   };
 }
