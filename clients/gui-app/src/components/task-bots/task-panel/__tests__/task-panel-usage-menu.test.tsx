@@ -604,6 +604,7 @@ describe("the task panel's More menu, its groups", () => {
       "host.factory.dashboard.request",
     ]);
     await openMenu(true);
+    expect(screen.queryByTestId("epic-usage-menu-item")).toBeNull();
     await userEvent
       .setup()
       .click(screen.getByRole("menuitem", { name: "Dashboard" }));
