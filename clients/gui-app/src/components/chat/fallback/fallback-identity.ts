@@ -24,7 +24,10 @@ import {
   providerCliIdForHarness,
   providerDisplayName,
 } from "@/lib/provider-ordering";
-import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
+import {
+  useFollowedProvidersList,
+  useProvidersListForClient,
+} from "@/hooks/providers/use-providers-list-query";
 import {
   removedProfilesForProvider,
   resolvedProfileRow,
@@ -243,7 +246,20 @@ export function useFallbackProfileLabels(
     enabled,
     subscribed: enabled,
   });
-  const data = providers.data;
+  return useProfileLabelResolver(providers.data);
+}
+
+/** {@link useFallbackProfileLabels}, on a list another reader asks for. */
+export function useFollowedFallbackProfileLabels(
+  client: HostClient<HostRpcRegistry> | null,
+  follows: boolean,
+): FallbackProfileLabelResolver {
+  return useProfileLabelResolver(useFollowedProvidersList(client, follows));
+}
+
+function useProfileLabelResolver(
+  data: ProvidersList | undefined,
+): FallbackProfileLabelResolver {
   // Built once per providers read rather than per chip: a menu resolves one
   // label per row, and re-walking every provider's profile array for each of
   // them is the accidental O(rows x profiles) the memo exists to avoid.

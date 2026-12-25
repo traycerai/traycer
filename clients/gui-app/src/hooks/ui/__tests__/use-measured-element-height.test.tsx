@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { Profiler, type ReactNode } from "react";
-import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
+import { createContext, Profiler, use, type ReactNode } from "react";
+import {
+  useMeasuredElement,
+  useMeasuredElementHeight,
+  useMeasureElement,
+  type MeasuredElement,
+} from "@/hooks/ui/use-measured-element-height";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 
 /**
@@ -118,6 +123,29 @@ function HeldHeightProbe(props: {
   );
 }
 
+const HeldContext = createContext(false);
+
+/** Measures for its owner, as `ChatTileOnScreen` does for the chat's tile. */
+function MeasuresForOwner(props: { readonly dock: MeasuredElement }): null {
+  useMeasureElement(props.dock.element, use(HeldContext), props.dock.setHeight);
+  return null;
+}
+
+const ownerDraws = vi.fn();
+
+function OwnerOfMeasured(): ReactNode {
+  ownerDraws();
+  const dock = useMeasuredElement();
+  const { setElement, height } = dock;
+  return (
+    <>
+      <span data-testid="probe-height">{String(height)}</span>
+      <div ref={setElement} data-testid="probe-target" />
+      <MeasuresForOwner dock={dock} />
+    </>
+  );
+}
+
 describe("useMeasuredElementHeight while held", () => {
   let setTargetHeight: (heightPx: number) => void;
 
@@ -182,6 +210,28 @@ describe("useMeasuredElementHeight while held", () => {
   it("keeps the height through the shrink a hold begins with", () => {
     holdAfterBannerDrop(() => undefined);
     expect(reportedHeight()).toBe("100");
+  });
+
+  it("holds for an owner that is not drawn when the hold begins or ends", () => {
+    pinTargetHeight(100);
+    const owner = <OwnerOfMeasured />;
+    const view = render(<HeldContext value={false}>{owner}</HeldContext>);
+    deliver();
+    setTargetHeight(140);
+    deliver();
+    expect(reportedHeight()).toBe("140");
+    ownerDraws.mockClear();
+
+    setTargetHeight(90);
+    view.rerender(<HeldContext value>{owner}</HeldContext>);
+    deliver();
+    expect(reportedHeight()).toBe("140");
+
+    setTargetHeight(140);
+    view.rerender(<HeldContext value={false}>{owner}</HeldContext>);
+    deliver();
+    expect(reportedHeight()).toBe("140");
+    expect(ownerDraws).not.toHaveBeenCalled();
   });
 
   it("grows the height by what the element grows after the hold began", () => {

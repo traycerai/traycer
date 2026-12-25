@@ -11,9 +11,12 @@ import type { QueryActivityOptions } from "@/hooks/harnesses/use-gui-harness-cat
 
 const PROVIDERS_LIST_REFRESH_MS = 15 * 60 * 1_000;
 
-type ProvidersListQueryResult = HostQueryResult<
-  ResponseOfMethod<HostRpcRegistry, "providers.list">
+type ProvidersListResponse = ResponseOfMethod<
+  HostRpcRegistry,
+  "providers.list"
 >;
+
+type ProvidersListQueryResult = HostQueryResult<ProvidersListResponse>;
 
 export function useProvidersList(
   activity: QueryActivityOptions,
@@ -47,4 +50,43 @@ export function useProvidersListForClient(
       staleTime: PROVIDERS_LIST_REFRESH_MS,
     },
   });
+}
+
+function withoutUsageTimes(list: ProvidersListResponse): ProvidersListResponse {
+  return {
+    ...list,
+    providers: list.providers.map((provider) => ({
+      ...provider,
+      profiles: provider.profiles.map((profile) => ({
+        ...profile,
+        usageUpdatedAt: null,
+      })),
+    })),
+  };
+}
+
+/**
+ * `providers.list` as other readers' requests leave it, for a chat that stays
+ * mounted behind the screen: it asks for nothing itself. Without the times the
+ * accounts' usage last moved: those change at the end of every turn, and a
+ * list that is equal without them stays the same object.
+ */
+export function useFollowedProvidersList(
+  client: HostClient<HostRpcRegistry> | null,
+  follows: boolean,
+): ProvidersListResponse | undefined {
+  return useHostQuery<HostRpcRegistry, "providers.list", ProvidersListResponse>(
+    {
+      cacheKeyIdentity: undefined,
+      client,
+      method: "providers.list",
+      params: { native: null },
+      options: {
+        enabled: false,
+        subscribed: follows,
+        staleTime: PROVIDERS_LIST_REFRESH_MS,
+        select: withoutUsageTimes,
+      },
+    },
+  ).data;
 }

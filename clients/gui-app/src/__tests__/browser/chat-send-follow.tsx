@@ -1464,7 +1464,6 @@ export function Fixture(): ReactElement {
                 backgroundItems={state.backgroundItems}
                 scrollRequest={scroll}
                 onScrollRequestSettled={sampleNoop}
-                surfaceVisible
                 systemOverlayActive={false}
                 getMessageActions={() => null}
                 nextStepActions={{ canSend: false, onSend: () => false }}

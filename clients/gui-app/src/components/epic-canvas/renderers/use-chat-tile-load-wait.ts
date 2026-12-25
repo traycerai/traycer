@@ -5,7 +5,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
+import { useTileBodyVisibleWhile } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { useClockDeadline } from "@/hooks/use-deadline-reached";
 import type {
   ChatSessionState,
@@ -176,7 +176,6 @@ export function useChatTileLoadWait(input: {
 } {
   const { viewTabId, handle, snapshotLoaded } = input;
   const { instanceId, epicId, chatId, hostId } = input.identity;
-  const visible = useTileBodyVisible();
   const [episode, setEpisode] = useState(() =>
     readChatTileLoadEpisode(input.identity),
   );
@@ -194,6 +193,10 @@ export function useChatTileLoadWait(input: {
     () => handle?.store.getState().preSnapshotReloadStartedAt ?? null,
   );
   const sessionGeneration = handle?.sessionGeneration;
+  // `observeEpisode` never looks at it once the reader's transcript is in.
+  const visible = useTileBodyVisibleWhile(
+    !snapshotLoaded || sessionGeneration === undefined,
+  );
   const refusalBaseline = episode?.refusalBaseline ?? null;
   const sameStreak =
     refusalBaseline !== null &&

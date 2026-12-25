@@ -84,6 +84,17 @@ vi.mock(
         );
         return providers === null ? query : { ...query, data: { providers } };
       },
+      useFollowedProvidersList: (
+        client: Parameters<typeof actual.useFollowedProvidersList>[0],
+        follows: boolean,
+      ) => {
+        const list = actual.useFollowedProvidersList(client, follows);
+        const providers = useSyncExternalStore(
+          tabProviders.subscribe,
+          () => tabProviders.providers,
+        );
+        return providers === null ? list : { providers };
+      },
     };
   },
 );

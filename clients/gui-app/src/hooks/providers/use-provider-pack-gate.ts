@@ -4,7 +4,10 @@ import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useListActivity } from "@/components/home/composer/surface-activity-hooks";
-import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
+import {
+  useFollowedProvidersList,
+  useProvidersListForClient,
+} from "@/hooks/providers/use-providers-list-query";
 import {
   providerPackBlocksExecution,
   providerPackPreparingByHarnessId,
@@ -85,6 +88,16 @@ export function useProviderPackGateForClient(
     useListActivity(active),
   );
   return usePackGateFromProviders(providersQuery.data?.providers, harnessId);
+}
+
+/** {@link useProviderPackGateForClient}, on a list another reader asks for. */
+export function useFollowedProviderPackGate(
+  client: HostClient<HostRpcRegistry> | null,
+  harnessId: GuiHarnessId | null,
+  follows: boolean,
+): ProviderPackGate {
+  const list = useFollowedProvidersList(client, follows);
+  return usePackGateFromProviders(list?.providers, harnessId);
 }
 
 function usePackGateFromProviders(
