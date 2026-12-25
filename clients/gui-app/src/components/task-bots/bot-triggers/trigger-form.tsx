@@ -1,68 +1,249 @@
-import { useState } from "react";
+import { useState, type Ref } from "react";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
+import { connectorCatalogueIdForProvider } from "@traycer/protocol/environment/connector-catalogue";
+import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
+import { PlacePicker } from "@/components/task-bots/bot-triggers/place-picker";
+import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
+import {
+  FixedChoiceField,
+  ListedChoiceField,
+} from "@/components/task-bots/bot-triggers/trigger-choice-field";
+import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import {
+  serviceLabels,
   shownLabel,
   triggerParameterLabel,
   withParameter,
   withTriggerToggled,
+  type BotTriggerServiceAdvertisement,
   type TriggerDraft,
 } from "@/hooks/bot-triggers/bot-trigger-model";
+import {
+  placeKind,
+  triggerServiceForm,
+} from "@/hooks/bot-triggers/trigger-form-services";
+import type {
+  BotTriggerScopeOption,
+  BotTriggerScopeOptions,
+} from "@/hooks/bot-triggers/use-bot-connector-options";
+import type { BotTriggersController } from "@/hooks/bot-triggers/use-bot-triggers";
+import {
+  sumCounts,
+  useTriggerCounts,
+  useWeekCounts,
+  type TriggerCountSource,
+} from "@/hooks/bot-triggers/use-trigger-counts";
 
-export function TriggerEditor(props: {
-  readonly descriptor: ConnectorBindingSchema;
+/** What the form holds: where the trigger listens, and to which events. */
+export type TriggerFormValue = {
+  readonly scopeKey: string | null;
   readonly triggers: readonly TriggerDraft[];
+};
+
+/** One trigger of a service, new or stored, with its own Save and Cancel. */
+export function TriggerForm(props: {
+  readonly rootRef: Ref<HTMLDivElement>;
+  readonly label: string;
+  readonly service: BotTriggerServiceAdvertisement;
+  readonly source: TriggerCountSource;
+  readonly value: TriggerFormValue;
+  readonly scope: BotTriggerScopeOptions;
+  readonly places: readonly BotTriggerScopeOption[];
+  /** A trigger that also answers mentions stays where it is. */
+  readonly placeFixed: boolean;
+  readonly idPrefix: string;
+  readonly listKey: string;
+  readonly controller: BotTriggersController;
+  /** Null for a new trigger. */
+  readonly onRemove: (() => void) | null;
+  readonly onScopeKey: (scopeKey: string) => void;
+  readonly onTriggers: (triggers: readonly TriggerDraft[]) => void;
+  readonly onClose: () => void;
+}) {
+  const { rootRef, ...rest } = props;
+  const { controller, onRemove, service, source, value } = rest;
+  const { descriptor } = service;
+  const disabled = controller.saving || !controller.canEdit;
+  return (
+    <div
+      ref={rootRef}
+      role="group"
+      aria-label={rest.label}
+      tabIndex={-1}
+      className="flex flex-col gap-3 outline-none"
+    >
+      <div className="flex items-center gap-2">
+        <FormTitle service={service} />
+        {onRemove === null ? null : (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="ml-auto"
+            disabled={disabled}
+            data-testid={`bot-trigger-remove-${rest.idPrefix}`}
+            onClick={onRemove}
+          >
+            Remove
+          </Button>
+        )}
+      </div>
+      <PlacePicker
+        provider={service.provider}
+        kind={placeKind(descriptor)}
+        scopeKey={value.scopeKey}
+        missing={value.triggers.length > 0 && value.scopeKey === null}
+        scope={rest.scope}
+        places={rest.places}
+        counts={
+          triggerServiceForm(service.provider).counted === null ? null : source
+        }
+        disabled={disabled || rest.placeFixed}
+        onScopeKey={rest.onScopeKey}
+      />
+      <TriggerEvents
+        descriptor={descriptor}
+        source={source}
+        value={value}
+        disabled={disabled}
+        idPrefix={rest.idPrefix}
+        listKey={rest.listKey}
+        onTriggers={rest.onTriggers}
+      />
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {controller.saveFailed ? (
+          <FailedLine text="Couldn't save" className="mr-auto" />
+        ) : null}
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={controller.saving}
+          onClick={rest.onClose}
+        >
+          Cancel
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          disabled={!controller.canSave || disabled}
+          onClick={() => void controller.save()}
+        >
+          Save
+          {controller.saving ? (
+            <AgentSpinningDots
+              className="ml-1"
+              testId="bot-triggers-save-spinner"
+              variant={undefined}
+            />
+          ) : null}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function FormTitle(props: {
+  readonly service: BotTriggerServiceAdvertisement;
+}) {
+  const { service } = props;
+  const { provider, account } = serviceLabels(service);
+  return (
+    <>
+      <span
+        aria-hidden
+        className="flex size-7 shrink-0 items-center justify-center rounded-md bg-foreground/6"
+      >
+        <ConnectorMarkImage
+          id={
+            connectorCatalogueIdForProvider(service.provider) ??
+            service.provider
+          }
+          className="size-4"
+          fallback={<ExternalProviderMark provider={service.provider} />}
+        />
+      </span>
+      <span className="shrink-0 text-ui-sm font-medium text-foreground">
+        {provider}
+      </span>
+      {account === "" ? null : (
+        <span className="min-w-0 truncate text-ui-sm text-muted-foreground">
+          {account}
+        </span>
+      )}
+    </>
+  );
+}
+
+function TriggerEvents(props: {
+  readonly descriptor: ConnectorBindingSchema;
+  readonly source: TriggerCountSource;
+  readonly value: TriggerFormValue;
   readonly disabled: boolean;
   readonly idPrefix: string;
   readonly listKey: string;
   readonly onTriggers: (triggers: readonly TriggerDraft[]) => void;
 }) {
+  const { source, value } = props;
+  const { counted } = triggerServiceForm(source.provider);
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-1">
       {props.descriptor.triggers
         .filter((def) => !def.addressesBot)
         .map((definition) => {
-          const selected = props.triggers.some(
-            (trigger) => trigger.kind === definition.kind,
-          );
+          const { kind } = definition;
+          const trigger = value.triggers.find((item) => item.kind === kind);
           return (
-            <div key={definition.kind} className="flex flex-col gap-1.5">
-              <label className="flex items-center gap-2">
-                <Checkbox
-                  checked={selected}
-                  disabled={props.disabled}
-                  data-testid={`bot-trigger-kind-${props.idPrefix}-${definition.kind}`}
-                  onCheckedChange={(value) => {
-                    if (value === "indeterminate") return;
-                    props.onTriggers(
-                      withTriggerToggled(
-                        props.triggers,
-                        definition.kind,
-                        value,
-                      ),
-                    );
-                  }}
-                />
-                <span className="min-w-0 text-ui-sm text-foreground">
-                  {shownLabel(definition.label, definition.kind)}
-                </span>
-              </label>
-              {selected
-                ? definition.parameters.map((parameter) => (
-                    <ParameterField
-                      key={parameter.key}
-                      kind={definition.kind}
-                      parameterKey={parameter.key}
-                      parameterType={parameter.type}
-                      triggers={props.triggers}
-                      disabled={props.disabled}
-                      idPrefix={props.idPrefix}
-                      listKey={props.listKey}
-                      onTriggers={props.onTriggers}
-                    />
-                  ))
-                : null}
+            <div key={kind} className="flex flex-col gap-1.5">
+              <div className="flex min-h-7 items-center gap-2 pointer-coarse:min-h-11">
+                <label className="flex min-w-0 flex-1 items-center gap-2 self-stretch">
+                  <Checkbox
+                    checked={trigger !== undefined}
+                    disabled={props.disabled}
+                    data-testid={`bot-trigger-kind-${props.idPrefix}-${kind}`}
+                    onCheckedChange={(checked) => {
+                      if (checked === "indeterminate") return;
+                      props.onTriggers(
+                        withTriggerToggled(value.triggers, kind, checked),
+                      );
+                    }}
+                  />
+                  <span className="min-w-0 text-ui-sm text-foreground">
+                    {shownLabel(definition.label, kind)}
+                  </span>
+                </label>
+                {counted?.kind === kind &&
+                trigger !== undefined &&
+                value.scopeKey !== null ? (
+                  <EventCount
+                    source={source}
+                    scopeKey={value.scopeKey}
+                    only={storedList(trigger.parameters[counted.parameter])}
+                  />
+                ) : null}
+              </div>
+              {trigger === undefined
+                ? null
+                : definition.parameters
+                    .filter((parameter) => !isFilled(parameter))
+                    .map((parameter) => (
+                      <ParameterField
+                        key={parameter.key}
+                        kind={kind}
+                        parameterKey={parameter.key}
+                        parameterType={parameter.type}
+                        source={source}
+                        value={value}
+                        disabled={props.disabled}
+                        idPrefix={props.idPrefix}
+                        listKey={props.listKey}
+                        onTriggers={props.onTriggers}
+                      />
+                    ))}
             </div>
           );
         })}
@@ -70,34 +251,72 @@ export function TriggerEditor(props: {
   );
 }
 
+/** A parameter Traycer fills in by itself, which no person sets. */
+function isFilled(parameter: {
+  readonly key: string;
+  readonly filled?: boolean;
+}): boolean {
+  return parameter.filled === true;
+}
+
+/** How often an event came up last week, where the trigger listens. */
+function EventCount(props: {
+  readonly source: TriggerCountSource;
+  readonly scopeKey: string;
+  /** The levels the trigger is limited to; null for all of them. */
+  readonly only: readonly string[] | null;
+}) {
+  const { source, scopeKey, only } = props;
+  const scopeKeys = [scopeKey];
+  const weeks = useWeekCounts(only === null ? source : null, scopeKeys);
+  const levels = useTriggerCounts({
+    source: only === null ? null : source,
+    want: "levels",
+    scopeKeys,
+  });
+  const byLevel = levels.get(scopeKey)?.byLevel;
+  const count =
+    only === null
+      ? weeks.get(scopeKey)
+      : sumCounts(only.map((level) => byLevel?.[level]));
+  if (count === undefined || count === null) return null;
+  return (
+    <span className="shrink-0 text-ui-sm text-muted-foreground tabular-nums">
+      {count} last week
+    </span>
+  );
+}
+
 function ParameterField(props: {
   readonly kind: string;
   readonly parameterKey: string;
   readonly parameterType: "string" | "number" | "boolean" | "string-list";
-  readonly triggers: readonly TriggerDraft[];
+  readonly source: TriggerCountSource;
+  readonly value: TriggerFormValue;
   readonly disabled: boolean;
   readonly idPrefix: string;
   readonly listKey: string;
   readonly onTriggers: (triggers: readonly TriggerDraft[]) => void;
 }) {
-  const parameterType = props.parameterType;
-  const label = triggerParameterLabel(props.parameterKey);
-  const current = props.triggers.find((trigger) => trigger.kind === props.kind)
-    ?.parameters[props.parameterKey];
+  const { kind, parameterKey, parameterType, source } = props;
+  const { triggers, scopeKey } = props.value;
+  const label = triggerParameterLabel(parameterKey);
+  const testId = `bot-trigger-param-${props.idPrefix}-${kind}-${parameterKey}`;
+  const current = triggers.find((trigger) => trigger.kind === kind)?.parameters[
+    parameterKey
+  ];
   const setValue = (
     value: string | number | boolean | readonly string[] | undefined,
   ) => {
-    props.onTriggers(
-      withParameter(props.triggers, props.kind, props.parameterKey, value),
-    );
+    props.onTriggers(withParameter(triggers, kind, parameterKey, value));
   };
   if (parameterType === "boolean") {
     return (
-      <label className="flex items-center gap-2">
+      <label className="flex items-center gap-2 pl-6">
         <Checkbox
           checked={current === true}
           disabled={props.disabled}
-          data-testid={`bot-trigger-param-${props.idPrefix}-${props.kind}-${props.parameterKey}`}
+          data-testid={testId}
           onCheckedChange={(value) => {
             if (value === "indeterminate") return;
             setValue(value);
@@ -108,21 +327,45 @@ function ParameterField(props: {
     );
   }
   if (parameterType === "string-list") {
-    const listed = Array.isArray(current)
-      ? current.filter(isString)
-      : undefined;
-    return (
-      <StringListParameter
-        label={label}
-        value={listed}
-        disabled={props.disabled}
-        listKey={props.listKey}
-        onValue={setValue}
+    const form = triggerServiceForm(source.provider);
+    const choices = Object.hasOwn(form.choices, parameterKey)
+      ? form.choices[parameterKey]
+      : null;
+    if (choices === null)
+      return (
+        <StringListParameter
+          label={label}
+          value={Array.isArray(current) ? current.filter(isString) : undefined}
+          disabled={props.disabled}
+          listKey={props.listKey}
+          onValue={setValue}
+        />
+      );
+    const field = {
+      label,
+      stored: storedList(current),
+      disabled: props.disabled,
+      testId,
+      onStored: (stored: readonly string[] | null) =>
+        setValue(stored ?? undefined),
+    };
+    return choices.source === "fixed" ? (
+      <FixedChoiceField
+        {...field}
+        choices={choices}
+        counts={
+          form.counted?.kind === kind && form.counted.parameter === parameterKey
+            ? source
+            : null
+        }
+        scopeKey={scopeKey}
       />
+    ) : (
+      <ListedChoiceField {...field} choices={choices} source={source} />
     );
   }
   return (
-    <label className="flex flex-col gap-1.5">
+    <label className="flex flex-col gap-1.5 pl-6">
       <span className="text-ui-sm font-medium text-foreground">{label}</span>
       <Input
         size="sm"
@@ -130,13 +373,22 @@ function ParameterField(props: {
         type={parameterType === "number" ? "number" : "text"}
         disabled={props.disabled}
         value={inputValue(current, parameterType)}
-        data-testid={`bot-trigger-param-${props.idPrefix}-${props.kind}-${props.parameterKey}`}
+        data-testid={testId}
         onChange={(event) => {
           setValue(readInput(event.target.value, parameterType));
         }}
       />
     </label>
   );
+}
+
+/** What a filter keeps; null when it leaves nothing out, as an empty list does. */
+function storedList(
+  value: TriggerDraft["parameters"][string] | undefined,
+): readonly string[] | null {
+  if (!Array.isArray(value)) return null;
+  const stored = value.filter(isString);
+  return stored.length === 0 ? null : stored;
 }
 
 function StringListParameter(props: {
@@ -153,7 +405,7 @@ function StringListParameter(props: {
     setText(joined(props.value));
   }
   return (
-    <label className="flex flex-col gap-1.5">
+    <label className="flex flex-col gap-1.5 pl-6">
       <span className="text-ui-sm font-medium text-foreground">
         {props.label}
       </span>

@@ -8,6 +8,14 @@ export interface BotConnectorOptionsScope {
   readonly scopeKind: string;
 }
 
+/** One place's numbers in a counts read. */
+export interface BotConnectorCountsScope {
+  readonly provider: string;
+  readonly installKey: string;
+  readonly want: string;
+  readonly scopeKey: string;
+}
+
 /**
  * Whose reads a key holds: the client they went through (a session's client
  * is one class instance, which `hashAppQueryKey` keys by identity) and the
@@ -80,6 +88,20 @@ export const botConnectorQueryKeys = {
     options.provider,
     options.installKey,
     options.scopeKind,
+  ],
+  counts: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    counts: BotConnectorCountsScope,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "counts",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    counts.provider,
+    counts.installKey,
+    counts.want,
+    counts.scopeKey,
   ],
   mentions: (
     scope: BotConnectorReadScope,
