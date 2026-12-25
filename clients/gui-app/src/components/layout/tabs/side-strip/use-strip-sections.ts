@@ -22,7 +22,10 @@ import {
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 import type { NeedsYouItem } from "@/stores/notifications/needs-you-items";
-import { selectNotificationIndicatorState } from "@/stores/notifications/notification-indicator-state";
+import {
+  selectNotificationIndicatorState,
+  type SurfaceNotificationIndicators,
+} from "@/stores/notifications/notification-indicator-state";
 import { withWaitingIndicator } from "../tab-waiting";
 import { sideTabLiveAgentsOf } from "./side-tab-live-agents";
 import {
@@ -51,12 +54,14 @@ const OUTCOME_OF_SEVERITY: Readonly<
 
 /**
  * Per task, the time of the latest unread notification row of each outcome:
- * the moment a task in To review finished. A row that `highlightUnread` keeps
- * from putting its task there gives no time either.
+ * the moment a task in To review finished. Under "worth-reading" a skippable
+ * completion gives no time, unless the task's `unreadWorthReading` is unknown:
+ * the task then stands out, and no row can be ruled out as the reason.
  */
 function latestUnreadTimesOf(
   rows: ReadonlyArray<MergedNotificationRow>,
   highlightUnread: HighlightUnread,
+  epicIndicators: SurfaceNotificationIndicators["epics"],
 ): Readonly<Record<ReviewOutcome, ReadonlyMap<string, number>>> {
   const latest: Record<ReviewOutcome, Map<string, number>> = {
     done: new Map(),
@@ -68,7 +73,14 @@ function latestUnreadTimesOf(
     if (row.readAt !== null || outcome === undefined || epicId === undefined) {
       continue;
     }
-    if (highlightUnread === "worth-reading" && row.skippable === true) continue;
+    if (
+      highlightUnread === "worth-reading" &&
+      outcome === "done" &&
+      row.skippable === true &&
+      epicIndicators[epicId]?.unreadWorthReading !== null
+    ) {
+      continue;
+    }
     latest[outcome].set(
       epicId,
       Math.max(latest[outcome].get(epicId) ?? row.createdAt, row.createdAt),
@@ -128,8 +140,9 @@ export function useStripSections(
   );
   const waitingByEpic = useEpicWaitingReasons(epicIds);
   const unreadTimes = useMemo(
-    () => latestUnreadTimesOf(notificationRows, highlightUnread),
-    [notificationRows, highlightUnread],
+    () =>
+      latestUnreadTimesOf(notificationRows, highlightUnread, indicators.epics),
+    [notificationRows, highlightUnread, indicators.epics],
   );
   return useMemo(() => {
     const entries = stripItems.map((item): StripTabEntry => {

@@ -364,7 +364,7 @@ const sessionHostClient = createFixtureSessionHostClient({
 
 function Surfaces(): ReactNode {
   return (
-    <div className="flex h-dvh w-full bg-canvas text-canvas-foreground md:bg-shell-ground">
+    <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground md:bg-shell-ground">
       <RootDndProvider>
         <div data-testid="task-list" className="flex h-full shrink-0">
           <SideTabStrip edge="left" ownsTitleBar={false} />
