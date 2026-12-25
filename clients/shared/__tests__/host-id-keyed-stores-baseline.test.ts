@@ -331,6 +331,16 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "RULING",
     ruling: "G3",
   },
+  "gui-app/src/lib/host/awake-chat-sandboxes.ts::awake": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Worked out anew at every read from the sandbox list, the host list and the open tabs, and kept by nobody",
+  },
+  "gui-app/src/lib/host/awake-chat-sandboxes.ts::hostIds": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The hosts of the chats open in this window's tabs, collected anew at every read",
+  },
   "gui-app/src/lib/host/compatibility-state.ts::compatAnchorAtFailure": {
     class: "HOST-ID-LIFETIME",
     reason: "The compatibility probe's anchor per host",
@@ -624,6 +634,16 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   "shared/host-transport/remote/active-remote-sessions.ts::hostIds": {
     class: "NOT-AN-ANSWER",
     reason: "The host ids of the active remote sessions, derived from them",
+  },
+  "shared/host-transport/remote/active-remote-sessions.ts::lastReadyHostIds": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The last set `readyRemoteSessionHostIds` returned, compared with a fresh walk over the sessions on every read and returned only when equal to it",
+  },
+  "shared/host-transport/remote/active-remote-sessions.ts::ready": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The host ids with a ready remote session, derived from the sessions on every read",
   },
   "shared/host-transport/remote/dial-initiator.ts::noted": {
     class: "NOT-AN-ANSWER",

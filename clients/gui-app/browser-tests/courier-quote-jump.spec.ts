@@ -262,7 +262,7 @@ async function startScrollSampler(
       | "retarget"
       | "append-and-grow"
       | "switch-view"
-      | "hide-pane";
+      | "hide-and-show-pane";
     readonly retargetMessageId: string | null;
   },
 ): Promise<void> {
@@ -358,9 +358,29 @@ async function startScrollSampler(
           window.__quoteJumpProbe?.switchView(false);
           return;
         }
-        if (midGlideMode === "hide-pane") {
+        if (midGlideMode === "hide-and-show-pane") {
           window.__quoteJumpProbe?.setPaneVisible(false);
           return;
+        }
+      };
+
+      const maybeTriggerSecondMidGlideStep = (firstStepFrame: number): void => {
+        if (midGlideMode === "append-and-grow" && frame >= firstStepFrame + 2) {
+          midGlideStep2AtFrame = frame;
+          window.__quoteJumpProbe?.growLastMessage(
+            "Streaming reply line 3: the reply keeps growing mid-flight with additional lines so the bottom height grows again.",
+          );
+          return;
+        }
+        // Shown again by the frame that sampled the pane hidden. Shown from
+        // outside the page, it can be back before the next frame, and then no
+        // sample holds the hidden pane.
+        if (
+          midGlideMode === "hide-and-show-pane" &&
+          scroller.clientHeight === 0
+        ) {
+          midGlideStep2AtFrame = frame;
+          window.__quoteJumpProbe?.setPaneVisible(true);
         }
       };
 
@@ -385,16 +405,7 @@ async function startScrollSampler(
         ) {
           return;
         }
-        if (
-          midGlideMode === "append-and-grow" &&
-          frame >= midGlideTriggeredAtFrame + 2
-        ) {
-          midGlideStep2AtFrame = frame;
-          window.__quoteJumpProbe?.growLastMessage(
-            "Streaming reply line 3: the reply keeps growing mid-flight with additional lines so the bottom height grows again.",
-          );
-          return;
-        }
+        maybeTriggerSecondMidGlideStep(midGlideTriggeredAtFrame);
       };
 
       const buildResult = (
@@ -1844,18 +1855,10 @@ test.describe("reply quote glide motion", () => {
     await startScrollSampler(page, {
       targetSelector: `${SCROLLER} [data-message-id="${targets.secondMessageId}"]`,
       requestMessageId: targets.secondMessageId,
-      midGlideMode: "hide-pane",
+      midGlideMode: "hide-and-show-pane",
       retargetMessageId: null,
     });
     expect(await page.evaluate(() => window.__glideActionTriggered)).toBeNull();
-    await expect
-      .poll(() =>
-        page.locator(SCROLLER).evaluate((scroller) => scroller.clientHeight),
-      )
-      .toBe(0);
-    await page.evaluate(() => {
-      window.__quoteJumpProbe?.setPaneVisible(true);
-    });
     const result = await finishScrollSampler(
       page,
       testInfo,

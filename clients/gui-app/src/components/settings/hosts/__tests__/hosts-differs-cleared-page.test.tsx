@@ -74,7 +74,6 @@ function renderClearedList(
       query=""
       differs
       listSegment="computers"
-      canEdit
       reveal={null}
       onQueryChange={() => undefined}
       onToggleDiffers={() => undefined}

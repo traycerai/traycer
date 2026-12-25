@@ -9,6 +9,7 @@ import {
   formatSettingsDate,
   onSettingsDate,
 } from "@/lib/settings/settings-date";
+import { plural } from "@/lib/task-move/task-move-dependencies";
 
 export const SECRETS_EMPTY_TEXT =
   "Values and logins your agents use on sandboxes.";
@@ -183,6 +184,29 @@ export function secretRemoveConnectorsLine(
   };
 }
 
+/**
+ * {@link secretRemoveConnectorsLine} for the connectors that use any of `keys`
+ * secrets removed at once.
+ */
+export function secretsRemoveConnectorsLine(
+  servers: readonly string[],
+  keys: number,
+): SecretUsedByLine | null {
+  const first = servers.at(0);
+  if (keys === 1 || first === undefined) {
+    return secretRemoveConnectorsLine(servers);
+  }
+  const others = servers.length - 1;
+  return {
+    before:
+      others === 0
+        ? `${first} will lose its key. Pick another on `
+        : `${first} and ${plural(others, "more connector", "more connectors")} will lose their keys. Pick others on `,
+    link: "Connectors",
+    after: ".",
+  };
+}
+
 /** The add clause of Remove's preview: "Added by you on 24 Oct". */
 export function secretAddedClause(createdAt: number, byYou: boolean): string {
   return `Added${byYou ? " by you" : ""} ${onSettingsDate(createdAt)}`;
@@ -248,6 +272,36 @@ export function secretRemoveImpactLine(
     : "Sandboxes using this key will lose access, and this can’t be undone.";
 }
 
+/** {@link secretRemoveImpactLine} for `keys` secrets of one type removed at once. */
+export function secretsRemoveImpactLine(
+  environment: string,
+  mode: "environment" | "fixed",
+  keys: number,
+): string {
+  return mode === "fixed" && keys > 1
+    ? "Sandboxes using these keys will lose access, and this can’t be undone."
+    : secretRemoveImpactLine(environment, mode);
+}
+
+/** The button that removes the selected secrets: "Remove 3 secrets". */
+export function secretsRemoveLabel(count: number): string {
+  return `Remove ${plural(count, "secret", "secrets")}`;
+}
+
+/** The question that confirms it: "Remove 3 secrets?", or one by its name. */
+export function secretsRemoveTitle(names: readonly string[]): string {
+  const only = names.length === 1 ? names.at(0) : undefined;
+  return `${only === undefined ? secretsRemoveLabel(names.length) : `Remove ${only}`}?`;
+}
+
+/** Under a row Remove left: its value was no longer the one confirmed. */
+export const SECRET_REMOVE_STALE = "Not removed: its value changed.";
+
+/** A Remove whose answer never arrived, for a key the list still names. */
+export function secretRemoveUnconfirmedMessage(name: string): string {
+  return `Couldn't confirm ${name} was removed. Try again.`;
+}
+
 /** Remove reached an older value, not the current one; the key stays. */
 export const SECRET_REMOVE_NOT_CURRENT =
   "Only an older value was deleted. This key is still saved; remove it again.";
@@ -264,6 +318,9 @@ export const SECRET_ACCESS_CONFLICT_MESSAGE: Readonly<
 /** A save or a limits edit while its push to running sandboxes is in flight. */
 export const SECRET_APPLYING_LABEL = "Applying";
 
+/** A key being removed with the others selected, until its removal settles. */
+export const SECRET_REMOVING_LABEL = "Removing";
+
 /** Some running sandboxes could not be handed the save; Retry hands it over again. */
 export const SECRET_DELIVERY_FAILED_LINE = "Some sandboxes not reached";
 
@@ -272,23 +329,6 @@ export const SECRET_REPLACED_LABEL = "Replaced";
 
 /** Where Add secret sits for a viewer who cannot change the list. */
 export const SECRETS_READ_ONLY_LABEL = "Read only";
-
-/** The list's last row, over the removed keys still being cleaned up. */
-export function removedSecretsLabel(count: number): string {
-  return count === 1 ? "1 removed key" : `${count} removed keys`;
-}
-
-export const REMOVED_SECRETS_CLEANUP = "Cleanup in progress";
-
-/** A host said it couldn't delete its copy of a removed key. */
-export const REMOVED_SECRETS_NEEDS_RETRY = "Cleanup needs a retry";
-
-/** A removed key's copies still held: "Still on 2 sandboxes". */
-export function removedSecretCopiesLine(count: number): string {
-  return count === 1 ? "Still on 1 sandbox" : `Still on ${count} sandboxes`;
-}
-
-export const REMOVED_SECRET_RETRY_LABEL = "Retry cleanup";
 
 export function formatSecretUpdatedDate(updatedAtMs: number): string {
   if (!Number.isFinite(updatedAtMs) || updatedAtMs <= 0) return "Recently";

@@ -767,7 +767,6 @@ describe("the composer of an evicted chat the pool serves", () => {
         expect(
           screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
         ).toBeNull();
-        expect(screen.queryByTestId("host-workspace-selector")).toBeNull();
       }
       expect(
         screen.getByRole("button", { name: "Start a sandbox" }),
@@ -901,7 +900,6 @@ describe("the composer of an evicted chat the pool serves", () => {
       expect(
         screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
       ).toBeNull();
-      expect(screen.queryByTestId("host-workspace-selector")).toBeNull();
       expect(screen.queryByTestId("composer-stub")).toBeNull();
       if (state.kind === "failed") {
         expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();

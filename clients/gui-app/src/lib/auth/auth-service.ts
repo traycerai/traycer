@@ -5580,7 +5580,7 @@ export class AuthService
       this.supportsCapacityWait();
     let result: SandboxLifecycleVerbFetchResult;
     if (
-      verb === "suspend" &&
+      (verb === "suspend" || verb === "stop") &&
       typeof request === "object" &&
       request?.force === true
     )

@@ -85,8 +85,8 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // `epic.state.subscribe` grew `@1.1` (tombstones carry artifact metadata)
     // `@1.2` (the epic files arm) and `@1.3` (the html, canvas and file
     // artifact kinds) and `@1.4` (anchor fields on comment thread records),
-    // `@1.5` through `@1.7` (point anchors, markdown heads and the cancelled
-    // status),
+    // `@1.5` through `@1.8` (point anchors, markdown heads, the cancelled
+    // status and the drawn item a comment is on),
     // `epic.status.subscribe` grew `@1.1` to `@1.4` after `@1.0` shipped, and
     // `artifact.subscribe` grew `@1.1` for `bodySync`, `@1.2` for `bodyMoved`,
     // `@1.3` for the optional read-only mark, `@1.4` for seed coverage and
@@ -94,7 +94,7 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // request, `@1.7` for the records of earlier documents, `@1.8` for what a
     // client placed again and `@1.9` for the artifact identity guard.
     for (const [method, latestMinor] of [
-      ["epic.state.subscribe", 7],
+      ["epic.state.subscribe", 8],
       ["epic.status.subscribe", 4],
       ["artifact.subscribe", 9],
     ] as const) {
@@ -384,6 +384,37 @@ const commentThreadFixture = {
   artifactId: "artifact-1",
   revision: 0,
 };
+
+/** A delta that upserts one comment thread row, and nothing else. */
+function threadDelta(thread: typeof commentThreadFixture) {
+  return {
+    kind: "delta" as const,
+    authorityEpoch: "epoch-1",
+    seq: 9,
+    artifactUpserts: [],
+    artifactTombstones: [],
+    commentThreadUpserts: [thread],
+    commentThreadRemovals: [],
+    epicMeta: null,
+    hasBinaryPayload: false,
+  };
+}
+
+/** A snapshot that holds one comment thread row, and no artifact. */
+function threadSnapshot(thread: typeof commentThreadFixture) {
+  return {
+    kind: "snapshot" as const,
+    authorityEpoch: "epoch-1",
+    position: 9,
+    basis: "cold" as const,
+    reconciledWithCloud: false,
+    epicMeta: { revision: 0, meta: { title: "An epic", updatedAt: 1 } },
+    artifactRecords: [],
+    deletedArtifacts: [],
+    commentThreads: [thread],
+    hasBinaryPayload: false,
+  };
+}
 
 const commentThreadRemovalFixture = {
   artifactId: "artifact-1",
@@ -1841,29 +1872,8 @@ describe("epic.state.subscribe@1.4: comment thread records carry anchor fields; 
     ...commentThreadFixture,
     data: { ...commentThreadFixture.data, ...anchorData },
   };
-  const delta = {
-    kind: "delta" as const,
-    authorityEpoch: "epoch-1",
-    seq: 9,
-    artifactUpserts: [],
-    artifactTombstones: [],
-    commentThreadUpserts: [anchoredThread],
-    commentThreadRemovals: [],
-    epicMeta: null,
-    hasBinaryPayload: false,
-  };
-  const snapshot = {
-    kind: "snapshot" as const,
-    authorityEpoch: "epoch-1",
-    position: 9,
-    basis: "cold" as const,
-    reconciledWithCloud: false,
-    epicMeta: { revision: 0, meta: { title: "An epic", updatedAt: 1 } },
-    artifactRecords: [],
-    deletedArtifacts: [],
-    commentThreads: [anchoredThread],
-    hasBinaryPayload: false,
-  };
+  const delta = threadDelta(anchoredThread);
+  const snapshot = threadSnapshot(anchoredThread);
 
   it("@1.4 keeps the anchor fields on an upserted thread in a delta and in a snapshot", () => {
     const parsedDelta = epicStateSubscribeServerFrameSchemaV14.parse(delta);
@@ -1902,14 +1912,53 @@ describe("epic.state.subscribe@1.4: comment thread records carry anchor fields; 
     ).toBe(true);
   });
 
-  it("stays installed at minor 4, below the @1.7 head, with @1.3 still installed", () => {
+  it("stays installed at minor 4, below the @1.8 head, with @1.3 still installed", () => {
     expect(epicStateSubscribeV14.schemaVersion).toEqual({ major: 1, minor: 4 });
     const line = hostStreamRpcRegistry["epic.state.subscribe"][1];
-    expect(line.latestMinor).toBe(7);
+    expect(line.latestMinor).toBe(8);
     expect(line.versions[4].contract).toBe(epicStateSubscribeV14);
     expect(line.versions[3].contract.serverFrameSchema).toBe(
       epicStateSubscribeServerFrameSchemaV13,
     );
+  });
+});
+
+describe("epic.state.subscribe@1.8: comment thread records carry the drawn item; @1.7 stays frozen", () => {
+  const spot = {
+    anchorKind: "canvas-point" as const,
+    page: "page-1",
+    x: 10,
+    y: -4,
+    label: "rectangle",
+  };
+  const onItem = {
+    ...commentThreadFixture,
+    data: { ...commentThreadFixture.data, ...spot, noteId: "note-7" },
+  };
+
+  /** The one thread's data, as that minor's delta and snapshot give it. */
+  function parsedData(minor: 7 | 8) {
+    const schema =
+      hostStreamRpcRegistry["epic.state.subscribe"][1].versions[minor].contract
+        .serverFrameSchema;
+    const delta = schema.parse(threadDelta(onItem));
+    const snapshot = schema.parse(threadSnapshot(onItem));
+    if (delta.kind !== "delta" || snapshot.kind !== "snapshot") {
+      throw new Error("expected a delta and a snapshot");
+    }
+    return [
+      delta.commentThreadUpserts[0]?.data,
+      snapshot.commentThreads[0]?.data,
+    ];
+  }
+
+  it("@1.8 keeps the item on a thread in a delta and in a snapshot", () => {
+    expect(parsedData(8)).toEqual([onItem.data, onItem.data]);
+  });
+
+  it("@1.7 keeps the spot and drops the item", () => {
+    const atSpot = { ...commentThreadFixture.data, ...spot };
+    expect(parsedData(7)).toEqual([atSpot, atSpot]);
   });
 });
 

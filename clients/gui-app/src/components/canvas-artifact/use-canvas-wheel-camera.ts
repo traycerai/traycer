@@ -13,6 +13,7 @@ import {
   viewportLayerTransform,
   type CanvasWheelStep,
 } from "./canvas-wheel";
+import type { CanvasPoint } from "./canvas-model";
 
 /** How long a zoom gesture stays quiet before the canvas redraws at its scale. */
 const ZOOM_COMMIT_QUIET_MS = 120;
@@ -42,6 +43,11 @@ export interface CanvasWheelCamera {
    * puts it there.
    */
   readonly onShown: (viewport: Viewport) => void;
+  /**
+   * The canvas point the reader sees where React Flow finds `drawn`. The two
+   * differ while a zoom gesture shows a viewport React Flow has not drawn.
+   */
+  readonly seenPoint: (drawn: CanvasPoint) => CanvasPoint;
 }
 
 /**
@@ -319,7 +325,15 @@ export function useCanvasWheelCamera({
     },
     [paintLayer, releaseLayer, onSeen],
   );
-  return { push, follow, cancel, settling, onShown };
+  const seenPoint = useCallback((drawn: CanvasPoint): CanvasPoint => {
+    if (shown.current === null || held.current === null) return drawn;
+    const { x, y, zoom } = held.current;
+    return {
+      x: (drawn.x * shown.current.zoom + shown.current.x - x) / zoom,
+      y: (drawn.y * shown.current.zoom + shown.current.y - y) / zoom,
+    };
+  }, []);
+  return { push, follow, cancel, settling, onShown, seenPoint };
 }
 
 function unstretchedIn(layer: HTMLElement): NodeListOf<HTMLElement> {

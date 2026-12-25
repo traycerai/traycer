@@ -22,7 +22,10 @@ import {
   draftDialectKindOf,
   draftDocumentSchema,
   draftsDeleteCheckedV10,
+  draftsDeleteForHostV10,
   draftsDeleteV10,
+  draftsListForHostRequestSchema,
+  draftsListForHostV10,
   draftsListRequestSchema,
   draftsListRequestSchemaV21,
   draftsListResponseSchema,
@@ -39,6 +42,7 @@ import {
   draftsRetractRequestSchema,
   draftsRetractResponseSchema,
   draftsRetractV10,
+  draftsSaveForHostV10,
   draftsSubscribeClientFrameSchemaV10,
   draftsSubscribeOpenRequestSchemaV10,
   draftsSubscribeServerFrameSchemaV10,
@@ -59,6 +63,10 @@ const UNARY_METHODS = [
   "drafts.retract",
   "drafts.putBlob",
   "drafts.readBlob",
+  "drafts.findFiles",
+  "drafts.listForHost",
+  "drafts.saveForHost",
+  "drafts.deleteForHost",
 ] as const;
 
 const STREAM_METHOD = "drafts.subscribe";
@@ -197,6 +205,18 @@ describe("drafts unary contracts", () => {
     expect(hostRpcRegistry["drafts.readBlob"][1].versions[0].contract).toBe(
       draftsReadBlobV10,
     );
+    expect(draftsListForHostV10.method).toBe("drafts.listForHost");
+    expect(draftsSaveForHostV10.method).toBe("drafts.saveForHost");
+    expect(draftsDeleteForHostV10.method).toBe("drafts.deleteForHost");
+    expect(hostRpcRegistry["drafts.listForHost"][1].versions[0].contract).toBe(
+      draftsListForHostV10,
+    );
+    expect(hostRpcRegistry["drafts.saveForHost"][1].versions[0].contract).toBe(
+      draftsSaveForHostV10,
+    );
+    expect(
+      hostRpcRegistry["drafts.deleteForHost"][1].versions[0].contract,
+    ).toBe(draftsDeleteForHostV10);
     for (const method of UNARY_METHODS) {
       expect(
         hostRpcRegistry[method][1].versions[0].contract.schemaVersion,
@@ -248,6 +268,44 @@ describe("drafts unary contracts", () => {
     }
   });
 
+  it("asks about 1 to 20 named files, with or without a task and chat", () => {
+    const { requestSchema } =
+      hostRpcRegistry["drafts.findFiles"][1].versions[0].contract;
+    const file = { sha256: "ab".repeat(32), fileName: "notes.csv" };
+    for (const request of [
+      { epicId: null, chatId: null, files: [file] },
+      { epicId: "epic-1", chatId: "chat-1", files: Array(20).fill(file) },
+    ]) {
+      expect(requestSchema.parse(request)).toEqual(request);
+    }
+    for (const files of [
+      [],
+      Array(21).fill(file),
+      [{ ...file, sha256: "AB".repeat(32) }],
+      [{ ...file, sha256: "ab".repeat(31) }],
+      [{ ...file, fileName: "" }],
+    ]) {
+      expect(
+        requestSchema.safeParse({ epicId: null, chatId: null, files }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("refuses more held drafts for a computer than a list may name", () => {
+    const held = Array.from(
+      { length: DRAFTS_LIST_NAMED_IDS_MAX + 1 },
+      (_, index) => ({ draftId: `draft-${index}`, revision: 1 }),
+    );
+    const parse = (count: number) =>
+      draftsListForHostRequestSchema.safeParse({
+        hostId: "host-1",
+        held: held.slice(0, count),
+      }).success;
+
+    expect(parse(DRAFTS_LIST_NAMED_IDS_MAX)).toBe(true);
+    expect(parse(DRAFTS_LIST_NAMED_IDS_MAX + 1)).toBe(false);
+  });
+
   it("keeps every additive method optional and unsupported on older hosts", () => {
     const split = splitConnectionManifest(
       hostRpcRegistry,
@@ -273,6 +331,10 @@ describe("drafts unary contracts", () => {
       "drafts.retract": { major: 1, minor: 0 },
       "drafts.putBlob": { major: 1, minor: 2 },
       "drafts.readBlob": { major: 1, minor: 1 },
+      "drafts.findFiles": { major: 1, minor: 0 },
+      "drafts.listForHost": { major: 1, minor: 0 },
+      "drafts.saveForHost": { major: 1, minor: 0 },
+      "drafts.deleteForHost": { major: 1, minor: 0 },
     };
     for (const method of UNARY_METHODS) {
       expect(hostRpcRegistry[method].degrade).toEqual({ kind: "unsupported" });

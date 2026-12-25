@@ -122,6 +122,7 @@ describe("useStartSimulatorSetupAgent", () => {
   );
 
   it("opens the new row as the one open draft when a prior draft was last in front and none is active, as in Settings", () => {
+    setMobileApp(true);
     attach([ready(HOST)]);
     const prior = useLandingDraftStore
       .getState()

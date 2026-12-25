@@ -150,6 +150,10 @@ function useNextSessionState(
     chat,
     handle,
     snapshotLoaded: loaded,
+    refused: useSessionFact(
+      handle,
+      (session) => session.store.getState().fatalClose !== null,
+    ),
   });
   const verdict = useOwnerStreamVerdict(handle, viewer, undefined);
   const answered = useSessionFact(handle, accessAnswered);

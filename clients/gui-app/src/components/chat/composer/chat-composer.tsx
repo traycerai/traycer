@@ -206,7 +206,7 @@ import {
 import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
 import { useProfileRateLimitSwitchPrompt } from "./use-profile-rate-limit-switch-prompt";
 import { useRefreshProvidersListOnTurn } from "@/hooks/providers/use-refresh-providers-list-on-turn";
-import { useComposerPickerItems } from "./picker/use-composer-picker-items";
+import { ComposerPickerItems } from "./picker/composer-picker-items";
 import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import { useTaskProfileRateLimitSwitch } from "./use-task-profile-rate-limit-switch";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -1183,18 +1183,6 @@ function ChatComposerImpl(
         : sideChatSlashCommands(harnessId, tileChatKind),
     [harnessId, onSideChat, tileChatKind],
   );
-  useComposerPickerItems({
-    pickerStore,
-    hostClient,
-    settingsPending,
-    harnessId,
-    profileId,
-    mentionRoots: resolvedMentionRoots,
-    currentEpicId,
-    currentChatId: taskId,
-    isActive: focused,
-    localSlashCommands,
-  });
 
   const {
     onPaste,
@@ -1543,6 +1531,18 @@ function ChatComposerImpl(
 
   return (
     <>
+      <ComposerPickerItems
+        pickerStore={pickerStore}
+        hostClient={hostClient}
+        settingsPending={settingsPending}
+        harnessId={harnessId}
+        profileId={profileId}
+        mentionRoots={resolvedMentionRoots}
+        currentEpicId={currentEpicId}
+        currentChatId={taskId}
+        isActive={focused}
+        localSlashCommands={localSlashCommands}
+      />
       <ChatComposerFallbackBanners
         topBannerKind={topBannerKind}
         fallback={providerFallback}

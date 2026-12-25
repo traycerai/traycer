@@ -21,7 +21,7 @@ import type {
 } from "@/lib/sandboxes/chat-sandbox-state";
 import { useSampledNow } from "@/lib/relative-time";
 import { costLine } from "@/lib/sandboxes/sandbox-strings";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 import {
   sandboxFrozenCause,
   sandboxFrozenClock,
@@ -141,6 +141,7 @@ function FrozenSandboxFooter(props: {
         configuration={configuration}
         operation={retryVerb === null ? null : operation}
         busy={pending}
+        onDetails={() => requestSandboxPage(sandbox.id, null)}
         onRetry={retryVerb === null ? null : () => verb.mutate(retryVerb)}
       />
     </div>
@@ -195,7 +196,7 @@ function UnreachableSandboxFooter(props: {
         type="button"
         size="sm"
         variant="ghost"
-        onClick={() => openSandboxDetails(sandbox.id)}
+        onClick={() => requestSandboxPage(sandbox.id, null)}
       >
         Details
       </Button>
@@ -205,13 +206,14 @@ function UnreachableSandboxFooter(props: {
         hostId={sandbox.hostId}
         operation={retryVerb === null ? null : operation}
         busy={pending}
+        onDetails={() => requestSandboxPage(sandbox.id, null)}
         onRetry={
           retryVerb === null
             ? null
             : () => {
-                if (sandboxRetryConfirmation(sandbox.kind, retryVerb) !== null)
-                  setConfirmOpen(true);
-                else stop.mutate(retryVerb);
+                const retry = sandboxRetryConfirmation(sandbox.kind, retryVerb);
+                if (retry.asks !== null) setConfirmOpen(true);
+                else stop.mutate(retry.run);
               }
         }
       />

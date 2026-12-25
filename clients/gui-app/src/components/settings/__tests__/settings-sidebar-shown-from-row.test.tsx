@@ -259,6 +259,7 @@ vi.mock(
       ...actual,
       useHostEnvironmentBindings: () => ({
         byHostId: new Map(),
+        accountByHostId: new Map(),
         ownSettingsHostIds: [],
         failedHostIds: [],
         retryFailed: () => undefined,

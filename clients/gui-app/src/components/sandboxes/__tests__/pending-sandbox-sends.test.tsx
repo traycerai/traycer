@@ -6,6 +6,7 @@ import type {
 // Load the shared boundary mocks before importing the components under test.
 import {
   toastSpies,
+  chatSettingsWrite,
   sessionBridge,
   handoffHold,
   SANDBOX_HOST,
@@ -76,9 +77,12 @@ import { providerProfile } from "@/components/chat/fallback/__tests__/fallback-f
 import {
   createMessageSessionHarness,
   type MessageSessionChatView,
+  EMPTY_CHAT_RECORD,
   type MessageSessionHarness,
 } from "./message-session-harness";
 import {
+  agentOf,
+  type KeptPick,
   readKeptPicks,
   useKeptPicksStore,
 } from "@/stores/composer/kept-picks-store";
@@ -5833,11 +5837,21 @@ describe("a message for an existing chat whose sandbox rests", () => {
           },
           turnInProgress: true,
           pendingApprovals: [],
+          ...EMPTY_CHAT_RECORD,
         };
       }
 
-      /** Presses on Full access, picks Auto, and lets the host take it. */
-      async function sendThenAccept(): Promise<string> {
+      const AUTO_PICK = { agent: null, permissionMode: "auto" } as const;
+      const EVERY_MODE = ["supervised", "full_access", "auto"] as const;
+
+      /**
+       * Presses on Full access, picks, and lets the host take the message.
+       * `modes` are those the host lists for the chat's provider.
+       */
+      async function sendThenAccept(
+        pick: KeptPick,
+        modes: ReadonlyArray<"supervised" | "full_access" | "auto">,
+      ): Promise<string> {
         session = createMessageSessionHarness({
           ...CHAT,
           settings: ON_FULL_ACCESS,
@@ -5850,22 +5864,14 @@ describe("a message for an existing chat whose sandbox rests", () => {
           phase: "handoff",
           created: true,
         });
-        useKeptPicksStore
-          .getState()
-          .keep(
-            CHAT,
-            { agent: null, permissionMode: "auto" },
-            { agent: null, permissionMode: ON_FULL_ACCESS.permissionMode },
-          );
+        useKeptPicksStore.getState().keep(CHAT, pick, ON_FULL_ACCESS, null);
         mocks.wake.mockResolvedValue({ kind: "awake" });
         answerSandboxRows([rowIn("awake")], FRESH);
         mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
         answerHost(SANDBOX_HOST, {
           ...CODEX_READY,
           harnesses: [
-            harnessRow("codex", {
-              supportedPermissionModes: ["supervised", "full_access", "auto"],
-            }),
+            harnessRow("codex", { supportedPermissionModes: [...modes] }),
           ],
         });
         session.openAsOwner();
@@ -5901,8 +5907,24 @@ describe("a message for an existing chat whose sandbox rests", () => {
         );
       }
 
+      /** Until the chat itself was asked to go on Auto. */
+      async function chatIsPutOnAuto(): Promise<void> {
+        await waitFor(() =>
+          expect(chatSettingsWrite.mutateAsync.mock.calls).toEqual([
+            [
+              {
+                epicId: CHAT.epicId,
+                chatId: CHAT.chatId,
+                settings: ON_AUTO,
+              },
+            ],
+          ]),
+        );
+      }
+
       it("sends the message on Full access, then puts its turn on Auto with no tile open", async () => {
-        const messageId = await sendThenAccept();
+        const messageId = await sendThenAccept(AUTO_PICK, EVERY_MODE);
+        await chatIsPutOnAuto();
 
         act(() =>
           session.showChat(running(ON_AUTO, { status: "idle", items: [] })),
@@ -5916,7 +5938,8 @@ describe("a message for an existing chat whose sandbox rests", () => {
       });
 
       it("puts the message queued behind a running turn, and that turn, on Auto", async () => {
-        const messageId = await sendThenAccept();
+        const messageId = await sendThenAccept(AUTO_PICK, EVERY_MODE);
+        await chatIsPutOnAuto();
         const queued: ChatQueuedPromptItem = {
           kind: "prompt",
           queueItemId: "queued",
@@ -5963,6 +5986,46 @@ describe("a message for an existing chat whose sandbox rests", () => {
         );
 
         await waitFor(() => expect(readKeptPicks(CHAT)).toBeNull());
+      });
+
+      it("holds no session for the chat once its sandbox is asleep again", async () => {
+        await sendThenAccept(AUTO_PICK, EVERY_MODE);
+        await waitFor(() => expect(sessionBridge.holds).toBe(1));
+
+        act(() => answerSandboxRows([rowIn("suspended")], FRESH + 1));
+
+        await waitFor(() => expect(sessionBridge.holds).toBe(0));
+        expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
+      });
+
+      it("gives the session back once it shows the chat's agent has no Auto, and keeps Auto", async () => {
+        await sendThenAccept(AUTO_PICK, ["supervised", "full_access"]);
+        await waitFor(() => expect(sessionBridge.holds).toBe(1));
+
+        act(() =>
+          session.showChat(
+            running(ON_FULL_ACCESS, { status: "idle", items: [] }),
+          ),
+        );
+
+        await waitFor(() => expect(sessionBridge.holds).toBe(0));
+        expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
+        expect(chatSettingsWrite.mutateAsync.mock.calls).toEqual([]);
+      });
+
+      it("gives the session back once the message is sent when only a model is kept", async () => {
+        const messageId = await sendThenAccept(
+          {
+            agent: { ...agentOf(ON_FULL_ACCESS), model: "another-model" },
+            permissionMode: null,
+          },
+          EVERY_MODE,
+        );
+
+        await waitFor(() =>
+          expect(readKeptPicks(CHAT)?.sentMessage?.messageId).toBe(messageId),
+        );
+        await waitFor(() => expect(sessionBridge.holds).toBe(0));
       });
     });
 

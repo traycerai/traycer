@@ -80,7 +80,6 @@ export function OrderGroupList(props: {
             "flex items-center gap-2 border-t border-border/40 text-muted-foreground",
           )}
         >
-          <span aria-hidden className="size-3.5 shrink-0" />
           <MoreHorizontal aria-hidden className="size-3.5 shrink-0" />
           <span className="font-medium">More</span>
           <span className="ml-auto text-ui-xs">Panels set to In More</span>
@@ -92,7 +91,7 @@ export function OrderGroupList(props: {
         // button parked under a card (L-25, L-155).
         <div className={cn(gutter.row, "flex")}>
           {/* In the label column, under the names of the rows it adds to. */}
-          <span aria-hidden className="w-11 shrink-0" />
+          <span aria-hidden className="w-5.5 shrink-0" />
           <Button
             type="button"
             variant="muted-outline"
@@ -134,14 +133,25 @@ export function OrderGroupHeader(props: {
   const page = useLayoutFormHost() === "page";
   const narrow = useIsMobileViewport();
   if (!orderGroupHeaded(group, narrow)) return null;
-  // At the row edge, the same x the area's own heading starts at; the rows'
-  // grip column hangs under it.
+  // At the row edge, the same x the rows' icons start at.
   return (
-    <div className={gutter.row}>
-      <div className="flex items-center gap-1">
-        <h3 className="font-medium text-foreground">{facts.label}</h3>
+    <div data-order-header className={gutter.row}>
+      {/* The arrow follows the last word, as in a form row's name. */}
+      <div>
+        <h3
+          tabIndex={-1}
+          data-revert-name
+          className={cn(
+            "inline font-medium text-foreground",
+            revert !== null && "pr-7",
+          )}
+        >
+          {facts.label}
+        </h3>
         {revert === null ? null : (
-          <span className="-my-1 flex shrink-0">{revert}</span>
+          <span className="-ml-6 inline-flex h-lh items-center align-top">
+            {revert}
+          </span>
         )}
       </div>
       <p
@@ -314,7 +324,7 @@ function ProviderLists(props: {
     <>
       {configured.length === 0 ? (
         <div className={cn(gutter.row, "flex")}>
-          <span aria-hidden className="w-11 shrink-0" />
+          <span aria-hidden className="w-5.5 shrink-0" />
           <NoLayoutUsageProviders />
         </div>
       ) : (
@@ -337,7 +347,7 @@ function ProviderLists(props: {
       )}
       {others.length === 0 ? null : (
         <div className={cn(gutter.row, "flex")}>
-          <span aria-hidden className="w-11 shrink-0" />
+          <span aria-hidden className="w-5.5 shrink-0" />
           <Button
             type="button"
             variant="muted"

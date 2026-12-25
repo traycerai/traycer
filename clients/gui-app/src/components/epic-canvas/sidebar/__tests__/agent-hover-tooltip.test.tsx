@@ -43,6 +43,10 @@ import {
   shortPriceLabel,
   TASK_FILES,
 } from "@/lib/sandboxes/sandbox-strings";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 
 /**
  * Only the nondeterministic boundaries are replaced: the cloud reads, the host
@@ -80,7 +84,6 @@ const h = vi.hoisted(() => {
     configurations: SandboxConfigurations;
     queriedMethods: string[];
     setPanel: Mock;
-    openDetails: Mock;
     openTile: Mock;
     chats: Record<string, HoverEpicChat>;
   } = {
@@ -101,7 +104,6 @@ const h = vi.hoisted(() => {
     configurations: NO_CONFIGURATIONS,
     queriedMethods: [],
     setPanel: vi.fn(),
-    openDetails: vi.fn(),
     openTile: vi.fn(),
     chats: {
       "agent-1": { id: "agent-1", hostId: "host-t", title: "Reviewer" },
@@ -255,9 +257,6 @@ vi.mock("@/stores/epics/left-panel-store", () => ({
   useEpicLeftPanelStore: (selector: (state: unknown) => unknown) =>
     selector({ setActivePanelIdAndExpand: h.setPanel }),
 }));
-vi.mock("@/stores/sandboxes/sandbox-details-store", () => ({
-  openSandboxDetails: h.openDetails,
-}));
 vi.mock("@/components/hosts/sandbox-confirm-dialogs", () => ({
   SandboxKeepDialog: (props: { readonly sandbox: { readonly id: string } }) => (
     <div data-testid="keep-dialog">{props.sandbox.id}</div>
@@ -352,7 +351,7 @@ afterEach(() => {
     personalEnvironmentId: null,
   };
   h.setPanel.mockClear();
-  h.openDetails.mockClear();
+  clearSandboxPageRequest();
   h.openTile.mockClear();
   h.chats = {
     "agent-1": { id: "agent-1", hostId: "host-t", title: "Reviewer" },
@@ -1003,7 +1002,7 @@ describe("AgentHoverTooltip host section", () => {
     expect(screen.queryByRole("button", { name: "Creator, build" })).toBeNull();
     expect(h.refetchAgents).toHaveBeenCalled();
     expect(h.refetchTerminals).toHaveBeenCalled();
-    expect(h.openDetails).not.toHaveBeenCalled();
+    expect(useSandboxPageRequestStore.getState().request).toBeNull();
     for (const name of ["Open terminal", "Files", "Details"]) {
       expect(screen.getByRole("button", { name })).toBeDefined();
     }
@@ -1481,7 +1480,11 @@ describe("AgentHoverTooltip host section", () => {
     });
 
     await userEvent.click(screen.getByRole("button", { name: "Details" }));
-    expect(h.openDetails).toHaveBeenCalledWith("sbx-1");
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "sbx-1",
+      created: null,
+      returnTo: null,
+    });
   });
 
   it("shows only the approved label, configuration, reach and task files for a task-only host", async () => {
@@ -1616,8 +1619,8 @@ describe("AgentHoverTooltip host section", () => {
       "team-box was destroyed on Oct 27 at 06:21 by Ada. Its files are gone; this conversation stays readable.",
     );
     // A destroyed host has no sandbox row to open: the viewer's sandbox
-    // details are never asked for.
-    expect(h.openDetails).not.toHaveBeenCalled();
+    // page is never asked for.
+    expect(useSandboxPageRequestStore.getState().request).toBeNull();
   });
 
   it("names the configuration generically when the viewer is not in the team, and omits the reach sentence for a reachable host", async () => {

@@ -63,12 +63,12 @@ function openSkillsPage(environment: SkillsPickEnvironment): void {
   navigateToSettingsSection("skills");
 }
 
-/** Opens the list of the bot's environment on what reaches the bot, as its settings' Browse does. */
-export function openBotSkills(bot: BotPick): void {
+/** Opens the Skills page of the bot's environment on the bot's own skills. `hostId` is the computer it runs on, null where its task names none. */
+export function openBotSkills(bot: BotPick, hostId: string | null): void {
   openSkillsPage(bot.environment);
   armSkillPageOpenIntent({
     environmentId: bot.environment.environmentId,
-    opens: { skillsOf: bot },
+    opens: { skillsOf: bot, hostId },
   });
 }
 

@@ -292,7 +292,11 @@ function WarmSidebarCache({
   readonly environmentIds: readonly string[];
 }) {
   const envList = useEnvironmentListQuery(true);
-  const hostLists = useEnvironmentHostLists(environmentIds, envList.isSuccess);
+  const hostLists = useEnvironmentHostLists(
+    environmentIds,
+    envList.isSuccess,
+    "listed",
+  );
   const ready =
     envList.isSuccess &&
     environmentIds.every((id) => hostLists.hostsByEnvironmentId.has(id));

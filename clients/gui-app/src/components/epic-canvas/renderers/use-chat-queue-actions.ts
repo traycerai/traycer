@@ -1021,7 +1021,7 @@ export function useChatQueueActions(
       ) {
         return;
       }
-      const refusal = personWriteRefusal();
+      const refusal = personWriteRefusal() ?? sendWaitsRefusal();
       if (refusal !== null) {
         toast(refusal);
         return;
@@ -1049,7 +1049,13 @@ export function useChatQueueActions(
         });
       }
     },
-    [chatActions, handle.store, personWriteRefusal, waitingInitiatorId],
+    [
+      chatActions,
+      handle.store,
+      personWriteRefusal,
+      sendWaitsRefusal,
+      waitingInitiatorId,
+    ],
   );
   const explainWaitingSend = useCallback(
     (queueItemId: string): void => {

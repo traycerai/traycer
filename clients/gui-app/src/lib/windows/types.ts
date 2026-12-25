@@ -1085,7 +1085,10 @@ export interface DesktopWindowsBridge {
     completion: DesktopMarkedDraftMoveCompletion | null,
   ): Promise<boolean>;
   ownership: {
-    snapshot(): Promise<readonly DesktopOwnershipEntry[]>;
+    /** `null` when the window is not bound to the account it asks under. */
+    snapshot(
+      admission: number | undefined,
+    ): Promise<readonly DesktopOwnershipEntry[] | null>;
     claim(
       tabId: string,
       epicId: string,

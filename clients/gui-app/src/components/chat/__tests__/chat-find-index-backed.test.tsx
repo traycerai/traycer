@@ -39,6 +39,7 @@ import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { findTextMatches } from "@traycer/protocol/common/find-text";
 import {
   chatFindRequestSchema,
+  type ChatFindCorpus,
   type ChatFindRequest,
   type ChatFindResponse,
 } from "@traycer/protocol/host/chat-find/schemas";
@@ -95,6 +96,8 @@ const TILE_INSTANCE_ID = "find-index-tile";
 const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
 const EMPTY_PROMOTED: ReadonlySet<string> = new Set<string>();
+/** What the mounted view draws. */
+let viewCorpus: ChatFindCorpus = "transcript";
 const EXCLUSION_TAIL =
   "older reasoning, subagent and tool output are not searched.";
 
@@ -506,6 +509,7 @@ function renderFind(input: {
       requestIndexRead: input.requestIndexRead,
       rowIndexByKeyRef,
       revealRowInSlice: NOTHING_OUTSIDE_THE_LIST,
+      openFoldOverRow: () => undefined,
       getScroller,
       scrollToLocation: callbacks.scrollToLocation,
       cancelManualNavigation: callbacks.cancelManualNavigation,
@@ -520,7 +524,7 @@ function renderFind(input: {
       hostId: mockLocalHostEntry.hostId,
       epicId: EPIC_ID,
       chatId: CHAT_ID,
-      corpus: "transcript",
+      corpus: viewCorpus,
       demandSource: find.indexDemand,
       hasUnhydratedRows: unhydratedRowCount(transcript.window) > 0,
       onAnswer: find.setIndexAnswer,
@@ -688,6 +692,7 @@ describe("chat find over a windowed transcript: older rows from the index", () =
   let requestIndexRead: Mock<(read: ChatFindIndexRead | null) => void>;
 
   beforeEach(() => {
+    viewCorpus = "transcript";
     scroller = document.createElement("div");
     document.body.append(scroller);
     restoreFrames = installFrameQueue();
@@ -806,6 +811,45 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     highlights.restore();
   });
 
+  it("paints the match again when the list moves its row", async () => {
+    const highlights = installMockHighlights();
+    const host = hostFixture(fakeFind([]));
+    const transcript = oldAndNew(true);
+    const find = renderFind({
+      initial: transcript,
+      client: host.client,
+      queryClient: host.queryClient,
+      scroller,
+      requestIndexJump,
+      requestIndexRead,
+    });
+    find.scrollToLocation.mockImplementation(
+      (_location: unknown, afterSettle: () => void) => afterSettle(),
+    );
+    mountRow(scroller, transcript.messages[0]);
+    act(() => {
+      void find.getAdapter().search({
+        requestId: 1,
+        query: "haystack",
+        matchCase: false,
+      });
+    });
+    flushFrames();
+    expect(activeHighlightText(highlights.values)).toBe("haystack");
+
+    const row = scroller.children[0];
+    const moved = new Promise((resolve) => {
+      new MutationObserver(resolve).observe(scroller, { childList: true });
+    });
+    scroller.append(row);
+    expect(activeHighlightText(highlights.values)).toBe("");
+    await moved;
+    flushFrames();
+
+    expect(activeHighlightText(highlights.values)).toBe("haystack");
+    highlights.restore();
+  });
+
   it("does not double count a hit inside the hydrated window", async () => {
     const host = hostFixture(
       fakeFind([
@@ -850,6 +894,120 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     // The hydrated row's hit is the client scan's; the one older candidate is
     // uncounted (never loaded/read), so total is just the loaded match.
     expect(adapter.getSnapshot()).toMatchObject({ total: 1 });
+  });
+
+  it("keeps the caveat on a bot conversation, since an older host reads less than is drawn", async () => {
+    viewCorpus = "conversation";
+    const host = hostFixture(
+      fakeFind([{ messageId: "u-new", createdAt: 100, text: NEW_TEXT }]),
+    );
+    const adapter = renderFind({
+      initial: oldAndNew(false),
+      client: host.client,
+      queryClient: host.queryClient,
+      scroller,
+      requestIndexJump,
+      requestIndexRead,
+    }).getAdapter();
+
+    act(() => {
+      void adapter.search({ requestId: 1, query: "needle", matchCase: false });
+    });
+
+    await waitFor(() => {
+      expect(adapter.getSnapshot()).toMatchObject({
+        status: "partial",
+        total: 1,
+        coverageMessage: "Partial results: 1 older message is not loaded.",
+      });
+    });
+
+    act(() => {
+      void adapter.search({ requestId: 2, query: "absent", matchCase: false });
+    });
+
+    await waitFor(() => {
+      expect(adapter.getSnapshot()).toMatchObject({
+        status: "partial",
+        total: 0,
+        coverageMessage: "Partial results: 1 older message is not loaded.",
+      });
+    });
+  });
+
+  it("says it is searching, not that nothing matches, until the host answers", async () => {
+    const answers: Array<(response: ChatFindResponse) => void> = [];
+    const host = hostFixture(
+      () =>
+        new Promise<ChatFindResponse>((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    const adapter = renderFind({
+      initial: oldAndNew(false),
+      client: host.client,
+      queryClient: host.queryClient,
+      scroller,
+      requestIndexJump,
+      requestIndexRead,
+    }).getAdapter();
+
+    act(() => {
+      void adapter.search({ requestId: 1, query: "absent", matchCase: false });
+    });
+    await waitFor(() => {
+      expect(answers).toHaveLength(1);
+    });
+    expect(adapter.getSnapshot().status).toBe("searching");
+
+    act(() => {
+      answers[0]({ hits: [], nextCursor: null });
+    });
+    await waitFor(() => {
+      expect(adapter.getSnapshot().status).toBe("partial");
+    });
+  });
+
+  it("calls the count partial while a message with several matches is counted once", async () => {
+    viewCorpus = "conversation";
+    const twice = "needle and needle";
+    const state = (oldHydrated: boolean) =>
+      transcriptOf(
+        [
+          userSpec("u-old", 10, twice, oldHydrated),
+          userSpec("u-mid", 50, "hay", oldHydrated),
+          userSpec("u-new", 100, "nothing here", true),
+        ],
+        null,
+      );
+    const host = hostFixture(
+      fakeFind([{ messageId: "u-old", createdAt: 10, text: twice }]),
+    );
+    const find = renderFind({
+      initial: state(true),
+      client: host.client,
+      queryClient: host.queryClient,
+      scroller,
+      requestIndexJump,
+      requestIndexRead,
+    });
+    const adapter = find.getAdapter();
+    act(() => {
+      void adapter.search({ requestId: 1, query: "needle", matchCase: false });
+    });
+    expect(adapter.getSnapshot()).toMatchObject({
+      total: 2,
+      coverageMessage: null,
+    });
+
+    find.setTranscript(state(false));
+    await waitFor(() => {
+      expect(findCalls(host.messenger)).toHaveLength(1);
+    });
+
+    await waitFor(() => {
+      expect(adapter.getSnapshot().coverageMessage).not.toBeNull();
+    });
   });
 
   it("keeps today's caveat and count when the host refuses", async () => {
@@ -2136,7 +2294,7 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     // true negative, dropped on the answer.
     expect(adapter.getSnapshot()).toMatchObject({
       total: 0,
-      coverageMessage: "Partial results: 1 older message is not loaded.",
+      coverageMessage: `Partial results: ${EXCLUSION_TAIL}`,
     });
 
     // Evicted: the drop is remembered, so the hit is not a candidate again.
