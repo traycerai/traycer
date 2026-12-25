@@ -376,6 +376,25 @@ function recordStarter(
   });
 }
 
+/** Puts `ownerUserId` on the thread's record, which names no starter. */
+function ownWithNoStarter(
+  session: OpenEpicStoreHandle,
+  ownerUserId: string,
+): void {
+  act(() => {
+    session.store.setState(({ chats }) => ({
+      chatRecordStarters: {},
+      chats: {
+        ...chats,
+        byId: {
+          ...chats.byId,
+          [THREAD_ID]: { ...chats.byId[THREAD_ID], userId: ownerUserId },
+        },
+      },
+    }));
+  });
+}
+
 /** A task holding the bot and its threads, which the reader started, in the real registry. */
 function warmThreads(setup: ThreadSetup): OpenEpicStoreHandle {
   warmEpic(EPIC_ID, [
@@ -1749,6 +1768,10 @@ describe("who the opening line says started a thread", () => {
   ): void {
     const session = warmThreads(setup);
     recordStarter(session, setup.threadIds, starterUserId);
+    drawOpening(session, setup);
+  }
+
+  function drawOpening(session: OpenEpicStoreHandle, setup: ThreadSetup): void {
     render(
       <PersonMembersContext value={KNOWS_DANA}>
         {tilesTree(
@@ -1788,6 +1811,15 @@ describe("who the opening line says started a thread", () => {
       await vi.waitFor(() => expect(openingLine(THREAD_ID)).toBe(line));
     },
   );
+
+  it("says you for the reader's own thread whose record names no starter", () => {
+    const setup = { ...DEFAULT_SETUP, anchorMessageId: null };
+    const session = warmThreads(setup);
+    ownWithNoStarter(session, READER.userId);
+    drawOpening(session, setup);
+
+    expect(openingLine(THREAD_ID)).toBe(`Started by you ${AT_START}`);
+  });
 
   it("says you while no starter is recorded for a thread this window created", () => {
     noteChatCreatedHere(THREAD_ID);
@@ -1994,13 +2026,15 @@ describe("who the opening line says started a thread with a conversation outside
   /** Draws the thread's conversation, and draws it again as more of it loads. */
   function openThread(input: {
     readonly outside: boolean;
-    readonly starterUserId: string;
+    /** `null`: the record names no starter, and the reader owns the thread. */
+    readonly starterUserId: string | null;
   }): (
     records: ReadonlyArray<OpenMessage>,
     transcriptWindow: TranscriptWindow | null,
   ) => void {
     const session = warmThreads({ ...DEFAULT_SETUP, anchorMessageId: null });
-    recordStarter(session, [THREAD_ID], input.starterUserId);
+    if (input.starterUserId === null) ownWithNoStarter(session, READER.userId);
+    else recordStarter(session, [THREAD_ID], input.starterUserId);
     if (input.outside) {
       act(() => {
         session.store.setState(({ chats }) => ({
@@ -2076,6 +2110,7 @@ describe("who the opening line says started a thread with a conversation outside
 
   it.each([
     ["you to the person its record names", READER.userId, "you"],
+    ["you to its owner where no starter is recorded", null, "you"],
     ["the outside writer to anyone else", COLLEAGUE_ID, "Priya Shah"],
   ])(
     "says %s, when that person wrote from their linked account",

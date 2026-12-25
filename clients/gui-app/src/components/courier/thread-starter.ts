@@ -97,7 +97,6 @@ export function useThreadStarter(
   chatId: string,
   opener: ThreadOpener | null,
 ): ThreadStarter | null {
-  const recorded = useEpicStore((s) => recordedStarterOf(s, chatId));
   const outsideRecord = useEpicStore(
     (s) =>
       Object.hasOwn(s.chats.byId, chatId) &&
@@ -106,6 +105,7 @@ export function useThreadStarter(
   // Its record may not be back yet, but this window's person made it.
   const createdHere = useChatCreatedHere(chatId);
   const viewerId = useAuthStore((state) => state.profile?.userId ?? null);
+  const recorded = useEpicStore((s) => recordedStarterOf(s, chatId, viewerId));
   const identify = usePersonIdentityResolver();
   return decideThreadStarter({
     outsideRecord,
@@ -155,13 +155,24 @@ function outsideThreadStarter(
   return opener.value === null ? null : { kind: "named", name: opener.value };
 }
 
-function recordedStarterOf(s: OpenEpicState, chatId: string): string | null {
+/**
+ * The starter a thread's record names. One that names none (a copy from
+ * another computer, a record made before the field) counts as the reader's
+ * where they own the thread, as in the Bots list (`startedByViewer`).
+ */
+function recordedStarterOf(
+  s: OpenEpicState,
+  chatId: string,
+  viewerId: string | null,
+): string | null {
   if (!Object.hasOwn(s.chats.byId, chatId)) return null;
   const chat = s.chats.byId[chatId];
-  return recordedStarter(
+  const starter = recordedStarter(
     s.chatRecordStarters,
     chat.userId,
     chat.hostId,
     chatId,
   );
+  if (starter !== null) return starter;
+  return chat.userId === viewerId ? viewerId : null;
 }

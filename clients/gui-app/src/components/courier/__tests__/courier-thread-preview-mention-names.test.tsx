@@ -200,7 +200,12 @@ describe("a thread chip nobody has written under yet", () => {
       false,
       "No replies yet.",
     ],
-    ["no one its record names", null, false, "No replies yet."],
+    [
+      "no one its record names, and the reader's own",
+      null,
+      false,
+      "Started by you. No replies yet.",
+    ],
     ["an outside conversation", VIEWER_ID, true, "No replies yet."],
   ])("started by %s", (_starter, starterUserId, external, words) => {
     useAuthStore.setState({
