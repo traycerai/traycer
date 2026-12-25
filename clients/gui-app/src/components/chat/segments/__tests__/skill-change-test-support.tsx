@@ -1,3 +1,4 @@
+import { useQueries } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { expect } from "vitest";
@@ -10,8 +11,18 @@ import {
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
   signInAsPerson,
+  SIGNED_IN_USER,
+  type ListedSkill,
   type SkillStoreShell,
 } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
+import { environmentReadData } from "@/hooks/environment/environment-read-data";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import {
+  skillListQueryOptions,
+  useSkillStoreViewer,
+} from "@/hooks/skill-store/use-skill-store-reads";
+import { skillStoreQueryKeys } from "@/lib/query-keys";
+import { skillListSchema } from "@/lib/skill-store/skill-store-answers";
 import { useSettingsOpenIntentStore } from "@/stores/tabs/settings-open-intent-store";
 
 /**
@@ -22,6 +33,8 @@ import { useSettingsOpenIntentStore } from "@/stores/tabs/settings-open-intent-s
 
 export const TEAM_ENVIRONMENT = "env-a";
 export const PERSONAL_ENVIRONMENT = "env-personal";
+/** Another person's Personal, which a shared task can show a change made in. */
+export const OTHER_PERSONS_ENVIRONMENT = "env-elsewhere";
 
 const ENVIRONMENTS: readonly EnvironmentDescriptorV11[] = [
   {
@@ -77,6 +90,59 @@ export function mountInChat(
   const harness = prepareHarness(shell);
   render(<harness.Wrapper>{chat}</harness.Wrapper>);
   return harness;
+}
+
+/**
+ * Draws its children once the person's environments are read: by the time a
+ * card shows in a chat the bell has read them, so the card finds them at its
+ * first render.
+ */
+function AfterEnvironmentsRead(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const environments = environmentReadData(useEnvironmentListQuery(true));
+  return environments === undefined ? null : props.children;
+}
+
+/**
+ * The bell's hold on the lists it has read: its observers keep them in the
+ * cache, where nothing else would (the test client drops an unobserved query
+ * at once).
+ */
+export function BellKeepingLists(props: {
+  readonly environmentIds: readonly string[];
+}): ReactNode {
+  const { auth, userId } = useSkillStoreViewer();
+  useQueries({
+    queries: props.environmentIds.map((environmentId) => ({
+      ...skillListQueryOptions(auth, userId, environmentId),
+      enabled: false,
+    })),
+  });
+  return null;
+}
+
+/**
+ * Renders `chat` once the person's environments are read, with the lists
+ * the bell has read of them already in the cache.
+ */
+export function renderAfterEnvironmentsRead(
+  harness: TeamPageHarness,
+  chat: ReactNode,
+  listsReadByBell: Readonly<Record<string, readonly ListedSkill[]>>,
+): void {
+  for (const [environmentId, skills] of Object.entries(listsReadByBell)) {
+    harness.queryClient.setQueryData(
+      skillStoreQueryKeys.list(SIGNED_IN_USER, environmentId),
+      skillListSchema.parse({ newSkillsMode: "self_evolving", skills }),
+    );
+  }
+  render(
+    <harness.Wrapper>
+      <BellKeepingLists environmentIds={Object.keys(listsReadByBell)} />
+      <AfterEnvironmentsRead>{chat}</AfterEnvironmentsRead>
+    </harness.Wrapper>,
+  );
 }
 
 export function region(label: string): HTMLElement {
