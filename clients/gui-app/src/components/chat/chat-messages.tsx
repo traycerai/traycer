@@ -5824,7 +5824,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // The chat's other view opens where the reader is in this one.
   const handPlaceOver = useEffectEvent((): void => {
     followLatchRef.current?.captureBeforeTranscriptChange();
-    const place = captureLiveChatTabScrollSnapshot();
+    // A view still on its way to its saved place hands that one on.
+    const place =
+      captureLiveChatTabScrollSnapshot() ?? peekSavedChatTabState(identity);
     const others = courierSkin ? messages : projectForBotView();
     const handed = place && placeInOtherView(place, renderedMessages, others);
     if (handed === null) return;
