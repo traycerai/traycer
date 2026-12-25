@@ -8,7 +8,10 @@ import {
   githubChoiceMatches,
   type GithubChoice,
 } from "@/components/settings/environment/connector-selection";
-import { useCanEditProposals } from "./trigger-proposal-context";
+import {
+  useCanEditProposals,
+  useCanWriteBesideProposals,
+} from "./trigger-proposal-context";
 import {
   useLayoutEffect,
   useMemo,
@@ -330,7 +333,28 @@ function proposalPlacement(input: {
 }
 
 /**
- * `viewer`: the person may answer the bot, but not change the environment's
+ * `answer`: the bot's request is this person's to answer. `write`: they may
+ * write in the chat, whose request is somebody else's. `read`: neither.
+ */
+type ProposalReader = "answer" | "write" | "read";
+
+function useProposalReader(
+  session: ChatTileSessionValue | null,
+): ProposalReader {
+  const answers = useCanEditProposals();
+  const writes = useCanWriteBesideProposals();
+  if (session === null) return "read";
+  if (answers) return "answer";
+  return writes ? "write" : "read";
+}
+
+/** Somebody else's card says nothing until this person's rights are known. */
+function namesOnly(reader: ProposalReader, rightsKnown: boolean): boolean {
+  return reader === "read" || (reader === "write" && !rightsKnown);
+}
+
+/**
+ * `viewer`: the person may write in the chat, but not change the environment's
  * connectors. `read-only`: the card only names the service.
  */
 type ProposalAccess = "full" | "viewer" | "read-only";
@@ -340,6 +364,19 @@ function proposalAccess(readOnly: boolean, mayChange: boolean): ProposalAccess {
   return mayChange ? "full" : "viewer";
 }
 
+/**
+ * A refresh that fails takes the card away from no teammate: it stands on the
+ * last list. The owner's card says that connecting is unavailable instead.
+ */
+function proposalEnvironments(
+  reader: ProposalReader,
+  read: UseQueryResult<EnvironmentListResponseV11, HostRpcError>,
+) {
+  return read.isSuccess || reader === "write"
+    ? read.data?.environments
+    : undefined;
+}
+
 function proposalDestination(input: {
   readonly environmentId: string | null;
   readonly environments: UseQueryResult<
@@ -347,18 +384,16 @@ function proposalDestination(input: {
     HostRpcError
   >;
   readonly view: ProposalCardView;
-  readonly proposalReadOnly: boolean;
+  readonly reader: ProposalReader;
   readonly github: boolean;
   readonly restrictPersonal: boolean;
 }) {
   const { environmentId, environments, view } = input;
-  const descriptor = environments.isSuccess
-    ? environments.data.environments.find(
-        (item) => item.environmentId === environmentId,
-      )
-    : undefined;
+  const descriptor = proposalEnvironments(input.reader, environments)?.find(
+    (item) => item.environmentId === environmentId,
+  );
   const readOnly =
-    input.proposalReadOnly ||
+    namesOnly(input.reader, descriptor !== undefined) ||
     (input.github &&
       (!descriptor ||
         personalReadOnlyOnTeamComputer(
@@ -369,7 +404,7 @@ function proposalDestination(input: {
     descriptor === undefined ||
     mayChangeConfiguration(configurationRoleOf(descriptor));
   // The verdict needs the list, which is read again after a token refresh.
-  const settled = input.proposalReadOnly || !environments.isLoading;
+  const settled = input.reader === "read" || !environments.isLoading;
   const environmentLabel = descriptor?.label;
   const access = proposalAccess(readOnly, mayChange);
   const missingLabel =
@@ -551,6 +586,7 @@ function listDenied(error: unknown): boolean {
 }
 
 function proposalActions(input: {
+  readonly reader: ProposalReader;
   readonly locked: boolean;
   readonly dismissPending: boolean;
   readonly connecting: boolean;
@@ -565,12 +601,14 @@ function proposalActions(input: {
 }) {
   const busy = input.locked || input.dismissPending || input.connecting;
   return {
-    dismissDisabled: proposalDismissDisabled(
-      busy,
-      input.session,
-      input.dismiss,
-      input.hostCanDismiss,
-    ),
+    dismissDisabled:
+      input.reader !== "answer" ||
+      proposalDismissDisabled(
+        busy,
+        input.session,
+        input.dismiss,
+        input.hostCanDismiss,
+      ),
     connectDisabled: proposalConnectDisabled(
       busy || input.active || !input.environmentLabel,
       input.view,
@@ -607,7 +645,7 @@ function LiveCard(
   props: ProposalProps & { readonly restrictPersonal: boolean },
 ) {
   const session = useChatTileSession();
-  const proposalReadOnly = !useCanEditProposals() || session === null;
+  const reader = useProposalReader(session);
   const binding = useHostBinding();
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
@@ -652,7 +690,7 @@ function LiveCard(
       environmentId,
       environments,
       view,
-      proposalReadOnly,
+      reader,
       github: props.catalogueId === "github",
       restrictPersonal: props.restrictPersonal,
     });
@@ -721,6 +759,7 @@ function LiveCard(
     locked,
   });
   const { dismissDisabled, connectDisabled } = proposalActions({
+    reader,
     locked,
     dismissPending: dismissMutation.isPending,
     connecting,
@@ -854,6 +893,7 @@ function LiveCard(
       connected={presentation.connected}
       dismissed={false}
       showConnect={view.kind === "connect"}
+      showDismiss={reader === "answer"}
       reconnect={view.kind === "connect" ? view.reconnect : false}
       connectDisabled={connectDisabled}
       dismissDisabled={dismissDisabled}

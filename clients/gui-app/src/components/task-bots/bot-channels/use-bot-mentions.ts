@@ -16,6 +16,7 @@ import {
   retryBotConnectorRead,
   sendBotConnectorRead,
   useBotConnectorViewer,
+  type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useBotServiceRereads } from "@/hooks/bot-connectors/use-bot-service-rereads";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
@@ -132,6 +133,22 @@ function factsOf(
   };
 }
 
+/** `GET /api/connector-bindings/mentions`: how the bot is named on each service. */
+export function botMentionsQueryOptions(
+  viewer: BotConnectorViewer,
+  bot: ConnectorBotKey,
+  enabled: boolean,
+) {
+  return queryOptions({
+    queryKey: botConnectorQueryKeys.mentions(viewer, bot),
+    meta: signInReadMeta(viewer.userId, null),
+    enabled: viewer.ready && enabled,
+    retry: retryBotConnectorRead,
+    queryFn: (): Promise<MentionListing> =>
+      sendBotConnectorRead(viewer, { op: "mentions.list", bot }),
+  });
+}
+
 type BotConnectorRight = "unread" | "may" | "may_not";
 
 /** A read that failed refuses nothing: the server still does, on the write. */
@@ -172,20 +189,13 @@ function useMentionReads(bot: ConnectorBotKey) {
         row.bindingSchema.mentionScope !== undefined &&
         connectorMentionProviderSchema.safeParse(row.provider).success,
     ) === true;
-  const mentions = useQuery(
-    queryOptions({
-      queryKey,
-      meta: signInReadMeta(viewer.userId, null),
-      // Read whatever the services are: `canEdit` comes with it, and a
-      // viewer's services may be ones that take no mentions.
-      enabled: viewer.ready && descriptors.isSuccess,
-      retry: retryBotConnectorRead,
-      staleTime: (query) =>
-        missingMentionName(query.state.data) ? 0 : configuredStaleTime(client),
-      queryFn: (): Promise<MentionListing> =>
-        sendBotConnectorRead(viewer, { op: "mentions.list", bot }),
-    }),
-  );
+  // Read whatever the services are: `canEdit` comes with it, and a viewer's
+  // services may be ones that take no mentions.
+  const mentions = useQuery({
+    ...botMentionsQueryOptions(viewer, bot, descriptors.isSuccess),
+    staleTime: (query) =>
+      missingMentionName(query.state.data) ? 0 : configuredStaleTime(client),
+  });
   const rows =
     descriptors.isSuccess && supported && mentions.isSuccess
       ? mentionServices(descriptors.data.providers, mentions.data)

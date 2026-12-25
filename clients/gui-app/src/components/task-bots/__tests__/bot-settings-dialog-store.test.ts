@@ -79,6 +79,7 @@ describe("asking for a bot's webhooks from outside its task", () => {
     expect(useBotSettingsDialogStore.getState()).toEqual({
       target: open,
       pendingUsage: null,
+      waiting: null,
     });
   });
 });
