@@ -9,7 +9,7 @@ import {
 import { ArrowUpRight, CircleAlert, X } from "lucide-react";
 import {
   providerIdSchema,
-  type ProviderCliState,
+  type ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import type { HostNotificationBotServicePayload } from "@traycer/protocol/host/notifications/payloads";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
@@ -21,6 +21,11 @@ import type {
 } from "@/components/chat/service-rows/service-row-view";
 import { ServiceRowFor } from "@/components/chat/service-rows/service-rows";
 import { useServiceRowBot } from "@/components/chat/service-rows/use-service-row-bot";
+import {
+  profileCommitId,
+  removedProfilesForProvider,
+  resolveProfilePin,
+} from "@/components/providers/provider-profile-model";
 import { ServiceRowButton } from "@/components/task-bots/bot-channels/service-row";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { Button } from "@/components/ui/button";
@@ -339,23 +344,31 @@ function OutOfCredits(): ReactNode {
 /** Why the bot's AI account needs a person, as its computer lists it now. */
 type AccountStop = "signed_out" | "switched_off" | "removed";
 
-/** An account nobody has listed yet reads as signed out. */
+/**
+ * An account nobody has listed yet, or an id the list cannot place, reads as
+ * signed out. `profileId` is the id Settings opens the account by.
+ */
 function accountStopOf(
-  providers: ReadonlyArray<ProviderCliState> | null,
+  list: ProvidersListResponse | undefined,
   payload: HostNotificationBotServicePayload,
-): AccountStop {
-  const provider = providers?.find(
+): { readonly stop: AccountStop; readonly profileId: string | null } {
+  const pinned = payload.profileId ?? null;
+  const asPinned = { stop: "signed_out", profileId: pinned } as const;
+  const provider = list?.providers.find(
     (entry) => entry.providerId === payload.providerId,
   );
-  if (provider === undefined) return "signed_out";
-  if (!provider.enabled) return "switched_off";
-  const profileId = payload.profileId ?? null;
-  if (profileId === null) return "signed_out";
-  const profile = provider.profiles.find(
-    (entry) => entry.profileId === profileId,
+  if (provider === undefined) return asPinned;
+  const pin = resolveProfilePin(
+    provider.profiles,
+    removedProfilesForProvider(list, provider.providerId),
+    pinned,
   );
-  if (profile === undefined) return "removed";
-  return ! profile.enabled ? "switched_off" : "signed_out";
+  if (pin.kind === "removed") return { stop: "removed", profileId: null };
+  const row = pin.kind === "row" ? pin.profile : null;
+  const profileId = row === null ? pinned : profileCommitId(row);
+  if (!provider.enabled || row?.enabled === false)
+    return { stop: "switched_off", profileId };
+  return { stop: "signed_out", profileId };
 }
 
 const ACCOUNT_STOPS: Readonly<
@@ -387,7 +400,7 @@ function AccountStopped({
     enabled: true,
     subscribed: true,
   });
-  const stop = accountStopOf(providers.data?.providers ?? null, payload);
+  const { stop, profileId } = accountStopOf(providers.data, payload);
   const { text, way } = ACCOUNT_STOPS[stop];
   const leaveStop = (): void => {
     const provider = providerIdSchema.safeParse(payload.providerId);
@@ -400,8 +413,7 @@ function AccountStopped({
       )
         return;
       const focus = useProvidersFocusStore.getState();
-      const profileId = payload.profileId ?? null;
-      if (profileId === null || stop === "removed") {
+      if (profileId === null) {
         focus.setHostHarnessFocus({ harnessId, hostId });
       } else {
         focus.setProfileFocus({

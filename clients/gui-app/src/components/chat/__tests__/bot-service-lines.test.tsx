@@ -65,9 +65,12 @@ import { SlackChatServer } from "./slack-chat-server";
 const openLink = vi.hoisted(() => vi.fn());
 const openSettings = vi.hoisted(() => vi.fn());
 /** The tab computer's `providers.list`, or nothing while it is unread. */
-const listed = vi.hoisted((): { providers: ReadonlyArray<unknown> | null } => ({
-  providers: null,
-}));
+const listed = vi.hoisted(
+  (): {
+    providers: ReadonlyArray<unknown> | null;
+    removedProfiles: ReadonlyArray<unknown>;
+  } => ({ providers: null, removedProfiles: [] }),
+);
 const openPicker = vi.hoisted(() => vi.fn(() => true));
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
@@ -77,7 +80,12 @@ vi.mock("@/hooks/providers/use-providers-list-query", async (original) => ({
   ...(await original<object>()),
   useProvidersListForClient: () => ({
     data:
-      listed.providers === null ? undefined : { providers: listed.providers },
+      listed.providers === null
+        ? undefined
+        : {
+            providers: listed.providers,
+            removedProfiles: listed.removedProfiles,
+          },
   }),
 }));
 vi.mock("@/lib/commands/active-model-picker-registry", async (original) => ({
@@ -121,6 +129,7 @@ afterEach(() => {
   openSettings.mockReset();
   openPicker.mockClear();
   listed.providers = null;
+  listed.removedProfiles = [];
 });
 
 describe("BotServiceLines", () => {
@@ -236,6 +245,9 @@ describe("BotServiceLines", () => {
     listed.providers = [
       { providerId: "claude-code", enabled: true, profiles: [] },
     ];
+    listed.removedProfiles = [
+      { providerId: "claude-code", profileId: "profile-1", aliases: [] },
+    ];
     file(BOT, ON_PROFILE, 10);
     mountLines();
 
@@ -246,6 +258,34 @@ describe("BotServiceLines", () => {
 
     expect(openPicker.mock.calls).toEqual([["claude", null]]);
     expect(openSettings).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      names: "the row that lists a folded id among its aliases",
+      stop: ON_PROFILE,
+      row: {
+        kind: "managed",
+        profileId: "profile-2",
+        aliases: ["profile-1"],
+        enabled: true,
+      },
+      line: "Sign-in to Priya’s Account ran out",
+    },
+    {
+      names: "the local sign-in's own switch",
+      stop: { ...SIGN_IN, providerId: "claude-code" },
+      row: { kind: "ambient", profileId: "ambient", enabled: false },
+      line: "Priya’s Account is switched off",
+    },
+  ])("reads $names", ({ stop, row, line }) => {
+    listed.providers = [
+      { providerId: "claude-code", enabled: true, profiles: [row] },
+    ];
+    file(BOT, stop, 10);
+    mountLines();
+
+    expect(screen.getByText(line)).toBeDefined();
   });
 
   it("draws nothing for another chat of the task", () => {
