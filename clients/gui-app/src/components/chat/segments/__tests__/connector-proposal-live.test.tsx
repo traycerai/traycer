@@ -28,6 +28,7 @@ import {
   renderFocusedConnectorLive,
   expectConnectArguments,
   holdConnect,
+  expectConnectGone,
   expectConnectWaits,
   expectNoUrlOrReason,
   pressableConnect,
@@ -226,8 +227,8 @@ describe("ConnectorProposalLive", () => {
       environmentId: ENVIRONMENT_ID,
     });
 
+    await expectConnectGone();
     expect(harness.servicesCalls).toEqual([]);
-    expectConnectWaits();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -250,8 +251,8 @@ describe("ConnectorProposalLive", () => {
       environmentId: ENVIRONMENT_ID,
     });
 
+    await expectConnectGone();
     expect(harness.servicesCalls).toEqual([]);
-    expectConnectWaits();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -762,7 +763,6 @@ describe("ConnectorProposalLive", () => {
         fetchStatus: "fetching",
       });
     });
-    expectConnectWaits();
     expect(screen.queryByText("Connected")).toBeNull();
     expect(
       await screen.findByText(markedLine("Connect Slack to Personal")),
@@ -1361,6 +1361,57 @@ describe("ConnectorProposalLive", () => {
     expectConnectArguments(connect.mock.calls, PERSONAL_ID);
     expectNoUrlOrReason();
   });
+
+  it.each([
+    { reads: "its computer's environment", environmentResolver: undefined },
+    {
+      reads: "the environment's name",
+      environmentResolver: environmentAnswer(PERSONAL_ID),
+    },
+  ])(
+    "connects when shown again soon after the list with $reads failed",
+    async ({ environmentResolver }) => {
+      const connect = vi.fn<UnifiedConnectorConnect>();
+      const list = { fails: true };
+      serveListed(CATALOGUE_ID, "disconnected");
+      serveDirectory(personalDirectory, (url, method) => {
+        if (url.pathname === "/api/environments" && list.fails) {
+          return jsonResponse(503, {});
+        }
+        if (url.pathname.endsWith("/members") && method === "GET") {
+          return jsonResponse(200, { viewer: { effectiveRole: "owner" } });
+        }
+        return undefined;
+      });
+      useAuthStore.setState({ shareableTeams: [] });
+      const view = renderLive({
+        environmentResolver,
+        connect,
+        dismiss: vi.fn(),
+        transcriptHostId: WINDOW_HOST,
+        binding: placementBinding(
+          {
+            "environment.status": () =>
+              environmentStatusFixture({ principal: { kind: "personal" } }),
+          },
+          ["environment.status"],
+        ),
+      });
+      const failedReads = () =>
+        view.queryClient
+          .getQueryCache()
+          .findAll({ predicate: ({ state }) => state.status === "error" });
+      await waitFor(() => expect(failedReads()).not.toHaveLength(0));
+      view.unmountPrimary();
+
+      list.fails = false;
+      view.mountPrimary();
+
+      fireEvent.click(await pressableConnect());
+      await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
+      expect(connect.mock.calls[0][0].environmentId).toBe(PERSONAL_ID);
+    },
+  );
 
   it("does not open an environment after the transcript host moves during Connect", async () => {
     const gate = deferred<boolean>();
