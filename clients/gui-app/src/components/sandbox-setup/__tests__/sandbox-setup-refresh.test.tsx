@@ -21,6 +21,7 @@ import {
 } from "./sandbox-setup-boundary-test-support";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, fireEvent, screen, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
 
 installSandboxSetupHooks();
 
@@ -177,6 +178,44 @@ describe("sandbox setup Settings when a read cannot be refreshed", () => {
       within(scriptBox()).getByRole("button", { name: "Back to script" }),
     ).toBeTruthy();
     expect(refreshLine()?.textContent).toBe(line);
+  });
+
+  it("says it only on the system whose settings cannot be read", async () => {
+    state.accountResponses.set("windows-settings", {
+      status: 200,
+      body: savedSettings,
+    });
+    await renderTab();
+    state.accountResponses.set("windows-settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+
+    await advance(130_000);
+
+    expect(refreshLine()).toBeNull();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Windows" }));
+    expect(refreshLine()?.textContent).toContain(
+      "Couldn’t refresh. This is from 2m ago.",
+    );
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Linux" }));
+    expect(refreshLine()).toBeNull();
+  });
+
+  it("says nothing after a single failed read, however old the answer gets", async () => {
+    state.builds = [builtBuild];
+    await renderTab();
+    state.buildsReply = "no-response";
+    const readsBefore = buildReads();
+    await advance(7_000);
+    expect(buildReads()).toBe(readsBefore + 2);
+
+    // The person is away: the interval reads nothing while unfocused.
+    act(() => focusManager.setFocused(false));
+    await advance(130_000);
+
+    expect(buildReads()).toBe(readsBefore + 2);
+    expect(refreshLine()).toBeNull();
   });
 });
 

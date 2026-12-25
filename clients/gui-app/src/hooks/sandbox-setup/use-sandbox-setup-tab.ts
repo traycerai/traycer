@@ -55,10 +55,11 @@ export interface SandboxSetupScriptEdit {
 /** How the reads of the setup on screen are doing. */
 export interface SandboxSetupTabReads {
   /**
-   * When the oldest answer on screen was given, once further reads of it keep
-   * failing. One failed read leaves it null: the next one runs by itself.
+   * When the oldest answer a system shows was given, its settings or the
+   * builds, once further reads of it keep failing. One failed read leaves it
+   * null: the next one runs by itself.
    */
-  readonly staleSince: number | null;
+  readonly staleSince: Readonly<Record<SandboxSetupOs, number | null>>;
   /** The systems whose settings failed to load, with no answer to show. */
   readonly failedSystems: readonly SandboxSetupOs[];
   /** The builds failed to load, with no list to show. */
@@ -106,7 +107,7 @@ export function useSandboxSetupTab(
   };
   const linux = settingsShown(linuxRead);
   const windows = settingsShown(windowsRead);
-  const [selectedOs, selectOs] = useState<SandboxSetupOs>("linux");
+  const [selectedOs, setSelectedOs] = useState<SandboxSetupOs>("linux");
   const linuxEdit = useScriptEdit(environmentId, "linux", linux);
   const windowsEdit = useScriptEdit(environmentId, "windows", windows);
   const platforms =
@@ -128,12 +129,17 @@ export function useSandboxSetupTab(
                 ),
               ],
         );
-  const history = useSandboxSetupHistoryView(platforms, selectOs);
-  const staleSince = [
-    useStaleSince(linuxRead, isSandboxSetupOn(linuxRead.data)),
-    useStaleSince(windowsRead, isSandboxSetupOn(windowsRead.data)),
-    useStaleSince(buildsRead, on),
-  ].filter((at) => at !== null);
+  const history = useSandboxSetupHistoryView(
+    platforms,
+    buildsRead.dataUpdatedAt,
+    setSelectedOs,
+  );
+  const linuxStale = useStaleSince(linuxRead, isSandboxSetupOn(linuxRead.data));
+  const windowsStale = useStaleSince(
+    windowsRead,
+    isSandboxSetupOn(windowsRead.data),
+  );
+  const buildsStale = useStaleSince(buildsRead, on);
   const readAgain = useReadSandboxSetupAgain(environmentId);
   const unsaved = linuxEdit.draft !== null || windowsEdit.draft !== null;
   const unread = linux === undefined || windows === undefined;
@@ -149,7 +155,10 @@ export function useSandboxSetupTab(
   return {
     platforms,
     reads: {
-      staleSince: staleSince.length === 0 ? null : Math.min(...staleSince),
+      staleSince: {
+        linux: oldest(linuxStale, buildsStale),
+        windows: oldest(windowsStale, buildsStale),
+      },
       // Until an answer says setup is on, a failure may be a person's without
       // it.
       failedSystems: on
@@ -162,9 +171,15 @@ export function useSandboxSetupTab(
       readAgain,
     },
     selectedOs,
-    selectOs,
+    selectOs: (os) => {
+      history.dropLink();
+      setSelectedOs(os);
+    },
     history,
-    edits: { linux: linuxEdit, windows: windowsEdit },
+    edits: {
+      linux: typedInto(linuxEdit, history.dropLink),
+      windows: typedInto(windowsEdit, history.dropLink),
+    },
     unsaved,
     repositories,
   };
@@ -204,6 +219,25 @@ function useStaleSince(
   return shown && data !== undefined && data !== null && failures > 1
     ? dataUpdatedAt
     : null;
+}
+
+function oldest(a: number | null, b: number | null): number | null {
+  if (a === null || b === null) return a ?? b;
+  return Math.min(a, b);
+}
+
+/** `edit`, telling `onType` first of what the person types. */
+function typedInto(
+  edit: SandboxSetupScriptEdit,
+  onType: () => void,
+): SandboxSetupScriptEdit {
+  return {
+    ...edit,
+    change: (script) => {
+      onType();
+      edit.change(script);
+    },
+  };
 }
 
 function repositoriesBlock(

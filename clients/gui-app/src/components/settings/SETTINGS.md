@@ -1132,13 +1132,13 @@ that never built and for a viewer, who also cannot read an earlier script.
 narrow box the list and the version are two steps.
 
 The tab's reads run by themselves, and one that fails says nothing while an
-answer is on screen. After two minutes without a good answer the box's foot says
-how old that answer is, with **Try again**, which reads at once and leaves the
-wait before the next read as it was. Where there is nothing to show yet, the
-error and **Retry** stand in its place: in the box for a system's script, and
-under **Builds** for its builds, whose failure holds nothing else back. A
-repository's row says only what is not usual: **Adding**, **Removing**,
-**Waiting** or **Build failed**.
+answer is on screen. After two minutes without a good answer for the system on
+screen, or for the builds, the box's foot says how old that answer is, with
+**Try again**, which reads at once; when that fails too, the next read follows 5
+seconds later. Where there is nothing to show yet, the error and **Retry** stand
+in its place: in the box for a system's script, and under **Builds** for its
+builds, whose failure holds nothing else back. A repository's row says only what
+is not usual: **Adding**, **Removing**, **Waiting** or **Build failed**.
 
 Above the list, a strip answers what is awake and what it costs (an empty
 Personal list that cost nothing today has none): **Awake now**; **Costing**, the

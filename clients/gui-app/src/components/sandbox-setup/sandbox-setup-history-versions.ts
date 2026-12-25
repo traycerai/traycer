@@ -136,8 +136,9 @@ export function historyDay(at: number | null, now: number): string {
 }
 
 /**
- * Null while nothing says how often: the builds are unread, or the first one
- * runs. A version gone back to has none, since it starts from a kept image.
+ * How many images the version got. Null where that would mislead: its builds
+ * are unread or none is listed, the first one runs, or one found the image in
+ * use still right and made none.
  */
 export function historyBuiltWords({
   builds,
@@ -145,7 +146,10 @@ export function historyBuiltWords({
 }: SetupHistoryVersion): string | null {
   if (builds === null || builds.length === 0) return null;
   const count = builds.filter(({ state }) => state === "built").length;
-  if (count === 0) return building ? null : "did not build";
+  if (count === 0)
+    return building || builds.some(({ state }) => state === "nothing-new")
+      ? null
+      : "did not build";
   if (count === 1) return "built once";
   return count === 2 ? "built twice" : `built ${count} times`;
 }

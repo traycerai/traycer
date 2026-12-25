@@ -16,11 +16,13 @@ import {
   scriptText,
   state,
   typeScript,
+  type PlatformLabel,
 } from "./sandbox-setup-boundary-test-support";
 import { environmentId } from "./sandbox-setup-settings-page-test-support";
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import type { QueryClient } from "@tanstack/react-query";
 import { sandboxSetupBuildAnchor } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 
@@ -48,6 +50,8 @@ const B = "bbbbbbbb-1111-4111-8111-111111111111";
 const C = "cccccccc-1111-4111-8111-111111111111";
 const D = "dddddddd-1111-4111-8111-111111111111";
 const E = "eeeeeeee-1111-4111-8111-111111111111";
+const F = "ffffffff-1111-4111-8111-111111111111";
+const G = "abababab-1111-4111-8111-111111111111";
 
 const me = {
   userId: "99999999-9999-4999-8999-999999999999",
@@ -167,6 +171,21 @@ function running(versionId: string, at: number): SandboxSetupBuild {
   };
 }
 
+function nothingNew(versionId: string, at: number): SandboxSetupBuild {
+  return {
+    ...proposalBuild({
+      versionId,
+      os: "linux",
+      turnOnCount: 4,
+      state: "nothing-new",
+      failureKind: null,
+    }),
+    buildId: `${versionId}-${at}`,
+    startedAt: at,
+    endedAt: at,
+  };
+}
+
 async function openHistory(): Promise<void> {
   fireEvent.click(await screen.findByRole("button", { name: "History" }));
 }
@@ -192,6 +211,53 @@ function openPart(name: RegExp): void {
   fireEvent.mouseDown(screen.getByRole("tab", { name }), { button: 0 });
 }
 
+/** The pane of the version listed at `at` on `day`. */
+function shownVersion(day: string, at: number): HTMLElement {
+  return within(box()).getByRole("region", {
+    name: `${day}, ${clockFormat.format(at)}`,
+  });
+}
+
+function openSystem(label: PlatformLabel): void {
+  fireEvent.mouseDown(screen.getByRole("tab", { name: label }), { button: 0 });
+}
+
+function linkToBuild(os: SandboxSetupBuild["os"]) {
+  return act(() =>
+    useSettingsSearchStore
+      .getState()
+      .requestReveal("sandboxes", sandboxSetupBuildAnchor(os)),
+  );
+}
+
+/**
+ * The tab, reached by a link to a Linux build and still without its builds
+ * when the request for the link is given up.
+ */
+async function renderGivenUpLink() {
+  answerSettings([saved(B, TODAY_10, me), saved(A, TODAY_9, ada)], A, true);
+  state.accountResponses.set(
+    "windows-settings",
+    settingsAnswer([saved(C, TODAY_10, me)], C, true),
+  );
+  state.builds = [built(A, TODAY_11), built(B, TODAY_10)];
+  state.buildsReply = "no-response";
+  const request = useSettingsSearchStore
+    .getState()
+    .requestReveal("sandboxes", sandboxSetupBuildAnchor("linux"));
+  const client = queryClient();
+  renderSettings(client);
+  await screen.findByRole("button", { name: "History" });
+  act(() => useSettingsSearchStore.getState().clearReveal(request));
+  return client;
+}
+
+async function answerBuilds(client: QueryClient) {
+  state.buildsReply = "ok";
+  vi.setSystemTime(NOW + 4_000);
+  await refetchAndRender(client, {});
+}
+
 function buildRows(): HTMLElement[] {
   return within(box()).getAllByRole("listitem");
 }
@@ -213,22 +279,26 @@ describe("the Setup script's History", () => {
     answerSettings(
       [
         saved(A, TODAY_11, me),
+        saved(G, TODAY_10, ada),
         saved(B, TODAY_9, ada),
         saved(C, YESTERDAY_15, ada),
+        saved(F, YESTERDAY_8, me),
         saved(D, EARLIER, me),
         saved(E, EARLIEST, ada),
       ],
-      // The version in use has no build listed, as after going back to one.
       B,
       true,
     );
     state.builds = [
       running(A, TODAY_11),
+      built(B, TODAY_9),
       failed(C, YESTERDAY_15, "script"),
       built(C, YESTERDAY_8),
+      nothingNew(F, YESTERDAY_8),
       built(D, EARLIER + 2),
       built(D, EARLIER + 1),
       built(D, EARLIER),
+      failed(D, EARLIER - 1, "script"),
       failed(E, EARLIEST, "script"),
     ];
     renderSettings(queryClient());
@@ -250,10 +320,12 @@ describe("the Setup script's History", () => {
         .map((row) => row.textContent);
     expect(rows("Today")).toEqual([
       `${clockFormat.format(TODAY_11)}Buildingby you`,
-      `${clockFormat.format(TODAY_9)}In useby Ada`,
+      `${clockFormat.format(TODAY_10)}by Ada`,
+      `${clockFormat.format(TODAY_9)}In useby Ada · built once`,
     ]);
     expect(rows("Yesterday")).toEqual([
       `${clockFormat.format(YESTERDAY_15)}Failedby Ada · built once`,
+      `${clockFormat.format(YESTERDAY_8)}by you`,
     ]);
     expect(rows(dayFormat.format(EARLIER))).toEqual([
       `${clockFormat.format(EARLIER)}by you · built 3 times`,
@@ -527,19 +599,9 @@ describe("the Setup script's History", () => {
       built(B, TODAY_9),
       built(A, TODAY_10),
     ];
-    const link = (os: SandboxSetupBuild["os"]) =>
-      act(() => {
-        useSettingsSearchStore
-          .getState()
-          .requestReveal("sandboxes", sandboxSetupBuildAnchor(os));
-      });
     const anchors = () =>
       buildRows().map((row) => row.getAttribute("data-settings-anchor"));
-    const shownVersion = (day: string, at: number) =>
-      within(box()).getByRole("region", {
-        name: `${day}, ${clockFormat.format(at)}`,
-      });
-    link("windows");
+    await linkToBuild("windows");
     renderSettings(queryClient());
 
     await screen.findByRole("button", { name: "Back to script" });
@@ -559,12 +621,94 @@ describe("the Setup script's History", () => {
     expect(screen.queryByRole("button", { name: "Back to script" })).toBeNull();
 
     vi.setSystemTime(NOW + 1_000);
-    link("linux");
+    await linkToBuild("linux");
     expect(
       screen.getByRole("tab", { name: "Linux", selected: true }),
     ).toBeTruthy();
     expect(shownVersion("Today", TODAY_9)).toBeTruthy();
     expect(anchors()).toEqual([sandboxSetupBuildAnchor("linux"), null]);
+    openSystem("Windows");
+    expect(shownVersion("Today", TODAY_10)).toBeTruthy();
+  });
+
+  it("keeps the version on screen when a newer one is saved", async () => {
+    const earlier = [saved(B, TODAY_10, me), saved(A, TODAY_9, ada)];
+    answerSettings(earlier, A, true);
+    state.builds = [built(B, TODAY_10), built(A, TODAY_9)];
+    const client = queryClient();
+    renderSettings(client);
+    await openHistory();
+    openPart(/^Builds/);
+
+    answerSettings([saved(C, TODAY_11, me), ...earlier], A, true);
+    state.builds = [running(C, TODAY_11), ...state.builds];
+    await refetchAndRender(client, {});
+
+    expect(shownVersion("Today", TODAY_10)).toBeTruthy();
+    expect(versionRow(TODAY_10).getAttribute("aria-current")).toBe("true");
+    expect(versionRow(TODAY_11).getAttribute("aria-current")).toBe("false");
+  });
+
+  it("moves a link from an older list to the newest build read after it, once", async () => {
+    const history = [saved(B, TODAY_9, me), saved(A, YESTERDAY_15, ada)];
+    answerSettings(history, A, true);
+    state.builds = [built(A, YESTERDAY_15)];
+    const client = queryClient();
+    renderSettings(client);
+    await screen.findByRole("button", { name: "History" });
+    await refetchAndRender(client, {});
+
+    vi.setSystemTime(NOW + 1_000);
+    await linkToBuild("linux");
+    expect(shownVersion("Yesterday", YESTERDAY_15)).toBeTruthy();
+
+    const withC = [saved(C, TODAY_10, me), ...history];
+    answerSettings(withC, A, true);
+    state.builds = [built(C, TODAY_10), ...state.builds];
+    vi.setSystemTime(NOW + 2_000);
+    await refetchAndRender(client, {});
+    expect(shownVersion("Today", TODAY_10)).toBeTruthy();
+
+    answerSettings([saved(D, TODAY_11, me), ...withC], A, true);
+    state.builds = [built(D, TODAY_11), ...state.builds];
+    vi.setSystemTime(NOW + 3_000);
+    await refetchAndRender(client, {});
+    expect(versionRow(TODAY_11)).toBeTruthy();
+    expect(shownVersion("Today", TODAY_10)).toBeTruthy();
+  });
+
+  it("opens History for a link whose builds answer after the link was given up", async () => {
+    const client = await renderGivenUpLink();
+    expect(screen.queryByRole("button", { name: "Back to script" })).toBeNull();
+
+    await answerBuilds(client);
+
+    expect(shownVersion("Today", TODAY_9)).toBeTruthy();
+    expect(
+      screen.getByRole("tab", { name: /^Builds/, selected: true }),
+    ).toBeTruthy();
+  });
+
+  it("opens nothing for a waiting link once the person types", async () => {
+    const client = await renderGivenUpLink();
+    typeScript(scriptEditor("Linux"), "echo unsaved\n");
+
+    await answerBuilds(client);
+
+    expect(screen.queryByRole("button", { name: "Back to script" })).toBeNull();
+    expect(scriptText(scriptEditor("Linux"))).toBe("echo unsaved\n");
+  });
+
+  it("opens nothing for a waiting link once the person chooses the other system", async () => {
+    const client = await renderGivenUpLink();
+    openSystem("Windows");
+
+    await answerBuilds(client);
+
+    expect(screen.queryByRole("button", { name: "Back to script" })).toBeNull();
+    expect(
+      screen.getByRole("tab", { name: "Windows", selected: true }),
+    ).toBeTruthy();
   });
 
   it("returns to the list's default version on All versions", async () => {

@@ -175,7 +175,7 @@ function BoxActions(props: ScriptBoxProps & ShownSystem) {
 function BoxBody(props: ScriptBoxProps & ShownSystem) {
   const { setup, os, shown, versions, now, fix, onOpenLog } = props;
   const { history, reads } = setup;
-  const { staleSince } = reads;
+  const staleSince = reads.staleSince[os];
   const staleNow = useNowMs(STALE_TICK_MS, staleSince !== null);
   if (shown === undefined)
     return (

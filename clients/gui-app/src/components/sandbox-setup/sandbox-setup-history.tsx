@@ -1,5 +1,5 @@
 import { ChevronLeft } from "lucide-react";
-import { useRef, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { MarkdownEditPreview } from "@/components/markdown-edit-preview";
@@ -67,7 +67,13 @@ export function SandboxSetupHistory(props: HistoryProps) {
   const { platform, versions, view, now } = props;
   const list = useRef<HTMLDivElement>(null);
   const back = useRef<HTMLButtonElement>(null);
-  if (versions.length === 0)
+  // A version saved while a person reads joins the list and moves nothing.
+  const [openedId, setOpenedId] = useState<string | null>(null);
+  const opened =
+    versions.find(({ versionId }) => versionId === openedId) ?? versions.at(0);
+  if (opened !== undefined && opened.versionId !== openedId)
+    setOpenedId(opened.versionId);
+  if (opened === undefined)
     return (
       <SandboxSetupBoxNotice
         message={`${platformName(platform.target.os)} has no saved scripts.`}
@@ -75,12 +81,8 @@ export function SandboxSetupHistory(props: HistoryProps) {
         {null}
       </SandboxSetupBoxNotice>
     );
-  const pickedId =
-    view.pick?.kind === "newest-build"
-      ? platform.builds?.[0]?.versionId
-      : view.pick?.versionId;
-  const picked = versions.find(({ versionId }) => versionId === pickedId);
-  const shown = picked ?? versions[0];
+  const picked = versions.find(({ versionId }) => versionId === view.pickedId);
+  const shown = picked ?? opened;
   return (
     <div className="@2xl/setup:grid @2xl/setup:h-120 @2xl/setup:grid-cols-[minmax(0,2fr)_minmax(0,5fr)]">
       <div
@@ -102,12 +104,7 @@ export function SandboxSetupHistory(props: HistoryProps) {
                 version={version}
                 shown={version === shown}
                 onPick={() => {
-                  flushSync(() =>
-                    view.setPick({
-                      kind: "version",
-                      versionId: version.versionId,
-                    }),
-                  );
+                  flushSync(() => view.pick(version.versionId));
                   // Drawn only where the list has just made room for it.
                   back.current?.focus();
                 }}
@@ -132,7 +129,7 @@ export function SandboxSetupHistory(props: HistoryProps) {
             variant="ghost"
             size="sm"
             onClick={() => {
-              flushSync(() => view.setPick(null));
+              flushSync(() => view.pick(null));
               list.current?.focus();
             }}
           >
@@ -223,7 +220,7 @@ function versionAbout(version: SetupHistoryVersion): string {
   else if (goBackTo?.imageReusable === false)
     image = "Going back builds a new image";
   else if (failed)
-    image = builds?.some(({ state }) => state === "built")
+    image = builds?.some((build) => setupBuildOutcome(build) === "built")
       ? "The newest build failed"
       : "The build failed";
   return [savedBy === null ? null : `Saved by ${savedBy}`, image]
