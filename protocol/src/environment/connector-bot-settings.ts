@@ -554,7 +554,7 @@ export function readSentryRule(entry: string): {
   readonly id: string | null;
   readonly name: string | null;
 } {
-  const saved = /^id:([^:\s]+)(?::(.*))?$/s.exec(entry);
+  const saved = /^id:([^:\s]+)(?::([\s\S]*))?$/.exec(entry);
   return saved === null
     ? { id: null, name: entry }
     : { id: saved[1], name: saved[2] || null };
