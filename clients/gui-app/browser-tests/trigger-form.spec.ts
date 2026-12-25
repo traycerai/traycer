@@ -694,6 +694,35 @@ async function openPagerDuty(
   return form;
 }
 
+/** The last field is there to press, with Save in view under it. */
+async function expectAboveFoot(form: Locator, name: string): Promise<void> {
+  const field = form.getByRole("checkbox", { name });
+  const save = form.getByRole("button", { name: "Save" });
+  await expect(field).toBeInViewport({ ratio: 1 });
+  await expect(save).toBeInViewport({ ratio: 1 });
+  const [above, below] = await Promise.all([
+    field.boundingBox(),
+    save.boundingBox(),
+  ]);
+  expect((above?.y ?? 0) + (above?.height ?? 0)).toBeLessThan(below?.y ?? 0);
+}
+
+test("a low window keeps Save in view, and a field moved to above it", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: WIDE.width, height: 460 });
+  const form = await openPagerDuty(page, WIDE, "pagerduty-stored");
+  await expect(form.getByRole("button", { name: "Save" })).toBeInViewport({
+    ratio: 1,
+  });
+  await form.getByRole("checkbox", { name: "Incident triggered" }).focus();
+  for (let press = 0; press < 12; press += 1) await page.keyboard.press("Tab");
+  await expect(
+    form.getByRole("checkbox", { name: "No priority" }),
+  ).toBeFocused();
+  await expectAboveFoot(form, "No priority");
+});
+
 for (const size of [WIDE, PHONE]) {
   const prefix = size.touch ? "phone-pagerduty" : "pagerduty";
   test.describe(`PagerDuty trigger form, ${size.name}`, () => {
@@ -707,6 +736,7 @@ for (const size of [WIDE, PHONE]) {
       await shoot(page, info, `${prefix}-form`);
       await expectInside(form);
       await expectWhole(week);
+      await expectAboveFoot(form, "No priority");
       if (size.touch) {
         await expectTouchHeights(eventRows(form));
         await expectTouchHeights(services(form));
@@ -799,7 +829,12 @@ for (const size of [WIDE, PHONE]) {
       await expectInside(row);
       await last.click();
       await expect(
-        page.getByRole("dialog", { name: "What Incident triage received" }),
+        page.getByRole("dialog", {
+          name: size.touch
+            ? "Incident triage"
+            : "What Incident triage received",
+          exact: true,
+        }),
       ).toBeVisible();
     });
 
