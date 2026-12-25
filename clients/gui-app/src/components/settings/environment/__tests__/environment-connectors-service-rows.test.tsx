@@ -1012,7 +1012,7 @@ describe("a Connect visit over the return runtime", () => {
    */
   async function mountSlackVisit(options: {
     readonly connected: boolean;
-    readonly launch: "opens" | "rejects";
+    readonly launch: "opens" | (() => Promise<void>);
   }) {
     negotiateMethods(ALL_METHODS);
     const harness = mountVisitPage("editor");
@@ -1104,18 +1104,88 @@ describe("a Connect visit over the return runtime", () => {
     await screen.findByText("Waiting for Slack");
     await settled(harness);
     expect(connectorReturnSteps(harness, 0)).toEqual(steps);
+    expect(runtime.opened).toHaveLength(1);
+
+    await userEvent.click(screen.getByRole("button", { name: "Open again" }));
+    await waitFor(() => expect(runtime.opened).toHaveLength(2));
   });
 
-  it("keeps its button where the browser didn't open by itself", async () => {
-    const { wire } = await mountSlackVisit({
-      connected: false,
-      launch: "rejects",
-    });
+  it("offers another try where the browser didn't open by itself", async () => {
+    const launch = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error("no browser"))
+      .mockResolvedValue(undefined);
+    const { wire } = await mountSlackVisit({ connected: false, launch });
     await screen.findByText("Couldn't open your browser. Try again.");
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByRole("button", { name: "Open again" });
+    expect(launch).toHaveBeenCalledTimes(2);
+    expect(wire.starts()).toHaveLength(1);
 
     await cancelTrip();
     await userEvent.click(await continueButton());
     await waitFor(() => expect(wire.starts()).toHaveLength(2));
+  });
+
+  it("waits for the list of servers when it is behind the services", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountVisitPage("editor");
+    const list = `GET ${BASE}/mcp-servers`;
+    harness.cloudResponses.set(list, () => ({
+      status: 200,
+      text: JSON.stringify({ servers: [] }),
+    }));
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify(
+        combinedConnectorAnswer("disconnected", "disconnected"),
+      ),
+    }));
+    const { runtime } = await mountConnectorReturns(harness, {});
+    const before = renderVisitWindow(harness, "linear");
+    await screen.findByRole("button", { name: "Continue in browser" });
+    await settled(harness);
+    before.close();
+    expect(runtime.opened).toEqual([]);
+
+    const read = Promise.withResolvers<undefined>();
+    const url = CONNECTOR_CATALOGUE.find(({ id }) => id === "linear")?.url;
+    const selected = declaredServer({
+      serverId: SELECTED_TOOLS_SERVER_ID,
+      name: "linear",
+      url: url ?? null,
+      credential: {
+        kind: "oauth",
+        secretId: null,
+        secretName: null,
+        owned: false,
+      },
+    });
+    harness.cloudResponses.set(list, async () => {
+      await read.promise;
+      return {
+        status: 200,
+        text: JSON.stringify({
+          servers: [oauthAuthnServer(selected, "DISCONNECTED", false)],
+        }),
+      };
+    });
+    void harness.queryClient.invalidateQueries({
+      predicate: (query) =>
+        query.queryKey.includes("environment.configuration.mcpServers.list"),
+    });
+    renderVisitWindow(harness, "linear");
+    const button = await screen.findByRole("button", {
+      name: "Continue in browser",
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull(),
+    );
+    expect(button.hasAttribute("disabled")).toBe(true);
+    expect(runtime.opened).toEqual([]);
+
+    read.resolve(undefined);
+    await waitFor(() => expect(runtime.opened).toHaveLength(1));
   });
 
   it("returns after a failed read when Slack was authorized while the page was down", async () => {

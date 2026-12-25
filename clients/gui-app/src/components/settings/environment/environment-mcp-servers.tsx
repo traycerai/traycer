@@ -55,6 +55,7 @@ import {
   connectorKey,
   dismissFailedReturn,
   environmentReturns,
+  returnActions,
   returnView,
   subscribeReturns,
 } from "./connector-return-broker";
@@ -1428,6 +1429,7 @@ function EnvironmentMcpServers({
           listed={genericServers}
           canEdit={canEdit}
           pending={actionsHeld}
+          listReading={query.isFetching}
           onRetry={() => {
             void query.refetch();
             void refetchConnectorServices();
@@ -1595,6 +1597,7 @@ function VisitTarget(props: {
   readonly listed: readonly ConfigurationConnectorServer[];
   readonly canEdit: boolean;
   readonly pending: boolean;
+  readonly listReading: boolean;
   readonly onRetry: () => void;
   readonly pageCurrent: () => boolean;
   readonly runService: (
@@ -1614,6 +1617,7 @@ function VisitTarget(props: {
     services,
     props.environmentId === visit.environmentId,
   );
+  const settled = ready && !props.listReading;
   const service = rows.find((item) => item.catalogueId === visit.catalogueId);
   const server = listed.find(
     (item) => item.serverId === service?.tools?.serverId,
@@ -1637,6 +1641,7 @@ function VisitTarget(props: {
       name={props.name}
       service={service}
       ready={ready}
+      settled={settled}
       disabled={!props.canEdit || unavailable}
       pending={props.pending}
       onRetry={props.onRetry}
@@ -1695,19 +1700,40 @@ function connectorVisitState(input: {
   };
 }
 
+/** Another go at the service's page, while the visit waits for it. */
+function OpenPageAgain({ view }: { readonly view: ReturnView }): ReactNode {
+  if (view.state.kind !== "waiting" || view.exhausted) return null;
+  return (
+    <div className="flex justify-end">
+      <Button
+        type="button"
+        size="sm"
+        disabled={view.busy || view.copyLimit}
+        onClick={returnActions(view).openAgain}
+      >
+        {view.browserFailed
+          ? CONNECTOR_LIST_COPY.tryAgain
+          : CONNECTOR_LIST_COPY.openAgain}
+      </Button>
+    </div>
+  );
+}
+
 /** A focused Connect visit must never run the row's Disconnect action. */
 function ConnectorVisitStep(props: {
   readonly visit: ConnectorVisit;
   readonly name: string;
   readonly service: EnvironmentConnectorSummary | undefined;
   readonly ready: boolean;
+  /** Ready, and the list of servers `disabled` also reads isn't on its way. */
+  readonly settled: boolean;
   readonly disabled: boolean;
   readonly pending: boolean;
   readonly onPress: () => void;
   readonly onRetry: () => void;
   readonly onAddToTeam: () => void;
 }): ReactNode {
-  const { visit, ready, service, pending } = props;
+  const { visit, ready, settled, service, pending } = props;
   const connection = useConnectorReturn(
     visit.environmentId,
     visit.catalogueId,
@@ -1767,8 +1793,8 @@ function ConnectorVisitStep(props: {
     press();
   });
   useEffect(() => {
-    if (ready) startVisit();
-  }, [ready]);
+    if (settled) startVisit();
+  }, [settled]);
   // Connect stays beside it: a lapsed Microsoft sign-in reads the same as no
   // team yet, and only Connect repairs that.
   const addToTeam =
@@ -1787,6 +1813,7 @@ function ConnectorVisitStep(props: {
         </div>
       </div>
       {connection ? <ConnectorReturnControls view={connection} /> : null}
+      {connection ? <OpenPageAgain view={connection} /> : null}
       {state.unavailable ? <span role="status">Unavailable</span> : null}
       {!state.active ? (
         <div className="flex flex-wrap justify-end gap-2">
