@@ -1,4 +1,10 @@
-import { Fragment, useId, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useId,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { Check, ChevronDown, ChevronRight, Copy, Plus, X } from "lucide-react";
 import { connectorBotWhoCanMessageSchema } from "@traycer/protocol/environment/connector-bot-audience";
 import type {
@@ -111,6 +117,18 @@ function LoadFailed(props: {
   );
 }
 
+/** Leaving a text field, or Enter in it, is what sends its text. */
+function commitProps(commit: () => void) {
+  return {
+    onBlur: commit,
+    onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+      event.preventDefault();
+      commit();
+    },
+  };
+}
+
 function HandleField(props: {
   readonly text: string;
   readonly taken: boolean;
@@ -119,11 +137,21 @@ function HandleField(props: {
   readonly onChange: (text: string) => void;
 }): ReactNode {
   const inputId = useId();
-  const hints = slackHandleFieldHints(props);
-  const { invalid, formatHint, showFormatHint } = hints;
-  const handle = handleOfInput(props.text);
-  const described =
-    props.taken || showFormatHint ? props.descriptionId : undefined;
+  const [typed, setTyped] = useState<string | null>(null);
+  const text = typed ?? props.text;
+  const taken = props.taken && typed === null;
+  const { invalid, formatHint, showFormatHint } = slackHandleFieldHints({
+    text,
+    taken,
+    disabled: props.disabled,
+  });
+  const handle = handleOfInput(text);
+  const described = taken || showFormatHint ? props.descriptionId : undefined;
+  const commit = (): void => {
+    if (typed === null || !isValidHandle(handle)) return;
+    setTyped(null);
+    props.onChange(typed);
+  };
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={inputId}>{BOT_CHANNELS_COPY.handle}</Label>
@@ -133,19 +161,20 @@ function HandleField(props: {
         </InputGroupAddon>
         <InputGroupInput
           id={inputId}
-          value={props.text}
+          value={text}
           disabled={props.disabled}
           aria-invalid={invalid}
           aria-describedby={described}
-          onChange={(event) => props.onChange(event.target.value)}
+          onChange={(event) => setTyped(event.target.value)}
+          {...commitProps(commit)}
         />
       </InputGroup>
-      {props.taken ? (
+      {taken ? (
         <p id={props.descriptionId} className="text-ui-xs text-destructive">
           {SLACK_REFUSAL_COPY.handle_taken}
         </p>
       ) : null}
-      {!props.taken && showFormatHint ? (
+      {!taken && showFormatHint ? (
         <p
           id={props.descriptionId}
           className={
@@ -169,7 +198,16 @@ function ChannelRules(props: {
   readonly onChange: (selection: SlackChannelSelection) => void;
 }): ReactNode {
   const { row, locked } = props;
-  const { selection } = row;
+  // Picks that start on nothing yet, and an emoji still being typed.
+  const [unfinished, setUnfinished] = useState<SlackChannelSelection | null>(
+    null,
+  );
+  const selection = unfinished ?? row.selection;
+  const pick = (next: SlackChannelSelection): void => {
+    const finished = isValidSelection(next);
+    setUnfinished(finished ? null : next);
+    if (finished) props.onChange(next);
+  };
   return (
     <div className="flex flex-col gap-2">
       {props.onRemove !== null ? (
@@ -187,21 +225,19 @@ function ChannelRules(props: {
           label={BOT_CHANNELS_COPY.mention}
           checked={selection.mention}
           disabled={locked}
-          onChange={(mention) => props.onChange({ ...selection, mention })}
+          onChange={(mention) => pick({ ...selection, mention })}
         />
         <TriggerCheckbox
           label={BOT_CHANNELS_COPY.everyMessage}
           checked={selection.everyMessage}
           disabled={locked}
-          onChange={(everyMessage) =>
-            props.onChange({ ...selection, everyMessage })
-          }
+          onChange={(everyMessage) => pick({ ...selection, everyMessage })}
         />
         <TriggerCheckbox
           label={BOT_CHANNELS_COPY.emoji}
           checked={selection.emoji}
           disabled={locked}
-          onChange={(emoji) => props.onChange({ ...selection, emoji })}
+          onChange={(emoji) => pick({ ...selection, emoji })}
         />
       </div>
       {selection.emoji ? (
@@ -212,8 +248,11 @@ function ChannelRules(props: {
           disabled={locked}
           aria-invalid={!isValidEmojiInput(selection.emojiName)}
           onChange={(event) =>
-            props.onChange({ ...selection, emojiName: event.target.value })
+            setUnfinished({ ...selection, emojiName: event.target.value })
           }
+          {...commitProps(() => {
+            if (unfinished !== null) pick(unfinished);
+          })}
         />
       ) : null}
       {props.onRemove !== null ? (
@@ -320,6 +359,8 @@ function SlackPicker(props: {
   const descriptionId = useId();
   const refusal = form.slackRefusal;
   const { onRules } = props;
+  // Adding a channel turns Slack on, which needs a handle.
+  const addLocked = locked || !isValidHandle(handleOfInput(form.handleText));
   const handleField = (
     <HandleField
       text={form.handleText}
@@ -360,6 +401,7 @@ function SlackPicker(props: {
         <DesktopSlackRows
           form={form}
           locked={locked}
+          addLocked={addLocked}
           removeLocked={props.removeLocked}
         />
       ) : null}
@@ -399,7 +441,7 @@ function SlackPicker(props: {
               </Button>
             );
           })}
-          <SlackChoices form={form} locked={locked} />
+          <SlackChoices form={form} locked={addLocked} />
         </>
       ) : null}
     </>
@@ -478,7 +520,6 @@ interface ChannelSectionProps {
   readonly hostId: string;
   readonly mentions: BotMentionsForm;
   readonly profile?: string;
-  readonly renamed?: boolean;
   readonly sandboxRemoved?: boolean;
   readonly form: BotChannelsForm;
   readonly disabled: boolean;
@@ -560,7 +601,7 @@ function MentionStatus({
       {mentions.failed && !(sandboxRemoved && mentions.notFound) ? (
         <LoadFailed fetching={mentions.pending} onRetry={mentions.retry} />
       ) : null}
-      {mentions.pending ? (
+      {mentions.pending && mentions.services.length === 0 ? (
         <span role="status" className="text-ui-xs text-muted-foreground">
           Loading mentions…
         </span>
@@ -628,7 +669,6 @@ function ChannelList(
   const mentionProps = {
     bot: form.bot,
     profile: props.profile ?? "",
-    renamed: props.renamed === true,
     locked: mentionRowLocked || mentions.names.pending,
     form: mentions,
   };
@@ -913,16 +953,17 @@ function SlackRowControls(props: {
         checked={on}
         disabled={props.locked || slackBlocked(form, provider)}
         onChange={(next) => {
+          // Slack needs a handle it takes, and the menu holds the field and
+          // the reason Slack refused it.
+          const usable = isValidHandle(handle);
+          if (next && (!usable || form.slackRefusal !== null)) props.openMenu();
+          if (next && !usable) return;
           form.setInstall(
             entry,
             next
               ? { provider, installKey, enabled: true, handle }
               : { provider, installKey, enabled: false, handle: null },
           );
-          // Save waits for a handle Slack takes, and the menu holds the field
-          // and the reason Slack refused it.
-          if (next && (!isValidHandle(handle) || form.slackRefusal !== null))
-            props.openMenu();
         }}
       />
     </>
@@ -1040,10 +1081,12 @@ function UnavailableChannels({
 function DesktopSlackRows({
   form,
   locked,
+  addLocked,
   removeLocked,
 }: {
   readonly form: BotChannelsForm;
   readonly locked: boolean;
+  readonly addLocked: boolean;
   readonly removeLocked: boolean;
 }): ReactNode {
   const [adding, setAdding] = useState(false);
@@ -1070,7 +1113,7 @@ function DesktopSlackRows({
             size="sm"
             className="self-start"
             disabled={
-              locked ||
+              addLocked ||
               !form.options.data?.some(
                 (option) =>
                   !form.rows.some((row) => row.scopeKey === option.key),
@@ -1087,7 +1130,7 @@ function DesktopSlackRows({
         >
           <SlackChoices
             form={form}
-            locked={locked}
+            locked={addLocked}
             onAdded={() => setAdding(false)}
           />
         </PopoverContent>

@@ -795,7 +795,6 @@ function Harness(props: MountOptions) {
       <BotTriggersSection
         controller={controller}
         bot={props.bot}
-        saveMode="button"
         projectOff={() => false}
         onConnectors={props.onConnectors}
       />

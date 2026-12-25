@@ -73,7 +73,7 @@ import {
   type SlackChannelSelection,
 } from "@/components/task-bots/bot-channels/slack-channel-model";
 
-/** One field's write on the bot settings Save; answers whether it landed. */
+/** One field's write in the Edit bot window; answers whether it landed. */
 export interface BotSettingsFieldWrite {
   readonly field: string;
   readonly phase?:
@@ -84,9 +84,6 @@ export interface BotSettingsFieldWrite {
     | "install";
   readonly activatesDestination?: boolean;
   readonly write: () => Promise<boolean>;
-  /** Asks again what the write may have moved. Called after the Save's last
-   * write, because the others need settled reads. */
-  readonly reread?: () => Promise<void>;
 }
 
 /** A channel row as the form shows it: stored, or added and not yet saved. */
@@ -103,7 +100,7 @@ export interface SlackChannelRow {
 export type ReadStatus = "pending" | "ready" | "outage" | "refused";
 
 interface AddedChannel {
-  /** Minted once, so a Save that is retried returns the row it stored. */
+  /** Minted once, so a create sent twice returns the row it stored. */
   readonly id: string;
   readonly scopeKey: string;
   readonly installKey: string;
@@ -137,7 +134,7 @@ type ChannelEdits = Readonly<Record<string, ChannelEdit>>;
 /**
  * What the person changed, for one bot under one sign-in: the stamp names the
  * bot, the viewer and the client's session, and `client` the client itself.
- * Only changes Save has not landed are held.
+ * Only changes that have not landed are held.
  */
 interface Draft {
   readonly panel: {
@@ -207,18 +204,22 @@ export interface BotChannelsForm {
   /** What the person may pick, the value shown always among them. */
   readonly audienceChoices: ReadonlyArray<ConnectorBotWhoCanMessage>;
   readonly setAudience: (audience: ConnectorBotWhoCanMessage) => void;
-  /** What Save writes for this section, in the order they are listed. */
+  /** What the held edits send, in the order they are listed. */
   readonly writes: ReadonlyArray<BotSettingsFieldWrite>;
   /**
-   * A pick Save cannot send, or an edit whose read has not answered (Save
-   * would drop it); Save stays off until it is fixed or the read recovers.
+   * An edit that cannot be sent yet, or whose read has not answered (sending
+   * would drop it): the edits stay held until it is fixed or the read recovers.
    */
   readonly saveBlocked: boolean;
   /**
-   * The picture a Save sends once the host holds the look as `saved`: while
-   * the bot is live on Slack, the saved look's when the stored one does not
-   * show it. It reads the bot's settings version itself, so it runs after the
-   * Save's own audience write, which moves that version.
+   * Puts the stored values back after a write that did not land. A handle
+   * Slack refused stays in its field, beside the reason.
+   */
+  readonly revert: () => void;
+  /**
+   * The picture Profile's Save sends once the host holds the look as `saved`:
+   * while the bot is live on Slack, the saved look's when the stored one does
+   * not show it. It reads the bot's settings version itself.
    */
   readonly sendPicture: (saved: SavedBotLook) => Promise<void>;
 }
@@ -301,9 +302,9 @@ function withoutOwnSlack(
 
 /**
  * The bot's Channels section: available providers, Slack settings and who
- * may message the bot. Server reads use the bot's full key. Edits wait for
- * Save. Telegram creation is immediate. Drafts belong to the bot and
- * viewer they were made for: another bot or account starts clean.
+ * may message the bot. Server reads use the bot's full key. An edit is held
+ * only until its write lands. Drafts belong to the bot and viewer they were
+ * made for: another bot or account starts clean.
  */
 export function useBotChannelsForm(args: {
   readonly mentionRows?: boolean;
@@ -564,6 +565,14 @@ export function useBotChannelsForm(args: {
       update((current) => ({ ...current, audienceEdit })),
     writes,
     saveBlocked,
+    revert: () =>
+      updateLater((current) => ({
+        ...emptyDraft(stamp, viewer.client),
+        panel: current.panel,
+        handleEdit: current.renameRefusal === null ? null : current.handleEdit,
+        handleUnsavedNotice: current.handleUnsavedNotice,
+        renameRefusal: current.renameRefusal,
+      })),
     sendPicture: async (saved) => {
       const onSlack = (): boolean => slackIsOn(queryClient, viewer, bot);
       if (canEdit && onSlack()) await sendPicture(saved, onSlack);
@@ -681,14 +690,14 @@ function isAwaited(status: ReadStatus): boolean {
 }
 
 /**
- * Whether an edit Save would send rests on a read that has not answered (or
- * failed), so Save would drop it. Save waits for the read instead; the held
- * edit is never discarded for it.
+ * Whether a held edit rests on a read that has not answered (or failed), so
+ * sending now would drop it. It waits for the read instead and is never
+ * discarded for it.
  */
 function editsAwaitingReads(args: {
   readonly context: WriteContext;
   readonly slack: SlackConnectedChannel | null;
-  /** The rename Save would send, as far as the last channels read tells. */
+  /** The rename held, as far as the last channels read tells. */
   readonly rename: string | null;
   readonly channels: ReadStatus;
   readonly channelList: ReadStatus;
@@ -743,7 +752,7 @@ function readStatusOf(read: UseQueryResult): ReadStatus {
 
 /**
  * Editing clears a stored taken mark on this install even before Connect.
- * Only a live handle can be renamed by Save.
+ * Only a live handle can be renamed, and one Slack refused is not sent again.
  */
 function handleDraft(
   slack: SlackConnectedChannel | null,
@@ -760,20 +769,23 @@ function handleDraft(
   const edited = edit?.installKey === slack.installKey;
   const text = edited ? edit.text : (slack.handle ?? prefillHandle(botName));
   const handle = handleOfInput(text);
-  const refused = draft.renameRefusal;
+  const held = draft.renameRefusal;
+  const refused =
+    held?.installKey === slack.installKey && held.handle === handle
+      ? held
+      : null;
   let refusal = slack.refusal;
-  if (
-    refused !== null &&
-    refused.installKey === slack.installKey &&
-    refused.handle === handle
-  ) {
+  if (refused !== null) {
     refusal = refused.code;
   } else if (edited && refusal === "handle_taken") {
     refusal = null;
   }
   return {
     text,
-    rename: edited && slack.enabled && handle !== slack.handle ? handle : null,
+    rename:
+      edited && slack.enabled && refused === null && handle !== slack.handle
+        ? handle
+        : null,
     refusal,
   };
 }
@@ -816,7 +828,7 @@ interface WriteContext {
   readonly queryClient: QueryClient;
   readonly bot: ConnectorBotKey;
   /**
-   * The audience this Save sets, confirmed before it opens a channel. The one
+   * The audience set here, confirmed before a channel is opened. The one
    * shown may be out of date, so any pick but the widest may narrow it.
    */
   readonly restriction: ConnectorBotWhoCanMessage | null;
@@ -860,7 +872,7 @@ function refreshRead(
 /**
  * A write that did not land may mean any of the bot's settings moved (another
  * writer, or the workspace the bot is connected to), so every read the next
- * Save draws from is asked again.
+ * write draws from is asked again.
  */
 function refreshEveryRead(context: WriteContext): Promise<void> {
   return refreshBotConnectorReads(
@@ -1120,29 +1132,27 @@ async function writeAudience(
     }));
     return true;
   } catch {
-    // A stale answer keeps the person's pick; the reads bring the current
-    // version, which the next Save sends.
+    // The reads bring the current version, which the next write sends.
     await refreshEveryRead(context);
     return false;
   }
 }
 
 /**
- * One binding call under the sign-in Save started with. Retire an acknowledged
- * edit even when the binding list needs a fresh read, so Save never replays it.
+ * One binding call under the sign-in the write started with. Retire an
+ * acknowledged edit even when the binding list needs a fresh read, so it is
+ * never replayed.
  */
 interface ChannelCall {
   readonly send: (origin: BotConnectorSignIn) => Promise<void>;
 }
 
 /**
- * Every binding write as one Save field: they land or fail as "Channels".
- * Removals go first, so a channel removed and added again in one Save is
- * free before it is bound again. A write that lost to a newer row keeps the
- * person's touched picks: the rows read again carry the other writer's
- * changes and the current version, and an edit of a row since removed
- * names nothing, so the next Save sends neither. Every call is sent only
- * under the sign-in Save started with: a Save that outlives it stops.
+ * Every binding write as one field: they land or fail as "Channels".
+ * Removals go first, so a channel removed and added again is free before it
+ * is bound again. After a write that lost to a newer row, the rows read again
+ * carry the other writer's changes and the current version. Every call is sent
+ * only under the sign-in the write started with: one that outlives it stops.
  */
 function channelWrites(
   context: WriteContext,
