@@ -17,6 +17,7 @@ import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { SECRETS } from "@/components/settings/panels/secrets.definitions";
 import { isListedSecret } from "@/components/settings/secrets/listed-secrets";
 import { SecretsPage } from "@/components/settings/secrets/secrets-page";
+import { SecretsHeaderDetailsScope } from "@/components/settings/secrets/secrets-header-details";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
@@ -118,20 +119,22 @@ function SecretsListPanel(props: {
     list.data.removed.every((entry) => entry.removal.outcome === "destroyed");
   const [headerAction, setHeaderAction] = useState<ReactNode>(null);
   return (
-    <SettingsPanelShell
-      title={SECRETS.page.label}
-      description={empty ? undefined : props.description}
-      headerAction={headerAction}
-      bodyClassName="overflow-visible rounded-none border-none bg-transparent"
-    >
-      <SecretsPage
-        client={props.client}
-        hostId={props.hostId}
-        emptyText={props.emptyText}
-        hostName={props.hostName}
-        onHeaderActionChange={setHeaderAction}
-      />
-    </SettingsPanelShell>
+    <SecretsHeaderDetailsScope>
+      <SettingsPanelShell
+        title={SECRETS.page.label}
+        description={empty ? undefined : props.description}
+        headerAction={headerAction}
+        bodyClassName="overflow-visible rounded-none border-none bg-transparent"
+      >
+        <SecretsPage
+          client={props.client}
+          hostId={props.hostId}
+          emptyText={props.emptyText}
+          hostName={props.hostName}
+          onHeaderActionChange={setHeaderAction}
+        />
+      </SettingsPanelShell>
+    </SecretsHeaderDetailsScope>
   );
 }
 

@@ -12,11 +12,14 @@ import {
   putSecretAccess,
   readSecretsCapabilities,
 } from "@traycer-clients/shared/environment/configuration-secrets-broker";
+import {
+  replaceSecretValue,
+  type AuthnSecretsReplaceValueResponse,
+} from "@traycer-clients/shared/environment/configuration-secrets";
 import type {
   SandboxSecretAccessConflict,
   SandboxSecretAccessMode,
   SandboxSecretDelivery,
-  SandboxSecretsCapabilitiesResponse,
 } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import {
   EnvironmentCloudError,
@@ -34,11 +37,14 @@ import {
   useEnvironmentHandOver,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
+import { useCanEditConfigurationNow } from "@/components/settings/environment/configuration-source";
 import { useSecretsEnvironment } from "@/hooks/environment/use-environment-secrets-calls";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
+import type { SecretReplaceTarget } from "@/hooks/environment/team/use-secret-value-mutations";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { SECRET_KEY_REMOVED_LINE } from "@/lib/sandboxes/secret-change-refusal-copy";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
 import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
@@ -55,10 +61,6 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 
-export type EnvironmentSecretsNetworkPolicyView = NonNullable<
-  SandboxSecretsCapabilitiesResponse["networkPolicy"]
->;
-
 /** A row's access as the list's `include=access` read gives it. */
 export interface SecretAccessFields {
   readonly accessMode: SandboxSecretAccessMode;
@@ -66,7 +68,7 @@ export interface SecretAccessFields {
   readonly accessRevision: number;
 }
 
-export interface SecretValueCreateInput {
+interface SecretValueCreateInput {
   readonly name: string;
   readonly destinationPatterns: readonly string[];
 }
@@ -92,13 +94,13 @@ export type SecretValueCreateOutcome =
     }
   | SecretRefused;
 
-export interface SecretAccessSaveInput {
+interface SecretAccessSaveInput {
   readonly secretId: string;
   readonly accessRevision: number;
   readonly destinationPatterns: readonly string[];
 }
 
-export type SecretAccessSaveOutcome =
+type SecretAccessSaveOutcome =
   | { readonly kind: "saved"; readonly delivery: SandboxSecretDelivery }
   | {
       readonly kind: "conflict";
@@ -233,8 +235,6 @@ export interface EnvironmentSecretsWriter {
    * is in flight.
    */
   readonly waiting: boolean;
-  /** From the last answer that succeeded. */
-  readonly networkPolicy: EnvironmentSecretsNetworkPolicyView | null;
 }
 
 /**
@@ -264,11 +264,10 @@ export function useEnvironmentSecretsWriter(
       canAsk &&
       query.status === "pending" &&
       (query.fetchStatus !== "idle" || capabilities.naming),
-    networkPolicy: query.data?.networkPolicy ?? null,
   };
 }
 
-export interface EnvironmentSecretsForm {
+interface EnvironmentSecretsForm {
   /**
    * Each key's access from the last read that succeeded, kept through a later
    * failure because a key's mode never changes; `null` until a read succeeds.
@@ -291,7 +290,7 @@ export interface EnvironmentSecretsForm {
  * or by another editor) the access read is asked again. A read remembers the
  * stamp it started under: one the list overtook while it ran (TanStack joins
  * a first read that has no data yet) is followed by one more read. The read
- * runs while `enabled`: the page chose this form and the viewer may edit.
+ * runs while `enabled`: the page chose this form.
  */
 export function useEnvironmentSecretsForm(
   client: HostClient<HostRpcRegistry>,
@@ -340,9 +339,19 @@ export function useEnvironmentSecretsForm(
 }
 
 /**
+ * What an answer leaves to catch up on: a write, which the computers and the
+ * list follow; a conflict, which only the access read follows; or nothing,
+ * when the answer proves nothing was written.
+ */
+type SecretWriteEffect = "wrote" | "conflict" | "nothing";
+
+/**
  * A Secrets press: its own sign-in and an `invalid` refusal as an outcome. The
  * answer settles the press; the computers and the list catch up after it, so
- * a slow or failed refresh never holds Applying or touches the answer.
+ * a slow or failed refresh never holds Applying or touches the answer. A
+ * thrown answer may have landed, so it is followed as a write. Nothing is
+ * sent once the press's owner has unmounted or lost the right to change the
+ * configuration, however soon after the press.
  */
 function useSecretsCloudWrite<TInput, TOutcome>(input: {
   readonly client: HostClient<HostRpcRegistry>;
@@ -352,7 +361,8 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
     cloud: EnvironmentCloud,
     environmentId: string,
     variables: TInput,
-  ) => Promise<TOutcome>;
+  ) => Promise<TOutcome | SecretRefused>;
+  readonly effect: (outcome: TOutcome | SecretRefused) => SecretWriteEffect;
 }): UseMutationResult<TOutcome | SecretRefused, HostRpcError, TInput> {
   const { environmentId } = useSecretsEnvironment(
     usePoolTierHostClient(input.client),
@@ -360,6 +370,7 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
   const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
   const queryClient = useQueryClient();
+  const mayEditNow = useCanEditConfigurationNow();
   return usePressCapturedMutation<
     TOutcome | SecretRefused,
     HostRpcError,
@@ -378,10 +389,14 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
             throw hostClientUnavailableError("environment.secrets.create");
           }
           const envId = requireEnvironmentId(environmentId);
+          if (!mayEditNow()) throw new Error(input.failedText);
+          let effect: SecretWriteEffect = "wrote";
           try {
-            return await refusedWhenInvalid(() =>
+            const outcome = await refusedWhenInvalid(() =>
               input.write(cloud, envId, variables),
             );
+            effect = input.effect(outcome);
+            return outcome;
           } catch (error) {
             throw environmentCloudHostError(
               "environment.secrets.create",
@@ -390,15 +405,21 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
           } finally {
             // The fresh access read starts with the answer, so limits and
             // Retry wait for it rather than send what the write replaced.
-            void queryClient
-              .invalidateQueries({
-                queryKey: settingsDetailsQueryKeys.secretAccessListsOf(envId),
-              })
-              .catch(ignoreError);
-            void handOver(envId)
-              .catch(ignoreError)
-              .then(() => invalidateEnvironmentReads(queryClient, SECRET_READS))
-              .catch(ignoreError);
+            if (effect !== "nothing") {
+              void queryClient
+                .invalidateQueries({
+                  queryKey: settingsDetailsQueryKeys.secretAccessListsOf(envId),
+                })
+                .catch(ignoreError);
+            }
+            if (effect === "wrote") {
+              void handOver(envId)
+                .catch(ignoreError)
+                .then(() =>
+                  invalidateEnvironmentReads(queryClient, SECRET_READS),
+                )
+                .catch(ignoreError);
+            }
           }
         },
       ),
@@ -418,6 +439,7 @@ export function useEnvironmentSecretValueCreateMutation(
     client,
     mutationKey: settingsDetailsMutationKeys.secretValueCreate(),
     failedText: "Couldn't save this secret.",
+    effect: (outcome) => (outcome.kind === "created" ? "wrote" : "nothing"),
     write: async (
       cloud,
       environmentId,
@@ -458,6 +480,10 @@ export function useEnvironmentSecretAccessSaveMutation(
     client,
     mutationKey: settingsDetailsMutationKeys.secretAccessSave(),
     failedText: "Couldn't save domain limits.",
+    effect: (outcome) => {
+      if (outcome.kind === "saved") return "wrote";
+      return outcome.kind === "conflict" ? "conflict" : "nothing";
+    },
     write: async (
       cloud,
       envId,
@@ -467,9 +493,48 @@ export function useEnvironmentSecretAccessSaveMutation(
         accessRevision: input.accessRevision,
         destinationPatterns: [...input.destinationPatterns],
       });
-      return result.outcome === "stale"
-        ? { kind: "conflict", conflict: result.body }
-        : { kind: "saved", delivery: result.body.delivery };
+      switch (result.outcome) {
+        case "stale":
+          return { kind: "conflict", conflict: result.body };
+        case "refused":
+          return { kind: "refused", message: SECRET_KEY_REMOVED_LINE };
+        case "saved":
+          return { kind: "saved", delivery: result.body.delivery };
+      }
+    },
+  });
+}
+
+/**
+ * A replacement from an inline form: answered as authn answers, so the form
+ * closes on an accepted value while the computers and the list catch up. The
+ * value is read at dispatch, never held in the mutation's variables.
+ */
+export function useEnvironmentSecretReplaceMutation(
+  client: HostClient<HostRpcRegistry>,
+  readValue: () => string,
+): UseMutationResult<
+  AuthnSecretsReplaceValueResponse | SecretRefused,
+  HostRpcError,
+  SecretReplaceTarget
+> {
+  return useSecretsCloudWrite({
+    client,
+    mutationKey: settingsDetailsMutationKeys.secretReplaceValue(),
+    failedText: "Couldn't replace the value.",
+    effect: (outcome) =>
+      "outcome" in outcome && outcome.outcome === "accepted"
+        ? "wrote"
+        : "nothing",
+    write: async (cloud, environmentId, target: SecretReplaceTarget) => {
+      const answer = await replaceSecretValue(cloud, environmentId, {
+        ...target,
+        value: readValue(),
+        environmentId,
+      });
+      return answer.outcome === "refused"
+        ? { kind: "refused" as const, message: SECRET_KEY_REMOVED_LINE }
+        : answer;
     },
   });
 }
