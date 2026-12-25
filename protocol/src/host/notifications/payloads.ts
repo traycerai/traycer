@@ -1654,6 +1654,34 @@ export type HostNotificationConnectorApprovedPayload = z.infer<
   typeof hostNotificationConnectorApprovedPayloadSchema
 >;
 
+export const connectorRequestOutcomeSchema = lazySchema(() =>
+  z.enum(["connected", "approved", "declined"]),
+);
+
+/**
+ * The reader's request to the owner of `accountName`, for `service`, ended:
+ * the account is connected in `environmentId`, it is approved and somebody
+ * still has to connect it, or it was not approved. `teamName` is null in the
+ * reader's personal environment. Strict: no name of who approved it and no
+ * account id rides.
+ */
+export const hostNotificationConnectorRequestEndedPayloadSchema = lazySchema(
+  () =>
+    z
+      .object({
+        kind: z.literal("connector_request_ended"),
+        environmentId: idSchema,
+        teamName: z.string().min(1).max(200).nullable(),
+        service: z.enum(["github"]),
+        accountName: z.string().min(1).max(200),
+        outcome: connectorRequestOutcomeSchema,
+      })
+      .strict(),
+);
+export type HostNotificationConnectorRequestEndedPayload = z.infer<
+  typeof hostNotificationConnectorRequestEndedPayloadSchema
+>;
+
 export const hostNotificationKnownPayloadSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     hostNotificationChatStoppedPayloadSchema,
@@ -1705,6 +1733,7 @@ export const hostNotificationKnownPayloadSchema = lazySchema(() =>
     hostNotificationSetupProposalSentPayloadSchema,
     hostNotificationBotToldPayloadSchema,
     hostNotificationConnectorApprovedPayloadSchema,
+    hostNotificationConnectorRequestEndedPayloadSchema,
   ]),
 );
 export type HostNotificationKnownPayload = z.infer<
@@ -1848,5 +1877,7 @@ function payloadKindMatchesNotificationKind(
       return payloadKind === "bot_told";
     case "connector.approved":
       return payloadKind === "connector_approved";
+    case "connector.request.ended":
+      return payloadKind === "connector_request_ended";
   }
 }

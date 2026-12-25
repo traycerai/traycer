@@ -6,7 +6,7 @@ import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV17,
   HostNotificationsCloudFeedRowV111,
-  HostNotificationsCloudFeedRowV115,
+  HostNotificationsCloudFeedRowV116,
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -282,7 +282,7 @@ describe("cloud notification indicator derivation", () => {
   ])(
     "sets pendingApproval for $state bot.service row: $lit",
     ({ resolvedAt, lit }) => {
-      const row: HostNotificationsCloudFeedRowV115 = {
+      const row: HostNotificationsCloudFeedRowV116 = {
         entryId: "bot-service-1",
         originHostId: "host-b",
         coalesceKey: "bot.service:chat-1",
@@ -414,7 +414,7 @@ describe("cloud notification indicator derivation", () => {
   });
 
   it("keeps an unread waiting review count out of task and chat indicators", () => {
-    const pending: HostNotificationsCloudFeedRowV115 = {
+    const pending: HostNotificationsCloudFeedRowV116 = {
       entryId: "review-pending-1",
       originHostId: "00000000-0000-0000-0000-000000000000",
       coalesceKey: "a2a-review-queue:env-1",
