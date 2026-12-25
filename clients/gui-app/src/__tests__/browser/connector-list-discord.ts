@@ -105,10 +105,13 @@ export class ConnectorListDiscord {
     this.servers = this.servers.filter((server) => server.name !== name);
   }
 
-  /** A bot that a server's admin has to let in. */
+  /** A bot that a server's admin has to let in, another one each time. */
   waitForAdmin(): void {
     this.served = true;
-    this.waiting = [this.wait(BOTS[0], "admin")];
+    this.waiting = [
+      ...this.waiting,
+      this.wait(BOTS[this.waiting.length], "admin"),
+    ];
   }
 
   /** Fails every later call of this kind. */
@@ -154,6 +157,21 @@ export class ConnectorListDiscord {
       canEdit: true,
       for: whom,
     };
+  }
+
+  /** A wait that is cancelled, or a bot taken out of its server. */
+  private remove(id: string): void {
+    this.waiting = this.waiting.filter((wait) => wait.id !== id);
+    this.servers = this.servers.map((server) => {
+      const gone = server.bots.find((bot) => bot.id === id);
+      if (gone === undefined) return server;
+      return {
+        ...server,
+        bots: server.bots.filter((bot) => bot !== gone),
+        // A bot that Discord refused was never counted.
+        botCount: server.botCount - (gone.refusal === null ? 1 : 0),
+      };
+    });
   }
 
   private add(write: DiscordBotAdd): DiscordBotAddResponse {
@@ -268,7 +286,7 @@ export class ConnectorListDiscord {
           answer: { op: request.op, added: this.add(request.write) },
         };
       case "discord.remove":
-        this.waiting = this.waiting.filter(({ id }) => id !== request.write.id);
+        this.remove(request.write.id);
         return { kind: "ok", answer: { op: request.op, state: "ended" } };
       case "discord.disconnect": {
         if (this.slow)

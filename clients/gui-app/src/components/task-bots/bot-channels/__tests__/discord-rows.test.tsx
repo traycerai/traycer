@@ -960,6 +960,56 @@ describe("a bot's row for a server", () => {
   });
 });
 
+describe("a question left open when the window takes every control", () => {
+  it("holds Remove", async () => {
+    const { server } = discordWith(
+      [discordServer("1", "Alpha", [botThere({})])],
+      [],
+    );
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+    await chooseFromMore(user, "Remove from Discord");
+    const asked = await screen.findByRole("dialog", {
+      name: "Remove Triage Bot from Discord?",
+    });
+    const remove = within(asked).getByRole<HTMLButtonElement>("button", {
+      name: "Remove",
+    });
+    expect(remove.disabled).toBe(false);
+
+    view.rerender({ ...EDITABLE, saving: true }, server);
+
+    expect(remove.disabled).toBe(true);
+  });
+
+  it("holds every server of Which server?", async () => {
+    const { server } = discordWith(
+      [discordServer("1", "Alpha", []), discordServer("2", "Beta", [])],
+      [],
+    );
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+    await user.click(await findTile());
+    const asked = await screen.findByRole("dialog", { name: "Which server?" });
+    const choices = ["Alpha", "Beta", "Another server"].map((name) =>
+      within(asked).getByRole<HTMLButtonElement>("button", { name }),
+    );
+    expect(choices.map((choice) => choice.disabled)).toEqual([
+      false,
+      false,
+      false,
+    ]);
+
+    view.rerender({ ...EDITABLE, saving: true }, server);
+
+    expect(choices.map((choice) => choice.disabled)).toEqual([
+      true,
+      true,
+      true,
+    ]);
+  });
+});
+
 describe("a bot waiting for a server's admin", () => {
   it("has a message to copy, asked for with this row's bot", async () => {
     const sent: EnvironmentTransportRequest[] = [];
@@ -1009,6 +1059,41 @@ describe("a bot waiting for a server's admin", () => {
         },
       },
     ]);
+  });
+});
+
+describe("the message for a server's admin", () => {
+  it("shows that it is on its way, and keeps Try again while it asks again", async () => {
+    let gate = Promise.withResolvers<void>();
+    const cloud: EnvironmentCloud = {
+      authnBaseUrl: "https://authn.example.test",
+      bearer: { kind: "cloud", getBearerToken: () => "session" },
+      onOriginSignIn: () => true,
+      transport: () => gate.promise.then(() => ({ status: 503, text: "{}" })),
+    };
+    cloudSource.value = () => cloud;
+    onTestFinished(() => {
+      cloudSource.value = null;
+    });
+    const { discord, server } = discordWith([], []);
+    discord.list = { ...discord.list, waiting: [adminWait()] };
+    const reading = (): HTMLElement | null =>
+      screen.queryByTestId("discord-admin-message-reading");
+
+    mount(server, EDITABLE);
+    await screen.findByText(ADMIN_PENDING);
+
+    expect(buttonNamed("Copy message").disabled).toBe(true);
+    expect(reading()).not.toBeNull();
+    act(() => gate.resolve());
+    await waitFor(() => expect(buttonNamed("Try again").disabled).toBe(false));
+    expect(reading()).toBeNull();
+
+    gate = Promise.withResolvers<void>();
+    fireEvent.click(buttonNamed("Try again"));
+
+    await waitFor(() => expect(reading()).not.toBeNull());
+    expect(buttonNamed("Try again").disabled).toBe(true);
   });
 });
 
