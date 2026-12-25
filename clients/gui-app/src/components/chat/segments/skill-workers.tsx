@@ -10,7 +10,9 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
 import { useOpenA2AMessagePeer } from "@/hooks/agent/use-open-a2a-message-peer";
+import { cn } from "@/lib/utils";
 import type { SkillChangeWorker } from "@/stores/composer/chat-store";
+import { leastWidthOf } from "./changed-skills";
 import type {
   SkillChangeStanding,
   SkillHome,
@@ -44,6 +46,10 @@ export function SkillWorkerLink(props: {
       {short}
     </span>
   );
+  const placed = cn(
+    "pointer-events-auto relative shrink-9999",
+    leastWidthOf(short),
+  );
   return (
     <TooltipWrapper
       label={short === name ? null : name}
@@ -52,9 +58,7 @@ export function SkillWorkerLink(props: {
       align={undefined}
     >
       {open === null ? (
-        <span className="pointer-events-auto relative flex min-w-8 shrink-9999">
-          {words}
-        </span>
+        <span className={cn("flex", placed)}>{words}</span>
       ) : (
         <Button
           type="button"
@@ -62,7 +66,7 @@ export function SkillWorkerLink(props: {
           size="inline"
           data-find-include="true"
           onClick={open}
-          className="pointer-events-auto relative min-w-8 shrink-9999"
+          className={placed}
         >
           {words}
         </Button>

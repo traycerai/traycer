@@ -135,6 +135,14 @@ interface SkillsSentence {
   readonly rest: string;
 }
 
+/**
+ * The least of a name a narrow line keeps: the start of a long one, and the
+ * whole of one too short to fill that room, which would leave a gap behind it.
+ */
+export function leastWidthOf(name: string): string {
+  return name.length < 6 ? "min-w-fit" : "min-w-8";
+}
+
 function skillsSentence(skills: readonly ChangedSkill[]): SkillsSentence {
   return skills.length === 1
     ? oneSkillSentence(skills[0])

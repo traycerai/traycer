@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
 import {
   changedSkills,
+  leastWidthOf,
   madeChanges,
   skillsLineWords,
   type ChangedSkill,
@@ -232,9 +233,14 @@ function SkillsLineWords(props: {
         <Sparkles className="size-3.5 shrink-0" aria-hidden />
       ) : null}
       {skills.length === 1 ? (
-        <span className="flex min-w-8 shrink-9999">
+        <span className={cn("flex shrink-9999", leastWidthOf(named + rest))}>
           {/* A long name gives way before the words after it do. */}
-          <span className="max-w-80 min-w-8 shrink-99 truncate text-foreground/75">
+          <span
+            className={cn(
+              "max-w-80 shrink-99 truncate text-foreground/75",
+              leastWidthOf(named),
+            )}
+          >
             {named}
           </span>
           <span
