@@ -2126,6 +2126,26 @@ describe("the glide after a taken drag", () => {
     expect(page.sentTypes().at(-1)).toBe("touchCancel");
   });
 
+  it("counts as asked about a finger on a zoomed page, not one that stops the glide on an unzoomed one", async () => {
+    const page = new DragPage();
+    await page.start(300);
+    expect(page.drag.hasFinger()).toBe(true);
+    await page.lift();
+    await page.flick(1, 10);
+    await vi.advanceTimersByTimeAsync(50);
+
+    page.viewport = {
+      ...ZOOMED,
+      scale: 1,
+      clientWidth: 400,
+      clientHeight: 600,
+    };
+    await page.start(200);
+
+    expect(page.glides).toEqual([true, false]);
+    expect(page.drag.hasFinger()).toBe(false);
+  });
+
   it("is stopped by a finger that drags on if it moves", async () => {
     const page = new DragPage();
     await page.flick(1, 10);

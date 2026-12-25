@@ -117,6 +117,8 @@ type DragPhase = "watching" | "judging" | "page" | "ahead" | "taken" | "spent";
 interface ZoomedDrag {
   readonly startMs: number;
   readonly start: Point;
+  /** Elsewhere the finger only stops a glide. */
+  readonly isOnZoomedPage: boolean;
   /** Known once the page has answered for the landing. */
   readonly under: Promise<NodeUnderFinger | null>;
   /** From the finger to the tab's own page. Null when part of it is hidden. */
@@ -208,10 +210,9 @@ const IS_REFUSED = String.raw`globalThis.traycerZoomedDrag.moveHeard.then(() => 
 const JUDGE_DRAG = String.raw`function (fingerX, fingerY, watched, sureHosts) {
   const kept = { verdict: "page", isOnSlider: false, locked: null };
   if (watched && globalThis.traycerZoomedDrag?.refused !== false) return kept;
-  // What such an element shows is not in this page.
-  if (watched && ["iframe", "frame", "embed", "object", "fencedframe"].includes(this.localName)) return kept;
-  if (watched) globalThis.traycerZoomedDrag.awaitMove();
   ${SCROLL_ROOM}
+  if (watched && isFrame(this)) return kept;
+  if (watched) globalThis.traycerZoomedDrag.awaitMove();
   // Chromium asks a touch-action for the longer way only, and scrolls the
   // shorter one along unless that is refused. A box with room that way gets the
   // drag when the two are nearly as long, even if it then may not scroll.
@@ -292,6 +293,11 @@ export class DesktopZoomedDrag {
   dispose(): void {
     this.reset();
     this.unlistenRenewed();
+  }
+
+  /** Whether the finger that is down landed on a zoomed page and is asked about here. */
+  hasFinger(): boolean {
+    return this.drag !== null && this.drag.isOnZoomedPage;
   }
 
   /** What follows would move the page that comes next. */
@@ -457,6 +463,7 @@ export class DesktopZoomedDrag {
     this.drag = {
       startMs,
       start: finger,
+      isOnZoomedPage: zoomed,
       under,
       ways: under.then((node) =>
         node === null ? null : this.lookOutward(node, plan),
