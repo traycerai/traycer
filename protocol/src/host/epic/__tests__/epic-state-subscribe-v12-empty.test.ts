@@ -30,7 +30,7 @@ describe("epic.state.subscribe@1.2 (files arm removed before release)", () => {
       epicStateSubscribeServerFrameSchemaV12,
     );
     const line = hostStreamRpcRegistry["epic.state.subscribe"][1];
-    expect(line.latestMinor).toBe(8);
+    expect(line.latestMinor).toBe(9);
     expect(line.versions[2].contract).toBe(epicStateSubscribeV12);
   });
 

@@ -133,6 +133,18 @@ export function artifactProjectionsEq(
   );
 }
 
+function artifactRemoversEq(
+  a: DeletedArtifactProjection["removedBy"],
+  b: DeletedArtifactProjection["removedBy"],
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  if (a.kind !== b.kind) return false;
+  return a.kind === "person" && b.kind === "person"
+    ? a.userId === b.userId
+    : a.kind === "agent" && b.kind === "agent" && a.label === b.label;
+}
+
 export function deletedArtifactProjectionsEq(
   a: DeletedArtifactProjection,
   b: DeletedArtifactProjection,
@@ -144,7 +156,9 @@ export function deletedArtifactProjectionsEq(
     a.deletedAt === b.deletedAt &&
     a.createdAt === b.createdAt &&
     a.parentId === b.parentId &&
-    a.status === b.status
+    a.status === b.status &&
+    a.takenOverByArtifactId === b.takenOverByArtifactId &&
+    artifactRemoversEq(a.removedBy, b.removedBy)
   );
 }
 

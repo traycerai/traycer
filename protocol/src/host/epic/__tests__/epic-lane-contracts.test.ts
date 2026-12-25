@@ -19,8 +19,12 @@ import {
   epicStateSubscribeServerFrameSchemaV14,
   epicStateSubscribeServerFrameSchemaV15,
   epicStateSubscribeServerFrameSchemaV16,
+  epicDeletedArtifactRecordSchemaV19,
   epicStateSubscribeServerFrameSchemaV17,
+  epicStateSubscribeServerFrameSchemaV18,
+  epicStateSubscribeServerFrameSchemaV19,
   epicStateSubscribeV13,
+  epicStateSubscribeV19,
   epicStateSubscribeV14,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import {
@@ -39,7 +43,7 @@ import {
 } from "@traycer/protocol/host/epic/subscribe";
 import {
   ARTIFACT_SUBSCRIBE_READ_ONLY_BODY_MINOR,
-  ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
+  ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR,
   artifactSubscribeClientFrameSchemaV10,
   artifactSubscribeOpenRequestSchemaV10,
   artifactSubscribeSeedOfferSchema,
@@ -92,11 +96,12 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // `@1.3` for the optional read-only mark, `@1.4` for seed coverage and
     // `@1.5` for the optional chain position, `@1.6` for a client position
     // request, `@1.7` for the records of earlier documents, `@1.8` for what a
-    // client placed again and `@1.9` for the artifact identity guard.
+    // client placed again, `@1.9` for the artifact identity guard and `@1.10`
+    // for records that could not be read.
     for (const [method, latestMinor] of [
-      ["epic.state.subscribe", 8],
+      ["epic.state.subscribe", 9],
       ["epic.status.subscribe", 4],
-      ["artifact.subscribe", 9],
+      ["artifact.subscribe", 10],
     ] as const) {
       const majorLine = hostStreamRpcRegistry[method][1];
       expect(majorLine.latestMinor).toBe(latestMinor);
@@ -116,7 +121,7 @@ describe("registry shape: the epic lane surface installs at the versions the spl
       EPIC_STATUS_ARTIFACT_PAIR_MINOR,
     );
     expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(
-      ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
+      ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR,
     );
   });
 
@@ -1925,10 +1930,10 @@ describe("epic.state.subscribe@1.4: comment thread records carry anchor fields; 
     ).toBe(true);
   });
 
-  it("stays installed at minor 4, below the @1.8 head, with @1.3 still installed", () => {
+  it("stays installed at minor 4, below the @1.9 head, with @1.3 still installed", () => {
     expect(epicStateSubscribeV14.schemaVersion).toEqual({ major: 1, minor: 4 });
     const line = hostStreamRpcRegistry["epic.state.subscribe"][1];
-    expect(line.latestMinor).toBe(8);
+    expect(line.latestMinor).toBe(9);
     expect(line.versions[4].contract).toBe(epicStateSubscribeV14);
     expect(line.versions[3].contract.serverFrameSchema).toBe(
       epicStateSubscribeServerFrameSchemaV13,
@@ -2160,6 +2165,124 @@ describe("epic.state.subscribe@1.7: cancelled tickets and stories; 1.0-1.6 stay 
       ).toEqual({ snapshotRow: true, deltaRow: true });
     },
   );
+});
+
+describe("epic.state.subscribe@1.9: tombstone removal attribution and takeover pointer; @1.8 stays frozen", () => {
+  const baseTombstone = {
+    id: "file-1",
+    kind: "file" as const,
+    title: "look.css",
+    deletedAt: "2026-12-24T12:00:00.000Z",
+    revision: 3,
+  };
+
+  it("registers @1.9 at latestMinor 9 while keeping @1.8 frozen", () => {
+    expect(epicStateSubscribeV19.schemaVersion).toEqual({ major: 1, minor: 9 });
+    const line = hostStreamRpcRegistry["epic.state.subscribe"][1];
+    expect(line.latestMinor).toBe(9);
+    expect(line.versions[9].contract).toBe(epicStateSubscribeV19);
+    expect(line.versions[8].contract.serverFrameSchema).toBe(
+      epicStateSubscribeServerFrameSchemaV18,
+    );
+  });
+
+  it("preserves removedBy and takenOverByArtifactId on @1.9 (alongside @1.8 noteId) and drops them on @1.8 and @1.7", () => {
+    const withPerson = {
+      ...baseTombstone,
+      removedBy: { kind: "person" as const, userId: "user-alice" },
+    };
+    const withAgent = {
+      ...baseTombstone,
+      id: "spec-1",
+      kind: "spec" as const,
+      title: "Design",
+      removedBy: { kind: "agent" as const },
+    };
+    const withTakeover = {
+      ...baseTombstone,
+      id: "file-2",
+      takenOverByArtifactId: "page-1",
+    };
+
+    const parsedV19Person =
+      epicDeletedArtifactRecordSchemaV19.parse(withPerson);
+    const parsedV19Agent = epicDeletedArtifactRecordSchemaV19.parse(withAgent);
+    const parsedV19Takeover =
+      epicDeletedArtifactRecordSchemaV19.parse(withTakeover);
+    expect(parsedV19Person.removedBy).toEqual({
+      kind: "person",
+      userId: "user-alice",
+    });
+    expect(parsedV19Agent.removedBy).toEqual({ kind: "agent" });
+    expect(parsedV19Takeover.takenOverByArtifactId).toBe("page-1");
+
+    // Frozen pre-1.9 tombstone schema must not leak @1.9 fields onto older peers.
+    const parsedFrozen = epicDeletedArtifactRecordSchema.parse(withPerson);
+    expect("removedBy" in parsedFrozen).toBe(false);
+    const parsedFrozenTakeover =
+      epicDeletedArtifactRecordSchema.parse(withTakeover);
+    expect("takenOverByArtifactId" in parsedFrozenTakeover).toBe(false);
+
+    const threadWithNoteId = {
+      ...commentThreadFixture,
+      data: {
+        ...commentThreadFixture.data,
+        anchorKind: "canvas-point" as const,
+        page: "page-1",
+        x: 10,
+        y: -4,
+        label: "rectangle",
+        noteId: "note-7",
+      },
+    };
+    const frame = {
+      kind: "delta" as const,
+      authorityEpoch: "epoch-1",
+      seq: 5,
+      artifactUpserts: [],
+      artifactTombstones: [withPerson, withAgent, withTakeover],
+      commentThreadUpserts: [threadWithNoteId],
+      commentThreadRemovals: [],
+      epicMeta: null,
+      hasBinaryPayload: false as const,
+    };
+    const v19Frame = epicStateSubscribeServerFrameSchemaV19.parse(frame);
+    expect(v19Frame.kind).toBe("delta");
+    if (v19Frame.kind === "delta") {
+      expect(v19Frame.artifactTombstones[0]?.removedBy).toEqual({
+        kind: "person",
+        userId: "user-alice",
+      });
+      expect(v19Frame.artifactTombstones[1]?.removedBy).toEqual({
+        kind: "agent",
+      });
+      expect(v19Frame.artifactTombstones[2]?.takenOverByArtifactId).toBe(
+        "page-1",
+      );
+      expect(v19Frame.commentThreadUpserts[0]?.data).toEqual(
+        threadWithNoteId.data,
+      );
+    }
+    const v18Frame = epicStateSubscribeServerFrameSchemaV18.parse(frame);
+    expect(v18Frame.kind).toBe("delta");
+    if (v18Frame.kind === "delta") {
+      expect("removedBy" in (v18Frame.artifactTombstones[0] ?? {})).toBe(false);
+      expect(
+        "takenOverByArtifactId" in (v18Frame.artifactTombstones[2] ?? {}),
+      ).toBe(false);
+      expect(v18Frame.commentThreadUpserts[0]?.data).toEqual(
+        threadWithNoteId.data,
+      );
+    }
+    const v17Frame = epicStateSubscribeServerFrameSchemaV17.parse(frame);
+    expect(v17Frame.kind).toBe("delta");
+    if (v17Frame.kind === "delta") {
+      expect("removedBy" in (v17Frame.artifactTombstones[0] ?? {})).toBe(false);
+      expect(
+        "takenOverByArtifactId" in (v17Frame.artifactTombstones[2] ?? {}),
+      ).toBe(false);
+    }
+  });
 });
 
 const artifactFrameBase = {

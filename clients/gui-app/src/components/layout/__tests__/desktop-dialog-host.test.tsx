@@ -560,6 +560,7 @@ function createDirtyEpicHandle(
   const store = create<OpenEpicState>()((set, get) => ({
     ...idleWriteAdmission,
     displayedWriterByArtifactId: {},
+    heldForRecordsByArtifactId: {},
     epicId,
     doc,
     awareness,

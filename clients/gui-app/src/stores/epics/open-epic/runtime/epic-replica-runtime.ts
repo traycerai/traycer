@@ -1,4 +1,3 @@
-import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { STATE_STREAM_VERSION_UNAVAILABLE } from "@traycer/protocol/host-transport/remote/stream-codec";
 import type {
@@ -10,7 +9,10 @@ import type {
   BodyPlacedRefused,
   ArtifactBodyTakeoverSeed,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-import type { RuntimeWorkerCallRequest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  RuntimeWorkerCallRequest,
+  RuntimeWorkerCallResponse,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   grantedRole,
   type GrantedPermissionRole,
@@ -448,7 +450,7 @@ export interface EpicReplicaRuntime {
   ): Promise<ArtifactBodyTakeoverSeed | null>;
   readArtifactBodySessionRecords(
     input: RuntimeWorkerCallRequest<"body/session-records">,
-  ): Promise<readonly ArtifactSeedCoverage[]>;
+  ): Promise<RuntimeWorkerCallResponse<"body/session-records">>;
   readArtifactBodyCarryManifest(
     input: RuntimeWorkerCallRequest<"body/read-carry">,
   ): ArtifactBodyCarryManifest;
@@ -2876,7 +2878,7 @@ export function createEpicReplicaRuntime(
           ? null
           : rooms.seedReceipts(artifactId, docGuid);
       const asked = readReceipts();
-      if (asked === null) return [];
+      if (asked === null) return { records: [] };
       const answer = await laneArm.bodies.readSessionRecords(
         artifactId,
         docGuid,
@@ -2884,8 +2886,17 @@ export function createEpicReplicaRuntime(
       );
       // An answer says what one opening of the document holds. Another opening
       // reads again.
-      if (readReceipts() !== asked) return [];
-      return [...asked, ...answer];
+      if (readReceipts() !== asked) return { records: [] };
+      return {
+        records: [...asked, ...answer.records],
+        ...(answer.askAgain === true ? { askAgain: true as const } : {}),
+        ...(answer.unreadableEntry === true
+          ? { unreadableEntry: true as const }
+          : {}),
+        ...(answer.missingAsked === true
+          ? { missingAsked: true as const }
+          : {}),
+      };
     },
     readArtifactBodyCarryManifest: (input) => {
       const manifest = tier.readCarryManifest(input);

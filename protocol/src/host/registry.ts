@@ -1201,6 +1201,7 @@ import {
   epicStateSubscribeV16,
   epicStateSubscribeV17,
   epicStateSubscribeV18,
+  epicStateSubscribeV19,
   epicStateSubscribeV20,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscribe";
@@ -1223,6 +1224,7 @@ import {
   artifactSubscribeV17,
   artifactSubscribeV18,
   artifactSubscribeV19,
+  artifactSubscribeV110,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   canvasSubscribeV10,
@@ -17368,7 +17370,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // released floor (`released-floor.ts`), which is fail-closed on the name set.
   "epic.state.subscribe": {
     1: {
-      latestMinor: 8,
+      latestMinor: 9,
       versions: {
         0: {
           contract: epicStateSubscribeV10,
@@ -17396,6 +17398,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         7: { contract: epicStateSubscribeV17 },
         // 1.8's thread rows gain the drawn item a comment is on.
         8: { contract: epicStateSubscribeV18 },
+        // 1.9's tombstones gain optional removal attribution and takeover pointers;
+        // the host strips both for subscribers below 1.9.
+        9: { contract: epicStateSubscribeV19 },
       },
     },
     // `@2` drops the artifact rows and tombstones, which ride
@@ -17481,8 +17486,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       // @1.7 ask what saved revisions hold of its earlier documents. @1.8 lets
       // it state what it placed again, and the server refuse such a placing.
       // @1.9 carries the identity guard on the open and adds the
-      // `identityChanged` code that refuses it.
-      latestMinor: 9,
+      // `identityChanged` code that refuses it. @1.10 lets the server name the
+      // earlier documents whose records it could not read.
+      latestMinor: 10,
       versions: {
         0: {
           contract: artifactSubscribeV10,
@@ -17513,6 +17519,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         9: {
           contract: artifactSubscribeV19,
+        },
+        10: {
+          contract: artifactSubscribeV110,
         },
       },
     },

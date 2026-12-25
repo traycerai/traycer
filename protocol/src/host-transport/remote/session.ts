@@ -1470,6 +1470,62 @@ interface CapacityStreak {
   subscribedAt: number;
 }
 
+const ARTIFACT_ANSWER_OWED_KINDS = new Set([
+  "applyUpdate",
+  "needPublishedSeq",
+  "needSessionRecords",
+  "ping",
+]);
+
+const CANVAS_ANSWER_OWED_KINDS = new Set([
+  "ping",
+  "setTitle",
+  "addPage",
+  "renamePage",
+  "removePage",
+  "reorderPages",
+  "addBoard",
+  "moveBoards",
+  "moveItems",
+  "resizeBoard",
+  "setBoardMetadata",
+  "assignBoardsPage",
+  "removeBoard",
+  "reorderBoards",
+  "addNote",
+  "updateNote",
+  "removeNote",
+  "removeNotes",
+  "undo",
+  "redo",
+]);
+
+const CHAT_ANSWER_OWED_KINDS = new Set(["send", "loadRange", "resnapshot"]);
+
+/**
+ * Whether an outbound `STREAM_FRAME` owes an inbound host response on its
+ * stream. Ephemeral presence/awareness frames and fire-and-forget streams
+ * return false so they never arm the session-silence probe.
+ */
+function streamFrameExpectsResponse(
+  method: string,
+  envelope: StreamFrameEnvelope,
+): boolean {
+  if (method === "artifact.subscribe") {
+    return ARTIFACT_ANSWER_OWED_KINDS.has(envelope.kind);
+  }
+  if (method === "canvas.subscribe") {
+    return CANVAS_ANSWER_OWED_KINDS.has(envelope.kind);
+  }
+  if (method === "chat.subscribe") {
+    return (
+      CHAT_ANSWER_OWED_KINDS.has(envelope.kind) ||
+      typeof envelope.actionId === "string"
+    );
+  }
+  return false;
+}
+
 export class RemoteSession<
   RpcRegistry extends VersionedRpcRegistry,
   StreamRegistry extends VersionedStreamRpcRegistry,
@@ -1894,6 +1950,11 @@ export class RemoteSession<
    * clear on this stream's own first frame still finds it.
    */
   private readonly firstFrameDeadlines = new Map<number, TimerHandle>();
+  /**
+   * Per-stream silence deadlines armed by answer-owed outbound `STREAM_FRAME`
+   * edits; cleared on any inbound frame for that stream or connection teardown.
+   */
+  private readonly outboundFrameDeadlines = new Map<number, TimerHandle>();
 
   /**
    * Throttled connect-loop failure logging (see `dial-failure-log.ts`). The
@@ -3315,6 +3376,18 @@ export class RemoteSession<
         json: { ...envelope },
         binary: binaryPayload,
       });
+      if (
+        streamFrameExpectsResponse(stream.method, envelope) &&
+        !this.outboundFrameDeadlines.has(streamId)
+      ) {
+        this.armOutboundFrameDeadline(
+          connection.generation,
+          streamId,
+          stream.method,
+          envelope.kind,
+          SESSION_SILENCE_TIMEOUT_MS,
+        );
+      }
     } catch (error) {
       if (
         !(error instanceof MuxMessageSizeError) &&
@@ -3395,6 +3468,7 @@ export class RemoteSession<
     // timer would re-subscribe a stream the consumer has already abandoned.
     this.clearStreamReopen(streamId);
     this.clearFirstFrameDeadline(streamId);
+    this.clearOutboundFrameDeadline(streamId);
     this.clearReassemblyWatchdog(streamId);
     this.stallReopenedStreamIds.delete(streamId);
     // Locally-closed is terminal: clear any partial inbound accumulator and
@@ -3965,8 +4039,13 @@ export class RemoteSession<
     ) {
       socket.surviveSleeps(() => {
         // What is on screen may be from before the sleep, and a read that
-        // failed around it waits for this signal.
-        if (this.isReady()) this.emitAvailabilityRecovered();
+        // failed around it waits for this signal. Stamp the in-channel clock on
+        // the surviving leg so an edit sent right after wake gets a full fresh
+        // silence window instead of inheriting pre-sleep silence.
+        if (this.isCurrent(generation) && this.isReady()) {
+          connection.lastInChannelInboundAt = Date.now();
+          this.emitAvailabilityRecovered();
+        }
       });
     }
     this.armPhaseTimer(
@@ -5868,6 +5947,86 @@ export class RemoteSession<
     this.firstFrameDeadlines.clear();
   }
 
+  /**
+   * Arms the silence check for an answer-owed outbound `STREAM_FRAME`. Mirrors
+   * {@link armFirstFrameDeadline}: waits for whole-session silence of
+   * `SESSION_SILENCE_TIMEOUT_MS`, re-arming for the remainder if another stream
+   * spoke in the meantime, and raises the existing liveness probe when silent.
+   */
+  private armOutboundFrameDeadline(
+    generation: number,
+    streamId: number,
+    method: string,
+    kind: string,
+    delayMs: number,
+  ): void {
+    if (this.options.livenessProbe === null) {
+      return;
+    }
+    this.clearOutboundFrameDeadline(streamId);
+    const timer = setTimeout(() => {
+      this.outboundFrameDeadlines.delete(streamId);
+      if (!this.subscriptions.has(streamId)) {
+        return;
+      }
+      const connection = this.connection;
+      if (
+        connection !== null &&
+        connection.resumeNegotiated &&
+        this.awaitingHostBack(connection)
+      ) {
+        this.armOutboundFrameDeadline(
+          generation,
+          streamId,
+          method,
+          kind,
+          SESSION_SILENCE_TIMEOUT_MS,
+        );
+        return;
+      }
+      const remainingMs =
+        connection === null
+          ? 0
+          : SESSION_SILENCE_TIMEOUT_MS -
+            (Date.now() - connection.lastInChannelInboundAt);
+      if (
+        remainingMs > 0 &&
+        connection !== null &&
+        this.isCurrent(generation) &&
+        this.isReady()
+      ) {
+        this.armOutboundFrameDeadline(
+          generation,
+          streamId,
+          method,
+          kind,
+          remainingMs,
+        );
+        return;
+      }
+      this.raiseSilenceCandidate(
+        generation,
+        `outbound:${method}#${streamId}:${kind}`,
+      );
+    }, delayMs);
+    this.outboundFrameDeadlines.set(streamId, timer);
+  }
+
+  private clearOutboundFrameDeadline(streamId: number): void {
+    const timer = this.outboundFrameDeadlines.get(streamId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.outboundFrameDeadlines.delete(streamId);
+    }
+  }
+
+  private clearAllOutboundFrameDeadlines(): void {
+    for (const timer of this.outboundFrameDeadlines.values()) {
+      clearTimeout(timer);
+    }
+    this.outboundFrameDeadlines.clear();
+  }
+
   private openSubscription(
     connection: ActiveConnection,
     stream: LogicalStream,
@@ -6599,6 +6758,9 @@ export class RemoteSession<
       stream.notifyHeld();
     }
     this.takeHostDownEdge();
+    if (this.isCurrent(connection.generation) && this.isParkedAfterReady()) {
+      this.reportParkedRefusal(connection.generation);
+    }
   }
 
   /**
@@ -6644,6 +6806,7 @@ export class RemoteSession<
     connection: ActiveConnection,
   ): void {
     connection.scheduler.pause();
+    this.clearParkTimer();
     this.clearSilenceProbe();
     this.clearResumeAckTimer();
     connection.startedExchanges += 1;
@@ -6719,6 +6882,17 @@ export class RemoteSession<
       connection.streamsReset = true;
       this.markStreamsReconnecting(null);
     }
+    if (
+      this.isCurrent(connection.generation) &&
+      this.isParkedAfterReady() &&
+      this.parkTimer === null
+    ) {
+      if (this.reportedParkId === null) {
+        this.reportParkedRefusal(connection.generation);
+      } else {
+        this.armParkTimer(connection.generation);
+      }
+    }
   }
 
   /**
@@ -6789,6 +6963,7 @@ export class RemoteSession<
     const resumedFromDown = !connection.hostAttached && !connection.masked;
     this.clearMaskTimer();
     this.clearHoldTimer();
+    this.clearParkTimer();
     connection.resumeExchange = null;
     connection.masked = false;
     connection.detachedAt = null;
@@ -6803,6 +6978,7 @@ export class RemoteSession<
     );
     if (resumedFromDown) {
       this.takeResumedEdge(connection);
+      this.endPark(this.takeReportedPark());
     } else if (this.stableResetTimer === null) {
       // A relink stood the probation down without the session going down.
       this.armStableResetTimer();
@@ -7221,6 +7397,8 @@ export class RemoteSession<
       this.traffic.connectionLost();
     }
     this.leaveLeg(connection);
+    const endedPark = this.takeReportedPark();
+    this.clearParkTimer();
     this.clearReauthTimer();
     this.clearStandingTimer();
     this.clearStableResetTimer();
@@ -7234,6 +7412,7 @@ export class RemoteSession<
       provenance,
       "admitted-loss",
     );
+    this.endPark(endedPark);
   }
 
   /**
@@ -9386,6 +9565,7 @@ export class RemoteSession<
     // the guard: an id no longer subscribed has no deadline worth keeping
     // either.
     this.clearFirstFrameDeadline(streamId);
+    this.clearOutboundFrameDeadline(streamId);
     if (!this.subscriptions.has(streamId)) {
       return;
     }
@@ -9757,6 +9937,7 @@ export class RemoteSession<
     // leaking a 5s timer or logging a phantom verdict line.
     this.clearSilenceProbe();
     this.clearAllFirstFrameDeadlines();
+    this.clearAllOutboundFrameDeadlines();
     // The connection did not survive its dwell, so the streak is not forgiven.
     // This is the single choke point for losing a connection - every drop,
     // fatal and caller close routes through here - which is what keeps the
@@ -9871,6 +10052,26 @@ export class RemoteSession<
   }
 
   /**
+   * Ready-phase park after `RESUME_MASK_MS` has lapsed with the host still
+   * detached on an open relay leg and no resume exchange in flight.
+   */
+  private isParkedAfterReady(): boolean {
+    const connection = this.connection;
+    return (
+      connection !== null &&
+      this.phase === "ready" &&
+      !connection.relinking &&
+      !connection.hostAttached &&
+      !connection.masked &&
+      connection.resumeExchange === null
+    );
+  }
+
+  private isParkedAbsent(): boolean {
+    return this.isParkedBeforeReady() || this.isParkedAfterReady();
+  }
+
+  /**
    * One refusal now, and another every `NOISE_HANDSHAKE_TIMEOUT_MS` while the
    * park lasts — the cadence the handshake timeout gave the authority before
    * parking existed, so a host that is really gone still reaches the
@@ -9896,13 +10097,17 @@ export class RemoteSession<
     // Teardown has cleared every timer by then; arming one here would hold the
     // closed session for another interval (see the clock park for the same
     // hazard and the same remedy).
-    if (!this.isCurrent(generation) || !this.isParkedBeforeReady()) {
+    if (!this.isCurrent(generation) || !this.isParkedAbsent()) {
       return;
     }
+    this.armParkTimer(generation);
+  }
+
+  private armParkTimer(generation: number): void {
     this.clearParkTimer();
     this.parkTimer = setTimeout(() => {
       this.parkTimer = null;
-      if (!this.isCurrent(generation) || !this.isParkedBeforeReady()) {
+      if (!this.isCurrent(generation) || !this.isParkedAbsent()) {
         return;
       }
       this.reportParkedRefusal(generation);
