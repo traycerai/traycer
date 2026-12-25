@@ -48,3 +48,74 @@ test("desktop overflowing composer masks scroll edges and expands unclipped insi
   await expect(shell).not.toHaveAttribute("data-composer-expanded");
   await expect(overlay).toHaveCSS("overflow", "hidden");
 });
+
+test("the scroll fade changes in the frame that shows the new text, size or place", async ({
+  page,
+}) => {
+  await page.goto(fixture("composer-desktop-expansion"));
+  await nextFrames(page, 2);
+  await expect(page.locator("[data-composer-editor-frame]")).toHaveAttribute(
+    "data-scroll-fade",
+    "bottom",
+  );
+
+  // No task runs between the callbacks of one frame, so each read sees what
+  // that frame paints.
+  const painted = await page
+    .locator("[data-composer-editor]")
+    .evaluate(async (editor) => {
+      if (!(editor instanceof HTMLElement)) throw new Error("no editor");
+      const frame = editor.closest("[data-composer-editor-frame]");
+      if (frame === null) throw new Error("no editor frame");
+      const fade = (): string => frame.getAttribute("data-scroll-fade") ?? "";
+      const draft = editor.textContent;
+      const afterText = (text: string): Promise<string> =>
+        new Promise((resolve) => {
+          requestAnimationFrame(() => {
+            editor.textContent = text;
+          });
+          requestAnimationFrame(() => resolve(fade()));
+        });
+      const afterScroll = (top: number): Promise<string> =>
+        new Promise((resolve) => {
+          editor.addEventListener(
+            "scroll",
+            () => requestAnimationFrame(() => resolve(fade())),
+            { once: true },
+          );
+          editor.scrollTop = top;
+        });
+      const afterMaxHeight = (maxHeight: string): Promise<string> =>
+        new Promise((resolve) => {
+          let changed = false;
+          // Made after the app's own observer, so it is told second.
+          const probe = new ResizeObserver(() => {
+            if (!changed) return;
+            probe.disconnect();
+            resolve(fade());
+          });
+          probe.observe(editor);
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              changed = true;
+              editor.style.maxHeight = maxHeight;
+            }),
+          );
+        });
+      return {
+        short: await afterText("One line"),
+        long: await afterText(draft),
+        scrolled: await afterScroll(100),
+        uncapped: await afterMaxHeight("none"),
+        capped: await afterMaxHeight(""),
+      };
+    });
+
+  expect(painted).toMatchObject({
+    short: "",
+    long: "bottom",
+    scrolled: "both",
+    uncapped: "",
+  });
+  expect(painted.capped).not.toBe("");
+});

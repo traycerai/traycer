@@ -16,6 +16,7 @@ const ALL_SURFACES: ReadonlyArray<SurfaceGroupId> = [
   "topBar",
   "sidebar",
   "chat",
+  "agent",
   "composer",
   "statusBar",
 ];
@@ -107,6 +108,11 @@ const LIT_CASES: ReadonlyArray<LitCase> = [
     snapshot: withArrangement({
       pinnedContextFieldOrder: [...CONTEXT_USAGE_ROW_KEYS].reverse(),
     }),
+  },
+  {
+    name: "agent: which unread messages stand out",
+    surface: "agent",
+    snapshot: withArrangement({ highlightUnread: "worth-reading" }),
   },
   {
     // `agentRows` is stored in the Resource monitor's bag but is a Sidebar row.

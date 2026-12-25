@@ -369,6 +369,7 @@ describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (
 
     const deltas: BrowserPrimaryProfileDelta[] = [];
     const observer = new BrowserCookieChangeObserver({
+      isJustUsed: () => false,
       cookies: jar.cookies,
       emit: (delta) => deltas.push(delta),
       now: () => Date.now(),

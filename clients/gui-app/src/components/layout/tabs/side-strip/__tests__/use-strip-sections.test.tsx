@@ -29,9 +29,11 @@ import {
   createChatSessionStore,
   type ChatSessionState,
 } from "@/stores/chats/chat-session-store";
+import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import {
   groupNeedsYouByEpic,
   useNeedsYouItems,
@@ -179,6 +181,7 @@ afterEach(() => {
   coolAllEpics();
   __resetAgentActivityStoreForTests();
   useCloudNotificationsStore.getState().reset();
+  useLayoutStore.setState(useLayoutStore.getInitialState(), true);
 });
 
 describe("useStripSections", () => {
@@ -431,6 +434,218 @@ describe("useStripSections", () => {
 
     expect(subscribed).toBeGreaterThan(0);
     expect(subscribe.mock.calls.length).toBe(subscribed);
+  });
+
+  it("leaves a task with only a skippable message out of To review while Important only is chosen", () => {
+    const skippable = epicTab("epic-skippable");
+    const mustRead = epicTab("epic-must-read");
+    const failed = epicTab("epic-failed");
+    const asking = epicTab("epic-asking");
+    const tabs = [skippable, mustRead, failed, asking];
+    const layoutItems = tabs.map(tabItem);
+    const unread = { ...NO_FLAGS, unreadDone: true };
+    // One object for every render, as the strip passes it: only the setting
+    // changes below.
+    const controller = {
+      headerItemIds: layoutItems.map((item) => item.id),
+      layoutItems,
+      tabs,
+    };
+    const { result } = renderHook(() => useStripSections(controller), {
+      wrapper: wrapperOf(
+        {
+          "epic-skippable": unread,
+          "epic-must-read": { ...unread, unreadWorthReading: true },
+          "epic-failed": { ...unread, unreadFailure: true },
+          "epic-asking": { ...unread, pendingInterview: true },
+        },
+        new Set(tabs.map((tab) => tab.epicId)),
+      ),
+    });
+    const highlight = (highlightUnread: HighlightUnread) => {
+      act(() => {
+        const { arrangement, setArrangement } = useLayoutStore.getState();
+        setArrangement({ ...arrangement, highlightUnread });
+      });
+    };
+    const sections = () =>
+      result.current.map(({ section, entries }) => ({
+        section,
+        keys: entries.map(keyOf),
+      }));
+    const key = (tab: HeaderTab) => tabItemId(refOf(tab));
+    const everyUpdate = [
+      { section: "needs-you", keys: [key(asking)] },
+      {
+        section: "to-review",
+        keys: [key(skippable), key(mustRead), key(failed)],
+      },
+    ];
+
+    expect(sections()).toEqual(everyUpdate);
+    highlight("worth-reading");
+    expect(sections()).toEqual([
+      { section: "needs-you", keys: [key(asking)] },
+      { section: "to-review", keys: [key(mustRead), key(failed)] },
+      { section: "idle", keys: [key(skippable)] },
+    ]);
+    highlight("all");
+    expect(sections()).toEqual(everyUpdate);
+  });
+
+  it("times a To review task by its latest message that counts under the chosen setting", () => {
+    const marked = epicTab("epic-marked");
+    const unmarked = epicTab("epic-unmarked");
+    const tabs = [marked, unmarked];
+    const layoutItems = tabs.map(tabItem);
+    const completion = (entryId: string, at: number, epicId: string) =>
+      cloudRow({
+        entryId,
+        at,
+        epicId,
+        entry: { kind: "agent.stopped", failed: false },
+      });
+    const reply = (
+      entryId: string,
+      at: number,
+      epicId: string,
+      reading: "must_read" | "skippable",
+    ) => {
+      const row = completion(entryId, at, epicId);
+      return {
+        ...row,
+        entry: {
+          ...row.entry,
+          payload: {
+            kind: "chat" as const,
+            epicId,
+            chatId: `chat-${entryId}`,
+            agentName: "Agent",
+            taskTitle: epicId,
+            outcome: "completed" as const,
+            personReply: { preview: "Done", count: 1, reading },
+          },
+        },
+      };
+    };
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          reply("important", 1_000, "epic-marked", "must_read"),
+          reply("aside", 2_000, "epic-marked", "skippable"),
+          completion("plain", 3_000, "epic-unmarked"),
+          reply("later-aside", 4_000, "epic-unmarked", "skippable"),
+        ],
+        summary: { totalCount: 4, unreadCount: 4, attentionCount: 0 },
+        version: 1,
+      });
+    });
+    const unread = { ...NO_FLAGS, unreadDone: true, unreadWorthReading: true };
+    const controller = {
+      headerItemIds: layoutItems.map((item) => item.id),
+      layoutItems,
+      tabs,
+    };
+    const { result } = renderHook(() => useStripSections(controller), {
+      wrapper: wrapperOf(
+        { "epic-marked": unread, "epic-unmarked": unread },
+        new Set(tabs.map((tab) => tab.epicId)),
+      ),
+    });
+    const highlight = (highlightUnread: HighlightUnread) => {
+      act(() => {
+        const { arrangement, setArrangement } = useLayoutStore.getState();
+        setArrangement({ ...arrangement, highlightUnread });
+      });
+    };
+    const reviewTimes = () =>
+      result.current
+        .flatMap(({ entries }) => entries)
+        .flatMap((entry) =>
+          entry.kind === "tabs" ? entry.members.map(({ row }) => row) : [],
+        )
+        .map((row) => (row.section === "to-review" ? row.at : null));
+
+    expect(reviewTimes()).toEqual([2_000, 4_000]);
+    highlight("worth-reading");
+    expect(reviewTimes()).toEqual([1_000, 3_000]);
+    highlight("all");
+    expect(reviewTimes()).toEqual([2_000, 4_000]);
+  });
+
+  it("keeps a skippable row's time where Important only cannot rule it out", () => {
+    const unknown = epicTab("epic-unknown");
+    const failed = epicTab("epic-failed");
+    const tabs = [unknown, failed];
+    const layoutItems = tabs.map(tabItem);
+    const skippableRow = (at: number, epicId: string, hasFailed: boolean) => {
+      const row = cloudRow({
+        entryId: epicId,
+        at,
+        epicId,
+        entry: { kind: "agent.stopped", failed: hasFailed },
+      });
+      return {
+        ...row,
+        entry: {
+          ...row.entry,
+          payload: {
+            kind: "chat" as const,
+            epicId,
+            chatId: `chat-${epicId}`,
+            agentName: "Agent",
+            taskTitle: epicId,
+            outcome: hasFailed ? ("errored" as const) : ("completed" as const),
+            personReply: {
+              preview: "Done",
+              count: 1,
+              reading: "skippable" as const,
+            },
+          },
+        },
+      };
+    };
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          skippableRow(1_000, "epic-unknown", false),
+          skippableRow(2_000, "epic-failed", true),
+        ],
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 0 },
+        version: 1,
+      });
+    });
+    const controller = {
+      headerItemIds: layoutItems.map((item) => item.id),
+      layoutItems,
+      tabs,
+    };
+    const { result } = renderHook(() => useStripSections(controller), {
+      wrapper: wrapperOf(
+        {
+          "epic-unknown": {
+            ...NO_FLAGS,
+            unreadDone: true,
+            unreadWorthReading: null,
+          },
+          "epic-failed": { ...NO_FLAGS, unreadFailure: true },
+        },
+        new Set(tabs.map((tab) => tab.epicId)),
+      ),
+    });
+    act(() => {
+      const { arrangement, setArrangement } = useLayoutStore.getState();
+      setArrangement({ ...arrangement, highlightUnread: "worth-reading" });
+    });
+
+    expect(
+      result.current
+        .flatMap(({ entries }) => entries)
+        .flatMap((entry) =>
+          entry.kind === "tabs" ? entry.members.map(({ row }) => row) : [],
+        )
+        .map((row) => (row.section === "to-review" ? row.at : null)),
+    ).toEqual([1_000, 2_000]);
   });
 
   describe("a task worked only on another machine", () => {

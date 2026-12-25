@@ -242,6 +242,11 @@ function rebaseArrangement(
       previous.taskTabLayout,
       next.taskTabLayout,
     ),
+    highlightUnread: pick(
+      entry.highlightUnread,
+      previous.highlightUnread,
+      next.highlightUnread,
+    ),
     readingWidth: pick(
       entry.readingWidth,
       previous.readingWidth,

@@ -137,6 +137,7 @@ type CanvasStoreSlice = Pick<
   | "closeCanvasTab"
   | "replaceArtifactTileInTab"
   | "selfDeletedArtifactIds"
+  | "unmarkArtifactSelfDeleted"
   | "retireSeededOpenerPane"
   | "retireChatTileInstances"
   | "closedTilePayloadsByTabId"
@@ -297,6 +298,7 @@ const testState = vi.hoisted<TestState>(() => ({
     closeCanvasTab: vi.fn(),
     replaceArtifactTileInTab: vi.fn(),
     selfDeletedArtifactIds: new Set<string>(),
+    unmarkArtifactSelfDeleted: vi.fn(),
     retireSeededOpenerPane: vi.fn(),
     retireChatTileInstances: vi.fn(),
     closedTilePayloadsByTabId: {},
@@ -7231,5 +7233,85 @@ describe("useEpicRouteSynchronization - removed artifact tab notices and takeove
     expect(testState.toastCalls).toEqual([
       "Nested Doc was removed by an agent",
     ]);
+  });
+
+  it("says so when a file the viewer deleted and restored is removed without a name", async () => {
+    negotiateStateStream(9);
+    testState.autoOpenTarget = null;
+    Object.assign(testState.canvasStore, {
+      selfDeletedArtifactIds: new Set(["spec-back"]),
+      unmarkArtifactSelfDeleted: (id: string) => {
+        Object.assign(testState.canvasStore, {
+          selfDeletedArtifactIds: new Set(
+            [...testState.canvasStore.selfDeletedArtifactIds].filter(
+              (marked) => marked !== id,
+            ),
+          ),
+        });
+      },
+    });
+    const back = specTile("spec-back", "inst-spec-back", "Doc One");
+    testState.canvasRoot = {
+      kind: "pane",
+      id: "pane-1",
+      tabInstanceIds: [back.instanceId],
+      activeTabId: back.instanceId,
+      previewTabId: null,
+      activationHistory: [back.instanceId],
+    };
+    testState.canvasTiles = { [back.instanceId]: back };
+    const showLive = () => {
+      testState.records = [{ id: "spec-back" }];
+      testState.openEpicState = {
+        ...testState.openEpicState,
+        deletedArtifacts: { allIds: [], byId: {} },
+      };
+    };
+    const showRemoved = () => {
+      testState.records = [];
+      testState.openEpicState = {
+        ...testState.openEpicState,
+        deletedArtifacts: {
+          allIds: ["spec-back"],
+          byId: {
+            "spec-back": {
+              id: "spec-back",
+              kind: "spec",
+              title: "Doc One",
+              deletedAt: "2026-12-24T12:00:00.000Z",
+              status: null,
+            },
+          },
+        },
+      };
+    };
+
+    // The mark is made while the file is still live, and must outlast that.
+    showLive();
+    const view = renderHook(
+      (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+      { initialProps: BASE_INTENT },
+    );
+    const settle = async () => {
+      view.rerender(BASE_INTENT);
+      await act(async () => {
+        await Promise.resolve();
+      });
+    };
+    await settle();
+    expect([...testState.canvasStore.selfDeletedArtifactIds]).toEqual([
+      "spec-back",
+    ]);
+
+    showRemoved();
+    await settle();
+    expect(testState.canvasStore.closeCanvasTab).toHaveBeenCalled();
+    expect(testState.toastCalls).toEqual([]);
+
+    showLive();
+    await settle();
+    showRemoved();
+    await settle();
+    expect(testState.toastCalls).toEqual(["Doc One was removed"]);
   });
 });

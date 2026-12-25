@@ -34,7 +34,7 @@ import {
   epicStatusSubscribeClientFrameSchemaV10,
   epicStatusSubscribeServerFrameSchemaV10,
   epicStatusSubscribeServerFrameSchemaV11,
-  EPIC_STATUS_ARTIFACT_PAIR_MINOR,
+  EPIC_STATUS_CONVERSION_LOSS_MINOR,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   epicCloudSyncStatusSchema,
@@ -100,7 +100,7 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // for records that could not be read.
     for (const [method, latestMinor] of [
       ["epic.state.subscribe", 9],
-      ["epic.status.subscribe", 4],
+      ["epic.status.subscribe", 5],
       ["artifact.subscribe", 10],
     ] as const) {
       const majorLine = hostStreamRpcRegistry[method][1];
@@ -118,7 +118,7 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // correct way for a shipped lane to grow, so the table above pins each
     // line's top rather than a flat `latestMinor: 0`.
     expect(hostStreamRpcRegistry["epic.status.subscribe"][1].latestMinor).toBe(
-      EPIC_STATUS_ARTIFACT_PAIR_MINOR,
+      EPIC_STATUS_CONVERSION_LOSS_MINOR,
     );
     expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(
       ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR,

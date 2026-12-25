@@ -24,6 +24,8 @@ import {
 } from "@/stores/epics/canvas/types";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { PanelRowRef } from "../../chat-rows";
 import { BotsRailFilter } from "../task-panel-bots-filter";
@@ -1821,6 +1823,40 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       expect(failedChipsOn(botRow("botA"))).toBe(0);
       noWorkerIsDrawn();
     });
+  });
+
+  it("reads a skippable reply as Idle only while Important only is chosen, and a must-read one as Replied in both", () => {
+    botsListState.skippableReplies = new Set(["botA"]);
+    botsListState.unreadReplies = new Set(["botB"]);
+    mountBotsList(SEED);
+    const highlight = (highlightUnread: HighlightUnread) => {
+      act(() => {
+        const { arrangement, setArrangement } = useLayoutStore.getState();
+        setArrangement({ ...arrangement, highlightUnread });
+      });
+    };
+    const reading = (id: string) => {
+      const row = botRow(id);
+      return {
+        word: /^[A-Za-z]+/.exec(
+          within(row).getByTestId("bot-activity-word").textContent,
+        )?.[0],
+        bar: row.querySelector(".bg-info") !== null,
+        bold: within(row)
+          .getByRole("button", { name: new RegExp(`^Bot ${id}`) })
+          .className.includes(UNREAD_NAME_CLASS),
+      };
+    };
+    const replied = { word: "Replied", bar: true, bold: true };
+    const idle = { word: "Idle", bar: false, bold: false };
+
+    expect(reading("botA")).toEqual(replied);
+    expect(reading("botB")).toEqual(replied);
+    highlight("worth-reading");
+    expect(reading("botA")).toEqual(idle);
+    expect(reading("botB")).toEqual(replied);
+    highlight("all");
+    expect(reading("botA")).toEqual(replied);
   });
 
   it("says no Failed on a bot's row once the worker's failure is read", () => {

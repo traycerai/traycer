@@ -641,6 +641,7 @@ function createDirtyEpicHandle(
     liveUpdatesDelayed: false,
     outboundSyncBlocked: false,
     refusedChanges: [],
+    conversionLoss: null,
     durabilityLegsNegotiated: false,
     durabilityStatusNegotiated: false,
     retainedDurabilityStatus: null,

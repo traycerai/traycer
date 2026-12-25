@@ -252,12 +252,31 @@ beforeEach(() => {
 });
 
 describe("openBrowserSessionsTransport", () => {
-  it("builds no transport for a sandbox, and never constructs a remote one", () => {
+  it("builds a transport for a personal sandbox and starts it", () => {
     const transport = openBrowserSessionsTransport(
       remoteEntry("sandbox", null),
       "user-1",
       DEPS,
     );
+
+    expect(transport).not.toBeNull();
+    expect(remote.createRemoteHostTransport).toHaveBeenCalledTimes(1);
+    expect(remote.start).toHaveBeenCalledTimes(1);
+
+    transport?.close();
+    expect(remote.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("builds no transport for a team sandbox, and never constructs a remote one", () => {
+    const entry = hostListItemToDirectoryEntry(
+      {
+        ...remoteItem("sandbox", null),
+        owner: { kind: "team", id: "team-a", name: "Alpha" },
+      },
+      "wss://relay.test/attach",
+    );
+
+    const transport = openBrowserSessionsTransport(entry, "user-1", DEPS);
 
     expect(transport).toBeNull();
     expect(remote.createRemoteHostTransport).not.toHaveBeenCalled();

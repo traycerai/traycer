@@ -242,7 +242,10 @@ import {
   ChatAttachmentScopeContext,
   type ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
-import { ChatSurfaceAttentionContext } from "@/components/chat/chat-surface-attention-context";
+import {
+  ChatSurfaceAttentionContext,
+  createChatSurfaceAttention,
+} from "@/components/chat/chat-surface-attention-context";
 import {
   WorkingVerbContext,
   useWorkingVerb,
@@ -3987,11 +3990,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
       view,
     });
 
-  const surfaceAttention = useMemo(
-    () => ({ surfaceId: view.viewTabId, attending: view.attending }),
-    [view.viewTabId, view.attending],
-  );
-
   const { boxStateLine, footerLine } = useSandboxLinePlace(
     props.sandboxLine,
     view.lower.access.isViewer,
@@ -4347,7 +4345,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
   );
   return (
     <CourierReactionsContext value={view.reactions}>
-      <ChatSurfaceAttentionContext value={surfaceAttention}>
+      <ChatSurfaceAttentionContext value={view.surfaceAttention}>
         <ChatSendOffReasonContext value={view.sendOffReason}>
           {tile}
         </ChatSendOffReasonContext>
@@ -5221,14 +5219,18 @@ function useChatTileSessionViewModel(
   }, [handle, surfaceVisible, viewTabId]);
   // Attention for requests an agent raised: this surface shows the chat, it
   // is the focused one, and the window is visible and has focus. The agent
-  // waits briefly for a live answer only while some surface attends. The
-  // value is also held for the child agents whose cards this tile's bar draws.
-  const [attending, setAttending] = useState(false);
+  // waits briefly for a live answer only while some surface attends. Published
+  // through an external store for the child agents whose cards this tile's bar
+  // draws so visibility/focus flips never force a second tile render pass.
+  const surfaceAttention = useMemo(
+    () => createChatSurfaceAttention(viewTabId),
+    [viewTabId],
+  );
   useEffect(() => {
     if (!surfaceVisible || !surfaceFocused) return;
     const report = (): void => {
       const now = isDocumentVisible() && document.hasFocus();
-      setAttending(now);
+      surfaceAttention.setAttending(now);
       handle.setSurfaceAttending(viewTabId, now);
     };
     report();
@@ -5239,10 +5241,10 @@ function useChatTileSessionViewModel(
       unsubscribe();
       window.removeEventListener("focus", report);
       window.removeEventListener("blur", report);
-      setAttending(false);
+      surfaceAttention.setAttending(false);
       handle.setSurfaceAttending(viewTabId, false);
     };
-  }, [handle, surfaceFocused, surfaceVisible, viewTabId]);
+  }, [handle, surfaceAttention, surfaceFocused, surfaceVisible, viewTabId]);
   const [uiState, dispatchUi] = useReducer(
     chatTileUiReducer,
     undefined,
@@ -8383,7 +8385,7 @@ function useChatTileSessionViewModel(
     workerSkillChanges,
     surfaceVisible,
     surfaceFocused,
-    attending,
+    surfaceAttention,
     getMessageActions: messageActionsFor,
     nextStepActions,
     planActions,

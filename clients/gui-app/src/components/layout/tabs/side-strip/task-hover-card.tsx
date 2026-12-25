@@ -55,6 +55,7 @@ import {
 } from "@/components/task-bots/task-panel/task-thread-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
@@ -160,6 +161,19 @@ function OpenTaskCard(props: {
     (state) => state.chatMigration.result,
   );
   const census = useStore(props.handle.store, taskChatCensus);
+  // An empty store is not an empty task until the bot list has answered.
+  const listAnswered = useStore(
+    props.handle.store,
+    (state) => state.chatRecordListAuthoritative,
+  );
+  const listFailed = useStore(
+    props.handle.store,
+    (state) => state.chatRecordListFailed,
+  );
+  // A computer too old to give the list has its chats in the task itself, so
+  // a failed list says nothing about whether there are any.
+  const listUnsupported =
+    useHostMethodSupport(props.handle.hostId, "epic.listChatRecords") === false;
   const starters = useStore(
     props.handle.store,
     (state) => state.chatRecordStarters,
@@ -177,8 +191,8 @@ function OpenTaskCard(props: {
       task={props.task}
       chats={rows}
       census={census}
-      loading={false}
-      unavailable={false}
+      loading={!listAnswered && !listFailed && !listUnsupported}
+      unavailable={listUnsupported ? false : listFailed}
       sessionHostId={props.handle.hostId}
       migrationResult={migrationResult}
     />

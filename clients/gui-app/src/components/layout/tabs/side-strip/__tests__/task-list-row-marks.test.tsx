@@ -21,6 +21,9 @@ import type { HeaderTab } from "@/stores/tabs/types";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
+import { UNREAD_NAME_CLASS } from "../side-strip-tokens";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { selectCloudNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
@@ -90,6 +93,8 @@ vi.mock("@/lib/host", async (importOriginal) => ({
  */
 const tabIndicators = vi.hoisted(() => ({
   failedEpics: [] as string[],
+  /** Tasks with an unread message, by whether it is worth reading. */
+  unreadMessages: {} as Record<string, boolean>,
   /** Read the tab's answer off the cloud rows, as the cloud mode builds it. */
   fromCloudRows: false,
   read: null as null | (() => unknown),
@@ -322,6 +327,7 @@ tabIndicators.read = () => {
   const key = JSON.stringify([
     tabIndicators.fromCloudRows,
     tabIndicators.failedEpics,
+    tabIndicators.unreadMessages,
     Object.keys(rows),
   ]);
   if (key !== tabAnswer.key) {
@@ -336,12 +342,22 @@ tabIndicators.read = () => {
             ),
           )
         : {
-            epics: Object.fromEntries(
-              tabIndicators.failedEpics.map((id) => [
-                id,
-                { ...FLAGS, unreadFailure: true },
-              ]),
-            ),
+            epics: {
+              ...Object.fromEntries(
+                tabIndicators.failedEpics.map((id) => [
+                  id,
+                  { ...FLAGS, unreadFailure: true },
+                ]),
+              ),
+              ...Object.fromEntries(
+                Object.entries(tabIndicators.unreadMessages).map(
+                  ([id, unreadWorthReading]) => [
+                    id,
+                    { ...FLAGS, unreadDone: true, unreadWorthReading },
+                  ],
+                ),
+              ),
+            },
             chats: {},
           },
     };
@@ -390,6 +406,8 @@ afterEach(() => {
   queryClient.clear();
   useCloudNotificationsStore.getState().reset();
   tabIndicators.failedEpics = [];
+  tabIndicators.unreadMessages = {};
+  useLayoutStore.setState(useLayoutStore.getInitialState(), true);
   tabIndicators.fromCloudRows = false;
   mountedIn.drawer = false;
   feed.mode = "cloud";
@@ -1416,6 +1434,33 @@ function listedTask(id: string, updatedAt: number): ListTaskLight {
 
 const THREE_MINUTES_AGO = (): number => Date.now() - 3 * 60_000;
 const TIME = /3m$/;
+
+describe("a task's name for an unread message", () => {
+  it("is bold for a skippable one only while All updates is chosen, and for a must-read one in both", async () => {
+    tabIndicators.unreadMessages = { [OTHER]: false, [SELECTED]: true };
+    const skippable = await rowOf(OTHER);
+    const bold = (row: HTMLElement) =>
+      within(row)
+        .getByTestId("task-list-row-name")
+        .className.includes(UNREAD_NAME_CLASS);
+    const mustRead = document.querySelector<HTMLElement>(
+      `[data-task-list-row="${SELECTED}"]`,
+    );
+    if (mustRead === null) throw new Error(`no row for ${SELECTED}`);
+    const highlight = (highlightUnread: HighlightUnread) => {
+      act(() => {
+        const { arrangement, setArrangement } = useLayoutStore.getState();
+        setArrangement({ ...arrangement, highlightUnread });
+      });
+    };
+
+    expect([bold(skippable), bold(mustRead)]).toEqual([true, true]);
+    highlight("worth-reading");
+    expect([bold(skippable), bold(mustRead)]).toEqual([false, true]);
+    highlight("all");
+    expect(bold(skippable)).toBe(true);
+  });
+});
 
 describe("a row's time", () => {
   it.each([false, true])(

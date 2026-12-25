@@ -212,6 +212,21 @@ describe("arrangementChangeLine - Reading width", () => {
   });
 });
 
+describe("arrangementChangeLine - Highlight unread messages", () => {
+  it("words the choice and its shipped default as the control does", () => {
+    const line = arrangementChangeLine({
+      kind: "field",
+      field: "highlightUnread",
+      current: "worth-reading",
+      baseline: "all",
+    });
+
+    expect(line.label).toBe("Highlight unread messages");
+    expect(line.current).toBe("Important only");
+    expect(line.baseline).toBe("Default: All updates");
+  });
+});
+
 /**
  * `wideReadingWidthPx` is a continuous number, not one of a small option set
  * like `readingWidth` above - `fieldWord` formats it directly rather than

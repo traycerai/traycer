@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { NestedChatStatusGlyph } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
+import { NestedChatStatusDot } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import {
@@ -65,8 +65,8 @@ function Trailing(props: { readonly agent: StripAgent }): ReactNode {
 }
 
 /**
- * One agent nested under its task in the Activity view: the glyph its row
- * shows in the Agents panel, the name, and the status or elapsed time. A chat
+ * One agent nested under its task in the Activity view: its status dot, in the
+ * colours of the task rows' pips, the name, and the status or elapsed time. A chat
  * that is on screen, in any pane, reads in full-strength text; one that is not
  * stays muted. Presentational, so the layout editor's pictures draw this same
  * row from sample data and cannot drift from the live strip.
@@ -76,7 +76,7 @@ export function StripAgentRow(props: {
   readonly onScreen: boolean;
   readonly onClick: (() => void) | undefined;
   readonly onHoverChange: ((hovering: boolean) => void) | undefined;
-  /** The chat's mascot or mark beside the status glyph, when known. */
+  /** The chat's mascot or mark beside the status dot, when known. */
   readonly leadMark?: ReactNode;
 }): ReactNode {
   const { agent, onScreen, onHoverChange } = props;
@@ -103,7 +103,7 @@ export function StripAgentRow(props: {
         onScreen && STRIP_AGENT_ON_SCREEN_CLASS,
       )}
     >
-      <NestedChatStatusGlyph kind={agent.kind} />
+      <NestedChatStatusDot kind={agent.kind} />
       {props.leadMark ?? null}
       {/* Fades at the edge, as the task's title above does. */}
       <span

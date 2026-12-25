@@ -72,6 +72,10 @@ vi.mock("@/components/epic-canvas/epic-shell", () => ({
   ),
 }));
 
+vi.mock("@/components/epic-canvas/dialogs/epic-conversion-loss-dialog", () => ({
+  EpicConversionLossDialog: () => null,
+}));
+
 vi.mock("@/components/epic-canvas/dialogs/epic-migration-modal", () => ({
   EpicMigrationModal: (props: { readonly tabId: string }) => (
     <div data-testid="epic-migration-modal" data-tab-id={props.tabId} />

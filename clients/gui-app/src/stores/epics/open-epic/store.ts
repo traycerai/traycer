@@ -52,7 +52,10 @@ import {
   encodeAwarenessUpdate,
 } from "y-protocols/awareness";
 import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
-import type { EpicArtifactSync } from "@traycer/protocol/host/epic/status-subscribe";
+import type {
+  EpicArtifactSync,
+  EpicConversionLoss,
+} from "@traycer/protocol/host/epic/status-subscribe";
 import type {
   CommentThreadWire,
   PermissionRole,
@@ -931,6 +934,8 @@ export interface OpenEpicState extends ScopedChatRecordApplication {
    * there are none, and when the host does not report them.
    */
   readonly refusedChanges: readonly RefusedChange[];
+  /** Items affected when this task was converted (`epic.status.subscribe@1.5`), or `null`. */
+  readonly conversionLoss: EpicConversionLoss | null;
   /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`. Every one of

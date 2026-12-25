@@ -53,6 +53,7 @@ const AREAS = [
   "Task tabs",
   "Sidebar",
   "Conversation",
+  "Agent",
   "Composer",
   "Usage and resources",
 ] as const;
