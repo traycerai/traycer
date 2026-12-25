@@ -16,6 +16,7 @@ import { useRegionGhost } from "@/components/layout-editor/use-layout-region";
 import { BrowserSessionRow } from "./segments/browser-session-row";
 import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-sandbox-setup-proposal";
 import { RequestPermissionCard } from "./segments/request-permission-card";
+import { ChannelRequest } from "./segments/channel-request";
 import { ConnectorPlaceLine } from "./segments/connector-place-line";
 import {
   ConnectorPostFiles,
@@ -795,6 +796,19 @@ function courierRequestItem(
       );
     }
     const connector = segment.connectorProposal;
+    if (connector?.channel !== undefined) {
+      return (
+        <ChannelRequest
+          key={itemKey}
+          blockId={segment.id}
+          catalogueId={connector.catalogueId}
+          channel={connector.channel}
+          dismissed={connector.dismissed}
+          keepsDismissed
+          renderRequest={renderRequest}
+        />
+      );
+    }
     if (connector !== undefined) {
       return (
         <ConnectorProposalLive
