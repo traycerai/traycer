@@ -229,3 +229,33 @@ for (const width of WIDTHS) {
     }
   }
 }
+
+// A second press on "Retry" must never find an answer under it.
+for (const width of WIDTHS) {
+  for (const [view, role, detailed] of [
+    ["bot", "region", "0"],
+    ["Detailed", "group", "1"],
+  ] as const) {
+    test(`${view} view at ${String(width)} px: no answer stands where Retry stood`, async ({
+      page,
+    }) => {
+      await resize(page, width);
+      await open(page, `scene=ask&detailed=${detailed}&failing=bindings.list`);
+      const card = page.getByRole(role, { name: "Proposed trigger" });
+      const retry = card.getByRole("button", { name: "Retry", exact: true });
+      const stood = await boxOf(retry);
+      await saveShot(page, `retry-${detailed}-${String(width)}.png`);
+
+      await page.evaluate(() => window.__answerHeld("bindings.list"));
+      await retry.click();
+
+      await expect(
+        card.getByRole("button", { name: "Allow", exact: true }),
+      ).toBeEnabled();
+      await nextFrames(page, 2);
+      for (const answer of await expectOneRow(card)) {
+        expect(answer.y).toBeGreaterThanOrEqual(stood.y + stood.height);
+      }
+    });
+  }
+}

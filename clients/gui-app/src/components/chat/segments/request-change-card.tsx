@@ -32,6 +32,7 @@ import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useOpenLink } from "@/lib/links/open-link";
 import { cn } from "@/lib/utils";
 import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
+import type { Offer } from "./answer-offer";
 
 /**
  * The question before the bot changes something in one of its services, in the
@@ -191,6 +192,8 @@ function isLineToCome(
 /** The yes that covers every later change of this kind, by the whole bot. */
 interface ChangeAlways {
   readonly label: string;
+  /** `gone` on a server that keeps no list of them. */
+  readonly offer: Offer;
   /** The bot may do this without asking now. */
   readonly granted: boolean;
   /** Whether it may is not known yet. */
@@ -202,8 +205,8 @@ interface ChangeAlways {
 }
 
 /**
- * Null when the server offers no such yes for this change, keeps no list of
- * them, or this person may not edit the bot.
+ * Null when the server offers no such yes for this change, or this person may
+ * not edit the bot.
  */
 function useChangeAlways(
   change: ChatRequestChange,
@@ -215,16 +218,11 @@ function useChangeAlways(
   const offered =
     wanted && canEdit && parsedProvider.success ? change.always : null;
   const standing: BotStanding = useBotStanding(offered === null ? null : bot);
-  if (
-    offered === null ||
-    !parsedProvider.success ||
-    standing.status === "unsupported"
-  ) {
-    return null;
-  }
+  if (offered === null || !parsedProvider.success || bot === null) return null;
   const key = { provider: parsedProvider.data, action: offered.action };
   return {
     label: offered.label,
+    offer: standing.status === "unsupported" ? "gone" : "ready",
     granted: standing.rows.some(
       (row) => row.provider === key.provider && row.action === key.action,
     ),
@@ -307,6 +305,7 @@ function ChangeAnswers(props: {
       {unsaved ? <Unsaved /> : null}
       <AnswerButton
         variant="ghost"
+        gone={false}
         held={held}
         waiting={waiting === "no"}
         onPress={() => press("no")}
@@ -316,6 +315,7 @@ function ChangeAnswers(props: {
       {always === null ? null : (
         <AnswerButton
           variant="outline"
+          gone={always.offer === "gone"}
           held={held}
           waiting={waiting === "always"}
           onPress={() => pressAlways(always)}
@@ -325,6 +325,7 @@ function ChangeAnswers(props: {
       )}
       <AnswerButton
         variant="default"
+        gone={false}
         held={held}
         waiting={waiting === "yes"}
         onPress={() => press("yes")}
@@ -344,6 +345,8 @@ const HELD_BUTTON =
 
 function AnswerButton(props: {
   readonly variant: "ghost" | "outline" | "default";
+  /** Not offered after all: its place stays, so the others keep theirs. */
+  readonly gone: boolean;
   readonly held: boolean;
   /** Held for its own answer. */
   readonly waiting: boolean;
@@ -355,7 +358,13 @@ function AnswerButton(props: {
       type="button"
       size="sm"
       variant={props.variant}
-      className={cn(SERVICE_CARD_TARGET, HELD_BUTTON, "max-w-full")}
+      className={cn(
+        SERVICE_CARD_TARGET,
+        HELD_BUTTON,
+        "max-w-full",
+        props.gone && "invisible",
+      )}
+      aria-hidden={props.gone ? true : undefined}
       aria-disabled={props.held}
       aria-busy={props.waiting}
       onClick={props.onPress}

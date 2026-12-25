@@ -75,6 +75,7 @@ function Tile(props: {
       hostId={HOST_ID}
       canEdit={props.canEdit}
       canWrite={props.canEdit}
+      canDismissConnect={props.canEdit}
       surfaceId={SURFACE}
       waitingTriggers={eligible ? waitingTriggersOf(props.session) : undefined}
     >

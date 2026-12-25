@@ -9,6 +9,7 @@ import {
   type GithubChoice,
 } from "@/components/settings/environment/connector-selection";
 import {
+  useCanDismissConnect,
   useCanEditProposals,
   useCanWriteBesideProposals,
 } from "./trigger-proposal-context";
@@ -78,6 +79,7 @@ import {
 import { proposalFindUnitId } from "./proposal-card-text";
 import type { RenderProposalRequest } from "./request-shell";
 import { ConnectorProposalApproval } from "./connector-proposal-approval";
+import type { Offer } from "./answer-offer";
 import { ConnectorProposalCard } from "./connector-proposal-card";
 import { ConnectorProposalViewer } from "./connector-proposal-viewer";
 import {
@@ -205,6 +207,15 @@ function useTranscriptPlacement(
     live && !dismissed && catalogueKnown && hostId !== null && client !== null;
   const placement = useHostOwnEnvironment(client, hostId, asked);
   return proposalPlacementRead(asked, placement);
+}
+
+/** Beside somebody else's request, a "Not now" that can't be sent is left out. */
+function offersDismiss(
+  reader: ProposalReader,
+  mayDismiss: boolean,
+  canSend: boolean,
+): boolean {
+  return mayDismiss && (reader === "answer" || canSend);
 }
 
 /** `hostCanDismiss`: the session's host is reachable and has the method. */
@@ -509,6 +520,18 @@ function proposalWaiting(input: ProposalWait): boolean {
   return input.active || proposalWaitsFor(input) !== null;
 }
 
+/** Whether the card has a Connect: until its reads are in, it may. */
+function connectOffer(
+  view: ProposalCardView,
+  environment: ProposalEnvironmentRead,
+  services: ProposalServicesRead,
+): Offer {
+  if (view.kind === "connect") return "ready";
+  return environment.kind === "pending" || services.kind === "pending"
+    ? "waiting"
+    : "gone";
+}
+
 /** What stands under the card's title. */
 function ProposalStanding(
   props: ProposalWait &
@@ -586,7 +609,7 @@ function listDenied(error: unknown): boolean {
 }
 
 function proposalActions(input: {
-  readonly reader: ProposalReader;
+  readonly mayDismiss: boolean;
   readonly locked: boolean;
   readonly dismissPending: boolean;
   readonly connecting: boolean;
@@ -602,7 +625,7 @@ function proposalActions(input: {
   const busy = input.locked || input.dismissPending || input.connecting;
   return {
     dismissDisabled:
-      input.reader !== "answer" ||
+      !input.mayDismiss ||
       proposalDismissDisabled(
         busy,
         input.session,
@@ -646,6 +669,7 @@ function LiveCard(
 ) {
   const session = useChatTileSession();
   const reader = useProposalReader(session);
+  const mayDismiss = useCanDismissConnect();
   const binding = useHostBinding();
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
@@ -759,7 +783,7 @@ function LiveCard(
     locked,
   });
   const { dismissDisabled, connectDisabled } = proposalActions({
-    reader,
+    mayDismiss,
     locked,
     dismissPending: dismissMutation.isPending,
     connecting,
@@ -892,8 +916,12 @@ function LiveCard(
       waiting={proposalWaiting(wait)}
       connected={presentation.connected}
       dismissed={false}
-      showConnect={view.kind === "connect"}
-      showDismiss={reader === "answer"}
+      connectOffer={connectOffer(view, environment, services)}
+      showDismiss={offersDismiss(
+        reader,
+        mayDismiss,
+        props.dismiss !== undefined || hostCanDismiss,
+      )}
       reconnect={view.kind === "connect" ? view.reconnect : false}
       connectDisabled={connectDisabled}
       dismissDisabled={dismissDisabled}

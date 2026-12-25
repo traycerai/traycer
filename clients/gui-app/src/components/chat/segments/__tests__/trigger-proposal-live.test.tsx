@@ -95,6 +95,7 @@ const state = vi.hoisted(() => ({
   dismissed: false,
   /** Set for a person without the connector right. */
   noConnectorRight: false,
+  placementFailed: false,
   mentionsFailure: false,
   requests: [] as unknown[],
   allowWrites: [] as unknown[],
@@ -124,7 +125,7 @@ vi.mock("@/hooks/environment/use-host-own-environment", () => ({
   useHostOwnEnvironment: () => ({
     environmentId: "environment-1",
     resolved: true,
-    failed: false,
+    failed: state.placementFailed,
     local: false,
     retry: vi.fn(),
   }),
@@ -445,6 +446,7 @@ function mountForBlock(
           hostId={HOST_ID}
           canEdit={options.canEdit}
           canWrite={options.canEdit}
+          canDismissConnect={options.canEdit}
         >
           <TriggerProposalLive blockId={blockId} proposal={proposal} />
         </TriggerProposalProvider>
@@ -507,6 +509,7 @@ beforeEach(() => {
   state.standingWriteFailure = false;
   state.dismissed = false;
   state.noConnectorRight = false;
+  state.placementFailed = false;
   state.mentionsFailure = false;
   state.requests = [];
   state.allowWrites = [];
@@ -569,6 +572,26 @@ describe("TriggerProposalLive", () => {
     },
   );
 
+  it("offers no choice of account without the connector right", async () => {
+    state.noConnectorRight = true;
+    state.installKeys = ["sentry-install-1", "sentry-install-2"];
+    mount(
+      {
+        ...PROPOSAL,
+        installSnapshot: {
+          state: "connected",
+          installKeys: ["sentry-install-1", "sentry-install-2"],
+        },
+      },
+      { canEdit: true },
+    );
+
+    await screen.findByText("Ask a team admin to change the triggers.");
+
+    expect(screen.queryByRole("combobox", { name: "Account" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
+  });
+
   it.each(ADDING_STEPS)(
     "still offers $step when the right could not be read",
     async ({ step, installKeys, proposal }) => {
@@ -620,6 +643,7 @@ describe("TriggerProposalLive", () => {
                 hostId={HOST_ID}
                 canEdit={input.canEdit}
                 canWrite={input.canEdit}
+                canDismissConnect={input.canEdit}
               >
                 <AssistantMessageBody
                   turnId={null}
@@ -899,6 +923,18 @@ describe("TriggerProposalLive", () => {
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+  });
+
+  it("keeps Connect's place while the computer's own could not be read", async () => {
+    state.placementFailed = true;
+    mount(PROPOSAL, { canEdit: true });
+    await screen.findByRole("button", { name: "Retry" });
+
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    const kept = screen.getByText<HTMLButtonElement>("Connect", {
+      selector: "button",
+    });
+    expect(kept.disabled).toBe(true);
   });
 
   it("turns a failed fresh descriptor read into Unavailable", async () => {

@@ -3,15 +3,16 @@ import { mentionsAnswer } from "@/components/chat/segments/__tests__/connector-r
 
 declare global {
   interface Window {
-    /** Lets the held reads of that name be answered. */
+    /** Lets the held or failing reads of that name be answered. */
     __answerHeld: (op: string) => void;
   }
 }
 
 /**
  * Reads a page can hold: `?held=mentions.list` leaves that one without an
- * answer until `window.__answerHeld("mentions.list")`, and `&right=may_not`
- * is a person who may not change what the bot is connected to.
+ * answer until `window.__answerHeld("mentions.list")`, `?failing=bindings.list`
+ * fails that one until then, and `&right=may_not` is a person who may not
+ * change what the bot is connected to.
  */
 const params = new URLSearchParams(window.location.search);
 const answerHeld = new Map<string, () => void>();
@@ -23,7 +24,15 @@ const held = new Map(
     }),
   ]),
 );
-window.__answerHeld = (op) => answerHeld.get(op)?.();
+const failing = new Set(params.getAll("failing"));
+window.__answerHeld = (op) => {
+  failing.delete(op);
+  answerHeld.get(op)?.();
+};
+
+export function isFailing(op: string): boolean {
+  return failing.has(op);
+}
 
 export async function untilAnswered(op: string): Promise<void> {
   await held.get(op);
