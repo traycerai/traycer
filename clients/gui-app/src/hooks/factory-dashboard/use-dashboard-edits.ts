@@ -22,6 +22,7 @@ export interface DashboardEdits {
   readonly move: (tab: FactoryDashboardTab, index: number) => void;
   readonly remove: (tab: FactoryDashboardTab) => void;
   readonly resetTab: (tab: FactoryDashboardTab) => void;
+  /** `onReset` runs once the reset is saved, and not when it was not. */
   readonly resetAll: (onReset: () => void) => void;
 }
 
@@ -94,7 +95,11 @@ export function useDashboardEdits(input: {
           tabId: null,
           widgetIds: null,
         },
-        { onSettled: onReset },
+        {
+          onSuccess: ({ outcome }) => {
+            if (outcome === "applied" || outcome === "replayed") onReset();
+          },
+        },
       );
     },
   };
