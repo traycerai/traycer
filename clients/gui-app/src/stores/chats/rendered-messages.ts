@@ -757,7 +757,8 @@ function turnLifecycleTimingFromEvents(
  * the turns that ended by themselves: the latest turn started on it, or the one
  * it was steered into. A turn in `running` is not over, whatever its events say.
  * A request whose turn a person wrote into after it is left out: what the turn
- * did from there on can be about either.
+ * did from there on can be about either. So is one whose turn left something
+ * open: see `leavesOpen`.
  */
 function finishedWebhookTurns(input: {
   readonly messages: ReadonlyArray<OpenMessage>;
@@ -787,13 +788,80 @@ function finishedWebhookTurns(input: {
       if (turn === turnKey) followedByPerson.add(request);
     }
   }
+  const blocksOf = blocksByTurn(messages, new Set(turnOf.values()));
   return new Map(
     [...turnOf].filter(
       ([request, turnKey]) =>
         !followedByPerson.has(request) &&
         !running.includes(turnKey) &&
-        lifecycles.get(turnKey)?.completed === true,
+        lifecycles.get(turnKey)?.completed === true &&
+        !blocksAfter(blocksOf.get(turnKey) ?? [], request).some((block) =>
+          leavesOpen(block, request),
+        ),
     ),
+  );
+}
+
+type AssistantBlock = Extract<
+  OpenMessage,
+  { readonly role: "assistant" }
+>["blocks"][number];
+
+function blocksByTurn(
+  messages: ReadonlyArray<OpenMessage>,
+  turnKeys: ReadonlySet<string>,
+): ReadonlyMap<string, ReadonlyArray<AssistantBlock>> {
+  const blocksOf = new Map<string, AssistantBlock[]>();
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    const turnKey = assistantTurnKey(message);
+    if (!turnKeys.has(turnKey)) continue;
+    const blocks = blocksOf.get(turnKey);
+    if (blocks === undefined) blocksOf.set(turnKey, [...message.blocks]);
+    else blocks.push(...message.blocks);
+  }
+  return blocksOf;
+}
+
+/** What a turn did once it had `request`: all of it, or what follows its steer. */
+function blocksAfter(
+  blocks: ReadonlyArray<AssistantBlock>,
+  request: string,
+): ReadonlyArray<AssistantBlock> {
+  const taken = blocks.findIndex(
+    (block) => block.type === "steer" && block.messageId === request,
+  );
+  return blocks.slice(taken + 1);
+}
+
+/**
+ * Whether a completed turn is not done with `request`: something it started
+ * still runs, or it sent a message on it. An agent it sent one to may still be
+ * at work, and one that reached nobody is told nowhere else.
+ */
+function leavesOpen(block: AssistantBlock, request: string): boolean {
+  switch (block.type) {
+    case "command":
+    case "subagent":
+      return block.status === "streaming";
+    case "tool_call": {
+      if (block.status === "streaming" || shellRuns(block)) return true;
+      const named = block.answersEvent?.messageId ?? request;
+      return (block.agentMessageSend ?? null) !== null && named === request;
+    }
+    default:
+      return false;
+  }
+}
+
+/** Whether the shell this call started still runs. The call is over at once. */
+function shellRuns({
+  managedCommand,
+}: Extract<AssistantBlock, { readonly type: "tool_call" }>): boolean {
+  return (
+    managedCommand?.event === "started" &&
+    managedCommand.deleted !== true &&
+    managedCommand.lastStatus?.state === "running"
   );
 }
 

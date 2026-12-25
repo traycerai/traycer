@@ -500,15 +500,14 @@ interface BotSettingsFormProps {
 /** Whether a connector section holds an edit it has not sent. */
 function connectorsHold(connectors: BotConnectorForms | null): boolean {
   if (connectors === null) return false;
-  const { channels, mentions, triggers, webhooks } = connectors;
+  const { channels, mentions, triggers } = connectors;
   return (
     channels.saveBlocked ||
     mentions.saveBlocked ||
     triggers.saveBlocked ||
     channels.writes.length > 0 ||
     mentions.writes.length > 0 ||
-    triggers.writes.length > 0 ||
-    webhooks.draft !== null
+    triggers.writes.length > 0
   );
 }
 
@@ -751,15 +750,17 @@ function BotSettingsFormWithConnectors(
     canEdit,
     removalsOnly: sandboxRemoved,
   });
+  const choosing = useLiveFlag(triggers.adding === "choose");
   const webhooks = useBotWebhooksForm({
     bot,
     hostId: props.hostId,
     canEdit,
     removalsOnly: sandboxRemoved,
     opening: webhook,
-    // The services to add stand in for the list it is in.
-    onLostFound: () => {
-      if (triggers.adding === "choose") triggers.setAdding(null);
+    // The services to add stand in for the list it is in. A trigger's form
+    // opened since the press stays, with what is typed in it.
+    onListed: () => {
+      if (choosing()) triggers.setAdding(null);
     },
   });
   return (
