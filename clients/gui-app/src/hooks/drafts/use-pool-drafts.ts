@@ -22,6 +22,7 @@ import {
   writePressEnded,
   type WritePress,
 } from "@/hooks/use-write-press";
+import { cloudDraftChanges } from "@/lib/drafts/cloud-draft-changes";
 import { rebindCloudDraftImageClientForHost } from "@/lib/drafts/cloud-draft-image-recovery";
 import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
 import {
@@ -149,7 +150,8 @@ export function usePoolDrafts(refreshOnOpen: boolean) {
 function refreshPoolDrafts(
   queryClient: QueryClient,
   viewerUserId: string | null,
-  landing: boolean,
+  /** The scope whose cloud directory is read too, or null for the list alone. */
+  directoryScopeId: string | null,
 ): void {
   if (
     viewerUserId === null ||
@@ -162,17 +164,45 @@ function refreshPoolDrafts(
   });
   // A landing draft also has a local mirror. The directory's normal ingest
   // and absence sweep reconcile it without disturbing unsaved local edits.
-  if (!landing) return;
-  const taskId = draftsCloudScopeId(POOL_HOST_ID);
-  if (taskId !== null)
-    void queryClient.invalidateQueries({
-      queryKey: cloudChatListQueryKey({
-        hostId: POOL_HOST_ID,
-        taskId,
-        viewerUserId,
-      }),
-      exact: true,
+  if (directoryScopeId === null) return;
+  void queryClient.invalidateQueries({
+    queryKey: cloudChatListQueryKey({
+      hostId: POOL_HOST_ID,
+      taskId: directoryScopeId,
+      viewerUserId,
+    }),
+    exact: true,
+  });
+}
+
+/**
+ * For a surface that shows the person's drafts: reads the lists of the cloud's
+ * again when another device changed one, once the window is visible.
+ */
+export function useCloudDraftListsFollowChanges(onScreen: boolean): void {
+  const queryClient = use(QueryClientContext) ?? appQueryClient;
+  useEffect(() => {
+    if (!onScreen) return;
+    let due = false;
+    const readWhenVisible = (): void => {
+      if (!due || document.visibilityState !== "visible") return;
+      due = false;
+      refreshPoolDrafts(
+        queryClient,
+        draftViewer(useAuthStore.getState()),
+        cloudDraftChanges.scopeId() ?? draftsCloudScopeId(POOL_HOST_ID),
+      );
+    };
+    const stop = cloudDraftChanges.observe(() => {
+      due = true;
+      readWhenVisible();
     });
+    document.addEventListener("visibilitychange", readWhenVisible);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", readWhenVisible);
+    };
+  }, [onScreen, queryClient]);
 }
 
 /** Only the opened row needs its head. A listing carries no hand-back marker. */
@@ -280,7 +310,12 @@ export function useSavePoolDraft() {
   return {
     capture: (): PoolDraftSavePress => ({ viewer, write: takeWritePress() }),
     mutateAsync,
-    refresh: () => refreshPoolDrafts(queryClient, viewer, landingSaved.current),
+    refresh: () =>
+      refreshPoolDrafts(
+        queryClient,
+        viewer,
+        landingSaved.current ? draftsCloudScopeId(POOL_HOST_ID) : null,
+      ),
   };
 }
 
@@ -317,7 +352,11 @@ export function useDeletePoolDraft() {
         ) {
           clearMirror?.();
         }
-        refreshPoolDrafts(queryClient, viewer, landing);
+        refreshPoolDrafts(
+          queryClient,
+          viewer,
+          landing ? draftsCloudScopeId(POOL_HOST_ID) : null,
+        );
       },
     },
     queryClient,

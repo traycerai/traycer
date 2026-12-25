@@ -14,6 +14,7 @@ import { AccessCheckNotice } from "@/components/home/access-check-notice";
 import { HostWorkspaceSelector } from "@/components/home/host-workspace-selector/host-workspace-selector";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { CurrentTasksSection } from "@/components/home/current-tasks-section";
+import { useCloudDraftListsFollowChanges } from "@/hooks/drafts/use-pool-drafts";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
 import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
 import {
@@ -70,6 +71,7 @@ export function LandingDraftSurface() {
   );
   const { workspaceFolders, settings } = useLandingDraftShell(draftId);
   const activity = useTabSurfaceActivity();
+  useCloudDraftListsFollowChanges(activity.visible);
   const showGreeting = useSettingsStore((state) => state.showGreeting);
   const showRecentHistory = useSettingsStore(
     (state) => state.showRecentHistory,
