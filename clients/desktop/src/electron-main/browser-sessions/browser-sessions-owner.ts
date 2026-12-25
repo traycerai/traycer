@@ -55,6 +55,8 @@ import type {
   BrowserPrimaryUnansweredRemoval,
 } from "../browser-view/storage/browser-primary-unanswered-removals";
 import type { BrowserPrimaryProfileCaptureResult } from "../browser-view/storage/browser-storage-state";
+import { forgetSiteUses } from "../browser-view/storage/site-use";
+import { BrowserSessionsOwedSites } from "./browser-sessions-owed-sites";
 import type {
   DesktopIdentityAttestation,
   DesktopHybridIdentityAttestation,
@@ -467,6 +469,9 @@ export class BrowserSessionsRegistry {
   private readonly homesAtLastDeparture = new Map<string, readonly string[]>();
   private readonly stopDirectoryChanges: () => void;
   private readonly primaryProfileDeltas: { dispose: () => void };
+  private readonly owedSites = new BrowserSessionsOwedSites();
+  /** The last registry read's machines, to tell which have left. */
+  private listedHostIds: ReadonlySet<string> | null = null;
   private forgetLedgerAckOrder = 0;
   private disposed = false;
   private cachedDeviceLabel: {
@@ -488,6 +493,7 @@ export class BrowserSessionsRegistry {
         return label;
       });
     this.stopDirectoryChanges = deps.directory.subscribe(() => {
+      this.dropSitesOwedToGoneMachines();
       for (const stream of this.streams.values()) stream.retireIfOwnerChanged();
     });
     this.primaryProfileDeltas = deps.jar.onPrimaryProfileDelta(
@@ -523,13 +529,40 @@ export class BrowserSessionsRegistry {
       // against the new identity's registry rather than the old one's cache.
       deps.directory.reset();
       this.signedInUserId = userId;
+      if (departed) {
+        this.owedSites.clear();
+        this.listedHostIds = null;
+      }
       for (const stream of this.streams.values()) stream.notifyBearerRotated();
       if (departed) deps.closeDepartedAccountGuests();
     });
   }
 
   notifySystemResumed(): void {
+    forgetSiteUses();
     for (const stream of this.streams.values()) stream.notifySystemResumed();
+  }
+
+  /** The person forgot `domain`'s saved login: no machine is owed it now. */
+  forgetOwedSite(domain: string): void {
+    this.owedSites.dropSite(removalSiteOf(domain));
+  }
+
+  /** Every machine this process knows of: listed, or held by a stream. */
+  private machineHostIds(): ReadonlySet<string> {
+    return new Set([
+      ...(this.deps.directory.listedHostIds() ?? []),
+      ...[...this.streams.values()].map((stream) => stream.hostId),
+    ]);
+  }
+
+  private dropSitesOwedToGoneMachines(): void {
+    const listed = this.deps.directory.listedHostIds();
+    if (listed === null) return;
+    for (const hostId of this.listedHostIds ?? []) {
+      if (!listed.has(hostId)) this.owedSites.dropHost(hostId);
+    }
+    this.listedHostIds = listed;
   }
 
   open(windowId: string, key: BrowserSessionsStreamKey): void {
@@ -598,6 +631,7 @@ export class BrowserSessionsRegistry {
           ? this.cachedDeviceLabel.value
           : this.deviceLabelPromise,
       () => ++this.forgetLedgerAckOrder,
+      this.owedSites,
       (removal) => {
         for (const candidate of this.streams.values()) {
           candidate.noteUnansweredRemoval(removal);
@@ -742,6 +776,7 @@ export class BrowserSessionsRegistry {
    * streams are never told. Answers how many hosts were told.
    */
   forgetLoginsOnEveryHost(userId: string): number {
+    this.owedSites.clear();
     return this.sendOncePerHost(userId, {
       kind: "forgetLogins",
       hasBinaryPayload: false,
@@ -875,11 +910,15 @@ export class BrowserSessionsRegistry {
    * jar is reported by not being counted.
    *
    * `importedSites` are the registrable domains the import wrote: a host
-   * counts them as just used here.
+   * counts them as just used here. A machine that answers no capture naming
+   * them now is told by a later one.
    */
   async capturePrimaryProfileOnEveryHost(
     importedSites: readonly string[],
   ): Promise<number> {
+    for (const hostId of this.machineHostIds()) {
+      for (const site of importedSites) this.owedSites.add(hostId, site);
+    }
     const streamsByHost = new Map<string, BrowserSessionsStream[]>();
     for (const stream of this.streams.values()) {
       const forHost = streamsByHost.get(stream.hostId);
@@ -889,7 +928,7 @@ export class BrowserSessionsRegistry {
     const captured = await Promise.all(
       [...streamsByHost.values()].map(async (streams) => {
         for (const stream of streams) {
-          const outcome = await stream.capturePrimaryProfileNow(importedSites);
+          const outcome = await stream.capturePrimaryProfileNow();
           // A frame that LEFT is this host's one capture, acked or not - and
           // whether or not it carried a jar: a sibling stream is tried only
           // when nothing was sent, never after a timeout or a failed read
@@ -925,6 +964,7 @@ export class BrowserSessionsRegistry {
       (stream) => stream.primaryProfileReady && stream.isOpenedFor(userId),
     );
     if (streams.length === 0) {
+      this.noteUsedSite(delta, userId, justUsed, new Set());
       this.keepUncarriedRemovals(delta, userId);
       return;
     }
@@ -939,6 +979,7 @@ export class BrowserSessionsRegistry {
     // One id for the delta's removals, the same at every home it reaches.
     const removalId = delta.removedKeys.length > 0 ? randomUUID() : null;
     const named: BrowserPrimaryUnansweredRemoval[] = [];
+    const reached = new Set<string>();
     for (const stream of streams) {
       const carrier = carriers.get(stream.hostId);
       // Until an ack proves authorization, preserve delivery on every ready stream.
@@ -950,8 +991,29 @@ export class BrowserSessionsRegistry {
         justUsed,
       );
       if (sent !== null) named.push(sent);
+      // With the machine away the frame is only held, and may never arrive.
+      if (stream.isHostAttached()) reached.add(stream.hostId);
     }
+    this.noteUsedSite(delta, userId, justUsed, reached);
     for (const sent of named) this.keepUnansweredPrimaryRemoval(sent);
+  }
+
+  /**
+   * A change the person's own use made is owed to every machine `reached`
+   * does not name.
+   */
+  private noteUsedSite(
+    delta: BrowserPrimaryProfileDelta,
+    userId: string,
+    justUsed: boolean,
+    reached: ReadonlySet<string>,
+  ): void {
+    if (!justUsed || userId !== this.signedInUserId) return;
+    const site = removalSiteOf(delta.domain);
+    for (const hostId of this.machineHostIds()) {
+      if (reached.has(hostId)) this.owedSites.drop(hostId, site);
+      else this.owedSites.add(hostId, site);
+    }
   }
 
   /**
@@ -1063,6 +1125,7 @@ class BrowserSessionsStream {
     | null
     | Promise<string | null>;
   private readonly nextForgetLedgerAckOrder: () => number;
+  private readonly owedSites: BrowserSessionsOwedSites;
   /** Tells every stream to the same home, this one too. */
   private readonly onRemovalSent: (removal: SentRemotePartitionRemoval) => void;
   /** What every stream to the same home holds back in its attach, this one's too. */
@@ -1190,10 +1253,8 @@ class BrowserSessionsStream {
   private captureInFlight: Promise<BrowserPrimaryProfileCaptureOutcome> | null =
     null;
   /** The one capture queued behind it, shared by everyone who arrived meanwhile. */
-  private trailingCapture: {
-    readonly importedSites: Set<string>;
-    readonly outcome: Promise<BrowserPrimaryProfileCaptureOutcome>;
-  } | null = null;
+  private trailingCapture: Promise<BrowserPrimaryProfileCaptureOutcome> | null =
+    null;
   /**
    * The account this stream was OPENED for, captured at `start()`.
    *
@@ -1298,6 +1359,7 @@ class BrowserSessionsStream {
     demandOnly: boolean,
     readCachedDeviceLabel: () => string | null | Promise<string | null>,
     nextForgetLedgerAckOrder: () => number,
+    owedSites: BrowserSessionsOwedSites,
     onRemovalSent: (removal: SentRemotePartitionRemoval) => void,
     bufferedRemovalSitesOfHome: (
       userId: string,
@@ -1312,6 +1374,7 @@ class BrowserSessionsStream {
     this.demandOnly = demandOnly;
     this.readCachedDeviceLabel = readCachedDeviceLabel;
     this.nextForgetLedgerAckOrder = nextForgetLedgerAckOrder;
+    this.owedSites = owedSites;
     this.onRemovalSent = onRemovalSent;
     this.bufferedRemovalSitesOfHome = bufferedRemovalSitesOfHome;
     this.onReleaseRequested = onReleaseRequested;
@@ -2087,10 +2150,9 @@ class BrowserSessionsStream {
    * push wait on the capture that waits on the push.
    */
   async captureFinalPrimaryProfile(): Promise<void> {
-    await this.capturePrimaryProfileOnce(
-      { behindBarrierFor: FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS },
-      [],
-    );
+    await this.capturePrimaryProfileOnce({
+      behindBarrierFor: FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS,
+    });
   }
 
   /**
@@ -2115,37 +2177,21 @@ class BrowserSessionsStream {
    * send order alone - see {@link captureAckSlots} for why a timed-out
    * frame's ack cannot be taken for the next frame's.
    */
-  capturePrimaryProfileNow(
-    importedSites: readonly string[],
-  ): Promise<BrowserPrimaryProfileCaptureOutcome> {
-    if (this.captureInFlight === null) return this.startCapture(importedSites);
-    if (this.trailingCapture === null) {
-      const sites = new Set<string>();
-      this.trailingCapture = {
-        importedSites: sites,
-        outcome: this.captureInFlight.then(() => {
-          this.trailingCapture = null;
-          // Through the public path, not `startCapture`: a caller that arrived
-          // in the microtask between the in-flight capture settling and this
-          // continuation may already have started the next one, and this
-          // trailing capture then queues behind it rather than beside it.
-          return this.capturePrimaryProfileNow([...sites]);
-        }),
-      };
-    }
-    for (const site of importedSites) {
-      this.trailingCapture.importedSites.add(site);
-    }
-    return this.trailingCapture.outcome;
+  capturePrimaryProfileNow(): Promise<BrowserPrimaryProfileCaptureOutcome> {
+    if (this.captureInFlight === null) return this.startCapture();
+    this.trailingCapture ??= this.captureInFlight.then(() => {
+      this.trailingCapture = null;
+      // Through the public path, not `startCapture`: a caller that arrived
+      // in the microtask between the in-flight capture settling and this
+      // continuation may already have started the next one, and this
+      // trailing capture then queues behind it rather than beside it.
+      return this.capturePrimaryProfileNow();
+    });
+    return this.trailingCapture;
   }
 
-  private startCapture(
-    importedSites: readonly string[],
-  ): Promise<BrowserPrimaryProfileCaptureOutcome> {
-    const capture = this.capturePrimaryProfileOnce(
-      "now",
-      importedSites,
-    ).finally(() => {
+  private startCapture(): Promise<BrowserPrimaryProfileCaptureOutcome> {
+    const capture = this.capturePrimaryProfileOnce("now").finally(() => {
       this.captureInFlight = null;
     });
     this.captureInFlight = capture;
@@ -2154,7 +2200,6 @@ class BrowserSessionsStream {
 
   private async capturePrimaryProfileOnce(
     ordering: CaptureOrdering,
-    importedSites: readonly string[],
   ): Promise<BrowserPrimaryProfileCaptureOutcome> {
     // A bounded barrier wait is the shutdown budget, and it is ONE deadline
     // for the whole capture: the barrier wait, the jar read AND the ack.
@@ -2186,11 +2231,13 @@ class BrowserSessionsStream {
     // be accepted, or that would quote an id the host no longer holds,
     // leaves the registry free to try a sibling. A frame accepted by the
     // held FIFO owns its ACK slot and must not fall back to another stream.
+    // Before the jar is read, so the read holds every change named.
+    const owed = this.owedSites.owedTo(this.hostId);
     const answer = this.answerCaptureRequest(
       requestId,
       () => this.standingCaptureRequestId === requestId && !expired(),
       ordering,
-      importedSites,
+      [...owed.keys()],
     );
     const sent =
       deadline === null
@@ -2206,6 +2253,7 @@ class BrowserSessionsStream {
     // nothing: whatever the host took, it was not the jar.
     const acked = await this.awaitCaptureAck(requestId, remainingMs());
     if (sent === "sent-no-jar") return "sent-no-jar";
+    if (acked) this.owedSites.answered(this.hostId, owed);
     return acked ? "acked" : "unacked";
   }
 
@@ -2485,12 +2533,7 @@ class BrowserSessionsStream {
         // A one-off request the host is waiting on: answered whatever the
         // standing id does meanwhile - and behind any whole-jar barrier, so
         // the host is never handed a jar mid-import.
-        void this.answerCaptureRequest(
-          frame.requestId,
-          () => true,
-          { behindBarrierFor: null },
-          [],
-        );
+        void this.answerOneOffCapture(frame.requestId);
         return;
       case "primaryProfileCaptureAck":
         if (!this.openedJarAuthorized) return;
@@ -3307,6 +3350,22 @@ class BrowserSessionsStream {
           error: describeLogError(cause),
         });
       });
+  }
+
+  private async answerOneOffCapture(requestId: string): Promise<void> {
+    const owed = this.owedSites.owedTo(this.hostId);
+    const sent = await this.answerCaptureRequest(
+      requestId,
+      () => true,
+      { behindBarrierFor: null },
+      [...owed.keys()],
+    );
+    if (sent !== "sent" || owed.size === 0) return;
+    const acked = await this.awaitCaptureAck(
+      requestId,
+      FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS,
+    );
+    if (acked) this.owedSites.answered(this.hostId, owed);
   }
 
   /**

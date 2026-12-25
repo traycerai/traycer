@@ -403,6 +403,7 @@ vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
     close(): void {}
     closeWindow(): void {}
     send(): void {}
+    forgetOwedSite(): void {}
     forgetLoginsOnEveryHost(): number {
       return 0;
     }

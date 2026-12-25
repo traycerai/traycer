@@ -18,6 +18,14 @@ export function noteSiteUsed(partition: string, url: string): void {
   lastInputAt.set(partition, sites);
 }
 
+/**
+ * Forgets every noted use. For a wake: `performance.now()` stands still while
+ * the computer sleeps on Linux, so a use from before would still count.
+ */
+export function forgetSiteUses(): void {
+  lastInputAt.clear();
+}
+
 /** Whether the person has just used `site`, a registrable domain, there. */
 export function isSiteJustUsed(partition: string, site: string): boolean {
   const at = lastInputAt.get(partition)?.get(site);

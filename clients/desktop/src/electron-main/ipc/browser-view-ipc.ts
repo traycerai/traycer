@@ -1903,6 +1903,7 @@ export function registerBrowserViewIpc(
     if (!primaryJarServes(accountId)) return false;
     const epoch = primaryJarEpoch;
     const revision = await recordForgottenBrowserSite(domain);
+    sessions.forgetOwedSite(domain);
     const cleared = await jarSerializer.runOnDomain(domain, async () => {
       if (primaryJarEpoch !== epoch) return false;
       await clearBrowserSiteEverywhere(domain);

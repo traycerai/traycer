@@ -67,6 +67,7 @@ const fixture = vi.hoisted(() => ({
   releaseConfirmation: null as (() => void) | null,
   /** Frames the handlers asked the jar-plane registry to put on a host. */
   hostFrames: [] as string[],
+  owedSitesForgotten: [] as string[],
   trustedCertificates: [] as string[],
   /**
    * The jar port registration handed the jar-plane registry - the ledgered
@@ -362,6 +363,9 @@ vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
     }
     sendForgetRemotePartitionCookies(): boolean {
       return false;
+    }
+    forgetOwedSite(domain: string): void {
+      fixture.owedSitesForgotten.push(domain);
     }
     forgetLoginsOnEveryHost(): number {
       fixture.hostFrames.push("forgetLogins");
@@ -688,6 +692,7 @@ describe("clear-site IPC jar targeting", () => {
     fixture.deferConfirmations = false;
     fixture.releaseConfirmation = null;
     fixture.hostFrames = [];
+    fixture.owedSitesForgotten = [];
     fixture.trustedCertificates = [];
     fixture.jar = null;
     fixture.captureResult = null;
@@ -791,6 +796,7 @@ describe("clear-site IPC jar targeting", () => {
 
     expect(confirmed).toBe(true);
     expect(fixture.confirmations).toEqual(["Remove this website session?"]);
+    expect(fixture.owedSitesForgotten).toEqual(["example.com"]);
   });
 
   it("forgets only the signed-in account's jar and ledger: another account's sign-ins stay where they are", async () => {
