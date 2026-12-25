@@ -23,6 +23,7 @@ import {
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+import { mapWithConcurrency } from "@/lib/map-with-concurrency";
 import {
   isSkillListOf,
   skillStoreMutationKeys,
@@ -531,10 +532,16 @@ export interface SkillBulkSettleResult {
 }
 
 /**
- * Bulk Accept or Decline across selected waiting skills. Runs reconciliations
- * sequentially so PostgreSQL's per-environment revision update never collides
- * under RepeatableRead, then clears settled waiting entries from cached lists
- * and re-reads.
+ * How many skills are settled side by side. Each write locks its own skill,
+ * and they take turns only at raising the environment's revision, so more at
+ * once would mostly wait there.
+ */
+const SETTLED_AT_ONCE = 6;
+
+/**
+ * Bulk Accept or Decline across selected waiting skills, each skill a write of
+ * its own, so one that is refused leaves the others settled. Then clears
+ * settled waiting entries from cached lists and re-reads.
  */
 export function useSkillBulkSettle(
   environmentId: string,
@@ -585,7 +592,8 @@ export function useSkillBulkSettle(
           let stale = 0;
           let failed = 0;
           let firstError: Error | null = null;
-          for (const { skill, settlement } of items) {
+          await mapWithConcurrency(items, SETTLED_AT_ONCE, async (item) => {
+            const { skill, settlement } = item;
             const accept = settlement.choice === "accept";
             const replaced = skill.waiting.map((waiting) => waiting.version);
             const operation = {
@@ -621,7 +629,7 @@ export function useSkillBulkSettle(
                 firstError =
                   error instanceof Error ? error : new Error(String(error));
             }
-          }
+          });
           return {
             choice: input.choice,
             total: items.flatMap(({ skill }) => skill.waiting).length,
