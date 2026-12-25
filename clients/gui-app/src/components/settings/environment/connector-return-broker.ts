@@ -112,6 +112,14 @@ interface GithubTarget {
   readonly connected: ((choice: GithubChoice) => void) | null;
 }
 
+/** One server of an environment that may hold several: its page is told which. */
+export interface DiscordStart {
+  /** The server to install in again. Null: the person picks one. */
+  readonly install: ConnectorServiceActionSnapshot["install"];
+  /** The bot that the install completes, by its row and its name for the page. */
+  readonly bot: { readonly waitingId: string; readonly botName: string } | null;
+}
+
 /** How an attempt ended that no line explains. */
 export type ReturnEnd = "connected" | "cancelled" | "awaiting_approval";
 
@@ -137,6 +145,7 @@ export interface ConnectorPress {
         person?: boolean;
         /** The bot whose wait ends if the person cancels on Slack's page. */
         waitingBot?: string;
+        discord?: DiscordStart;
       }
     | { kind: "custom"; serverId: string; updatedAt: string };
   /** Told once, while the page that pressed is still there. */
@@ -150,6 +159,7 @@ type Origin =
       readonly catalogueId: string;
       readonly reconnect: boolean;
       readonly person: boolean;
+      readonly discord: DiscordStart | null;
     }
   | { readonly kind: "custom"; readonly serverId: string }
   | {
@@ -169,6 +179,7 @@ function pressedOrigin(target: ConnectorPress["target"]): Origin {
         catalogueId: target.row.catalogueId,
         reconnect: target.reconnect === true,
         person: target.person === true,
+        discord: target.discord ?? null,
       };
   }
 }
@@ -211,6 +222,8 @@ export interface ReturnView {
   readonly workspace: string | null;
   /** Whether the open browser trip asks for the bot's approval. */
   readonly asksForEvents: boolean;
+  /** The Discord row that the trip completes. Null for one nobody remembers. */
+  readonly discordWaitingId: string | null;
 }
 
 type Attempt = ConnectorAttemptRecord;
@@ -413,6 +426,7 @@ function savedOrigin(selection: Attempt["selection"]): Origin {
         reconnect:
           part !== "tools" && part !== "person" && offer.events === "connected",
         person: part === "person",
+        discord: null,
       };
 }
 
@@ -619,6 +633,21 @@ function requireCustomServer(
     throw new SetupRefusal("github_connect_required", null);
 }
 
+function discordSelection(
+  row: EnvironmentConnectorSummary,
+  { install, bot }: DiscordStart,
+  admission: ConnectorReturnAdmission,
+): ConnectorReturnSelection {
+  // An older service would connect the new server in the first one's place.
+  if (!admission.discordBots)
+    throw new SetupRefusal("connector_return_unavailable", null);
+  return {
+    ...selectedPart(row, false),
+    actionSnapshot: { ...row.actionSnapshot, install },
+    ...(bot === null ? {} : { discord: bot }),
+  };
+}
+
 async function selectStart(
   target: Exclude<ConnectorPress["target"], GithubTarget>,
   admission: ConnectorReturnAdmission,
@@ -641,6 +670,8 @@ async function selectStart(
     row = await createToolsRow({ cloud, environmentId, row, current });
     if (!current()) throw new SetupRefusal("revision_conflict", null);
   }
+  if (target.discord !== undefined)
+    return discordSelection(row, target.discord, admission);
   const selection: ConnectorReturnSelection =
     target.person === true
       ? { ...selectedPart(row, false), part: "person" }
@@ -701,12 +732,18 @@ async function freshTarget(input: {
   );
   if (row === undefined) throw new SetupRefusal("revision_conflict", null);
   if (origin.kind === "service") {
-    const { person, reconnect } = origin;
+    const { discord, person, reconnect } = origin;
     return !reconnect &&
       !person &&
       connectorServiceConnection(row) === "connected"
       ? null
-      : { kind: "service", row, reconnect, person };
+      : {
+          kind: "service",
+          row,
+          reconnect,
+          person,
+          ...(discord === null ? {} : { discord }),
+        };
   }
   if (!("github" in row))
     throw new SetupRefusal("connector_return_unavailable", null);
@@ -721,6 +758,14 @@ function matchesCommittedInstall(
   row: EnvironmentConnectorSummary,
   expected: ConnectorServiceActionSnapshot["install"],
 ): boolean {
+  // An environment may hold several Discord servers, and its row names one.
+  if (row.catalogueId === "discord")
+    return (
+      row.events?.installs.some(
+        (install) =>
+          install.status === "connected" && install.id === expected?.installKey,
+      ) === true
+    );
   const observed = row.actionSnapshot.install;
   if (
     !expected ||
@@ -945,6 +990,10 @@ class Connection {
       line: null,
       workspace: null,
       asksForEvents: false,
+      discordWaitingId:
+        subject.origin.kind === "service"
+          ? (subject.origin.discord?.bot?.waitingId ?? null)
+          : null,
     };
   }
   /** The trip's return link always names its first attempt. */
@@ -1319,6 +1368,7 @@ class Connection {
       continueTo,
       githubLinkId: _bound,
       botChatId: _waiting,
+      discord: _bot,
       ...saved
     } = selection;
     this.askedForEvents =
