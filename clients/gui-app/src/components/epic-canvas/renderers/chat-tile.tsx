@@ -7024,6 +7024,8 @@ function useChatTileSessionViewModel(
         messageFiles(content).length === 0
           ? deliver(NO_FILES)
           : supplyChatFiles(content, takeWritePress()).then((outcome) => {
+              // A closed tile gave the message back to the composer meanwhile.
+              if (!evictedSend.holds(send)) return false;
               const files = suppliedOrTold(outcome, "message");
               return files !== null && deliver(files);
             });
