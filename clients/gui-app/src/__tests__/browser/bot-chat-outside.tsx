@@ -503,7 +503,8 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
     if (ASK_STATE === "waiting" && request.op === "slack-app.connect") {
       return new Promise(() => undefined);
     }
-    return Promise.resolve(DISCORD.answer(request) ?? answer(request));
+    const discord = SERVICE === "discord" ? DISCORD.answer(request) : null;
+    return Promise.resolve(discord ?? answer(request));
   }
 }
 
