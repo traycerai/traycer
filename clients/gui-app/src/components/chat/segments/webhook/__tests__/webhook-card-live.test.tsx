@@ -80,7 +80,7 @@ describe("WebhookCardLive, asking", () => {
 
   it("still asks for always on Try again after Always allow", async () => {
     const user = userEvent.setup();
-    server.failures["webhooks.create"] = { kind: "not_found" };
+    server.failures["webhooks.create"] = { kind: "invalid" };
     mount({});
 
     await user.click(button("Always allow"));
@@ -100,7 +100,7 @@ describe("WebhookCardLive, asking", () => {
     const user = userEvent.setup();
     const gate = hold();
     server.holds["webhooks.create"] = gate.held;
-    server.failures["webhooks.create"] = { kind: "not_found" };
+    server.failures["webhooks.create"] = { kind: "invalid" };
     mount({});
 
     const alwaysAllow = button("Always allow");
@@ -143,7 +143,7 @@ describe("WebhookCardLive, asking", () => {
       failure: { kind: "unavailable" },
       said: "Couldn’t add the webhook · no connection",
     },
-    { failure: { kind: "not_found" }, said: "Couldn’t add the webhook" },
+    { failure: { kind: "invalid" }, said: "Couldn’t add the webhook" },
   ])(
     "says $said for $failure.kind and adds the same one on Try again",
     async ({ failure, said }) => {
@@ -171,9 +171,29 @@ describe("WebhookCardLive, asking", () => {
     },
   );
 
+  it("reads Removed, with no Try again, for an add the server has ended", async () => {
+    const user = userEvent.setup();
+    server.failures["webhooks.create"] = { kind: "unavailable" };
+    mount({});
+    await user.click(button("Allow"));
+    await screen.findByText("Couldn’t add the webhook · no connection");
+
+    // The card doesn't wait for the list to say so.
+    server.holds["webhooks.list"] = hold().held;
+    server.failures["webhooks.create"] = { kind: "not_found" };
+    await user.click(button("Try again"));
+
+    expect(await screen.findByText("Removed")).toBeTruthy();
+    expect(
+      screen.getByRole("region", { name: "Webhook removed: Alerts" }),
+    ).toBeTruthy();
+    expect(maybeButton("Try again")).toBeNull();
+    expect(writes().filter((write) => "action" in write)).toEqual([]);
+  });
+
   it("drops its own failure once the computer says it was added", async () => {
     const user = userEvent.setup();
-    server.failures["webhooks.create"] = { kind: "not_found" };
+    server.failures["webhooks.create"] = { kind: "invalid" };
     server.holds["webhooks.list"] = hold().held;
     const view = mount({});
     await user.click(button("Allow"));

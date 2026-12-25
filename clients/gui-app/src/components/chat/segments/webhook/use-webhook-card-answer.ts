@@ -7,7 +7,10 @@ import type {
 import type { ChatTriggerProposalRequest } from "@traycer/protocol/host/chat/trigger-proposal";
 import { webhookOutcomeOf } from "@/components/task-bots/bot-triggers/webhook/use-webhook-actions";
 import { webhookFailure } from "@/components/task-bots/bot-triggers/webhook/webhook-status";
-import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import {
+  isBotConnectorNotFound,
+  useBotConnectorViewer,
+} from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useBotWebhookWriteMutation } from "@/hooks/bot-connectors/use-bot-webhooks";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostMutation } from "@/hooks/host/use-host-query";
@@ -23,6 +26,7 @@ interface Given {
   readonly over: string;
   readonly stamp: WebhookStamp;
   readonly failure: string | null;
+  readonly gone: boolean;
 }
 
 export interface WebhookCardAnswer {
@@ -32,6 +36,11 @@ export interface WebhookCardAnswer {
   readonly sending: Answer | null;
   /** Why the last answer changed nothing, on a card that still asks. */
   readonly failure: string | null;
+  /**
+   * Whether the server ended this webhook: an add nobody finished within an
+   * hour, or one removed since. Its id adds nothing any more.
+   */
+  readonly gone: boolean;
   /**
    * Whether this card's computer takes an answer at all: an older one has no
    * way to be told, and one behind a published copy can't be reached, so
@@ -97,7 +106,7 @@ export function useWebhookCardAnswer(input: {
     const release = slot.take(kind);
     if (release === null) return;
     void send()
-      .then((next) => ({ stamp: next, failure: null }), failed)
+      .then((next) => ({ stamp: next, failure: null, gone: false }), failed)
       .then((next) => {
         setGiven({ over, ...next });
         release();
@@ -132,6 +141,7 @@ export function useWebhookCardAnswer(input: {
         : drawn,
     sending: slot.holder,
     failure: slot.holder === null ? (current?.failure ?? null) : null,
+    gone: current?.gone ?? false,
     settles,
     settling: telling,
     tellSettled,
@@ -158,14 +168,18 @@ export function useWebhookCardAnswer(input: {
           });
           return settled();
         },
-        (error) => ({
-          stamp: {
-            ...stamp,
-            state: "failed",
-            reason: isOutage(error) ? "no connection" : null,
-          },
-          failure: null,
-        }),
+        (error) => {
+          const gone = isBotConnectorNotFound(error);
+          return {
+            stamp: {
+              ...stamp,
+              state: gone ? "done" : "failed",
+              reason: isOutage(error) ? "no connection" : null,
+            },
+            failure: null,
+            gone,
+          };
+        },
       );
     },
     resume: ({ updatedAt }) =>
@@ -181,6 +195,7 @@ export function useWebhookCardAnswer(input: {
         (error) => ({
           stamp,
           failure: webhookFailure("Couldn’t resume", isOutage(error)),
+          gone: false,
         }),
       ),
     dismiss: () =>
@@ -191,7 +206,7 @@ export function useWebhookCardAnswer(input: {
           if (answer.kind !== "webhook") throw new Error("Not dismissed");
           return answer.webhook;
         },
-        () => ({ stamp, failure: "Couldn’t dismiss" }),
+        () => ({ stamp, failure: "Couldn’t dismiss", gone: false }),
       ),
   };
 }

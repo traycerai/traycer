@@ -286,6 +286,19 @@ const CARDS: ReadonlyArray<readonly [string, ContentBlock]> = [
   ],
 ];
 
+function sentTo(receiverAgentId: string): ContentBlock {
+  return {
+    ...call("handed-over", AT),
+    toolName: "mcp__traycer_a2a__traycer_send_message",
+    agentMessageSend: {
+      receiverAgentId,
+      message: "Look into it.",
+      responseId: null,
+      expectReply: false,
+    },
+  };
+}
+
 describe("a webhook's request that stays in full", () => {
   it.each<{ readonly holds: string; readonly scene: Scene }>([
     {
@@ -335,6 +348,29 @@ describe("a webhook's request that stays in full", () => {
       holds,
       scene: oneTurn([WORDS, block]),
     })),
+    {
+      holds: "a command it started that still runs",
+      scene: oneTurn([
+        {
+          ...call("shell", AT),
+          toolName: "Bash",
+          status: "streaming",
+          backgroundTask: true,
+        },
+        WORDS,
+      ]),
+    },
+    {
+      holds: "a message to a worker",
+      scene: oneTurn([sentTo("worker-9"), WORDS]),
+    },
+    {
+      holds: "a message to the person that did not reach them",
+      scene: oneTurn([
+        { ...reply("lost", AT, null), status: "errored", error: "No app." },
+        WORDS,
+      ]),
+    },
     {
       holds: "a person's message steered in after it",
       scene: {
@@ -399,6 +435,23 @@ describe("a webhook's request that stays in full", () => {
     );
 
     expect(heads(drawn)).toEqual([]);
+  });
+
+  it("folds when the bot wrote to a worker before it came", () => {
+    const later = alert("r2", AT + 1, "Queue");
+    const drawn = draw(
+      {
+        messages: [
+          requestRow(REQUEST),
+          requestRow(later),
+          turn("t1", AT, [sentTo("worker-9"), steer("r2", AT + 1), WORDS]),
+        ],
+        events: PLAIN.events,
+      },
+      [],
+    );
+
+    expect(heads(drawn).map((head) => head.events)).toEqual([["r2"]]);
   });
 
   it("folds with a person's message steered in before it", () => {
