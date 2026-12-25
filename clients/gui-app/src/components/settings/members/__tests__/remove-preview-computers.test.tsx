@@ -20,6 +20,7 @@ import type { TeamComputerReleaseResult } from "@traycer-clients/shared/host-cli
 import { dashboardRunnerHost } from "@/components/settings/host-scope/__tests__/host-access-test-support";
 import { MembersView } from "@/components/settings/members/members-view";
 import type { MembersListMember } from "@/components/settings/members/types";
+import { environmentQueryKeys } from "@/lib/query-keys";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -37,6 +38,7 @@ vi.mock("@/lib/host/local-admission-invalidation", () => ({
 afterEach(() => {
   cleanup();
   resetTeamPageHarness();
+  onRemove.mockClear();
   useAuthStore.setState({ contextMetadata: null });
 });
 
@@ -94,9 +96,13 @@ function capabilities(asked: {
 
 const ON = capabilities({ environmentSecretsReachComputers: true });
 
+const onRemove = vi.fn(() => Promise.resolve({ outcome: "removed" as const }));
+
 function mountView(options: {
-  readonly capabilities: EnvironmentTransportAnswer;
-  readonly preview: () => object;
+  readonly capabilities:
+    | EnvironmentTransportAnswer
+    | Promise<EnvironmentTransportAnswer>;
+  readonly preview: () => object | Promise<object>;
 }): TeamPageHarness {
   const harness = mountTeamPage(
     { kind: "host" },
@@ -110,8 +116,8 @@ function mountView(options: {
     },
   );
   harness.cloudResponses.set(CAPABILITIES, () => options.capabilities);
-  harness.cloudResponses.set(PREVIEW, () =>
-    authnAnswer(200, { sandboxesToRekey: 0, ...options.preview() }),
+  harness.cloudResponses.set(PREVIEW, async () =>
+    authnAnswer(200, { sandboxesToRekey: 0, ...(await options.preview()) }),
   );
   // A claim is this person's own write, so it needs them signed in.
   useAuthStore.setState({
@@ -134,7 +140,7 @@ function mountView(options: {
           onRetryMembers={() => undefined}
           onInvite={() => Promise.resolve({ outcome: "sent", seatDelta: null })}
           onSetRole={() => Promise.resolve({ outcome: "changed" })}
-          onRemove={() => Promise.resolve({ outcome: "removed" })}
+          onRemove={onRemove}
           invitePending={false}
           setRolePending={false}
           removePending={false}
@@ -222,6 +228,58 @@ describe("the computers in a removal's preview", () => {
     },
   );
 
+  it.each([
+    {
+      case: "lists the computers",
+      answer: ON,
+      labels: [
+        "Priya's work now",
+        "Shared sign-ins",
+        "Computers Priya gave",
+        "Can't be recalled",
+      ],
+    },
+    {
+      case: "reads as today",
+      answer: authnAnswer(500, { code: "unavailable", error: "down" }),
+      labels: TODAY.map(([label]) => label),
+    },
+  ])(
+    "keeps Remove off until the switch's own read settles, then $case",
+    async ({ answer, labels }) => {
+      const reading = Promise.withResolvers<EnvironmentTransportAnswer>();
+      const harness = mountView({
+        capabilities: reading.promise,
+        preview: () => computersPart([STUDIO], ["DATABASE_URL"], [LAPTOP]),
+      });
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: "Remove" }));
+      // The preview is in; the switch's answer is the one read still out.
+      await waitFor(() => {
+        expect(
+          harness.queryClient.getQueryState(
+            environmentQueryKeys.removalPreview(
+              "env-a",
+              "u-priya",
+              TEAM_TEST_VIEWER,
+            ),
+          )?.status,
+        ).toBe("success");
+      });
+      const remove = screen.getByTestId<HTMLButtonElement>(
+        "members-remove-confirm",
+      );
+      expect(remove.disabled).toBe(true);
+      expect(screen.queryByTestId("members-remove-preview-table")).toBeNull();
+
+      reading.resolve(answer);
+      const table = await screen.findByTestId("members-remove-preview-table");
+      expect(rows(table).map(([label]) => label)).toEqual(labels);
+      expect(remove.disabled).toBe(false);
+    },
+  );
+
   it("lists the computers this person gave and the ones no giver is known for", async () => {
     const harness = mountView({
       capabilities: ON,
@@ -268,17 +326,36 @@ describe("the computers in a removal's preview", () => {
     ]);
   });
 
+  it("lists the ones no giver is known for when this person gave none", async () => {
+    const harness = mountView({
+      capabilities: ON,
+      preview: () => computersPart([], [], [LAPTOP]),
+    });
+    const table = await openRemove(harness, userEvent.setup());
+    expect(rows(table)[2]).toEqual([
+      "Computers Priya gave",
+      "None.Not known who gave theseLaptopClaim this computer" +
+        "They stay with Acme and keep getting its secrets until someone claims them.",
+    ]);
+  });
+
   it("claims a computer from the row and reads the list again", async () => {
     const user = userEvent.setup();
     let given = [STUDIO];
+    let reread: Promise<void> = Promise.resolve();
+    const again = Promise.withResolvers<void>();
     const harness = mountView({
       capabilities: ON,
-      preview: () => computersPart(given, [], [LAPTOP]),
+      preview: async () => {
+        await reread;
+        return computersPart(given, [], [LAPTOP]);
+      },
     });
     const release = vi
       .spyOn(harness.auth, "releaseTeamComputer")
       .mockImplementation((): Promise<TeamComputerReleaseResult> => {
         given = [];
+        reread = again.promise;
         return Promise.resolve({ kind: "ok" });
       });
     const table = await openRemove(harness, user);
@@ -302,14 +379,26 @@ describe("the computers in a removal's preview", () => {
       expect(
         screen.queryByRole("dialog", { name: "Claim Studio?" }),
       ).toBeNull();
+    });
+    // Still listed until the list is read again, and not to be claimed twice.
+    const claims = (): readonly boolean[] =>
+      within(table)
+        .getAllByRole<HTMLButtonElement>("button", {
+          name: "Claim this computer",
+        })
+        .map((button) => button.disabled);
+    expect(claims()).toEqual([true, true]);
+    again.resolve();
+    await waitFor(() => {
       expect(within(table).queryByText("Studio")).toBeNull();
     });
+    expect(claims()).toEqual([false]);
     expect(release.mock.calls).toEqual([["host-studio", "env-a"]]);
     expect(within(table).getByText("Laptop")).toBeTruthy();
     // The removal is still being asked about: a claim removes nobody.
-    expect(screen.getByTestId("members-remove-confirm").textContent).toBe(
-      "Remove Priya",
-    );
+    expect(onRemove).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId("members-remove-confirm"));
+    expect(onRemove.mock.calls).toEqual([[{ userId: "u-priya" }]]);
   });
 
   it("keeps the computer and says why when its claim is refused", async () => {

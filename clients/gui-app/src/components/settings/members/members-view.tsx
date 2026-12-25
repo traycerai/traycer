@@ -50,7 +50,7 @@ import type {
 import { DashboardLinkButton } from "@/components/settings/host-scope/dashboard-link-button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { useEnvironmentSecretsReachComputers } from "@/hooks/environment/team/use-environment-secret-access";
+import { useEnvironmentSecretsReachComputersOnceRead } from "@/hooks/environment/team/use-environment-secret-access";
 import { useEnvironmentMembersRemovalPreviewQuery } from "@/hooks/environment/use-environment-members-removal-preview-query";
 import {
   useTeamComputerWorkNow,
@@ -99,21 +99,27 @@ function announceRemoval(removed: PendingRemove, teamName: string): void {
 
 /**
  * The removal confirm's preview from authn's read joined with the team
- * computer's count: the answer once both are in (while no re-read after a
+ * computer's count and with whether secrets reach computers (null while that is
+ * still being read): the answer once all are in (while no re-read after a
  * failure is in flight), the failure once authn's read is refused, and
  * loading otherwise, so the work row never says no count while one is still
- * being made. Never an answer read for another member.
+ * being made, and Remove never comes on before the computers are listed. Never
+ * an answer read for another member.
  */
 function previewState(
   query: UseQueryResult<ConfigurationRemovalPreview, HostRpcError>,
   workNow: TeamComputerWorkNow,
   hostLabel: (hostId: string) => string | null,
-  secretsReachComputers: boolean,
+  secretsReachComputers: boolean | null,
 ): PreviewState<RemovePreviewModel> {
   if (query.isError) {
     return query.isFetching ? { status: "loading" } : { status: "failed" };
   }
-  if (query.data === undefined || workNow.status === "pending") {
+  if (
+    query.data === undefined ||
+    workNow.status === "pending" ||
+    secretsReachComputers === null
+  ) {
     return { status: "loading" };
   }
   return {
@@ -354,7 +360,7 @@ export function MembersView(props: {
     removeQuery,
     workNow,
     hostLabel,
-    useEnvironmentSecretsReachComputers(environmentId),
+    useEnvironmentSecretsReachComputersOnceRead(environmentId),
   );
 
   const membersReady = membersRead === "ready";

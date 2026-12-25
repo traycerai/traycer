@@ -1,3 +1,4 @@
+import { useIsFetching } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import type {
   ConfigurationRemovalComputer,
@@ -11,6 +12,7 @@ import {
 import { TeamComputerClaimDialog } from "@/components/settings/team/team-computer-claim-dialog";
 import { Button } from "@/components/ui/button";
 import { useTeamComputerClaim } from "@/hooks/auth/use-team-computers";
+import { environmentQueryKeys } from "@/lib/query-keys";
 
 /**
  * The computers a removal leaves with the team: the ones this person gave,
@@ -26,6 +28,11 @@ export function RemovalComputers(props: {
   const [claiming, setClaiming] = useState<ConfigurationRemovalComputer | null>(
     null,
   );
+  // A claimed computer stays listed until the preview is read again.
+  const rereading = useIsFetching({
+    queryKey: environmentQueryKeys.removalPreviews(props.environmentId),
+  });
+  const busy = claim.isPending || rereading > 0;
   const openClaim = (computer: ConfigurationRemovalComputer): void => {
     claim.reset();
     setClaiming(computer);
@@ -38,7 +45,7 @@ export function RemovalComputers(props: {
         <ComputerList
           label={undefined}
           computers={given}
-          busy={claim.isPending}
+          busy={busy}
           onClaim={openClaim}
         />
       )}
@@ -50,7 +57,7 @@ export function RemovalComputers(props: {
           <ComputerList
             label={GIVER_UNKNOWN_LABEL}
             computers={giverUnknown}
-            busy={claim.isPending}
+            busy={busy}
             onClaim={openClaim}
           />
         </>
