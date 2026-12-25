@@ -35,6 +35,8 @@ import {
   useEpicRouteSynchronization,
 } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
 import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
+import { markChatLinkRequest } from "@/lib/chat-link-requests";
+import { chatLinkMissingToast } from "@/lib/toast/channels";
 import {
   forgetChatCreatedHere,
   noteChatCreatedHere,
@@ -162,6 +164,10 @@ interface TestState {
   chatRecordListFailed: boolean;
   /** Whether the `useCloudChatList` mock has answered (`isSuccess`) yet. */
   cloudChatListAnswered: boolean;
+  /** Whether the `useCloudChatList` mock is reading the list again. */
+  cloudChatListFetching: boolean;
+  /** When the `useCloudChatList` mock's list was read. */
+  cloudChatListReadAt: number;
   /** Whether the `useCloudChatList` mock failed with a transport error. */
   cloudChatListFailed: boolean;
   /** What `useEpicSnapshotLoaded` answers. */
@@ -236,6 +242,8 @@ const testState = vi.hoisted<TestState>(() => ({
   chatRecordListAuthoritative: true,
   chatRecordListFailed: false,
   cloudChatListAnswered: true,
+  cloudChatListFetching: false,
+  cloudChatListReadAt: 1_000,
   cloudChatListFailed: false,
   snapshotLoaded: true,
   refetchCloudChats: vi.fn(() => Promise.resolve()),
@@ -574,11 +582,13 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
       // A stub omitting this answers `undefined`, which that predicate reads
       // as disabled - the gate would then be open in every test whatever the
       // other flags said.
-      isEnabled: true,
+      isEnabled: testState.cloudAuthorized,
       isSuccess: testState.cloudChatListAnswered,
       isError: testState.cloudChatListFailed,
       isPending: !testState.cloudChatListAnswered,
-      isFetching: false,
+      isFetching: testState.cloudChatListFetching,
+      dataUpdatedAt: testState.cloudChatListReadAt,
+      errorUpdatedAt: 0,
       error: testState.cloudChatListFailed ? { code: "E_TRANSPORT" } : null,
       refetch: testState.refetchCloudChats,
     }),
@@ -701,6 +711,8 @@ function resetStores(): void {
   testState.chatRecordListAuthoritative = true;
   testState.chatRecordListFailed = false;
   testState.cloudChatListAnswered = true;
+  testState.cloudChatListFetching = false;
+  testState.cloudChatListReadAt = 1_000;
   testState.cloudChatListFailed = false;
   testState.snapshotLoaded = true;
   testState.refetchCloudChats.mockClear();
@@ -3057,6 +3069,190 @@ describe("useEpicRouteSynchronization", () => {
               ownerHostId: "owner-host",
             },
           ]);
+        });
+      });
+    });
+
+    describe("a request for a chat, as an Open in Traycer link makes", () => {
+      function chatRequest(tabId: string, chatId: string) {
+        return {
+          ...routeIntent(tabId, undefined, undefined),
+          focusArtifactId: chatId,
+          focusedAt: 905,
+        };
+      }
+
+      it("opens a collaborator's thread over what the task already shows", async () => {
+        await withRealCanvas("Shared task", async ({ store, tabId, mount }) => {
+          testState.useRealResolver = true;
+          testState.records = [landingRecord("chat-own", "chat")];
+          testState.nodeRecency = { "chat-own": 100 };
+          testState.cloudCollaboratorChatIds = new Set(["theirs-1"]);
+          testState.cloudChatParents = { "theirs-1": "their-bot" };
+          testState.hostDirectory = { "owner-host": REACHABLE_OWNER };
+          store
+            .getState()
+            .openTileInTab(tabId, specTile("spec-1", "s", "Spec"));
+
+          mount(chatRequest(tabId, "theirs-1"));
+
+          await waitFor(() => {
+            expect(openedTileRefs()).toMatchObject([
+              { id: "theirs-1", type: "chat", hostId: "owner-host" },
+            ]);
+          });
+        });
+      });
+
+      it("waits for the cloud list, then opens the published copy of an owner that is not listed", async () => {
+        await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+          testState.useRealResolver = true;
+          testState.cloudChatListAnswered = false;
+          const hook = mount(chatRequest(tabId, "theirs-1"));
+          expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
+
+          testState.cloudChatListAnswered = true;
+          testState.cloudCollaboratorChatIds = new Set([
+            "theirs-2",
+            "theirs-1",
+          ]);
+          hook.rerender(chatRequest(tabId, "theirs-1"));
+
+          await waitFor(() => {
+            expect(openedTileRefs()).toMatchObject([
+              {
+                id: `published-chat:${EPIC_ID}:collaborator-1:theirs-1`,
+                ownerHostId: "owner-host",
+              },
+            ]);
+          });
+        });
+      });
+
+      it("tells the person once when no list holds the chat, and only for a link", async () => {
+        const told = vi.spyOn(chatLinkMissingToast, "info");
+        try {
+          await withRealCanvas("Shared task", ({ tabId, mount }) => {
+            testState.useRealResolver = true;
+            testState.cloudCollaboratorChatIds = new Set(["theirs-1"]);
+            const request = chatRequest(tabId, "nowhere");
+            const hook = mount(request);
+            expect(told).not.toHaveBeenCalled();
+
+            markChatLinkRequest({
+              epicId: EPIC_ID,
+              chatId: "nowhere",
+              focusedAt: request.focusedAt + 1,
+            });
+            testState.cloudChatListAnswered = false;
+            const pressed = { ...request, focusedAt: request.focusedAt + 1 };
+            hook.rerender(pressed);
+            expect(told).not.toHaveBeenCalled();
+
+            testState.cloudChatListAnswered = true;
+            hook.rerender({ ...pressed });
+            hook.rerender({ ...pressed });
+            expect(told).toHaveBeenCalledTimes(1);
+            expect(openedTileRefs()).toEqual([]);
+          });
+        } finally {
+          told.mockRestore();
+        }
+      });
+
+      it("says nothing while the sign-in is unconfirmed, and opens the chat once it is", async () => {
+        const told = vi.spyOn(chatLinkMissingToast, "info");
+        try {
+          await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+            testState.useRealResolver = true;
+            testState.hostDirectory = { "owner-host": REACHABLE_OWNER };
+            testState.cloudAuthorized = false;
+            testState.cloudChatListAnswered = false;
+            const request = chatRequest(tabId, "theirs-1");
+            markChatLinkRequest({
+              epicId: EPIC_ID,
+              chatId: "theirs-1",
+              focusedAt: request.focusedAt,
+            });
+            const hook = mount(request);
+            expect(told).not.toHaveBeenCalled();
+
+            testState.cloudAuthorized = true;
+            testState.cloudChatListAnswered = true;
+            testState.cloudCollaboratorChatIds = new Set(["theirs-1"]);
+            hook.rerender({ ...request });
+
+            await waitFor(() => {
+              expect(openedTileRefs()).toMatchObject([
+                { id: "theirs-1", type: "chat", hostId: "owner-host" },
+              ]);
+            });
+            expect(told).not.toHaveBeenCalled();
+          });
+        } finally {
+          told.mockRestore();
+        }
+      });
+
+      it.each([
+        ["opens a chat made since", ["theirs-1", "theirs-2"], ["theirs-2"], 0],
+        ["tells the person when it is still missing", ["theirs-1"], [], 1],
+      ])(
+        "reads a list older than the link again, once, and %s",
+        async (_label, listed, openedIds, tellings) => {
+          const told = vi.spyOn(chatLinkMissingToast, "info");
+          try {
+            await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+              testState.useRealResolver = true;
+              testState.hostDirectory = { "owner-host": REACHABLE_OWNER };
+              testState.cloudCollaboratorChatIds = new Set(["theirs-1"]);
+              const request = chatRequest(tabId, "theirs-2");
+              testState.cloudChatListReadAt = request.focusedAt - 1;
+              markChatLinkRequest({
+                epicId: EPIC_ID,
+                chatId: "theirs-2",
+                focusedAt: request.focusedAt,
+              });
+              const hook = mount(request);
+              hook.rerender({ ...request });
+              expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
+              testState.cloudChatListFetching = true;
+              hook.rerender({ ...request });
+              expect(told).not.toHaveBeenCalled();
+
+              testState.cloudChatListFetching = false;
+              testState.cloudChatListReadAt = request.focusedAt + 1;
+              testState.cloudCollaboratorChatIds = new Set(listed);
+              hook.rerender({ ...request });
+
+              await waitFor(() => {
+                expect(openedTileRefs().map((ref) => ref.id)).toEqual(
+                  openedIds,
+                );
+                expect(told).toHaveBeenCalledTimes(tellings);
+              });
+              expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
+            });
+          } finally {
+            told.mockRestore();
+          }
+        },
+      );
+
+      it("opens the viewer's own record of the chat rather than a cloud row of the same id", async () => {
+        await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+          testState.useRealResolver = true;
+          testState.records = [landingRecord("chat-own", "chat")];
+          testState.cloudCollaboratorChatIds = new Set(["chat-own"]);
+          testState.hostDirectory = { "owner-host": REACHABLE_OWNER };
+
+          mount(chatRequest(tabId, "chat-own"));
+
+          await waitFor(() => {
+            expect(openedTileRefs()).toMatchObject([
+              { id: "chat-own", type: "chat", hostId: "host-1" },
+            ]);
+          });
         });
       });
     });
