@@ -1,4 +1,5 @@
 import { act, render, screen } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { QueryClient } from "@tanstack/react-query";
 import { createElement, Fragment, type ReactNode } from "react";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -29,6 +30,10 @@ import {
 import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type {
+  ChatService,
+  ChatServiceWrite,
+} from "@traycer/protocol/environment/connector-chat-services";
+import type {
   BotChannelProvider,
   BotChannelWrite,
   ConnectorBindingDetails,
@@ -47,7 +52,6 @@ import {
 } from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import { MarkTask } from "@/components/task-bots/__tests__/mark-task";
 import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
-import type { BotChannelConnectOptions } from "@/components/task-bots/bot-channels/slack-app-channel";
 import {
   sameSignIn,
   type BotConnectorSettingsClient,
@@ -244,6 +248,8 @@ interface ServerState extends PlacesState {
   channelUpdateGate: Promise<void> | null;
   /** Holds each bindings.update until its answer is released. */
   bindingUpdateGate: Promise<void> | null;
+  /** Holds each bindings.create until it settles. */
+  bindingCreateGate: Promise<void> | null;
   /** Holds each audience save until it settles. */
   audienceUpdateGate: Promise<void> | null;
   /** When set, the bindings read lists only the rows of this install. */
@@ -308,6 +314,13 @@ interface ServerState extends PlacesState {
   onSlackAppDisconnect:
     | ((installKey: string) => SlackAppState | BotConnectorSettingsResult)
     | null;
+  /** What `chat-services.list` answers. Null: a server without the route. */
+  chatServices: readonly ChatService[] | null;
+  chatServicesGate: Promise<void> | null;
+  /** Fails each chat-services.update with this. */
+  chatServiceUpdateFailure: BotConnectorSettingsFailure | null;
+  /** Runs for each chat-services.update and names the page to open, if any. */
+  onChatServiceUpdate: ((write: ChatServiceWrite) => string | null) | null;
 }
 
 /**
@@ -1104,6 +1117,49 @@ function answerSlackApp(
   };
 }
 
+/** A Slack that has nothing to say beyond the channel list. */
+export function slackService(overrides: Partial<ChatService>): ChatService {
+  return {
+    provider: "slack",
+    account: "Acme",
+    reconnect: false,
+    whoCanConnect: null,
+    organisationWide: false,
+    waiting: null,
+    permissions: null,
+    pausedSince: null,
+    removed: false,
+    requestText: null,
+    channels: 0,
+    threads: 0,
+    everything: [],
+    ...overrides,
+  };
+}
+
+function answerChatServices(
+  state: ServerState,
+  request: Extract<
+    BotConnectorSettingsRequest,
+    { op: "chat-services.list" | "chat-services.update" }
+  >,
+): BotConnectorSettingsResult {
+  if (request.op === "chat-services.list") {
+    return {
+      kind: "ok",
+      answer: { op: request.op, services: state.chatServices },
+    };
+  }
+  if (state.chatServiceUpdateFailure !== null) {
+    return state.chatServiceUpdateFailure;
+  }
+  const openUrl = state.onChatServiceUpdate?.(request.write) ?? null;
+  return {
+    kind: "ok",
+    answer: { op: request.op, service: slackService({}), openUrl },
+  };
+}
+
 function answerSettings(
   state: ServerState,
   answerPicture: PictureAnswer,
@@ -1120,6 +1176,12 @@ function answerSettings(
     request.op === "slack-app.disconnect"
   ) {
     return answerSlackApp(state, request);
+  }
+  if (
+    request.op === "chat-services.list" ||
+    request.op === "chat-services.update"
+  ) {
+    return answerChatServices(state, request);
   }
   if (request.op === "usage.list") return { kind: "not_found" };
   if (request.op === "descriptors.list") return answerDescriptors(state);
@@ -1167,6 +1229,7 @@ export function createServer(init: Partial<ServerState>): Server {
     claimGate: null,
     channelUpdateGate: null,
     bindingUpdateGate: null,
+    bindingCreateGate: null,
     audienceUpdateGate: null,
     listedInstall: null,
     onBindingUpdateFailure: null,
@@ -1219,6 +1282,10 @@ export function createServer(init: Partial<ServerState>): Server {
     slackAppDisconnectGate: null,
     onSlackAppConnect: null,
     onSlackAppDisconnect: null,
+    chatServices: null,
+    chatServicesGate: null,
+    chatServiceUpdateFailure: null,
+    onChatServiceUpdate: null,
     ...NO_PLACES,
     ...init,
   };
@@ -1281,6 +1348,21 @@ export function createServer(init: Partial<ServerState>): Server {
   };
 }
 
+/** The holds of the requests `gateFor` does not name. */
+function otherGate(
+  state: ServerState,
+  request: BotConnectorSettingsRequest,
+): Promise<void> | null {
+  switch (request.op) {
+    case "bindings.create":
+      return state.bindingCreateGate;
+    case "chat-services.list":
+      return state.chatServicesGate;
+    default:
+      return null;
+  }
+}
+
 function gateFor(
   state: ServerState,
   request: BotConnectorSettingsRequest,
@@ -1315,7 +1397,7 @@ function gateFor(
     case "mention-name.check":
       return state.nameCheckGate;
     default:
-      return null;
+      return otherGate(state, request);
   }
 }
 
@@ -1347,7 +1429,6 @@ export interface HarnessOptions {
   readonly onConnect?: (
     provider: BotChannelProvider | ConnectorMentionChoice["provider"],
     success: () => void,
-    options: BotChannelConnectOptions | undefined,
   ) => void;
 }
 
@@ -1447,6 +1528,20 @@ export function pendingFields(): string | null {
 export function buttonOf(element: HTMLElement): HTMLButtonElement {
   if (!(element instanceof HTMLButtonElement)) throw new Error("not a button");
   return element;
+}
+
+/**
+ * The tile that adds the bot to `service`. A bot in a chat service keeps its
+ * tiles behind the list's "Add" row.
+ */
+export async function addTile(
+  user: UserEvent,
+  service: string,
+): Promise<HTMLButtonElement> {
+  if (screen.queryByRole("group", { name: "Add" }) === null) {
+    await user.click(await screen.findByRole("button", { name: "Add" }));
+  }
+  return buttonNamed(`Add to ${service}`);
 }
 
 export function buttonNamed(name: string): HTMLButtonElement {

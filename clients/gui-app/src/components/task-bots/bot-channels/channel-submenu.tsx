@@ -85,14 +85,14 @@ export function ChannelSubmenu(props: {
           // The dialog taking back a focus this menu lost: the person stayed.
           if (event.defaultPrevented) return;
           // These controls coordinate their own transition with the name
-          // check. Dismissing on pointerdown could disable Save before click.
+          // check. Dismissing on pointerdown could disable them before click.
           if (
             props.checkingName &&
             event.target instanceof Element &&
             event.target.closest("[data-check-mention]")
           ) {
             event.preventDefault();
-            // A press on another row or Save moves on from this menu: its
+            // A press on another row or tab moves on from this menu: its
             // close must not take focus back from that control.
             if (!anchor.contains(event.target)) outside.current = true;
             return;

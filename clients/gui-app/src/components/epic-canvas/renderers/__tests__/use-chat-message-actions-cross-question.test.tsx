@@ -9,6 +9,7 @@ import type { ChatForkDialogTarget } from "@/components/chat/chat-fork-dialog";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { fakeChatActions } from "./use-chat-message-actions-fixtures";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const cross = vi.hoisted(() => ({
   run: vi.fn<
@@ -75,6 +76,7 @@ function inputFor(
     revertOnEditRevertArtifacts: true,
     messageInput: true,
     queuedCount: 0,
+    supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => true,
   };
 }

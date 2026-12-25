@@ -230,6 +230,11 @@ export interface HarnessModelPickerEmbedding {
    * never lands on the model last used in a chat.
    */
   readonly providerSwitchModel: (harnessId: ProviderId) => string;
+  /**
+   * Whether the picker lists a provider at all: its rail entry, its models in
+   * a search, its ⌘-digit. `null` lists every provider the host has.
+   */
+  readonly listsHarness: ((harness: HarnessOption) => boolean) | null;
   /** Whether the list checks the store's selection as the chosen row. */
   readonly selectionMarked: boolean;
   /** The picker fills this with a function that opens it, the same path a
@@ -701,10 +706,10 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       harnessesQuery.data === undefined
         ? []
         : orderModelPickerHarnesses(
-            harnessesQuery.data.harnesses,
+            listedHarnesses(seams.listsHarness, harnessesQuery.data.harnesses),
             newerSignedInHarnessIds,
           ),
-    [harnessesQuery.data, newerSignedInHarnessIds],
+    [harnessesQuery.data, newerSignedInHarnessIds, seams.listsHarness],
   );
   const selectedHarness = harnesses.find(
     (harness) => harness.id === selection.harnessId,
@@ -867,10 +872,20 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const catalogHarnesses = useMemo(
     () =>
       orderModelPickerHarnesses(
-        withCloudTraycerModels(catalog.harnesses, harnesses, cloudTraycer),
+        withCloudTraycerModels(
+          listedHarnesses(seams.listsHarness, catalog.harnesses),
+          harnesses,
+          cloudTraycer,
+        ),
         newerSignedInHarnessIds,
       ),
-    [catalog.harnesses, cloudTraycer, harnesses, newerSignedInHarnessIds],
+    [
+      catalog.harnesses,
+      cloudTraycer,
+      harnesses,
+      newerSignedInHarnessIds,
+      seams.listsHarness,
+    ],
   );
   const degradedHarnessIds = useMemo(() => {
     const signedOut = degradedHarnessIdsFromProviderStates(
@@ -1636,9 +1651,24 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
 function embeddingSeams(embedding: HarnessModelPickerEmbedding | null): {
   readonly onOpenChange: ((open: boolean) => void) | null;
   readonly footer: ReactNode | null;
+  readonly listsHarness: ((harness: HarnessOption) => boolean) | null;
 } {
-  if (embedding === null) return { onOpenChange: null, footer: null };
-  return { onOpenChange: embedding.onOpenChange, footer: embedding.footer };
+  if (embedding === null) {
+    return { onOpenChange: null, footer: null, listsHarness: null };
+  }
+  return {
+    onOpenChange: embedding.onOpenChange,
+    footer: embedding.footer,
+    listsHarness: embedding.listsHarness,
+  };
+}
+
+/** The rows `HarnessModelPickerEmbedding.listsHarness` keeps. */
+function listedHarnesses<T extends HarnessOption>(
+  listsHarness: ((harness: HarnessOption) => boolean) | null,
+  harnesses: ReadonlyArray<T>,
+): ReadonlyArray<T> {
+  return listsHarness === null ? harnesses : harnesses.filter(listsHarness);
 }
 
 /**

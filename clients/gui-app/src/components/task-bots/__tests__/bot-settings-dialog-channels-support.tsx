@@ -6,8 +6,10 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
+  within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, vi } from "vitest";
+import { afterEach, beforeEach, expect, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
@@ -19,6 +21,7 @@ import {
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
   binding,
+  buttonOf,
   signIn,
   signOut,
   withoutPictureRoutes,
@@ -51,6 +54,12 @@ export const host = {
   onAppearanceWrite: (_appearance: ChatAppearance): void => undefined,
   archived: ((): string[] => [])(),
   archiveGate: ((): Promise<void> | null => null)(),
+  /** The name of each rename the host was asked for. */
+  renames: ((): string[] => [])(),
+  /** What the host answers a description write with. */
+  descriptionUpdated: true,
+  /** The description of each description write the host was asked for. */
+  descriptions: ((): Array<string | null> => [])(),
 };
 
 // Each test opts in to host methods. Without a running host, the other
@@ -108,8 +117,25 @@ vi.mock(
   }),
 );
 vi.mock("@/components/epic-canvas/canvas/use-rename-canvas-tab", () => ({
-  useRenameCanvasTabCommit: () => () => Promise.resolve(true),
+  useRenameCanvasTabCommit: () => (_tile: unknown, name: string) => {
+    host.renames.push(name);
+    return Promise.resolve(true);
+  },
 }));
+vi.mock(
+  "@/hooks/epic/use-epic-set-chat-description-mutation",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/epic/use-epic-set-chat-description-mutation")
+    >()),
+    useEpicSetChatDescription: () => ({
+      mutateAsync: (input: { readonly description: string | null }) => {
+        host.descriptions.push(input.description);
+        return Promise.resolve({ updated: host.descriptionUpdated });
+      },
+    }),
+  }),
+);
 vi.mock(
   "@/hooks/epic/use-epic-record-mutation-client",
   async (importOriginal) => ({
@@ -178,10 +204,13 @@ export const dialogState: {
   storedAppearance: ChatAppearance | null;
   /** Whether the task holds a second bot, so this one may be archived. */
   secondBot: boolean;
+  /** What the person may do in the task; null: only look. */
+  role: "owner" | null;
 } = {
   queryClient: new QueryClient(),
   storedAppearance: null,
   secondBot: false,
+  role: "owner",
 };
 
 function warmTask(ownerId: string | null): void {
@@ -207,7 +236,10 @@ function warmTask(ownerId: string | null): void {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   handleHostIds.set(handle, HOST_ID);
-  handle.store.setState({ snapshotLoaded: true, permissionRole: "owner" });
+  handle.store.setState({
+    snapshotLoaded: true,
+    permissionRole: dialogState.role,
+  });
 }
 
 function withProviders(server: Server, children: ReactNode): ReactNode {
@@ -243,28 +275,40 @@ export function openDialogAtTab(
   pictureRoutes: boolean,
   tab: "profile" | "channels" | "triggers",
 ): void {
-  mountDialog(server, ownerId, pictureRoutes, () => {
-    openBotSettings(EPIC_ID, BOT_ID, null, null);
-  });
-  if (tab !== "profile") {
-    const label = tab === "channels" ? "Channels" : "Triggers";
-    act(() => {
-      fireEvent.mouseDown(screen.getByRole("tab", { name: label }), {
-        button: 0,
-        ctrlKey: false,
-      });
-    });
-  }
+  if (!pictureRoutes) withoutPictureRoutes(server);
+  openWindow(server, ownerId);
+  // A bot with no key has no tabs: its window is the Profile fields alone.
+  if (screen.queryByRole("tablist") === null) return;
+  // Pressing the tab already shown picks nothing, and the window would still
+  // choose its own once the reads answer: Profile is picked from another tab.
+  if (tab === "profile") pickTab("Channels");
+  pickTab(
+    { profile: "Profile", channels: "Channels", triggers: "Triggers" }[tab],
+  );
 }
 
-/** Draws the task's settings surface once `open` has asked for the bot's. */
-export function mountDialog(
+function pickTab(label: string): void {
+  act(() => {
+    fireEvent.mouseDown(
+      screen.getByRole("tab", { name: new RegExp(`^${label}`) }),
+      { button: 0, ctrlKey: false },
+    );
+  });
+}
+
+/** Opens the bot's settings on no tab in particular, and picks none. */
+export function openWindow(server: Server, ownerId: string | null): void {
+  openWindowWith(server, ownerId, () =>
+    openBotSettings(EPIC_ID, BOT_ID, null, null),
+  );
+}
+
+/** Draws the task's surface for what `open` asks the settings store for. */
+export function openWindowWith(
   server: Server,
   ownerId: string | null,
-  pictureRoutes: boolean,
   open: () => void,
 ): void {
-  if (!pictureRoutes) withoutPictureRoutes(server);
   warmTask(ownerId);
   act(open);
   render(<BotSettingsDialogMount epicId={EPIC_ID} />, {
@@ -273,10 +317,30 @@ export function mountDialog(
   });
 }
 
+/** Every write the window has sent has been answered. */
+export async function writesSettled(): Promise<void> {
+  await waitFor(() => expect(dialogState.queryClient.isMutating()).toBe(0));
+}
+
 export function saveButton(): HTMLButtonElement {
   const button = screen.getByRole("button", { name: /^Save/ });
   if (!(button instanceof HTMLButtonElement)) throw new Error("Save");
   return button;
+}
+
+/** A new trigger's "Add", in `scope`. */
+export function addTriggerButton(scope: HTMLElement): HTMLButtonElement {
+  return buttonOf(within(scope).getByRole("button", { name: "Add" }));
+}
+
+/** The Triggers section's "Save", drawn only while a stored trigger differs. */
+export function saveTriggersButton(): HTMLButtonElement {
+  return buttonOf(
+    within(screen.getByRole("region", { name: "Triggers" })).getByRole(
+      "button",
+      { name: "Save" },
+    ),
+  );
 }
 
 export function setupDialogChannelsHooks(): void {
@@ -302,6 +366,10 @@ export function setupDialogChannelsHooks(): void {
     dialogState.storedAppearance = null;
     dialogState.secondBot = false;
     host.archived = [];
+    host.renames = [];
+    host.descriptions = [];
+    host.descriptionUpdated = true;
+    dialogState.role = "owner";
     host.archiveGate = null;
     host.onAppearanceWrite = () => undefined;
     vi.useRealTimers();

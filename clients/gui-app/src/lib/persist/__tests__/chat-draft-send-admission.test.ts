@@ -11,6 +11,7 @@ import {
 } from "./mirrored-draft-delivery-test-support";
 
 import { openChatWithMainAuth } from "./chat-draft-send-recovery.fixture";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const harness = createMirroredDraftDeliveryHarness();
 const { openRenderer } = harness;
@@ -86,7 +87,7 @@ it.each(["signed-in", "unverified", "signing-in", "signed-out"])(
         messageId: "stale-session-message",
         clientActionId: "stale-session-action",
         sender: { type: "user", userId: "account-a" },
-        content: MESSAGE_CONTENT,
+        content: sendable(MESSAGE_CONTENT),
         settings: PICKED_SETTINGS,
         worktreeIntent: null,
         ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
