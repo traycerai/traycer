@@ -1,13 +1,17 @@
 import { useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import type {
-  ConnectorWebhook,
-  WebhookStamp,
+import {
+  secondWebhookBindingId,
+  type ConnectorWebhook,
+  type WebhookStamp,
 } from "@traycer/protocol/environment/connector-webhooks";
 import type { ChatTriggerProposalRequest } from "@traycer/protocol/host/chat/trigger-proposal";
 import { webhookOutcomeOf } from "@/components/task-bots/bot-triggers/webhook/use-webhook-actions";
 import { webhookFailure } from "@/components/task-bots/bot-triggers/webhook/webhook-status";
-import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import {
+  botConnectorRefusal,
+  useBotConnectorViewer,
+} from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useBotWebhookWriteMutation } from "@/hooks/bot-connectors/use-bot-webhooks";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostMutation } from "@/hooks/host/use-host-query";
@@ -142,19 +146,27 @@ export function useWebhookCardAnswer(input: {
         async () => {
           setAskedAlways(always);
           const { name, instruction, receiverChatId } = stamp;
-          const added = {
-            ...bot,
-            bindingId,
-            name,
-            instruction,
-            receiverChatId,
+          const add = (id: string) => {
+            const added = {
+              ...bot,
+              bindingId: id,
+              name,
+              instruction,
+              receiverChatId,
+            };
+            return write.mutateAsync({
+              op: "webhooks.create",
+              write:
+                stamp.kind === "no-key"
+                  ? { ...added, keyKind: "none" }
+                  : { ...added, keyKind: "key", ...(always ? { always } : {}) },
+            });
           };
-          await write.mutateAsync({
-            op: "webhooks.create",
-            write:
-              stamp.kind === "no-key"
-                ? { ...added, keyKind: "none" }
-                : { ...added, keyKind: "key", ...(always ? { always } : {}) },
+          await add(bindingId).catch((error: unknown) => {
+            // Only a refused id is replaced: an add whose answer was lost may
+            // have landed, and the same id then gives the same webhook.
+            if (botConnectorRefusal(error) !== "not_found") throw error;
+            return add(secondWebhookBindingId(bindingId));
           });
           return settled();
         },
