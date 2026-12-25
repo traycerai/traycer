@@ -58,6 +58,19 @@ const installSchema = lazySchema(() =>
     url: installUrl,
   }),
 );
+/**
+ * It was installed in a Jira this environment has no bot in yet. Anyone who has
+ * the link can install it, so someone who may change the bot says which Jira is
+ * theirs. A Jira that already has a bot of this environment connects by itself.
+ */
+const confirmSchema = lazySchema(() =>
+  z.strictObject({
+    state: z.literal("confirm"),
+    installKey,
+    url: installUrl,
+    siteUrls: z.array(siteUrl).min(1).max(10),
+  }),
+);
 const connectedSchema = lazySchema(() =>
   z.strictObject({
     state: z.literal("connected"),
@@ -65,6 +78,13 @@ const connectedSchema = lazySchema(() =>
     /** The name people see and mention in Jira. */
     name: z.string().min(1).max(80),
     siteUrl,
+    /**
+     * Atlassian's page with the site's installed apps. Only a Jira admin can
+     * uninstall the bot there; until then its name stays in Jira's @ list.
+     */
+    manageUrl: z
+      .url({ protocol: /^https$/, hostname: /^admin\.atlassian\.com$/ })
+      .max(2048),
   }),
 );
 
@@ -74,6 +94,7 @@ export const jiraAppStateSchema = lazySchema(() =>
     noneSchema,
     creatingSchema,
     installSchema,
+    confirmSchema,
     connectedSchema,
   ]),
 );
@@ -91,6 +112,7 @@ export const jiraAppResponseReaderSchema = lazySchema(() =>
       noneSchema.strip(),
       creatingSchema.strip(),
       installSchema.strip(),
+      confirmSchema.strip(),
       connectedSchema.strip(),
     ]),
   }),
@@ -106,6 +128,12 @@ export const jiraAppDisconnectSchema = lazySchema(() =>
   connectorBotKeySchema.extend({ installKey }),
 );
 export type JiraAppDisconnect = z.infer<typeof jiraAppDisconnectSchema>;
+
+/** POST `channels/jira-app/confirm`: this Jira is ours. */
+export const jiraAppConfirmSchema = lazySchema(() =>
+  connectorBotKeySchema.extend({ installKey, siteUrl }),
+);
+export type JiraAppConfirm = z.infer<typeof jiraAppConfirmSchema>;
 
 const botInJira = lazySchema(() =>
   connectorBotKeySchema.extend({
