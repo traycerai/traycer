@@ -34,16 +34,15 @@ export function settledByPerson(settlement: ChatRequestSettlement): boolean {
 }
 
 /**
- * Whether the settlement names someone other than the viewer. One without an
- * account id says nothing of it.
+ * Whom a settlement's account id names: the viewer or another person, `null`
+ * where it has no id and so says neither.
  */
-export function useSettledByOther(settlement: ChatRequestSettlement): boolean {
+export type RequestSettler = "viewer" | "other" | null;
+
+export function useSettler(settlement: ChatRequestSettlement): RequestSettler {
   const viewerUserId = useAuthStore((state) => state.profile?.userId ?? null);
-  return (
-    viewerUserId !== null &&
-    settlement.byUserId !== undefined &&
-    settlement.byUserId !== viewerUserId
-  );
+  if (viewerUserId === null || settlement.byUserId === undefined) return null;
+  return settlement.byUserId === viewerUserId ? "viewer" : "other";
 }
 
 /** The request a segment raised, settled or not; `null` for one that raised none. */

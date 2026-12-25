@@ -41,7 +41,8 @@ import {
   RequestAnswerPlacementsContext,
   settledByPerson,
   useRequestAnswerDownLink,
-  useSettledByOther,
+  useSettler,
+  type RequestSettler,
 } from "@/components/chat/segments/request-answer-links";
 import {
   requestTitle,
@@ -207,15 +208,21 @@ function OpenQuestionCard(props: {
   );
 }
 
-/** The person who settled a request, `theirs` where the record names another. */
+/**
+ * The person who settled a request. An owner on a team's computer can be any
+ * member, so the role names the owner only to a reader who isn't one.
+ */
 function settlerName(
   settlement: ChatRequestSettlement,
   session: Pick<RequestSession<ChatRequest["kind"]>, "isOwner" | "ownerName">,
-  theirs: boolean,
+  settler: RequestSettler,
 ): string {
-  if (theirs) return settlement.byName ?? "A teammate";
+  if (settler === "viewer") return "You";
+  if (settler === "other" && settlement.byName !== undefined) {
+    return settlement.byName;
+  }
   if (settlement.by !== "owner") return "A teammate";
-  if (session.isOwner) return "You";
+  if (session.isOwner) return settler === "other" ? "A teammate" : "You";
   return session.ownerName ?? "The chat owner";
 }
 
@@ -228,7 +235,7 @@ function useQuestionOutcome(
   session: RequestSession<"input">,
 ): { look: OutcomeLook; delivery: "queued" | "delivered" | null } {
   const look = outcomeLook(settlement.outcome);
-  const theirs = useSettledByOther(settlement);
+  const settler = useSettler(settlement);
   if (settlement.outcome !== "answered") return { look, delivery: null };
   // The transcript index can confirm delivery before the answer body loads.
   // A request disappearing from the queue alone can also mean it was dropped.
@@ -250,7 +257,7 @@ function useQuestionOutcome(
     look:
       settlement.by === "owner" &&
       session.isOwner &&
-      !theirs &&
+      settler !== "other" &&
       settlement.byName === undefined
         ? look
         : { ...look, verdict: "Answered" },
@@ -274,7 +281,7 @@ function SettledQuestionCard(props: {
     session,
   );
   const answered = settlement.outcome === "answered";
-  const theirs = useSettledByOther(settlement);
+  const settler = useSettler(settlement);
   const preempted =
     session.draft !== null &&
     !session.draft.sent &&
@@ -299,7 +306,7 @@ function SettledQuestionCard(props: {
           <QueuedAnswerFooter
             requestId={props.requestId}
             session={session}
-            theirs={theirs}
+            theirs={settler === "other"}
           />
         ) : null
       }
@@ -326,7 +333,7 @@ function SettledQuestionCard(props: {
             <>
               {preempted ? (
                 <RequestWhy>
-                  {`${settlerName(settlement, session, theirs)} answered this a moment ago. Your answer was not sent.`}
+                  {`${settlerName(settlement, session, settler)} answered this a moment ago. Your answer was not sent.`}
                 </RequestWhy>
               ) : null}
               <UndeliveredNotice
@@ -341,7 +348,7 @@ function SettledQuestionCard(props: {
           ) : null,
         },
         frozen,
-        outcomeLine: questionOutcomeLine(settlement, session, theirs),
+        outcomeLine: questionOutcomeLine(settlement, session, settler),
       }}
     />
   );
@@ -369,14 +376,14 @@ const FROZEN_ACTIONS: CardActions = {
 function questionOutcomeLine(
   settlement: ChatRequestSettlement,
   session: RequestSession<"input">,
-  theirs: boolean,
+  settler: RequestSettler,
 ): string | null {
   if (settlement.outcome === "withdrawn") {
     return "The agent no longer needs an answer.";
   }
   if (settlement.outcome !== "skipped") return null;
   return settledByPerson(settlement)
-    ? `${settlerName(settlement, session, theirs)} skipped it.`
+    ? `${settlerName(settlement, session, settler)} skipped it.`
     : null;
 }
 
@@ -456,11 +463,7 @@ export function SettledFacts(props: {
   >;
 }): ReactNode {
   const { settlement, session } = props;
-  const person = settlerName(
-    settlement,
-    session,
-    useSettledByOther(settlement),
-  );
+  const person = settlerName(settlement, session, useSettler(settlement));
   const decidedAt = useMessageTime(settlement.at);
   const toldAt = useMessageTime(session.toldAt ?? settlement.at);
   const role = {

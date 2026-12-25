@@ -576,6 +576,47 @@ describe("RequestQuestionCard settled", () => {
     },
   );
 
+  it.each([
+    ["the owner, by role", { by: "owner" }, "Priya skipped it."],
+    [
+      "the owner, by role and id",
+      { by: "owner", byUserId: REQUEST_IDS.userId },
+      "Priya skipped it.",
+    ],
+    [
+      "the reader, by role and id",
+      { by: "member", byUserId: "user-dana" },
+      "You skipped it.",
+    ],
+  ] as const)(
+    "names %s to a member reading another person's chat",
+    (_case, settledBy, sentence) => {
+      useAuthStore.setState({
+        profile: {
+          userId: "user-dana",
+          userName: "Dana",
+          email: "dana@example.com",
+        },
+      });
+      seatRequests(session, VIEWER_ACCESS, []);
+      render(
+        withScope(
+          <RequestQuestionCard
+            askedAt={null}
+            stamp={stampOf(
+              "opened",
+              CURRENCY,
+              settlement({ outcome: "skipped", ...settledBy }),
+            )}
+          />,
+        ),
+      );
+      fireEvent.click(screen.getByRole("button", { expanded: false }));
+
+      expect(screen.getByText(/skipped it\.$/).textContent).toBe(sentence);
+    },
+  );
+
   it.each<[string, ChatRequestSettlement["answers"], string, string]>([
     [
       "the answer the agent recorded",

@@ -48,7 +48,7 @@ import {
 } from "@/components/chat/segments/request-card-text";
 import {
   useRequestAnswerDownLink,
-  useSettledByOther,
+  useSettler,
 } from "@/components/chat/segments/request-answer-links";
 import {
   RequestAsk,
@@ -268,7 +268,7 @@ function SettledPermissionCard(props: {
   const answerLink = useRequestAnswerDownLink(props.requestId, settlement);
   const find = useCardFind(props.requestId);
   const note = denialNote(settlement);
-  const theirs = useSettledByOther(settlement);
+  const theirs = useSettler(settlement) === "other";
   return (
     <RequestShell
       find={find}
