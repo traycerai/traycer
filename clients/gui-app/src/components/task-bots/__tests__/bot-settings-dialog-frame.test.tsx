@@ -766,7 +766,7 @@ describe("X while a write is being sent", () => {
     },
   );
 
-  it("asks about a paused trigger once a Profile Save lands, and Save there sends the pause", async () => {
+  it("sends a pause at the press, so X after it only waits for the Profile Save", async () => {
     const gate = deferred();
     host.appearanceGate = gate.promise;
     const server = createServer({
@@ -778,7 +778,12 @@ describe("X while a write is being sent", () => {
     });
     const user = userEvent.setup();
     openDialogAtTab(server, OWNER_ID, false, "triggers");
-    await user.click(await screen.findByRole("switch", { name: /^Pause / }));
+    await user.click(
+      await screen.findByRole("switch", { name: /^GitHub \(acme-org\), / }),
+    );
+    await waitFor(() =>
+      expect(opsOf(server, "bindings.state")).toHaveLength(1),
+    );
     await user.click(tab("Profile"));
     await pickOtherColour(user);
     await user.click(saveButton());
@@ -786,11 +791,9 @@ describe("X while a write is being sent", () => {
     await pressX(user);
     expect(question()).toBeNull();
     gate.resolve();
-    const asked = await screen.findByRole("dialog", { name: QUESTION });
-    expect(opsOf(server, "bindings.state")).toEqual([]);
-    await user.click(within(asked).getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(open()).toBe(false));
+    expect(question()).toBeNull();
     expect(opsOf(server, "bindings.state")).toHaveLength(1);
   });
 });

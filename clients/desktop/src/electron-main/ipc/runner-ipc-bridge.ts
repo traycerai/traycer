@@ -30,6 +30,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { canRecordSoundtrack, config } from "../../config";
 import { describeLogError, log } from "../app/logger";
+import type { AppLink } from "../auth/deep-link";
 import { resolveIapKeyFilePath } from "../auth/iap-proxy-token";
 import type { DesktopTrayController } from "../tray/tray";
 import {
@@ -897,8 +898,8 @@ export class RunnerIpcBridge {
   // exists; drained to the MRU window once one registers. Coalesced to a single
   // flag - the signal is a payload-free nudge, so repeated arrivals collapse.
   pendingAuthReturnSignal = false;
-  /** The newest chat link still waiting for a window that can hear it. */
-  private pendingChatLink: ChatLink | null = null;
+  /** The newest link still waiting for a window that can hear it. */
+  private pendingAppLink: AppLink | null = null;
   /** Windows whose GUI has subscribed to notification presses. */
   private readonly notificationClickWindowIds = new Set<string>();
   readonly appLifecycleReadyWindowIds = new Set<string>();
@@ -1299,12 +1300,13 @@ export class RunnerIpcBridge {
   }
 
   /**
-   * Opens an "Open in Traycer" link in the window a press on that chat's
-   * notification would go to, once that window's GUI can hear it.
+   * Opens a link once the GUI of its window can hear it. An "Open in Traycer"
+   * link goes to the window a press on that chat's notification would go to,
+   * any other to the window used last.
    */
-  deliverChatLink(link: ChatLink): void {
-    this.pendingChatLink = link;
-    this.flushPendingChatLink();
+  deliverAppLink(link: AppLink): void {
+    this.pendingAppLink = link;
+    this.flushPendingAppLink();
   }
 
   /** Whether the window's GUI hears a press: one sent before is lost. */
@@ -1314,21 +1316,16 @@ export class RunnerIpcBridge {
       return;
     }
     this.notificationClickWindowIds.add(windowId);
-    this.flushPendingChatLink();
+    this.flushPendingAppLink();
   }
 
-  private flushPendingChatLink(): void {
-    const link = this.pendingChatLink;
+  private flushPendingAppLink(): void {
+    const link = this.pendingAppLink;
     if (link === null) return;
     // A crashed window stays registered, with its tabs and its report.
     const live = this.windowRegistry.windowIdsByRecency?.() ?? [];
-    const withChat = this.resolveNotificationOpenWindowId(
-      parseNotificationClickTarget(link),
-    );
-    const owner = this.ownership.getOwnerForEpic(link.epicId);
     const windowId =
-      live.find((id) => id === withChat) ??
-      live.find((id) => id === owner) ??
+      (link.kind === "chatLink" ? this.windowForChat(link, live) : undefined) ??
       live.at(0);
     if (
       windowId === undefined ||
@@ -1336,8 +1333,21 @@ export class RunnerIpcBridge {
     ) {
       return;
     }
-    this.pendingChatLink = null;
+    this.pendingAppLink = null;
     this.focusAndDeliver(windowId, RunnerHostEvent.notificationClick, link);
+  }
+
+  private windowForChat(
+    link: ChatLink,
+    live: readonly string[],
+  ): string | undefined {
+    const withChat = this.resolveNotificationOpenWindowId(
+      parseNotificationClickTarget(link),
+    );
+    const owner = this.ownership.getOwnerForEpic(link.epicId);
+    return (
+      live.find((id) => id === withChat) ?? live.find((id) => id === owner)
+    );
   }
 
   /**

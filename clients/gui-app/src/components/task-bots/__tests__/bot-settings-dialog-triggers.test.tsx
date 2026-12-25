@@ -12,7 +12,6 @@ import {
   dialogState,
   openDialog,
   openDialogAtTab,
-  saveTriggersButton,
   setupDialogChannelsHooks,
   writesSettled,
 } from "./bot-settings-dialog-channels-support";
@@ -40,6 +39,7 @@ import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import {
+  buttonOf,
   DISABLED_SLACK,
   NOT_CONNECTED_SLACK,
   binding,
@@ -82,16 +82,17 @@ vi.mock(
   () => import("./connector-settings-visit-mock"),
 );
 
+/** Presses Edit on `service`'s stored row, once that row can be edited. */
 async function editTriggerService(
   user: UserEvent,
   dialog: HTMLElement,
-  provider: string,
-): Promise<HTMLElement> {
-  const service = await within(dialog).findByTestId(
-    `bot-trigger-service-${provider}`,
-  );
-  await user.click(within(service).getByRole("button", { name: /^Edit / }));
-  return service;
+  service: string,
+): Promise<void> {
+  const edit = await within(dialog).findByRole("button", {
+    name: new RegExp(`^Edit ${service}, `),
+  });
+  await waitFor(() => expect(buttonOf(edit).disabled).toBe(false));
+  await user.click(edit);
 }
 
 const LINEAR_DESCRIPTOR: ConnectorTriggerDescriptor = {
@@ -184,6 +185,8 @@ it.each([
     const region = within(await screen.findByRole("region", { name: section }));
     if (section === "Triggers") {
       await user.click(region.getByRole("button", { name: "Add by hand" }));
+      // Only the picked service's options answer that its access ended.
+      await user.click(region.getByRole("button", { name: service }));
     }
     // A service on Channels is a tile to add; a trigger's is a Connect button.
     const setup = await region.findByRole("button", {
@@ -262,7 +265,7 @@ describe("the bot settings dialog's Triggers section", () => {
     expect(opsOf(server, "bindings.update")).toEqual([]);
   });
 
-  it("returns from a card's Connect with that service open", async () => {
+  it("returns from a picked service's Connect with that service open", async () => {
     connectorVisit.calls.length = 0;
     const server = createServer({
       channels: [DISABLED_SLACK],
@@ -273,6 +276,10 @@ describe("the bot settings dialog's Triggers section", () => {
     const user = userEvent.setup();
     openDialogAtTab(server, OWNER_ID, false, "triggers");
     const dialog = await screen.findByRole("dialog");
+    await user.click(
+      await within(dialog).findByRole("button", { name: "Add by hand" }),
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Jira" }));
     await user.click(
       await within(dialog).findByRole("button", { name: "Connect Jira" }),
     );
@@ -357,7 +364,7 @@ describe("the bot settings dialog's Triggers section", () => {
         expect(opsOf(server, "descriptors.list").length).toBeGreaterThan(0);
       });
       expect(
-        within(dialog).queryByTestId("bot-trigger-service-linear"),
+        within(dialog).queryByRole("list", { name: "Event triggers" }),
       ).toBeNull();
       expect(within(dialog).queryByText("Couldn't load Triggers.")).toBeNull();
       expect(
@@ -384,7 +391,7 @@ describe("the bot settings dialog's Triggers section", () => {
     openDialogAtTab(server, OWNER_ID, false, "triggers");
 
     const dialog = await screen.findByRole("dialog");
-    await editTriggerService(user, dialog, "linear");
+    await editTriggerService(user, dialog, "Linear");
     const branch = await within(dialog).findByRole("textbox", {
       name: "Branch",
     });
@@ -428,26 +435,27 @@ describe("the bot settings dialog's Triggers section", () => {
     openDialogAtTab(server, OWNER_ID, false, "triggers");
 
     const dialog = await screen.findByRole("dialog");
+    const list = await within(dialog).findByRole("list", {
+      name: "Event triggers",
+    });
+    expect(within(list).getByText("1 repository · Push")).toBeTruthy();
+    expect(
+      within(list).getByRole("button", { name: /^Remove Linear, / }),
+    ).toBeTruthy();
+    expect(within(list).queryByRole("button", { name: /^Edit / })).toBeNull();
+    expect(within(dialog).getByText("Linear access ended")).toBeTruthy();
     await user.click(
       within(dialog).getByRole("button", { name: "Add by hand" }),
     );
-    const linear = await within(dialog).findByTestId(
-      "bot-trigger-service-linear",
+    const services = within(
+      within(dialog).getByRole("list", { name: "Services" }),
     );
-    expect(within(linear).getByText("Push")).toBeTruthy();
     expect(
-      within(linear)
-        .getByRole("button", { name: "Edit repo:1" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-    expect(
-      within(linear).queryByRole("textbox", { name: "Branch" }),
-    ).toBeNull();
-    expect(
-      within(dialog).getByTestId("bot-trigger-connectors-linear"),
+      services.getByRole("button", { name: "Connect Linear" }),
     ).toBeTruthy();
-    expect(within(dialog).getByText("GitHub")).toBeTruthy();
-    expect(within(dialog).getByText("octocat")).toBeTruthy();
+    expect(
+      services.getByRole("button", { name: "GitHub (octocat)" }),
+    ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     // Nothing is held: the window closes without asking.
     await user.keyboard("{Escape}");
@@ -472,7 +480,7 @@ describe("the bot settings dialog's Triggers section", () => {
       expect(opsOf(server, "descriptors.list").length).toBeGreaterThan(0);
     });
     expect(
-      within(dialog).queryByTestId("bot-trigger-service-linear"),
+      within(dialog).queryByRole("list", { name: "Event triggers" }),
     ).toBeNull();
     expect(within(dialog).queryByText("Linear")).toBeNull();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
@@ -515,13 +523,7 @@ describe("the bot settings dialog's Triggers section", () => {
     openDialogAtTab(server, OWNER_ID, false, "triggers");
 
     const dialog = await screen.findByRole("dialog");
-    const linearService = await within(dialog).findByTestId(
-      "bot-trigger-service-linear",
-    );
-    await user.click(
-      await within(linearService).findByRole("switch", { name: /^Pause / }),
-    );
-    await editTriggerService(user, dialog, "jira");
+    await editTriggerService(user, dialog, "Jira");
     const jira = await within(dialog).findByTestId(
       "bot-trigger-param-jt1-push-branch",
     );
@@ -533,20 +535,13 @@ describe("the bot settings dialog's Triggers section", () => {
       });
     });
 
-    await within(dialog).findByTestId("bot-trigger-connectors-jira");
+    await within(dialog).findByText("Jira access ended");
     expect(
       within(dialog).queryByTestId("bot-trigger-param-jt1-push-branch"),
     ).toBeNull();
-    await waitFor(() => {
-      expect(saveTriggersButton().disabled).toBe(false);
-    });
-    await user.click(saveTriggersButton());
+    await user.click(within(dialog).getByRole("switch", { name: /^Linear, / }));
+    await writesSettled();
 
-    expect(
-      await screen.findByText("Couldn't save Triggers. Save again to retry."),
-    ).toBeTruthy();
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
     expect(opsOf(server, "bindings.state")).toMatchObject([
       {
         op: "bindings.state",
@@ -608,7 +603,7 @@ describe("the bot settings dialog's Triggers section", () => {
     const user = userEvent.setup();
     await user.click(within(reopened).getByRole("tab", { name: "Triggers" }));
     await within(reopened).findByRole("region", { name: "Triggers" });
-    await editTriggerService(user, reopened, "linear");
+    await editTriggerService(user, reopened, "Linear");
     await waitFor(() => {
       expect(triggerInput("bot-trigger-param-lt1-push-branch").value).toBe(
         "old",
@@ -630,9 +625,7 @@ describe("the bot settings dialog's Triggers section", () => {
     expect(triggerInput("bot-trigger-param-lt1-push-branch").value).toBe(
       "fresh",
     );
-    expect(
-      screen.queryByText("Couldn't save Triggers. Save again to retry."),
-    ).toBeNull();
+    expect(screen.queryByText("Couldn't save")).toBeNull();
     expect(opsOf(server, "bindings.update")).toHaveLength(1);
   });
 
@@ -819,15 +812,15 @@ async function saveWithHeldAnswer(
   openDialogAtTab(server, OWNER_ID, false, "triggers");
 
   const dialog = await screen.findByRole("dialog");
-  await editTriggerService(user, dialog, "linear");
+  await editTriggerService(user, dialog, "Linear");
   const branch = await within(dialog).findByRole("textbox", {
     name: "Branch",
   });
   fireEvent.change(branch, { target: { value: "old" } });
   await waitFor(() => {
-    expect(saveTriggersButton().disabled).toBe(false);
+    expect(formSaveButton().disabled).toBe(false);
   });
-  await user.click(saveTriggersButton());
+  await user.click(formSaveButton());
   await waitFor(() => {
     expect(opsOf(server, "bindings.update")).toHaveLength(1);
   });

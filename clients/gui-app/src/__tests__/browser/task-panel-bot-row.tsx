@@ -1,5 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { recordNegotiatedStreamMethodVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import { CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import {
   closeBotSettings,
   useBotSettingsDialogStore,
@@ -78,6 +80,11 @@ import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-t
 import "@/lib/theme-applier";
 import "@/index.css";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import {
+  SharedTaskCollaboratorsContext,
+  type SharedTaskCollaborators,
+} from "@/hooks/epic/task-shared-reads-context";
+import type { EpicCollaboratorView } from "@/hooks/epics/use-epic-collaborators-query";
 import { createPageQueryClient } from "./page-query-client";
 import { signInTriggerRunner, triggerFormWorld } from "./trigger-form-world";
 
@@ -139,6 +146,7 @@ const EPIC_ID = "bot-row-epic";
 const HOST_ID = "bot-row-host";
 const VIEW_TAB_ID = "bot-row-tab";
 const IDLE_BOT_ID = "bot-row-idle";
+const SETTINGS_WORKER_ID = "bot-row-idle-worker";
 const WORKING_BOT_ID = "bot-row-working";
 const FAILED_BOT_ID = "bot-row-failed";
 const UNCHECKED_BOT_ID = "bot-row-unchecked";
@@ -1240,6 +1248,29 @@ const SLACK_BINDINGS: ConnectorBindingDetails[] = SLACK_CHANNEL_OPTIONS.map(
   }),
 ).slice(0, SLACK_BINDING_COUNT);
 const connectorOperations: string[] = [];
+/** Who made the bot's triggers, for the window's rows. */
+const SAM: EpicCollaboratorView = {
+  key: `user:${OWNER_ID}`,
+  userId: OWNER_ID,
+  displayName: "Sam Rivera",
+  email: "",
+  handle: "",
+  avatarUrl: null,
+  role: "editor",
+  accessSource: "direct-user",
+  teamId: null,
+  teamName: null,
+};
+const PEOPLE: SharedTaskCollaborators = {
+  epicId: EPIC_ID,
+  collaborators: {
+    directUsers: [SAM],
+    teams: [],
+    ownerTeam: null,
+    flatRows: [SAM],
+  },
+};
+
 /** `&settings-triggers=<scene>` gives the bot Sentry triggers, see the world. */
 const SETTINGS_TRIGGERS = PARAMS.get("settings-triggers");
 const TRIGGER_WORLD =
@@ -1254,6 +1285,8 @@ const TRIGGER_WORLD =
           botChatId: IDLE_BOT_ID,
         },
         viewerId: VIEWER_ID,
+        authorId: OWNER_ID,
+        workerId: SETTINGS_WORKER_ID,
       });
 /** The Slack rules as the server holds them: the dialog sends each change. */
 let slackBindings: ConnectorBindingDetails[] = SLACK_BINDINGS;
@@ -1504,7 +1537,6 @@ if (WITH_SETTINGS_DIALOG && SETTINGS_TRIGGERS === null) {
 }
 
 const SETTINGS_THREAD_ID = "bot-row-idle-thread";
-const SETTINGS_WORKER_ID = "bot-row-idle-worker";
 const SETTINGS_BOT_DESCRIPTION =
   "Reviews pull requests for the payments service and reports what needs a fix before merge.";
 
@@ -1544,9 +1576,10 @@ if (WITH_SETTINGS_DIALOG) {
           hostId: HOST_ID,
           userId: OWNER_ID,
           parentId: SETTINGS_THREAD_ID,
-          ...(SETTINGS_LISTENING === "long"
-            ? { title: "Payments and billing alerts, first look" }
-            : {}),
+          title:
+            SETTINGS_LISTENING === "long"
+              ? "Payments and billing alerts, first look"
+              : "Notes worker",
         }),
       },
     },
@@ -1558,6 +1591,18 @@ if (WITH_SETTINGS_DIALOG) {
     chatRecordListAuthoritative: true,
   }));
 }
+
+// From this line on a chat can propose triggers, so the window offers to ask.
+if (SETTINGS_TRIGGERS !== null)
+  recordNegotiatedStreamMethodVersions(
+    HOST_ID,
+    new Map([
+      [
+        "chat.subscribe",
+        { major: 1, minor: CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR },
+      ],
+    ]),
+  );
 
 /** The menu's New thread shows from `epic.createChat` 1.6 on, Archive from `epic.setChatArchived`. */
 recordNegotiatedHostManifest(HOST_ID, {
@@ -1746,7 +1791,11 @@ export function BotRowFixture(): ReactNode {
           {WITH_SETTINGS_DIALOG ? (
             <EpicViewTabContext value={VIEW_TAB_ID}>
               <BotConnectorSettingsClientContext value={CONNECTOR_CLIENT}>
-                <BotSettingsDialogMount epicId={EPIC_ID} />
+                <SharedTaskCollaboratorsContext
+                  value={SETTINGS_TRIGGERS === null ? null : PEOPLE}
+                >
+                  <BotSettingsDialogMount epicId={EPIC_ID} />
+                </SharedTaskCollaboratorsContext>
               </BotConnectorSettingsClientContext>
             </EpicViewTabContext>
           ) : null}

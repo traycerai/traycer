@@ -628,6 +628,42 @@ describe("host surface notification routing", () => {
     });
   });
 
+  it("hands a link's ask for a bot on to the Connectors page", () => {
+    const navigate = vi.fn();
+
+    routeNotificationForHost(
+      navigate,
+      {
+        kind: "connectors",
+        environmentId: "env-1",
+        catalogueId: "sentry",
+        addToBot: true,
+      },
+      1_000,
+      { originHostId: null, effectiveHostId: "host-this-window" },
+    );
+
+    expect(useConnectorsPageStore.getState().requested).toMatchObject({
+      catalogueId: "sentry",
+      addToBot: true,
+    });
+  });
+
+  it("leaves an ask for a bot out of a connectors notice", () => {
+    expect(
+      parseNotificationPayload({
+        kind: "connectors",
+        environmentId: "env-1",
+        catalogueId: "sentry",
+        addToBot: true,
+      }),
+    ).toStrictEqual({
+      kind: "connectors",
+      environmentId: "env-1",
+      catalogueId: "sentry",
+    });
+  });
+
   it.each([
     ["missing", { kind: "connectors", environmentId: "env-1" }],
     ["empty", { kind: "connectors", environmentId: "env-1", catalogueId: "" }],
