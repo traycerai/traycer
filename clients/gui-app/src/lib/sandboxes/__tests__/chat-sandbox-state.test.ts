@@ -166,7 +166,7 @@ describe("resolveChatSandbox", () => {
             sandbox: { ...SANDBOX, state },
             configuration: PERSONAL,
           },
-          { ...roleOf(role), startAsked: true },
+          { ...roleOf(role), startAsked: "recent" },
         );
 
         expect(view.line).toMatchObject({ place: "footer", text });
@@ -178,23 +178,50 @@ describe("resolveChatSandbox", () => {
     },
   );
 
-  it.each(["owner", "team member"])(
-    "keeps a frozen sandbox's resting line and wake for the %s with a start asked",
-    (role) => {
+  it.each(["recent", "overdue"] as const)(
+    "keeps a frozen sandbox's resting line and wake with a start that is %s",
+    (startAsked) => {
+      for (const role of ["owner", "team member"]) {
+        const view = resolveChatSandbox(
+          {
+            kind: "resting",
+            sandbox: { ...SANDBOX, state: "suspended", frozen: true },
+            configuration: PERSONAL,
+          },
+          { ...roleOf(role), startAsked },
+        );
+
+        expect(view.line).toMatchObject({
+          place: "footer",
+          text: "e2e-sbx-p1 is suspended",
+        });
+        expect(view.composer.kind).toBe("wake");
+      }
+    },
+  );
+
+  it.each([
+    ["owner", { kind: "waiting", sandbox: { until: "awake" } }],
+    ["team member", { kind: "waiting", sandbox: { until: "awake" } }],
+    ["collaborator", { kind: "ordinary" }],
+  ] as const)(
+    "gives the %s the resting line back once an asked start is overdue",
+    (role, composer) => {
       const view = resolveChatSandbox(
         {
           kind: "resting",
-          sandbox: { ...SANDBOX, state: "suspended", frozen: true },
+          sandbox: { ...SANDBOX, state: "suspended" },
           configuration: PERSONAL,
         },
-        { ...roleOf(role), startAsked: true },
+        { ...roleOf(role), startAsked: "overdue" },
       );
 
       expect(view.line).toMatchObject({
         place: "footer",
         text: "e2e-sbx-p1 is suspended",
+        state: { kind: "resting" },
       });
-      expect(view.composer.kind).toBe("wake");
+      expect(view.composer).toMatchObject(composer);
     },
   );
 
@@ -206,7 +233,7 @@ describe("resolveChatSandbox", () => {
     (_who, role, configuration) => {
       const view = resolveChatSandbox(resting(configuration), {
         ...roleOf(role),
-        startAsked: true,
+        startAsked: "recent",
       });
 
       expect(view.line).toMatchObject({

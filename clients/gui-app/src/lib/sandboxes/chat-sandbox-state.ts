@@ -150,14 +150,19 @@ export interface ChatSandboxView {
   readonly composer: ChatSandboxComposer;
 }
 
+/**
+ * A start this app asked of a resting sandbox and has no answer to yet:
+ * `recent` until the list should have said so, then `overdue`.
+ */
+export type AskedSandboxStart = false | "recent" | "overdue";
+
 /** What the viewer may do with the chat, beside what the sandbox is. */
 export interface ChatSandboxViewer {
   /** Whether the host answers this device right now. */
   readonly reachable: boolean;
   readonly ownedByViewer: boolean;
   readonly environmentOwned: boolean;
-  /** Whether this app asked the resting sandbox to start and has no answer yet. */
-  readonly startAsked: boolean;
+  readonly startAsked: AskedSandboxStart;
 }
 
 const ORDINARY: ChatSandboxView = {
@@ -244,7 +249,8 @@ export function sandboxStateAllowsPoolActions(
 /**
  * Until the configuration it bills under resolves, a resting sandbox says its
  * state alone and nobody sends: no promise, no money, no wake with no payer.
- * One just asked to start reads as on its way, before the list says so.
+ * One just asked to start reads as on its way, before the list says so. That
+ * lapses: a request that got lost must not hide Resume for its whole budget.
  */
 function restingView(
   state: Extract<ChatSandboxState, { readonly kind: "resting" }>,
@@ -252,7 +258,7 @@ function restingView(
 ): ChatSandboxView {
   const { sandbox, configuration } = state;
   const stopped = sandbox.state === "stopped";
-  if (viewer.startAsked && !sandbox.frozen)
+  if (viewer.startAsked === "recent" && !sandbox.frozen)
     return movingView(
       {
         kind: "moving",
@@ -272,10 +278,22 @@ function restingView(
       state: known,
       allowsPoolActions: sandboxStateAllowsPoolActions(sandbox.state),
     },
-    composer: mayWake(viewer)
-      ? { kind: "wake", sandbox: known }
-      : { kind: "ordinary" },
+    composer: restingComposer(known, viewer),
   };
+}
+
+function restingComposer(
+  known: RestingChatSandbox,
+  viewer: ChatSandboxViewer,
+): ChatSandboxComposer {
+  if (!mayWake(viewer)) return { kind: "ordinary" };
+  const { sandbox, configuration } = known;
+  return viewer.startAsked !== false && !sandbox.frozen
+    ? {
+        kind: "waiting",
+        sandbox: { kind: "waiting", sandbox, configuration, until: "awake" },
+      }
+    : { kind: "wake", sandbox: known };
 }
 
 /** The box stays for whoever may wake the sandbox, under a payer known here. */
