@@ -7,7 +7,7 @@ import {
   isSendToPerson,
   personMessageOf,
 } from "@traycer/protocol/persistence/chat-transcript/person-message";
-import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
+import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import {
   assistantRowId,
   assistantRowTurnKey,
@@ -1135,7 +1135,7 @@ function projectToolCard(
     (segment.deferredTriggerProposal !== undefined ||
       segment.triggerProposal !== undefined ||
       segment.connectorProposal !== undefined ||
-      dashboardPreviewRequestId(segment) !== null)
+      dashboardPreviewCall(segment) !== null)
   ) {
     return [timed(segment, segment.startedAt)];
   }

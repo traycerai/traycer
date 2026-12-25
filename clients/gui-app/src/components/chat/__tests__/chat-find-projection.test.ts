@@ -814,22 +814,28 @@ describe("chat find projection", () => {
     expect(indexedText(stamped)).not.toContain("Propose the setup script");
   });
 
-  it("counts no hit in a dashboard preview, whose card is read live", () => {
-    const [, turn] = dashboardPreviewConversation("request-1", 0);
-    const indexedText = (segments: ChatMessageModel["segments"]): string =>
-      buildChatFindRows(
-        [{ ...turn, segments }],
-        TILE_INSTANCE_ID,
-        new Set(),
-        PLAIN_FIND_RENDERING,
-      )
-        .map((row) => rowSearchText(row))
-        .join("\n");
+  it.each<Readonly<Record<string, string>>>([
+    { requestId: "request-1" },
+    { preview: "true", operationId: "operation-1" },
+  ])(
+    "counts no hit in the dashboard preview of %o, whose card is read live",
+    (input) => {
+      const [, turn] = dashboardPreviewConversation(input, 0);
+      const indexedText = (segments: ChatMessageModel["segments"]): string =>
+        buildChatFindRows(
+          [{ ...turn, segments }],
+          TILE_INSTANCE_ID,
+          new Set(),
+          PLAIN_FIND_RENDERING,
+        )
+          .map((row) => rowSearchText(row))
+          .join("\n");
 
-    expect(indexedText(turn.segments)).toBe(
-      indexedText(turn.segments.filter((segment) => segment.id !== "call-1")),
-    );
-  });
+      expect(indexedText(turn.segments)).toBe(
+        indexedText(turn.segments.filter((segment) => segment.id !== "call-1")),
+      );
+    },
+  );
 
   it.each([
     { state: "streaming", isStreaming: true, durationMs: null },
