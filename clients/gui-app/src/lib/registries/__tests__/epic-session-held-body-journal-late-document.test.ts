@@ -125,18 +125,17 @@ async function openDocument(
   const { name } = kept.options;
   const artifactId = `spec-${name}`;
   const document = Promise.withResolvers<void>();
-  const takes: Promise<readonly ClaimedBody[]>[] = [];
+  const taking = Promise.withResolvers<readonly ClaimedBody[]>();
   const opening = startWorld({
     ...kept.options,
     seedGate: document.promise,
-    observeHeldBodyTake: (take) => takes.push(take),
+    observeHeldBodyTake: taking.resolve,
   });
   const { __getOpenEpicRegistryForTests } =
     await import("@/lib/registries/epic-session-registry");
   const { paragraphTexts } =
     await import("@/lib/registries/test-support/epic-session-held-body-release-rig");
-  await waitFor(() => expect(takes).toHaveLength(1), { timeout: 5_000 });
-  expect(await takes[0]).toHaveLength(1);
+  expect(await taking.promise).toHaveLength(1);
   // The device has answered; what still runs is the limit for placing.
   await waitFor(() => expect(kept.timeouts.pending(RESTORE_HOLD_MS)).toBe(1));
   const handle = __getOpenEpicRegistryForTests().peek(`epic-${name}`);
@@ -192,20 +191,18 @@ async function openBeforeServer(
   kept: KeptEdits,
   limit: "passed" | "running",
 ): Promise<{ opening: LateOpening; server: FirstServer }> {
-  const servers: FirstServer[] = [];
+  const serving = Promise.withResolvers<FirstServer>();
   const opening = await openDocument(
     {
       ...kept,
       options: {
         ...kept.options,
-        beforeFirstDocument: (server) => servers.push(server),
+        beforeFirstDocument: serving.resolve,
       },
     },
     limit,
   );
-  await waitFor(() => expect(servers).toHaveLength(1), { timeout: 5_000 });
-  const [server] = servers;
-  return { opening, server };
+  return { opening, server: await serving.promise };
 }
 
 /** The servers' answers about what arrived, asked for so far, are delivered. */

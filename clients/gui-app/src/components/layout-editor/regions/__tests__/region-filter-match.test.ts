@@ -180,11 +180,13 @@ describe("layoutFindResults", () => {
     const results = layoutFindResults("agent", DEFAULT_LAYOUT_SNAPSHOT, FACTS);
 
     expect(results.map((result) => result.label)).toEqual([
+      "Agent",
       "Readings on agent rows",
       "Conversation",
+      "Highlight unread messages",
       "Workers",
     ]);
-    expect(results[1]).toMatchObject({
+    expect(results[2]).toMatchObject({
       kind: "area",
       area: "chat",
       detail: { text: "agent", match: [0, 4] },

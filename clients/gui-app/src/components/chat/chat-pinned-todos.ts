@@ -390,7 +390,7 @@ function isToolSegment(segment: MessageSegment): segment is ToolSegmentModel {
  * chat has no list and the segment itself says nothing about one: task tools
  * are matched by name, and another tool may share one (`list_tasks`).
  */
-function shouldSuppressSegment(
+export function shouldSuppressSegment(
   segment: MessageSegment,
   hasTaskList: boolean,
 ): boolean {

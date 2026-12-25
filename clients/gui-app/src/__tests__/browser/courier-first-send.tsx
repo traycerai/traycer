@@ -18,8 +18,6 @@ import {
 } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { recordNegotiatedStreamMethodVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
-import { CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -343,6 +341,8 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     queuedWorktreeIntentProtocolSupported: () => true,
     accessPublicationProtocolSupported: () => true,
     draftBlobBridgeSupported: () => false,
+    // Call is offered only on a connection that takes messages marked spoken.
+    spokenSendProtocolSupported: () => CALL,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
     heldRecordsLine: () => null,
@@ -449,15 +449,6 @@ if (ORDER === "record-first") {
 }
 
 recordNegotiatedHostMethods(HOST_ID, BRANCH_COMPUTER_METHODS);
-if (CALL) {
-  // Call is offered only on a computer that takes messages marked spoken.
-  recordNegotiatedStreamMethodVersions(
-    HOST_ID,
-    new Map([
-      ["chat.subscribe", { major: 1, minor: CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR }],
-    ]),
-  );
-}
 useDesktopDialogStore.setState({ reportIssueAvailable: true });
 
 const HARNESS = guiHarnessOptionSchema.parse({

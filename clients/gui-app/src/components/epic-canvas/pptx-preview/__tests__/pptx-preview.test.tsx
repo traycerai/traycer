@@ -504,6 +504,63 @@ describe("<PptxPreview />", () => {
     expect(scroll).toHaveBeenCalled();
   });
 
+  // The slides are behind a shadow boundary, so a press on one reaches the
+  // window as a press on the viewer's host element.
+  it.each([
+    {
+      on: "a slide",
+      target: () => shadowRootOf().querySelectorAll("section.pptx-slide")[1],
+      asked: 1,
+    },
+    {
+      on: "the viewer's toolbar",
+      target: () => screen.getByText(`/ ${DECK.slides.length}`),
+      asked: 0,
+    },
+  ])(
+    "asks $asked times at a press on $on, with words in the comment box",
+    async ({ target, asked }) => {
+      stubFetchWith(buildPptx(DECK));
+      const previousThreads = useCommentThreadsStore.getState();
+      const session = openStoreForTest({
+        epicId: comments.scope.epicId,
+        userId: "viewer",
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      onTestFinished(() => {
+        cleanup();
+        session.dispose();
+        confirm.mockRestore();
+        useCommentThreadsStore.setState(previousThreads);
+      });
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <EpicSessionContext value={session}>
+            <FileCommentContext value={comments.scope}>
+              <PptxPreview {...baseProps({})} />
+            </FileCommentContext>
+          </EpicSessionContext>
+        </QueryClientProvider>,
+      );
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Comments, 1 open" }),
+      );
+      const shape = shadowRootOf()
+        .querySelector("a[href]")
+        ?.closest<HTMLElement>(".pptx-el");
+      if (!shape) throw new Error("Expected linked shape");
+      fireEvent.keyDown(shape, { key: "Enter" });
+      typeIntoEditor(composerEditorAt(0), "Please review the report");
+
+      fireEvent.pointerDown(target());
+
+      expect(confirm).toHaveBeenCalledTimes(asked);
+      expect(composerEditorAt(0).getText()).toBe("Please review the report");
+    },
+  );
+
   it.each(["tile", "tile-second"])(
     "scrolls only the pane a pin was pressed in, of two that show the deck: %s",
     async (pressed) => {

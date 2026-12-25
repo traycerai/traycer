@@ -63,6 +63,49 @@ function openTask(
 }
 
 describe("required Epic lane refusal", () => {
+  it("drops a conversion failure when the converted task's epoch arrives", async () => {
+    const lanes = createLaneSessionDriver({
+      unaries: absentLaneUnaries(),
+      onLanesOpened: null,
+    });
+    const handle = openStoreForTest({
+      epicId: "epic-converted-later",
+      userId: "owner",
+      factories: lanes.factories,
+      writeCommand: null,
+    });
+    onTestFinished(() => handle.dispose());
+    const snapshotAt = (authorityEpoch: string) =>
+      laneStatusSnapshot({
+        authorityEpoch,
+        permissionRole: "owner",
+        deletion: { state: "unknown" },
+        chatMigrationGeneration: null,
+      });
+    const status = lanes.statusCallbacks();
+    status.onConnectionStatus("open", null, null, null);
+    status.onSnapshot(snapshotAt("unconverted"), true);
+    status.onTransition(
+      {
+        kind: "migrationFailed",
+        authorityEpoch: "unconverted",
+        hasBinaryPayload: false,
+        reason: "TOO_LARGE",
+      },
+      true,
+    );
+    await handle.flush();
+    expect(handle.store.getState().migration).toMatchObject({
+      status: "error",
+      failureCode: "TOO_LARGE",
+    });
+
+    status.onSnapshot(snapshotAt("converted"), true);
+    await handle.flush();
+
+    expect(handle.store.getState().migration.status).toBe("idle");
+  });
+
   it.each(["live-failure", "snapshot-failure"] as const)(
     "keeps ERASURE on the Prepare screen and resumes with upload after %s",
     async (delivery) => {

@@ -53,9 +53,13 @@ import {
 } from "./call-controller-harness";
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { VoiceSessionMintFetchResult } from "@traycer-clients/shared/host-client/voice-sessions";
+import type {
+  VoiceAvailabilityFetchResult,
+  VoiceSessionMintFetchResult,
+} from "@traycer-clients/shared/host-client/voice-sessions";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { RuntimeEvent } from "@traycer/protocol/host/agent/gui/agent-runtime";
+import { userMessage } from "@/stores/chats/__tests__/held-records-host-fixture";
 import { installChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
@@ -71,6 +75,10 @@ import {
   callFailureLine,
   callUnreachableLine,
 } from "@/lib/voice/call";
+import {
+  CONFIRM_WINDOW_MS,
+  MAX_DELIVERY_ATTEMPTS,
+} from "@/lib/voice/scheduler";
 import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityPlaneAnsweringForTests,
@@ -189,6 +197,20 @@ describe("the chat under a call", () => {
     expect(session()).toBe(other);
   });
 
+  it("ends as the person's own end when End is pressed on the unreachable line's last attempt", async () => {
+    await dialLive(CALL);
+    closeForGood(chat(CALL.chatId));
+    await advance(CONFIRM_WINDOW_MS * (MAX_DELIVERY_ATTEMPTS - 1));
+    expect(appendedTexts()).toEqual(
+      Array.from({ length: MAX_DELIVERY_ATTEMPTS }, () => UNREACHABLE),
+    );
+
+    await endCall();
+
+    expect(phase()).toBe("idle");
+    expect(useVoiceSessionStore.getState().endReason).toBeNull();
+  });
+
   it.each([
     { how: "its stream closes for good", take: closeForGood },
     {
@@ -215,6 +237,58 @@ describe("the chat under a call", () => {
       expect(order).toContain("end-route");
     },
   );
+});
+
+describe("a mint that answers that there is no voice", () => {
+  function offered(): string {
+    return useVoiceSessionStore.getState().availability;
+  }
+
+  it("hides Call, and offers it again once the availability read is in", async () => {
+    const mint = Promise.withResolvers<VoiceSessionMintFetchResult>();
+    const reread = Promise.withResolvers<VoiceAvailabilityFetchResult>();
+    world().mint.mockImplementationOnce(() => mint.promise);
+    await dial(CALL);
+    // A later read than the dial's own, which said the same.
+    await advance(1);
+    world().availability.mockImplementationOnce(() => reread.promise);
+
+    await act(async () => {
+      mint.resolve({ kind: "dormant" });
+      await mint.promise;
+    });
+    await settle();
+    expect(offered()).toBe("dormant");
+
+    await act(async () => {
+      reread.resolve({ kind: "ok", available: true, voiceSelection: null });
+      await reread.promise;
+    });
+    await settle();
+
+    expect(offered()).toBe("live");
+  });
+
+  it("leaves Call offered when the dial it answers was already over", async () => {
+    const mint = Promise.withResolvers<VoiceSessionMintFetchResult>();
+    world().mint.mockImplementationOnce(() => mint.promise);
+    await dial(CALL);
+    await endCall();
+    await dialLive(CALL);
+    // A read made now would not answer, so a hidden Call would stay hidden.
+    world().availability.mockImplementation(
+      () => Promise.withResolvers<VoiceAvailabilityFetchResult>().promise,
+    );
+
+    await act(async () => {
+      mint.resolve({ kind: "dormant" });
+      await mint.promise;
+    });
+    await settle();
+
+    expect(offered()).toBe("live");
+    expect(phase()).toBe("live");
+  });
 });
 
 describe("parking the task of a call", () => {
@@ -590,6 +664,106 @@ describe("what is owed, message by message", () => {
       expect(phase()).toBe("live");
     },
   );
+});
+
+describe("a turn that ended while a Focused view's chat was away", () => {
+  async function askedAndRunningFocused(): Promise<{
+    readonly server: ChatServer;
+    readonly frame: SendFrame;
+  }> {
+    const server = chat(CALL.chatId);
+    server.focused = true;
+    await dialLive(CALL);
+    await say("run the tests");
+    const [frame] = sentMessages(server);
+    acceptSend(server, frame);
+    startTurn(server, "turn-1", frame);
+    return { server, frame };
+  }
+
+  it.each([
+    {
+      what: "finished with nothing drawn",
+      meanwhile: (server: ChatServer) => {
+        server.activeTurn = null;
+      },
+      heard: [FAILURE],
+    },
+    {
+      what: "failed",
+      meanwhile: (server: ChatServer, frame: SendFrame) => {
+        recordTurnEnd(server, "turn-1", frame.messageId, "failed");
+        server.activeTurn = null;
+      },
+      heard: [FAILURE],
+    },
+    {
+      what: "was stopped",
+      meanwhile: (server: ChatServer, frame: SendFrame) => {
+        recordTurnEnd(server, "turn-1", frame.messageId, "stopped");
+        server.activeTurn = null;
+      },
+      heard: [],
+    },
+    {
+      what: "replied",
+      meanwhile: (server: ChatServer) => {
+        server.messages = [
+          ...server.messages,
+          assistantRow("turn-1", toPerson("block-reply", "Tests passed")),
+        ];
+        server.activeTurn = null;
+      },
+      heard: ["Tests passed"],
+    },
+    {
+      what: "is still running",
+      meanwhile: () => undefined,
+      heard: [CALL_HOLD_LINE],
+    },
+  ])("says $heard when the turn $what", async ({ meanwhile, heard }) => {
+    const { server, frame } = await askedAndRunningFocused();
+
+    disconnect(server);
+    meanwhile(server, frame);
+    openChat(server);
+    await readAll();
+    publish(server);
+    await advance(CALL_HOLD_DELAY_MS * 2);
+
+    expect(appendedTexts()).toEqual(heard);
+  });
+
+  it("owes the message to the turn it was handed on to", async () => {
+    const { server, frame } = await askedAndRunningFocused();
+
+    disconnect(server);
+    recordTurnEnd(server, "turn-1", frame.messageId, "handed on");
+    server.messages = [...server.messages, userMessage("message-other", 3)];
+    server.activeTurn = runningTurn("turn-2", "message-other");
+    openChat(server);
+    await advance(CALL_HOLD_DELAY_MS * 2);
+    expect(appendedTexts()).toEqual([CALL_HOLD_LINE]);
+    voiceSays(CALL_HOLD_LINE);
+
+    // While connected the host sends a turn's end whole, ahead of the rows.
+    recordTurnEnd(server, "turn-2", "message-other", "completed");
+    const [completed] = server.events.slice(-1);
+    act(() =>
+      callbacksOf(server).onEventAppended({
+        kind: "eventAppended",
+        hasBinaryPayload: false,
+        epicId: CALL.epicId,
+        chatId: server.chatId,
+        event: completed,
+      }),
+    );
+    server.activeTurn = null;
+    publish(server);
+    await untilQuiet();
+
+    expect(appendedTexts()).toEqual([CALL_HOLD_LINE, FAILURE]);
+  });
 });
 
 describe("words said while the chat reconnects", () => {

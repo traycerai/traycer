@@ -1873,6 +1873,7 @@ function applyVariant(variant: CanvasVariant): void {
     );
   }
   resetLayout();
+  useSettingsStore.getState().setTracyEnabled(true);
   const strip = useSideTabStripStore.getState();
   strip.resetWidth();
   strip.setCollapsed(variant.collapsed);

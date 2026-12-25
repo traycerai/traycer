@@ -22,6 +22,13 @@ import {
   userModel,
   windowWith,
 } from "@/components/chat/__tests__/chat-turn-minimap-test-fixtures";
+import {
+  DENSE_INDEX,
+  DENSE_INDEX_UNLOADED_NONE,
+  focusedListRows,
+  WHOLE_INDEX,
+  type FocusedIndexChat,
+} from "@/components/courier/__tests__/courier-focused-index-fixture";
 import { MINIMAP_TRACK_END_HIT_PADDING } from "@/components/minimap/minimap-track-geometry";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import { ROW_SKELETON_PREVIEW_MAX_CHARS } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
@@ -968,5 +975,34 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
     });
 
     expect(loaded).toBe(cold);
+  });
+});
+
+describe("chatTurnMinimapItems over a window of the Focused index", () => {
+  function itemsOf(chat: FocusedIndexChat): ReadonlyArray<ChatTurnMinimapItem> {
+    return chatTurnMinimapItems({
+      rows: focusedListRows(chat),
+      window: chat.window,
+      senderFirst: false,
+      cache: createChatTurnMinimapItemsCache(),
+    });
+  }
+
+  it("lists the turns a window of every row lists, at the same row indexes", () => {
+    const items = itemsOf(DENSE_INDEX);
+
+    expect(items.map((item) => item.label)).toEqual([
+      "Message p0",
+      "Message p3",
+      "Message p7",
+      "Message p9",
+      "Message p11",
+    ]);
+    expect(items.map((item) => item.rowIndex)).toEqual([0, 2, 4, 5, 7]);
+    expect(items).toEqual(itemsOf(WHOLE_INDEX));
+  });
+
+  it("gives no row to a listed entry of class none that is not loaded", () => {
+    expect(itemsOf(DENSE_INDEX_UNLOADED_NONE)).toEqual(itemsOf(WHOLE_INDEX));
   });
 });

@@ -14,7 +14,7 @@ import type {
   BrowserViewportGeometry,
 } from "@traycer/protocol/host/browser/contracts";
 import type { NativeCaptureDrawSignal } from "./capture/cdp-screencast-source";
-import { dispatchLongPressContextClick } from "./manager/long-press-context-click";
+import { dispatchPageClick } from "./manager/long-press-context-click";
 import type { NativeCaptureSource } from "./capture/native-capture-source";
 import type { RelayedDialog } from "./capture/native-dialog-relay";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
@@ -61,6 +61,7 @@ import type {
   BrowserViewGuestAttachRequest,
   BrowserViewGuestAttachResult,
   BrowserViewDevToolsWindow,
+  BrowserViewNativeTabReading,
   BrowserViewNativeTabTransfer,
   BrowserViewNavigationHistory,
   BrowserViewOrphanTabRelease,
@@ -96,6 +97,8 @@ import {
   BrowserViewUserActivation,
   cdpCommandDrivesGuest,
 } from "./manager/browser-view-user-activation";
+import { BrowserViewPageUse } from "./manager/browser-view-page-use";
+import { noteSiteUsed } from "./storage/site-use";
 import {
   BrowserViewEntryRegistry,
   browserViewSurfaceKey as entryKeyId,
@@ -120,12 +123,14 @@ import {
 } from "./remote-network/remote-networks";
 import {
   BrowserViewNativeCapture,
+  type BrowserViewDesktopInput,
   type BrowserViewNativeDialogEvent,
   type BrowserViewNativeTakeover,
 } from "./manager/browser-view-native-capture";
 import { BrowserViewPopups } from "./manager/browser-view-popups";
 import { BrowserViewProvisioning } from "./manager/browser-view-provisioning";
 import { BrowserViewWindowAttachment } from "./manager/browser-view-window-attachment";
+import type { BrowserDebugSession } from "./debug/browser-debug-session";
 import { BrowserViewDebugSessions } from "./manager/debug-session-for";
 import { BrowserViewViewport } from "./manager/browser-view-viewport";
 
@@ -392,7 +397,7 @@ export class BrowserViewManager {
   private readonly offPasskeyRequest: () => void;
   private readonly entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
   private readonly nativeTabStatusListeners = new Set<
-    (change: BrowserViewNativeTabStatusChange) => void
+    (reading: BrowserViewNativeTabReading) => void
   >();
   private readonly nativeTabTransferListeners = new Set<
     (transfer: BrowserViewNativeTabTransfer) => void
@@ -401,6 +406,7 @@ export class BrowserViewManager {
   private readonly debugSessions: BrowserViewDebugSessions;
   private readonly entryFactory: BrowserViewEntryFactory;
   private readonly userActivation: BrowserViewUserActivation;
+  private readonly pageUse: BrowserViewPageUse;
   private readonly provisioning: BrowserViewProvisioning;
   // Collaborators are part of the manager's public surface: the IPC layer
   // calls them directly (`manager.find.find(...)`) rather than through
@@ -424,6 +430,9 @@ export class BrowserViewManager {
       () => performance.now(),
       options.isRemoteDebuggingOn,
     );
+    this.pageUse = new BrowserViewPageUse((entry) => {
+      this.emitStatus(entry);
+    });
     this.createDevToolsWindow = options.createDevToolsWindow;
     this.send = options.send;
     this.releaseRendererGuest = options.releaseRendererGuest;
@@ -516,23 +525,15 @@ export class BrowserViewManager {
         };
         entry.webContents.on("context-menu", suppressNativePopup);
         try {
-          await this.userActivation.whileDriven(entry, "command", async () => {
-            await dispatchLongPressContextClick(
-              (command, issuedAt, refusal) =>
-                this.agentFocus.dispatchInput(
-                  entry,
-                  debugSession,
-                  { kind: "root" },
-                  command,
-                  issuedAt,
-                  refusal,
-                ),
-              issuedAt,
-              refusal,
-              clientX,
-              clientY,
-            );
-          });
+          await this.clickPage(
+            entry,
+            debugSession,
+            "right",
+            clientX,
+            clientY,
+            issuedAt,
+            refusal,
+          );
         } finally {
           if (!entry.webContents.isDestroyed()) {
             entry.webContents.off("context-menu", suppressNativePopup);
@@ -579,8 +580,8 @@ export class BrowserViewManager {
         this.nativeCapture.observeLayoutLost(entry);
       },
       onPressDropped: (entry) => {
-        this.nativeCapture.observeDesktopInput(entry, "press");
-        this.nativeCapture.observeDesktopInput(entry, "release");
+        this.observePersonInput(entry, "press");
+        this.observePersonInput(entry, "release");
       },
     });
     this.viewport.attachDebugSessions(this.debugSessions);
@@ -703,7 +704,7 @@ export class BrowserViewManager {
         });
       },
       observeDesktopInput: (entry, trigger) => {
-        this.nativeCapture.observeDesktopInput(entry, trigger);
+        this.observePersonInput(entry, trigger);
       },
       observeGuestScroll: (entry, phase) => {
         this.nativeCapture.observeGuestScroll(entry, phase);
@@ -1432,10 +1433,10 @@ export class BrowserViewManager {
       };
     }
     if (isBrowserCdpInputCommand(command)) {
-      const dispatch = (
+      const dispatch = async (
         refusal: () => string | null,
-      ): Promise<BrowserCdpResult> =>
-        this.agentFocus.dispatchInput(
+      ): Promise<BrowserCdpResult> => {
+        const result = await this.agentFocus.dispatchInput(
           entry,
           debugSession,
           input.target,
@@ -1443,6 +1444,25 @@ export class BrowserViewManager {
           issuedAt,
           refusal,
         );
+        // Once that input's turn is over, and answered only after the click:
+        // the host then reads which field the tap left focused.
+        const tap =
+          command.kind === "cdpDispatchTouchEvent"
+            ? debugSession.takeRefusedTap()
+            : null;
+        if (tap !== null) {
+          await this.clickPage(
+            entry,
+            debugSession,
+            "left",
+            tap.x,
+            tap.y,
+            tap.issuedAt,
+            refusal,
+          );
+        }
+        return result;
+      };
       if (!waitsForGuestFrame(command)) return dispatch(input.refusal);
       // Input still unsent when its drawing ends would land on a parked guest
       // that may never draw the frame it waits on.
@@ -1455,6 +1475,35 @@ export class BrowserViewManager {
       });
     }
     return debugSession.dispatch(input.target, command);
+  }
+
+  private clickPage(
+    entry: BrowserViewEntry,
+    debugSession: BrowserDebugSession,
+    button: "left" | "right",
+    x: number,
+    y: number,
+    issuedAt: number,
+    refusal: () => string | null,
+  ): Promise<void> {
+    return this.userActivation.whileDriven(entry, "command", () =>
+      dispatchPageClick(
+        (command, issuedAt, refusal) =>
+          this.agentFocus.dispatchInput(
+            entry,
+            debugSession,
+            { kind: "root" },
+            command,
+            issuedAt,
+            refusal,
+          ),
+        issuedAt,
+        refusal,
+        x,
+        y,
+        button,
+      ),
+    );
   }
 
   /**
@@ -2012,6 +2061,15 @@ export class BrowserViewManager {
     this.publishStatus(entry, "reading");
   }
 
+  private observePersonInput(
+    entry: BrowserViewEntry,
+    trigger: BrowserViewDesktopInput,
+  ): void {
+    noteSiteUsed(entry.partition, entry.currentUrl);
+    this.pageUse.note(entry);
+    this.nativeCapture.observeDesktopInput(entry, trigger);
+  }
+
   private publishStatus(
     entry: BrowserViewEntry,
     kind: "reading" | "connector-refusal",
@@ -2058,7 +2116,8 @@ export class BrowserViewManager {
     if (kind === "connector-refusal") return;
     // The same reading, to the process that owns the host stream. It becomes
     // `electronTabState` there (H10); the renderer's copy above is tile chrome.
-    for (const listener of this.nativeTabStatusListeners) listener(change);
+    const reading = { ...change, inUse: this.pageUse.isInUse(entry) };
+    for (const listener of this.nativeTabStatusListeners) listener(reading);
   }
 
   /**
@@ -2067,7 +2126,7 @@ export class BrowserViewManager {
    * touching another stream's subscription.
    */
   onNativeTabStatusChange(
-    listener: (change: BrowserViewNativeTabStatusChange) => void,
+    listener: (reading: BrowserViewNativeTabReading) => void,
   ): () => void {
     this.nativeTabStatusListeners.add(listener);
     return () => {
@@ -2189,6 +2248,7 @@ export class BrowserViewManager {
     step("passkey-pickers", () => this.passkeyPickers.forget(entry));
     step("guest-throttling", () => this.guestThrottling.forget(entry));
     step("agent-focus", () => this.agentFocus.forget(entry));
+    step("page-use", () => this.pageUse.forget(entry));
     // Disposing the session ends every lease this guest handed out; the fields
     // go with it so nothing can release into the next incarnation's session.
     entry.seedLease = null;

@@ -151,7 +151,7 @@ describe("the person's discard and the release of a task", () => {
 
     suite.timeouts = captureTimeouts([RESTORE_HOLD_MS], "open-epic/");
     const document = Promise.withResolvers<void>();
-    const servers: FirstServer[] = [];
+    const serving = Promise.withResolvers<FirstServer>();
     const takes: Promise<readonly ClaimedBody[]>[] = [];
     const opening = startWorld({
       name,
@@ -159,16 +159,16 @@ describe("the person's discard and the release of a task", () => {
       staysOnComputer: true,
       afterRestart: true,
       seedGate: document.promise,
-      beforeFirstDocument: (server) => servers.push(server),
+      beforeFirstDocument: serving.resolve,
       observeHeldBodyTake: (take) => takes.push(take),
     });
-    await waitFor(() => expect(servers).toHaveLength(1), { timeout: 5_000 });
+    const server = await serving.promise;
     expect(takes).toHaveLength(1);
     expect(await takes[0]).toHaveLength(1);
 
     // The words are taken from the device and wait for the document.
-    await servers[0].revokeAccess();
-    await servers[0].restoreAccess();
+    await server.revokeAccess();
+    await server.restoreAccess();
     await waitFor(() => expect(takes).toHaveLength(2));
     expect(await takes[1]).toHaveLength(1);
     document.resolve();

@@ -14,8 +14,15 @@ import type {
 import type {
   BrowserViewNativeTabCapability,
   BrowserViewNativeTabKey,
+  BrowserViewNativeTabStatusChange,
 } from "@traycer-clients/shared/platform/browser-view";
 import type { BrowserStorageSession } from "./storage/browser-storage-state";
+
+/** A tab's status as main's own streams hear it. */
+export interface BrowserViewNativeTabReading extends BrowserViewNativeTabStatusChange {
+  /** The person gave the page input in the last minute (`electronTabState`). */
+  readonly inUse: boolean;
+}
 
 /**
  * One `createElectronTab` frame on its way into the native manager.

@@ -74,6 +74,8 @@ export interface SettingsAvailabilityContext {
   readonly soundtrackSetPiecesOffered: boolean;
   /** `soundtrackEnabled`, subscribed: a row that needs Music on follows it. */
   readonly soundtrackOn: boolean;
+  /** `tracyEnabled`, subscribed: Tracy's layout choices follow her switch. */
+  readonly tracyOn: boolean;
 }
 
 /** Rendered in every shell. */
@@ -149,6 +151,16 @@ export function isPlaybackControlsRowAvailable(
   context: SettingsAvailabilityContext,
 ): boolean {
   return isSoundtrackRowAvailable(context) && context.soundtrackOn;
+}
+
+/**
+ * Layout › Top bar ▸ Tracy: with Tracy off there is no row of hers to place.
+ * The choice made for it stays as it was.
+ */
+export function isTracyTabRowAvailable(
+  context: SettingsAvailabilityContext,
+): boolean {
+  return context.tracyOn;
 }
 
 /**

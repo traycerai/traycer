@@ -487,6 +487,8 @@ export function sandboxGuestConfigFailureReason(reason: string | null): string {
       return "Sandbox setup isn't available right now.";
     case "disk-full":
       return "This sandbox's disk is full. Agents can't start here until you free up space.";
+    case "outside-service":
+      return "The host runs outside its service. Restart it with `traycer host restart`.";
     default:
       return "Settings did not apply. Agents can't start here until they do.";
   }

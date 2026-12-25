@@ -7,6 +7,7 @@ import {
   MAX_DELIVERY_ATTEMPTS,
   OUTPUT_HANGOVER_MS,
   OUTPUT_HANGOVER_WITHOUT_LEVEL_MS,
+  READING_PAUSE_MS,
   chunkText,
   estimateSpeechMs,
   confirmationWords,
@@ -77,7 +78,8 @@ beforeEach(() => {
     now: clock.now,
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
-    append: (text, delegationId) => appended.push({ text, delegationId }),
+    append: (text, delegationId) =>
+      `append-${appended.push({ text, delegationId })}`,
   });
   scheduler.setLevelDetection(true);
   scheduler.setReady(true);
@@ -412,18 +414,21 @@ describe("delivery confirmation", () => {
     expect(answer.delivered()).toBe(1);
   });
 
-  it("keeps the sign: minus five confirms -5, five alone does not", () => {
-    const negative = numericAnswer("-5");
-    expect(
-      confirmationWords({ botTitle: null, threadTitle: null, text: "-5" }),
-    ).toEqual(["-5", "minus five", "negative five"]);
-    scheduler.noteOutputTranscript("Five.");
-    clock.advance(OUTPUT_HANGOVER_MS);
-    expect(negative.delivered()).toBe(0);
-    scheduler.noteOutputTranscript(" Minus five.");
-    clock.advance(OUTPUT_HANGOVER_MS);
-    expect(negative.delivered()).toBe(1);
-  });
+  it.each([" Minus five.", " Minus 5."])(
+    "keeps the sign: %s confirms -5, five alone does not",
+    (said) => {
+      const negative = numericAnswer("-5");
+      expect(
+        confirmationWords({ botTitle: null, threadTitle: null, text: "-5" }),
+      ).toEqual(["-5", "minus five", "negative five"]);
+      scheduler.noteOutputTranscript("Five.");
+      clock.advance(OUTPUT_HANGOVER_MS);
+      expect(negative.delivered()).toBe(0);
+      scheduler.noteOutputTranscript(said);
+      clock.advance(OUTPUT_HANGOVER_MS);
+      expect(negative.delivered()).toBe(1);
+    },
+  );
 
   it("does not take the unsigned digit for a negative answer, even as the whole utterance: 5 is not -5, -5. is", () => {
     const negative = numericAnswer("-5");
@@ -561,15 +566,18 @@ describe("delivery confirmation", () => {
     expect(answer.delivered()).toBe(1);
   });
 
-  it("does not take a signed number for the unsigned one: minus five is not 5", () => {
-    const five = numericAnswer("5");
-    scheduler.noteOutputTranscript("Minus five.");
-    clock.advance(OUTPUT_HANGOVER_MS);
-    expect(five.delivered()).toBe(0);
-    scheduler.noteOutputTranscript(" Just 5.");
-    clock.advance(OUTPUT_HANGOVER_MS);
-    expect(five.delivered()).toBe(1);
-  });
+  it.each(["Minus five.", "Minus 5."])(
+    "does not take a signed number for the unsigned one: %s is not 5",
+    (said) => {
+      const five = numericAnswer("5");
+      scheduler.noteOutputTranscript(said);
+      clock.advance(OUTPUT_HANGOVER_MS);
+      expect(five.delivered()).toBe(0);
+      scheduler.noteOutputTranscript(" Just 5.");
+      clock.advance(OUTPUT_HANGOVER_MS);
+      expect(five.delivered()).toBe(1);
+    },
+  );
 
   it("waits for trusted playback to stop before taking an output as complete: One under speech is not the answer until quiet, and moment. before quiet rejects it", () => {
     const first = numericAnswer("1");
@@ -791,7 +799,7 @@ describe("withdraw", () => {
     scheduler.enqueue(item("a", {}));
     scheduler.enqueue(item("b", {}));
     scheduler.noteOutputLevel(true);
-    scheduler.noteOutputTranscript("Working on it.");
+    scheduler.noteOutputTranscript("reply a");
 
     scheduler.withdraw("a");
     expect(appended).toHaveLength(1);
@@ -941,7 +949,7 @@ describe("single-use speech", () => {
     scheduler.suspendInFlight();
     scheduler.setReady(true);
     expect(appended.map((entry) => entry.text)).toEqual(["reply hold"]);
-    scheduler.noteOutputTranscript("One moment.");
+    scheduler.noteOutputTranscript("reply hold");
     clock.advance(OUTPUT_HANGOVER_MS);
     expect(appended.map((entry) => entry.text)).toEqual([
       "reply hold",
@@ -997,12 +1005,14 @@ describe("handoff", () => {
 
 describe("a handoff spends delivery attempts", () => {
   it("appends one item at most MAX_DELIVERY_ATTEMPTS times across repeated replacements, then drops it", () => {
-    scheduler.enqueue(item("a", {}));
+    const onGivenUp = vi.fn();
+    scheduler.enqueue(item("a", { onGivenUp }));
     for (let cycle = 0; cycle < 5; cycle++) {
       scheduler.handoff();
       scheduler.setReady(true);
     }
 
+    expect(onGivenUp).toHaveBeenCalledTimes(1);
     expect(appended).toHaveLength(MAX_DELIVERY_ATTEMPTS);
     expect(scheduler.pendingCount()).toBe(0);
   });
@@ -1105,7 +1115,7 @@ describe("without a trusted level detector", () => {
 describe("the output hangover", () => {
   function afterFirstTranscript(): void {
     scheduler.enqueue(item("a", {}));
-    scheduler.noteOutputTranscript("Tracy says hello");
+    scheduler.noteOutputTranscript("Tracy says reply a");
     scheduler.enqueue(item("b", {}));
     expect(appended).toHaveLength(1);
   }
@@ -1150,6 +1160,148 @@ describe("reset", () => {
   });
 });
 
+describe("a reset with the last attempt in flight", () => {
+  it("does not say the item was given up on", () => {
+    const onGivenUp = vi.fn();
+    scheduler.enqueue(item("a", { onGivenUp }));
+    for (let i = 0; i < MAX_DELIVERY_ATTEMPTS - 1; i++) {
+      clock.advance(CONFIRM_WINDOW_MS);
+    }
+    expect(appended).toHaveLength(MAX_DELIVERY_ATTEMPTS);
+
+    scheduler.reset();
+
+    expect(onGivenUp).not.toHaveBeenCalled();
+  });
+});
+
+describe("one text at a time", () => {
+  const TEXT = "The invoice migration is ready for review.";
+
+  function halfRead(): void {
+    scheduler.enqueue(item("a", { text: TEXT, confirmWords: ["invoice"] }));
+    scheduler.enqueue(item("b", {}));
+    scheduler.noteOutputTranscript("The invoice migration");
+  }
+
+  it("holds the next item through a silent pause inside a reading, and lets it go soon after the text's end is heard", () => {
+    halfRead();
+    clock.advance(2_100);
+    expect(appended).toHaveLength(1);
+
+    scheduler.noteOutputTranscript(" is ready for review.");
+    clock.advance(OUTPUT_HANGOVER_MS - 1);
+    expect(appended).toHaveLength(1);
+    clock.advance(1);
+
+    expect(appended.map((entry) => entry.text)).toEqual([TEXT, "reply b"]);
+  });
+
+  it("lets the next item go once a reading cut short has been quiet for the reading pause, not before", () => {
+    halfRead();
+
+    clock.advance(READING_PAUSE_MS - 1);
+    expect(appended).toHaveLength(1);
+    clock.advance(1);
+
+    expect(appended.map((entry) => entry.text)).toEqual([TEXT, "reply b"]);
+  });
+});
+
+describe("a refused text", () => {
+  const sentences = (word: string): string =>
+    `${`${word} `.repeat(200).trim()}.`;
+
+  it("is handed over again at once in smaller texts, and delivered", () => {
+    const onDelivered = vi.fn();
+    const text = Array.from(
+      { length: 3 },
+      () => `${"word ".repeat(100).trim()}.`,
+    ).join(" ");
+    scheduler.enqueue(item("a", { text, confirmWords: ["word"], onDelivered }));
+    expect(appended.map((entry) => entry.text)).toEqual([text]);
+
+    scheduler.noteAppendRefused("append-1");
+
+    const again = appended.slice(1).map((entry) => entry.text);
+    expect(again.length).toBeGreaterThan(1);
+    for (const chunk of again) {
+      expect(chunk.length).toBeLessThanOrEqual(CHUNK_MAX_CHARS / 2);
+    }
+    expect(again.join(" ")).toBe(text);
+    scheduler.noteOutputTranscript(text);
+    expect(onDelivered).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives the item up once when every attempt is refused, and never calls it delivered", () => {
+    const onDelivered = vi.fn();
+    const onGivenUp = vi.fn();
+    scheduler.enqueue(item("a", { onDelivered, onGivenUp }));
+
+    for (let i = 1; i <= MAX_DELIVERY_ATTEMPTS; i++) {
+      scheduler.noteAppendRefused(`append-${i}`);
+    }
+    clock.advance(CONFIRM_WINDOW_MS);
+
+    expect(appended).toHaveLength(MAX_DELIVERY_ATTEMPTS);
+    expect(onGivenUp).toHaveBeenCalledTimes(1);
+    expect(onDelivered).not.toHaveBeenCalled();
+    expect(scheduler.pendingCount()).toBe(0);
+  });
+
+  it("goes again alone when the text before it is read, and the item is delivered only after it", () => {
+    const onDelivered = vi.fn();
+    const first = sentences("alpha");
+    const second = sentences("bravo");
+    scheduler.enqueue(
+      item("a", {
+        text: `${first} ${second}`,
+        confirmWords: ["alpha", "bravo"],
+        onDelivered,
+      }),
+    );
+    expect(appended.map((entry) => entry.text)).toEqual([first, second]);
+
+    scheduler.noteAppendRefused("append-2");
+    expect(appended).toHaveLength(2);
+    scheduler.noteOutputTranscript(first);
+    clock.advance(READING_PAUSE_MS);
+
+    const again = appended.slice(2).map((entry) => entry.text);
+    expect(again.join(" ")).toBe(second);
+    expect(onDelivered).not.toHaveBeenCalled();
+    scheduler.noteOutputTranscript(second);
+    expect(onDelivered).toHaveBeenCalledTimes(1);
+    clock.advance(CONFIRM_WINDOW_MS * MAX_DELIVERY_ATTEMPTS);
+    expect(appended).toHaveLength(2 + again.length);
+  });
+
+  it("changes nothing when its id is of no text in flight", () => {
+    const onDelivered = vi.fn();
+    scheduler.enqueue(item("a", { onDelivered }));
+    scheduler.enqueue(item("b", {}));
+
+    scheduler.noteAppendRefused("append-unknown");
+
+    expect(appended).toHaveLength(1);
+    expect(scheduler.pendingCount()).toBe(2);
+    scheduler.noteOutputTranscript("Tracy says reply a");
+    expect(onDelivered).toHaveBeenCalledTimes(1);
+  });
+
+  it("frees the slot of a withdrawn item", () => {
+    const onGivenUp = vi.fn();
+    scheduler.enqueue(item("a", { onGivenUp }));
+    scheduler.enqueue(item("b", {}));
+    scheduler.withdraw("a");
+
+    scheduler.noteAppendRefused("append-1");
+
+    expect(appended.map((entry) => entry.text)).toEqual(["reply a", "reply b"]);
+    expect(onGivenUp).not.toHaveBeenCalled();
+  });
+});
+
 describe("ordering and chunking", () => {
   it("appends ask, then focused, then elsewhere, then briefing", () => {
     scheduler.noteOutputLevel(true);
@@ -1165,7 +1317,7 @@ describe("ordering and chunking", () => {
     scheduler.noteOutputLevel(false);
     for (let i = 0; i < 4; i++) {
       order.push(appended[appended.length - 1]?.text ?? "");
-      scheduler.noteOutputTranscript(order[i]?.replace("reply ", "") ?? "");
+      scheduler.noteOutputTranscript(order[i] ?? "");
       clock.advance(1_000);
     }
 
@@ -1193,6 +1345,31 @@ describe("chunkText", () => {
   it("splits a sentence longer than the limit at word boundaries", () => {
     const chunks = chunkText("alpha beta gamma delta", 11);
     expect(chunks).toEqual(["alpha beta", "gamma delta"]);
+  });
+
+  it("splits a word longer than the limit where the limit falls, losing none of it", () => {
+    expect(chunkText("abcdefghij", 4)).toEqual(["abcd", "efgh", "ij"]);
+  });
+});
+
+describe("chunkText beyond basic Latin", () => {
+  it("cuts Japanese at its sentences, a quarter as many characters to a text", () => {
+    const sentence = "これは長い文章の一つです。";
+    const text = sentence.repeat(100);
+
+    const chunks = chunkText(text, CHUNK_MAX_CHARS);
+
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      // The spaces that join sentences weigh a quarter of the rest.
+      expect(chunk.replaceAll(" ", "").length).toBeLessThanOrEqual(500);
+      expect(chunk.endsWith("。")).toBe(true);
+    }
+    expect(chunks.join("").replaceAll(" ", "")).toBe(text);
+  });
+
+  it("never splits a surrogate pair at the cut", () => {
+    expect(chunkText("ab😀cd", 5)).toEqual(["ab", "😀c", "d"]);
   });
 });
 

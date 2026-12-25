@@ -2388,7 +2388,8 @@ describe("resolvePersistedArrangement: the enum fields (L-133)", () => {
       | "tabStripPlacement"
       | "sidebarSide"
       | "readingWidth"
-      | "taskTabLayout";
+      | "taskTabLayout"
+      | "highlightUnread";
     readonly fallback: string;
     readonly valid: ReadonlyArray<string>;
     readonly junk: ReadonlyArray<unknown>;
@@ -2416,6 +2417,12 @@ describe("resolvePersistedArrangement: the enum fields (L-133)", () => {
       fallback: "scroll",
       valid: ["shrink"],
       junk: ["wrap", undefined],
+    },
+    {
+      field: "highlightUnread",
+      fallback: "all",
+      valid: ["worth-reading"],
+      junk: [1, "ALL", null, {}, "none"],
     },
   ])(
     "$field falls back to $fallback on an absent or unreadable value and keeps a valid one verbatim",

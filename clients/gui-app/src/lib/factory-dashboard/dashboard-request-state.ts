@@ -40,11 +40,18 @@ export const REQUEST_ANSWER_GRACE_MS = 15_000;
  */
 export const EARLIER_RUN_MS = 30_000;
 
+/**
+ * Without an open chat or an activity frame covering the agent's computer,
+ * keep showing that it works for this long after sending.
+ */
+export const REQUEST_UNKNOWN_RUN_MS = 120_000;
+
 interface RequestStanding {
   readonly inDraft: boolean;
   /** A message in a queue carries it. */
   readonly inQueue: boolean;
-  readonly working: boolean;
+  /** `null` when neither an open chat nor the activity plane can say. */
+  readonly working: boolean | null;
   /** When the agent's run now began; `null` when its host does not say. */
   readonly runStartedAt: number | null;
   /** When the agent was last seen working; `null` when not since. */
@@ -75,13 +82,16 @@ export function requestPhase(
 function sentPhase(sentAt: number, standing: RequestStanding): RequestPhase {
   const { idleSince, inDraft, inQueue, now, runStartedAt, working } = standing;
   if (inDraft) return "unsent";
-  if (inQueue) return working ? "queued" : "waiting";
-  if (working)
+  if (inQueue) return working === true ? "queued" : "waiting";
+  if (working === true)
     return runStartedAt !== null && sentAt - runStartedAt > EARLIER_RUN_MS
       ? "queued"
       : "working";
   const quietSince = Math.max(sentAt, idleSince ?? 0);
-  return now - quietSince < REQUEST_ANSWER_GRACE_MS ? "working" : "noPreview";
+  if (now - quietSince < REQUEST_ANSWER_GRACE_MS) return "working";
+  return working === null && now - sentAt < REQUEST_UNKNOWN_RUN_MS
+    ? "working"
+    : "noPreview";
 }
 
 /** The tab a request's bar is on; `null` for a new tab, which has none yet. */

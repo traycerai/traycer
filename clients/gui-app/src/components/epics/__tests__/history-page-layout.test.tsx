@@ -170,6 +170,7 @@ vi.mock("@/hooks/home/use-history-query", async (importOriginal) => ({
     error: null,
     hostId: testState.hostId,
     refetch: testState.refetch,
+    refetchOnScreen: () => Promise.resolve(),
     fetchNextPage: vi.fn(),
     hasNextPage: false,
     isFetchingNextPage: false,

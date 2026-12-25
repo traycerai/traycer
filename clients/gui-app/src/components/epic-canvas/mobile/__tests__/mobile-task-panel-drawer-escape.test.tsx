@@ -723,6 +723,7 @@ describe("a failed comment and the phone's drawer", () => {
                   artifactId={CANVAS_ID}
                   tileId={CANVAS_TILE}
                   hostClient={session.client}
+                  isOnPage={() => false}
                   onCreated={() => undefined}
                   onClosed={() => undefined}
                   sendToChat={null}

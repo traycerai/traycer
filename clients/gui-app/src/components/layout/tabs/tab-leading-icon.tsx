@@ -11,6 +11,8 @@ export function TabLeadingIcon(props: {
   readonly activityStatus: EpicActivityStatus;
   readonly indicatorState: NotificationIndicatorState;
   readonly tabId: string;
+  /** The status in the icon's slot, or as the dot a task row's end draws. */
+  readonly presentation: "glyph" | "dot";
 }) {
   let defaultIcon: React.ReactNode = null;
   if (props.titleGenerationPending) {
@@ -46,7 +48,7 @@ export function TabLeadingIcon(props: {
         runningTitle="Task activity in progress"
         defaultIcon={defaultIcon}
         agentSurface="gui"
-        presentation="glyph"
+        presentation={props.presentation}
       />
     </span>
   );

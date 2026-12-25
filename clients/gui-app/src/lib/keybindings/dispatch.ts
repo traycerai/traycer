@@ -1,3 +1,4 @@
+import { mayCloseTaskTab, mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { cssEscape } from "@/lib/dom/css-escape";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
@@ -632,20 +633,27 @@ function getActiveGroupId(tabId: string): string | null {
   );
 }
 
-function getActiveGroupAndTab(
-  tabId: string,
-): { groupId: string; tabId: string | null } | null {
+function getActiveGroupAndTab(tabId: string): {
+  groupId: string;
+  tabId: string | null;
+  tabInstanceIds: readonly string[];
+} | null {
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
   if (canvas === undefined) return null;
   if (canvas.activePaneId === null) return null;
   const group = findPaneById(canvas.root, canvas.activePaneId);
   if (group === null) return null;
-  return { groupId: group.id, tabId: group.activeTabId };
+  return {
+    groupId: group.id,
+    tabId: group.activeTabId,
+    tabInstanceIds: group.tabInstanceIds,
+  };
 }
 
 function closeActiveEpic(router: KeybindingRouter): boolean {
   const tabId = getActiveEpicTabId(router);
   if (tabId === null) return false;
+  if (!mayCloseTaskTab(tabId)) return true;
   const state = useEpicCanvasStore.getState();
   state.closeTab(tabId);
   const next = useEpicCanvasStore.getState().activeTabId;
@@ -679,6 +687,7 @@ function closeActiveTab(router: KeybindingRouter): boolean {
     return true;
   }
   const activeTabId = target.activeTabId;
+  if (!mayCloseTiles(tab.tabId, [activeTabId])) return true;
   runNestedFocus(router, tab, () =>
     useEpicCanvasStore
       .getState()
@@ -693,6 +702,8 @@ function closeOtherTabsInActive(router: KeybindingRouter): boolean {
   const target = getActiveGroupAndTab(tab.tabId);
   if (target === null || target.tabId === null) return false;
   const targetTabId = target.tabId;
+  const others = target.tabInstanceIds.filter((id) => id !== targetTabId);
+  if (!mayCloseTiles(tab.tabId, others)) return true;
   runNestedFocus(router, tab, () =>
     useEpicCanvasStore
       .getState()
@@ -711,6 +722,10 @@ function closeRightTabsInActive(router: KeybindingRouter): boolean {
   const target = getActiveGroupAndTab(tab.tabId);
   if (target === null || target.tabId === null) return false;
   const targetTabId = target.tabId;
+  const toTheRight = target.tabInstanceIds.slice(
+    target.tabInstanceIds.indexOf(targetTabId) + 1,
+  );
+  if (!mayCloseTiles(tab.tabId, toTheRight)) return true;
   runNestedFocus(router, tab, () =>
     useEpicCanvasStore
       .getState()
@@ -726,12 +741,13 @@ function closeRightTabsInActive(router: KeybindingRouter): boolean {
 function closeAllTabsInActive(router: KeybindingRouter): boolean {
   const tab = getActiveTab(router);
   if (tab === null) return false;
-  const groupId = getActiveGroupId(tab.tabId);
-  if (groupId === null) return false;
+  const target = getActiveGroupAndTab(tab.tabId);
+  if (target === null) return false;
+  if (!mayCloseTiles(tab.tabId, target.tabInstanceIds)) return true;
   runNestedFocus(router, tab, () =>
     useEpicCanvasStore
       .getState()
-      .prepareCloseAllCanvasTabsFocusTarget(tab.tabId, groupId),
+      .prepareCloseAllCanvasTabsFocusTarget(tab.tabId, target.groupId),
   );
   return true;
 }

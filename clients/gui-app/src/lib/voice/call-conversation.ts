@@ -14,9 +14,10 @@ import type {
 import { decideSteerSettings } from "@/lib/chats/decide-steer-settings";
 import { resolveSubmitDeliveryPolicy } from "@/lib/chats/resolve-steer-submit";
 import { NO_FILES, sendableContent } from "@/lib/composer/message-files";
-import type {
-  ChatSessionState,
-  SendChatSessionMessageInput,
+import {
+  isChatRunInProgress,
+  type ChatSessionState,
+  type SendChatSessionMessageInput,
 } from "@/stores/chats/chat-session-store";
 import { isTailHydrated } from "@/stores/chats/transcript-window";
 
@@ -234,7 +235,10 @@ export function createCallConversation(
    * a reply. What another interrupt ended is the next turn's: a message
    * steered in ends a turn that way.
    */
-  const followEnds = (state: ChatSessionState): boolean => {
+  const followEnds = (
+    state: ChatSessionState,
+    sameTranscript: boolean,
+  ): boolean => {
     if (state.events === events) return false;
     events = state.events;
     let failed = false;
@@ -243,6 +247,9 @@ export function createCallConversation(
       seenEvents.add(event.eventId);
       const ending = endingOf(event);
       if (ending === null) continue;
+      // What a new connection brings need not say why a turn was interrupted:
+      // `followMissedEnds` tells from what runs now.
+      if (ending === "handed on" && !sameTranscript) continue;
       const { messageId } = event;
       if (ending === "failed" && messageId !== null) {
         failed = waitingToStart.delete(messageId) || failed;
@@ -263,6 +270,29 @@ export function createCallConversation(
       }
     }
     return failed;
+  };
+
+  /**
+   * Settles what a turn had taken that ended while the chat was not connected
+   * and that no event told of: whether one did. The Focused view's rows leave
+   * out a turn that drew nothing. What runs in its place answers next; with
+   * nothing running it is over with no reply.
+   */
+  const followMissedEnds = (
+    { activeTurn, runStatus }: ChatSessionState,
+    rows: ReadonlyArray<Row>,
+  ): boolean => {
+    let ended = false;
+    for (const [said, turnId] of unanswered) {
+      if (turnId === null || turnId === activeTurn?.turnId) continue;
+      if (activeTurn !== null || isChatRunInProgress(runStatus)) {
+        unanswered.set(said, null);
+      } else if (rows.some(({ id }) => id === said)) {
+        unanswered.delete(said);
+        ended = true;
+      }
+    }
+    return ended;
   };
 
   /**
@@ -326,7 +356,9 @@ export function createCallConversation(
     const rows = rowsOf(state);
     followSaid(rows);
     const replies = takeReplies(rows, sameTranscript);
-    return { replies, failed: followEnds(state) };
+    const failed = followEnds(state, sameTranscript);
+    const missed = !sameTranscript && followMissedEnds(state, rows);
+    return { replies, failed: failed || missed };
   };
 
   const look = (): void => {

@@ -92,6 +92,8 @@ export function windowWith(
     unsettledByteMessageIds: [],
     invalidated: false,
     visibleOrdinals: null,
+    focused: null,
+    exchangePeers: new Set<string>(),
     epochStartedAfter: 0,
     clock: 1,
   };

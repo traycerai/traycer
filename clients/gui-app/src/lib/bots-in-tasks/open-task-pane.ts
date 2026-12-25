@@ -5,6 +5,7 @@ import {
   MANUAL_TILE_OPEN,
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
+import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
   chatOpensPublishedCopy,
@@ -370,7 +371,7 @@ export function closeTaskTile(
   const pane = collectPanes(canvas.root).find((candidate) =>
     candidate.tabInstanceIds.includes(instanceId),
   );
-  if (pane === undefined) return;
+  if (pane === undefined || !mayCloseTiles(tabId, [instanceId])) return;
   const prepare = (): NestedFocusTarget | null =>
     store.prepareCloseCanvasTabFocusTarget(tabId, pane.id, instanceId);
   const navigate = readNestedFocusNavigation();
