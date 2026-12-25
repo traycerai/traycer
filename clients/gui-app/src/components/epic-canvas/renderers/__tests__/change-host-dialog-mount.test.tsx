@@ -34,10 +34,11 @@ import {
   SOURCE_HOST_ID,
   VIEWER_ID,
 } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
+import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
+import type { ChatOfferSource } from "@/components/epic-canvas/renderers/use-chat-clone-offer";
 import { resetChatLiveMovesForTests } from "@/lib/chats/chat-live-move-state";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import {
-  closeChangeHost,
   openChangeHost,
   useChangeHostDialogStore,
 } from "@/stores/chats/change-host-dialog-store";
@@ -153,7 +154,7 @@ vi.mock(
   }),
 );
 vi.mock("@/components/epic-canvas/renderers/use-chat-clone-offer", () => ({
-  useChatOfferOwner: () => "viewer-1",
+  useChatOfferOwner: () => ({ ownerUserId: "viewer-1", isLoading: false }),
   useChatCloneOffer: () => ({
     sourceOwnerUserId: "viewer-1",
     sourceTitle: "Agent",
@@ -229,6 +230,15 @@ function openChatTab(tabId: string): void {
   });
 }
 
+function requestDialog(chat: ChatOfferSource): void {
+  openChangeHost({
+    chat,
+    name: "Agent",
+    pickedHostId: null,
+    mobileTarget: null,
+  });
+}
+
 function button(name: string): HTMLButtonElement {
   return screen.getByRole<HTMLButtonElement>("button", { name });
 }
@@ -261,7 +271,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  closeChangeHost();
+  useChangeHostDialogStore.setState(
+    useChangeHostDialogStore.getInitialState(),
+    true,
+  );
   resetNegotiatedManifests();
   resetChatLiveMovesForTests();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -328,11 +341,151 @@ describe("the Change host dialog of a task tab", () => {
 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(harness.reach.mock.calls[0][1].aborted).toBe(true);
-    expect(useChangeHostDialogStore.getState().request).toBeNull();
+    expect(useChangeHostDialogStore.getState().byTabId[TAB_ID]).toBeUndefined();
 
     await answer(reached);
 
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("keeps one task tab's wait while the dialog opens in another", async () => {
+    const reached = Promise.withResolvers<boolean>();
+    harness.reach.mockReturnValue(reached.promise);
+    openChatTab(TAB_ID);
+    openMovedChatTab({
+      tabId: "tab-2",
+      epicId: EPIC_ID,
+      chatId: "chat-2",
+      hostId: SOURCE_HOST_ID,
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ChangeHostDialogMount tabId={TAB_ID} />
+        <ChangeHostDialogMount tabId="tab-2" />
+      </QueryClientProvider>,
+    );
+    act(() => requestDialog(CHAT));
+    fireEvent.click(screen.getByRole("option", { name: /Box/ }));
+    fireEvent.click(button("Move"));
+
+    act(() => requestDialog({ ...CHAT, tabId: "tab-2", chatId: "chat-2" }));
+
+    expect(harness.reach.mock.calls[0][1].aborted).toBe(false);
+    // The second tab's dialog is on its own list, with nothing picked.
+    expect(screen.getByRole("option", { name: /Box/ })).toBeTruthy();
+
+    await answer(reached);
+
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    expect(request.mock.calls[0]).toEqual(
+      expect.arrayContaining([
+        "chat.continueHere",
+        expect.objectContaining({ chatId: CHAT_ID }),
+      ]),
+    );
+  });
+
+  it("moves a chat open in two task tabs once, to the host picked last", async () => {
+    harness.directory = [
+      ...harness.directory,
+      personalSandbox("host-mini", "Mini", "awake"),
+    ];
+    harness.sandboxes = [
+      ...harness.sandboxes,
+      sandboxRow("host-mini", {
+        displayName: "Mini",
+        state: "awake",
+        environmentId: PERSONAL_ENVIRONMENT_ID,
+      }),
+    ];
+    const reached = Promise.withResolvers<boolean>();
+    harness.reach.mockReturnValue(reached.promise);
+    openChatTab(TAB_ID);
+    openChatTab("tab-2");
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ChangeHostDialogMount tabId={TAB_ID} />
+        <ChangeHostDialogMount tabId="tab-2" />
+      </QueryClientProvider>,
+    );
+    act(() => requestDialog(CHAT));
+    fireEvent.click(screen.getByRole("option", { name: /Box/ }));
+    fireEvent.click(button("Move"));
+
+    // The second tab can name another source, as after a failed move.
+    act(() =>
+      requestDialog({ ...CHAT, tabId: "tab-2", sourceHostId: "host-gone" }),
+    );
+    fireEvent.click(button("Browse all hosts"));
+    fireEvent.click(screen.getByRole("option", { name: /Mini/ }));
+    fireEvent.click(button("Move"));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+
+    await answer(reached);
+
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(harness.reach).toHaveBeenCalledTimes(1);
+    expect(harness.reach.mock.calls[0]).toEqual([
+      SANDBOX_HOST_ID,
+      expect.objectContaining({ aborted: true }),
+    ]);
+  });
+
+  it.each([
+    { changed: "chat", next: { ...CHAT, chatId: "chat-2" } },
+    {
+      changed: "source computer",
+      next: { ...CHAT, sourceHostId: "host-gone" },
+    },
+  ])(
+    "starts over when the same task tab asks for another $changed",
+    async ({ next }) => {
+      openMovedChatTab({
+        tabId: TAB_ID,
+        epicId: EPIC_ID,
+        chatId: "chat-2",
+        hostId: SOURCE_HOST_ID,
+      });
+      const { reached } = moveFromBanner();
+
+      act(() => requestDialog(next));
+
+      expect(harness.reach.mock.calls[0][1].aborted).toBe(true);
+      expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Move" })).toBeNull();
+
+      await answer(reached);
+
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the wait while its task tab is not the one in front", async () => {
+    const reached = Promise.withResolvers<boolean>();
+    harness.reach.mockReturnValue(reached.promise);
+    openChatTab(TAB_ID);
+    const tab = (focused: boolean) => (
+      <QueryClientProvider client={queryClient}>
+        <SurfacePresentationBoundary visible focused={focused}>
+          <ChangeHostDialogMount tabId={TAB_ID} />
+        </SurfacePresentationBoundary>
+      </QueryClientProvider>
+    );
+    const view = render(tab(true));
+    act(() => requestDialog(CHAT));
+    fireEvent.click(screen.getByRole("option", { name: /Box/ }));
+    fireEvent.click(button("Move"));
+
+    view.rerender(tab(false));
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(harness.reach.mock.calls[0][1].aborted).toBe(false);
+
+    view.rerender(tab(true));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    await answer(reached);
+
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
   });
 
   it("draws nothing for a request of another task tab", () => {
@@ -350,6 +503,6 @@ describe("the Change host dialog of a task tab", () => {
     });
 
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(useChangeHostDialogStore.getState().request).not.toBeNull();
+    expect(useChangeHostDialogStore.getState().byTabId["tab-2"]).toBeDefined();
   });
 });
