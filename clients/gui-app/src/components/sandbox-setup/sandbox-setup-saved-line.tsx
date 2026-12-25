@@ -73,6 +73,7 @@ export function SandboxSetupSavedLine(props: {
         ) : null
       }
       initiallyOpen={failed}
+      find={null}
       findUnitId={null}
     />
   );

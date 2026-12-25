@@ -347,7 +347,11 @@ function serveFirstPage(firstPage: ListTasksResponse): void {
 let latest: UseHistoryQueryResult | null = null;
 
 function HistoryProbe(props: { readonly search: HistorySearchState }) {
-  const history = useHistoryQuery({ search: props.search, nowMs: null });
+  const history = useHistoryQuery({
+    search: props.search,
+    nowMs: null,
+    filterOptions: true,
+  });
   useEffect(() => {
     latest = history;
   });

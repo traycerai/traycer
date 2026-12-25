@@ -86,7 +86,7 @@ async function executeCloudProviderKeyChange(
     }
     // The key is spent; it is not held while a computer reads.
     apiKey = "";
-    if (result.kind === "record") await handOver(captured.environmentId);
+    if (result.kind === "record") handOver(captured.environmentId);
     return result;
   } finally {
     apiKey = "";

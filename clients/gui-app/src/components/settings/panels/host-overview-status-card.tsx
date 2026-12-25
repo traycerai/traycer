@@ -18,7 +18,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import {
   describeOverviewDegrade,
   type OverviewDegradeReason,
@@ -330,6 +329,8 @@ function HostOverviewMenuAction(props: {
 
 export function HostOverviewHeaderActions(props: {
   readonly hostName: string;
+  /** Whether the person may restart and rename this host. */
+  readonly canEdit: boolean;
   /**
    * The one action the two callers do not share. The recovery console can be
    * looking at a machine with no host installed at all, where the only useful
@@ -356,8 +357,7 @@ export function HostOverviewHeaderActions(props: {
   readonly onOpenDoctor: () => void;
   readonly onCopyHostId: () => void;
 }): ReactNode {
-  const { hostName } = props;
-  const canEdit = useCanEditConfiguration();
+  const { hostName, canEdit } = props;
   return (
     <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
       {props.primaryAction}

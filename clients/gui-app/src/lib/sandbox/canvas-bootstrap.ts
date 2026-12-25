@@ -380,6 +380,61 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     element?.scrollIntoView({ block: "center", inline: "nearest" });
     return { revealed: element !== null };
   };
+  // Where what scrolls the element starts: a panel around it, or the page.
+  const scrollportTop = (element: Element): number => {
+    let around = element.parentElement;
+    while (around !== null) {
+      if (
+        around.scrollHeight > around.clientHeight &&
+        getComputedStyle(around).overflowY !== "visible"
+      )
+        return Math.max(around.getBoundingClientRect().top, 0);
+      around = around.parentElement;
+    }
+    return 0;
+  };
+  // The height of a bar kept over the top of what scrolls the element, such as
+  // a sticky header. Asked a little below the edge, where a bar set off from it
+  // is and a reading-progress line is not.
+  const pinnedBarHeight = (element: Element): number => {
+    const { left, width } = element.getBoundingClientRect();
+    const middle = Math.min(
+      Math.max(left + width / 2, 0),
+      window.innerWidth - 1,
+    );
+    const top = scrollportTop(element);
+    let over = document.elementFromPoint(middle, top + 12);
+    while (over !== null && !over.contains(element)) {
+      const { position } = getComputedStyle(over);
+      if (position === "sticky" || position === "fixed")
+        return over.getBoundingClientRect().bottom - top;
+      over = over.parentElement;
+    }
+    return 0;
+  };
+  // Moves the page only for an element that is out of view, or partly so: one
+  // the reader can see stays where they pressed it.
+  const scrollIntoClearView = (element: HTMLElement | SVGElement) => {
+    const { scrollMarginTop, scrollMarginBottom } = element.style;
+    element.style.scrollMarginTop = `${String(pinnedBarHeight(element) + 12)}px`;
+    element.style.scrollMarginBottom = "12px";
+    element.scrollIntoView({
+      block: "nearest",
+      inline: "nearest",
+      behavior: "instant",
+    });
+    element.style.scrollMarginTop = scrollMarginTop;
+    element.style.scrollMarginBottom = scrollMarginBottom;
+  };
+  const keepElementInView = (params: Record<string, unknown>) => {
+    const element = locate(params);
+    if (!(element instanceof HTMLElement || element instanceof SVGElement))
+      return {};
+    scrollIntoClearView(element);
+    // That scroll can itself bring a sticky bar to the top.
+    scrollIntoClearView(element);
+    return {};
+  };
   // Adopts a source-side tid insertion into the live document, so a first
   // comment resolves its pin here without reloading the board.
   const validStampParams = (
@@ -492,6 +547,10 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       selectTextRange(params);
       return {};
     },
+    "traycer/canvas/clear-text-selection": () => {
+      window.getSelection()?.removeAllRanges();
+      return {};
+    },
     "traycer/canvas/retype-at": retypeAt,
     "traycer/canvas/set-text-selection-target": setTextSelectionTarget,
     "traycer/canvas/describe-element": describeElement,
@@ -504,6 +563,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       };
     },
     "traycer/canvas/reveal-element": revealElement,
+    "traycer/canvas/keep-element-in-view": keepElementInView,
     "traycer/canvas/stamp-tid": stampTid,
     "traycer/canvas/unstamp-tid": unstampTid,
     "traycer/canvas/set-text": setText,
@@ -518,6 +578,15 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     "traycer/canvas/set-covered": (params) => {
       if (typeof params.covered !== "boolean") return null;
       covered = params.covered;
+      return {};
+    },
+    "traycer/canvas/scroll-position": () => ({
+      x: window.scrollX,
+      y: window.scrollY,
+    }),
+    "traycer/canvas/scroll-to": ({ x, y }) => {
+      if (typeof x !== "number" || typeof y !== "number") return null;
+      window.scrollTo({ left: x, top: y, behavior: "instant" });
       return {};
     },
   };
@@ -1082,6 +1151,13 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       for (const error of startupErrors.splice(0))
         notify("traycer/canvas/page-error", { ...error });
       selectionObserver.observe(document.documentElement);
+      // A board that waits out of sight paints nothing. The browser hands out
+      // this entry once the first paint is on the screen, however long a large
+      // board takes to draw, which no animation frame can tell.
+      new PerformanceObserver((_entries, observer) => {
+        observer.disconnect();
+        notify("traycer/canvas/painted", {});
+      }).observe({ type: "paint", buffered: true });
     },
     { once: true },
   );

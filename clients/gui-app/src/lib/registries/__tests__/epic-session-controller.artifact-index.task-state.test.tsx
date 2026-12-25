@@ -26,15 +26,9 @@ import {
   type SelectionAuthorityFixture,
 } from "@/lib/host/test-support/selection-authority-fixture";
 
-vi.mock(
-  "@traycer-clients/shared/host-transport/served-stream-majors",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
-    >()),
-    TASK_STATE_SELECTION_SUPPORTED: true,
-  }),
-);
+vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
+  TASK_STATE_SELECTION_SUPPORTED: true,
+}));
 
 const EPIC_ID = "epic-index-task-state";
 
@@ -224,12 +218,26 @@ describe("EpicSessionController: the artifact index session follows the task's s
     selectMode("t1", "state2Index1", "epoch-1");
     expect(snapshotOf("t1").artifactIndexSession).not.toBeNull();
 
-    act(() => lane.setIndexConfirmed(false));
+    const standing = snapshotOf("t1").artifactIndexSession;
+    if (standing === null)
+      throw new Error("expected a confirmed index session");
+
+    selectMode("t1", null, "epoch-1");
     expect(snapshotOf("t1").artifactIndexSession).toBeNull();
+    expect(snapshotOf("t1").artifactIndexDisplaySession).toBe(standing);
+    expect(standing.store.getState().indexConfirmed).toBe(false);
+    expect(lane.sessions).toHaveLength(2);
+    expect(lane.sessions[1].closed).toBe(false);
+
+    act(() => lane.setIndexConfirmed(false));
+    selectMode("t1", "state2Index1", "epoch-1");
+    expect(snapshotOf("t1").artifactIndexSession).toBeNull();
+    expect(snapshotOf("t1").artifactIndexDisplaySession).toBe(standing);
     act(() => lane.setIndexConfirmed(true));
-    expect(snapshotOf("t1").artifactIndexSession).not.toBeNull();
+    expect(snapshotOf("t1").artifactIndexSession).toBe(standing);
 
     act(() => lane.changeAuthorityEpoch("epoch-2"));
     expect(snapshotOf("t1").artifactIndexSession).toBeNull();
+    expect(snapshotOf("t1").artifactIndexDisplaySession).toBeNull();
   });
 });

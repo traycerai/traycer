@@ -1,3 +1,4 @@
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { createElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, waitFor } from "@testing-library/react";
@@ -112,17 +113,9 @@ describe("<EpicRouteSessionBody /> closed-only tombstone without a session handl
         props.children,
       );
     render(
-      <EpicRouteSessionBody
-        epicId="epic-1"
-        tabId={tabId}
-        active
-        focusedAt={undefined}
-        focusArtifactId={undefined}
-        focusAgentPublicId={undefined}
-        focusThreadId={undefined}
-        focusPaneId={undefined}
-        focusTileInstanceId={undefined}
-      />,
+      <EpicSurfaceActiveContext value>
+        <EpicRouteSessionBody epicId="epic-1" tabId={tabId} />
+      </EpicSurfaceActiveContext>,
       { wrapper: Wrapper },
     );
 

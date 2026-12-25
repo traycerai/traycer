@@ -156,7 +156,6 @@ export function CanvasEditingOverlay(
     readonly onEscape: () => void;
   },
 ) {
-  useSyncExternalStore(props.registry.subscribe, props.registry.getSnapshot);
   const selection = useCanvasSelectionStore((state) =>
     boardSelection(state, props.scope.artifactId, props.boardPath),
   );
@@ -182,10 +181,13 @@ export function CanvasEditingOverlay(
     registry.get(boardPath),
   );
   const request = currentRetype(selection, entry, generation);
-  // Comment mode comes from the registry this component already subscribes
-  // to, not a prop: a memoized board node can render before the editor's
-  // effect publishes the new view, and a prop captured then would stay stale.
-  const commenting = props.registry.view?.commenting === true;
+  // Comment mode comes from the registry, not a prop: a memoized board node
+  // can render before the editor's effect publishes the new view, and a prop
+  // captured then would stay stale.
+  const commenting = useSyncExternalStore(
+    registry.subscribe,
+    () => registry.view?.commenting === true,
+  );
   const field = retypeField(request, selection, document.data, registry);
   const opened = !computerNeeded && showsSourceText(field) ? field : null;
   // Beside the selection's own controls, which go with the selection.

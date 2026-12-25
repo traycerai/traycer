@@ -8,6 +8,7 @@ import {
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import {
+  CapacityWaitLine,
   SandboxCapacityWait,
   SandboxStartCapacityWait,
 } from "@/components/hosts/sandbox-capacity-wait";
@@ -80,7 +81,7 @@ import {
   type StagedSandboxFailure,
   type StagedSandboxStep,
 } from "@/stores/composer/staged-sandbox-store";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 import { sandboxSettingsStepsLine } from "@traycer/protocol/host/sandbox-settings";
 
 /** The same ruled setup treatment and counter for a shell waiting on Automations. */
@@ -101,6 +102,39 @@ export function SandboxStartingLine(props: {
             variant={undefined}
           />
           <span>{`Starting Automations · ${formatStopwatch(seconds)}`}</span>
+        </>
+      }
+    >
+      {null}
+    </SandboxSetupLineFrame>
+  );
+}
+
+/** The setup line of a start whose stage is not known. */
+export function SandboxStartUnknownLine(): ReactNode {
+  return <PlainSetupLine said={STARTING_SANDBOX} />;
+}
+
+/** The setup line of a message on its way to its sandbox, its stage already gone. */
+export function SandboxDeliveringLine(): ReactNode {
+  return <PlainSetupLine said={STEP_DELIVERING} />;
+}
+
+/** With no stage there is nothing to time or press. */
+function PlainSetupLine(props: { readonly said: string }): ReactNode {
+  return (
+    <SandboxSetupLineFrame
+      expanded={false}
+      onToggle={null}
+      trailing={null}
+      head={
+        <>
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+          <span className="text-foreground/85">{props.said}</span>
         </>
       }
     >
@@ -230,6 +264,8 @@ export function SandboxSetupLine(props: {
   readonly actions: SandboxSetupLineActions;
   /** Only an undispatched send with exclusive ownership can be withdrawn. */
   readonly withdrawalAllowed?: boolean;
+  /** A wait for room has one Cancel, which also withdraws the message. */
+  readonly waitCancelWithdraws?: boolean;
   readonly harnessId?: GuiHarnessId;
   readonly notSentMessage?: string | undefined;
 }): ReactNode {
@@ -258,6 +294,7 @@ export function SandboxSetupLine(props: {
         name={props.name}
         summary={props.facts.capacityWaitSummary}
         terminalOnly={props.facts.terminalOnly}
+        waitCancelWithdraws={props.waitCancelWithdraws === true}
         withdrawalAllowed={props.withdrawalAllowed}
         onCancel={actions.onCancel}
         onWaitCancelled={actions.onWaitCancelled}
@@ -333,17 +370,44 @@ export function SandboxSetupLine(props: {
 /**
  * The wait's Cancel also withdraws the terminal request once cancellation
  * succeeds. Without that capability the local action withdraws only the
- * terminal request. A message keeps its separate withdrawal action.
+ * terminal request. A message keeps its separate withdrawal action, except
+ * in its own chat (`waitCancelWithdraws`).
  */
 function SandboxCapacityWaitLine(props: {
   readonly name: string;
   readonly summary: SandboxSummary;
   readonly terminalOnly: boolean;
+  readonly waitCancelWithdraws: boolean;
   readonly withdrawalAllowed: boolean | undefined;
   readonly onCancel: (() => void) | null;
   readonly onWaitCancelled: SandboxSetupLineActions["onWaitCancelled"];
 }): ReactNode {
   const waitCancels = useSandboxWaitCanceller() !== null;
+  let wait: ReactNode;
+  if (props.waitCancelWithdraws && props.withdrawalAllowed === false)
+    // A press would end the wait and leave the message pending.
+    wait = <CapacityWaitLine actionOnly={false}>{null}</CapacityWaitLine>;
+  else if (waitCancels && (props.terminalOnly || props.waitCancelWithdraws))
+    wait = (
+      <SandboxStartCapacityWait
+        summary={props.summary}
+        onCancelled={props.onWaitCancelled}
+      />
+    );
+  else
+    wait = (
+      <>
+        <SandboxCapacityWait summary={props.summary} />
+        <LineButton
+          label={capacityWaitCancelLabel(
+            props.terminalOnly,
+            props.withdrawalAllowed,
+          )}
+          testId="sandbox-setup-cancel"
+          onClick={props.onCancel}
+        />
+      </>
+    );
   return (
     <SandboxSetupLineFrame
       expanded
@@ -362,24 +426,7 @@ function SandboxCapacityWaitLine(props: {
     >
       {/* muted-fill-ok: the line renders on the composer/chat canvas, not a raised surface */}
       <div className="mx-auto flex w-full min-w-0 flex-wrap items-center gap-2 rounded-md border border-border/60 bg-muted/30 p-3 text-ui-xs text-muted-foreground wrap-anywhere">
-        {props.terminalOnly && waitCancels ? (
-          <SandboxStartCapacityWait
-            summary={props.summary}
-            onCancelled={props.onWaitCancelled}
-          />
-        ) : (
-          <>
-            <SandboxCapacityWait summary={props.summary} />
-            <LineButton
-              label={capacityWaitCancelLabel(
-                props.terminalOnly,
-                props.withdrawalAllowed,
-              )}
-              testId="sandbox-setup-cancel"
-              onClick={props.onCancel}
-            />
-          </>
-        )}
+        {wait}
       </div>
     </SandboxSetupLineFrame>
   );
@@ -697,7 +744,7 @@ function SandboxFailureExitActions(props: {
         <LineButton
           label={DETAILS}
           testId={`${props.prefix}-details`}
-          onClick={() => openSandboxDetails(sandboxId)}
+          onClick={() => requestSandboxPage(sandboxId, null)}
         />
       )}
     </>
@@ -742,6 +789,11 @@ function SandboxProgressLine(props: {
     sandboxStoppable: props.facts.sandboxStoppable,
     terminalOnly: props.facts.terminalOnly,
   };
+  const title = progressTitle(
+    view,
+    name,
+    props.facts.sandboxWakeRefusalMessage,
+  );
   return (
     <SandboxSetupLineFrame
       expanded={expanded}
@@ -761,13 +813,17 @@ function SandboxProgressLine(props: {
       head={
         <ProgressHead
           view={view}
+          title={title}
           name={name}
           elapsedSeconds={elapsedSeconds}
           now={now}
-          sandboxWakeRefusalMessage={props.facts.sandboxWakeRefusalMessage}
         />
       }
     >
+      {/* Spoken as it changes. The line itself holds a clock and buttons. */}
+      <span role="status" className="sr-only">
+        {title}
+      </span>
       {expanded ? (
         <ProgressDetail
           view={view}
@@ -812,9 +868,15 @@ function stillWaiting(failure: StagedSandboxFailure | null): boolean {
   return failure === null || waitEnded(failure);
 }
 
-function progressTitle(view: ProgressView, name: string): string {
+function progressTitle(
+  view: ProgressView,
+  name: string,
+  wakeRefusalMessage: string | null,
+): string {
   const { failure, resuming } = view;
   if (failure?.kind === "failed") {
+    if (failure.code === "wake" && wakeRefusalMessage !== null)
+      return wakeRefusalMessage;
     if (resuming) return couldntResumeLine(name);
     return (
       sandboxCapacityFailureMessage(failure.code) ?? couldntStartLine(name)
@@ -835,10 +897,10 @@ function progressTitle(view: ProgressView, name: string): string {
 
 function ProgressHead(props: {
   readonly view: ProgressView;
+  readonly title: string;
   readonly name: string;
   readonly elapsedSeconds: number;
   readonly now: number;
-  readonly sandboxWakeRefusalMessage: string | null;
 }): ReactNode {
   const { failure } = props.view;
   const waiting = stillWaiting(failure);
@@ -861,11 +923,7 @@ function ProgressHead(props: {
           className="size-3.5 shrink-0 text-destructive"
         />
       )}
-      <span className="text-foreground/85">
-        {(failure?.kind === "failed" && failure.code === "wake"
-          ? props.sandboxWakeRefusalMessage
-          : null) ?? progressTitle(props.view, props.name)}
-      </span>
+      <span className="text-foreground/85">{props.title}</span>
       {namesSandbox ? <HeadPart text={props.name} /> : null}
       {reference === null ? null : <HeadPart text={reference} />}
       {props.view.queued &&
@@ -1120,7 +1178,7 @@ function SettingsFailureButtons(props: {
         <LineButton
           label={DETAILS}
           testId="sandbox-setup-details"
-          onClick={() => openSandboxDetails(sandboxId)}
+          onClick={() => requestSandboxPage(sandboxId, null)}
         />
       )}
     </>
@@ -1398,6 +1456,19 @@ export function SandboxReadyLine(props: {
           <p className="m-0">{idleRuleLine(props.idleMinutes)}</p>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** The room `SandboxReadyLine` takes, kept free above a message until it is drawn. */
+export function SandboxReadyLineRoom(): ReactNode {
+  return (
+    <div
+      aria-hidden
+      className="shrink-0 py-2 text-ui-xs"
+      data-testid="sandbox-ready-line-room"
+    >
+      &nbsp;
     </div>
   );
 }

@@ -2,13 +2,13 @@ import { FilterSection, FilterOption } from "./history-filter-section";
 import { OrganizationHistoryFilters } from "@/components/organization/organization-history-controls";
 import type { ReactNode } from "react";
 import { Layers, User, Users } from "lucide-react";
-import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { MatchModeToggle } from "@/components/home/toolbar/match-mode-toggle";
+import type { ListedTaskKind } from "@/lib/epics/listed-task-kind";
 import type {
   HistoryMatchMode,
   HistoryOwnershipScope,
@@ -31,6 +31,10 @@ import {
   negotiatedOrganizationHistorySupportsV14,
 } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import { negotiatedOrganizationHistorySupportsTaskKinds } from "@/lib/cloud-epic-tasks-query/task-kinds-filter-admission";
+import {
+  withToggledValue,
+  withToggledWorkspace,
+} from "@/lib/history-filter-values";
 import type {
   HistorySearchPatch,
   HistorySearchState,
@@ -72,7 +76,7 @@ const OWNERSHIP_OPTIONS: ReadonlyArray<{
 ];
 
 const TASK_KIND_OPTIONS: ReadonlyArray<{
-  readonly value: TaskKind;
+  readonly value: ListedTaskKind;
   readonly label: string;
 }> = [
   { value: "task", label: "Task" },
@@ -471,25 +475,6 @@ function ChatHostFilterOptions(props: {
   return (
     <p className="px-1 py-1.5 text-ui-xs text-muted-foreground">No hosts yet</p>
   );
-}
-
-function withToggledValue<T extends string>(
-  values: ReadonlyArray<T>,
-  value: T,
-): ReadonlyArray<T> {
-  return values.includes(value)
-    ? values.filter((current) => current !== value)
-    : [...values, value];
-}
-
-function withToggledWorkspace(
-  values: ReadonlyArray<HistoryWorkspaceRef>,
-  value: HistoryWorkspaceRef,
-): ReadonlyArray<HistoryWorkspaceRef> {
-  const valueKey = workspaceKey(value);
-  return values.some((current) => workspaceKey(current) === valueKey)
-    ? values.filter((current) => workspaceKey(current) !== valueKey)
-    : [...values, value];
 }
 
 /**

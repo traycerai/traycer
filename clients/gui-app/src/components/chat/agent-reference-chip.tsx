@@ -1,26 +1,7 @@
-import type {
-  EpicArtifactRef,
-  PublishedChatTileRef,
-} from "@/stores/epics/canvas/types";
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { markOwnerlessReferenceTile } from "@/lib/chats/chat-open-expectations";
-import {
-  ChatServingWitnessContext,
-  type ChatServingForOpen,
-  readChatServingForOpen,
-  readChatServingNow,
-} from "@/lib/chats/chat-serving-witness";
-import { useHostBinding } from "@/lib/host";
-import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { Bot } from "lucide-react";
-import {
-  use,
-  useCallback,
-  useLayoutEffect,
-  useRef,
-  type MouseEvent,
-} from "react";
+import { useCallback, type MouseEvent } from "react";
 import { toast } from "sonner";
 import {
   resolveAgentReference,
@@ -37,11 +18,7 @@ import {
   listedChipStillNamedAt,
   useListedChatRows,
 } from "@/components/chat/use-listed-chat-rows";
-import {
-  AGENT_REFERENCE_OWNER_UNKNOWN_NOTICE,
-  AGENT_LOOKUP_UNAVAILABLE_NOTICE,
-  AGENT_MATCH_UNAVAILABLE_NOTICE,
-} from "@/lib/chats/address-open-notices";
+import { AGENT_MATCH_UNAVAILABLE_NOTICE } from "@/lib/chats/address-open-notices";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import type { PointerDragSource } from "@/components/epic-canvas/dnd/use-pointer-drag-source";
@@ -111,119 +88,44 @@ function ResolvedAgentReferenceChip(props: AgentReferenceChipProps) {
   }
 }
 
-/** Opens a chat whose chip can only be validated against the current task. */
+/**
+ * Opens a chat with no owner on record. It has no copy in Traycer cloud to
+ * address, so it opens on its own host.
+ */
 function useDirectAgentOpen(
   agent: AgentTreeRecord,
   epicId: string,
-): (event: MouseEvent<HTMLButtonElement>, stillDirect: () => boolean) => void {
+): (event: MouseEvent<HTMLButtonElement>) => void {
   const { openTileReportingPlacement } = useEpicTileNavigation();
-  const handle = useOpenEpicHandle();
-  const directory = useHostBinding()?.directory ?? null;
-  const witness = use(ChatServingWitnessContext);
-  const pending = useRef<AbortController | null>(null);
-  useLayoutEffect(
-    () => () => pending.current?.abort(),
-    [agent.id, epicId, handle],
-  );
   const buildOpenRef = useEpicAgentOpenRef({
     epicId,
     nodeId: agent.id,
     name: agent.name,
   });
-  // Build the reference from the latest committed projection after the wait.
-  const latestOpenRef = useRef(buildOpenRef);
-  useLayoutEffect(() => {
-    latestOpenRef.current = buildOpenRef;
-  }, [buildOpenRef]);
   return useCallback(
-    (event, stillDirect) => {
-      if (pending.current !== null && !pending.current.signal.aborted) return;
-      const modifiers = modifiersFromMouseEvent(event);
-      const intentFor = (node: EpicArtifactRef | PublishedChatTileRef) => ({
-        node,
-        target: { epicId },
-        gesture: "explicit" as const,
-        modifiers,
-        placement: null,
-        dedupe: true,
-        source: "direct_ui" as const,
-      });
-      const open = (node: EpicArtifactRef | PublishedChatTileRef): void => {
-        const { placement } = openTileReportingPlacement(
-          intentFor(node),
-          "user",
-        );
-        if (placement.kind === "created") {
-          markOwnerlessReferenceTile(placement.instanceId);
-        }
-      };
-      const node = latestOpenRef.current();
-      const chat = { epicId, chatId: node.id, hostId: node.hostId };
-      const readFacts = () => ({
-        chatHost: directory?.findById(chat.hostId) ?? null,
-        listedStore: handle.store,
-        listHostId: getEpicSessionHandleHostId(handle),
-      });
-      const control = new AbortController();
-      pending.current = control;
-      const place = (peer: ChatServingForOpen | null): void => {
-        if (control.signal.aborted || !stillDirect()) return;
-        const latest = latestOpenRef.current();
-        if (
-          latest.id !== chat.chatId ||
-          latest.hostId !== chat.hostId ||
-          latest.type !== node.type
-        ) {
-          toast.error(AGENT_NOT_IDENTIFIED_NOTICE);
-          return;
-        }
-        if (peer?.kind !== "served") {
-          toast.error(AGENT_LOOKUP_UNAVAILABLE_NOTICE);
-          return;
-        }
-        if (latest.type !== "chat") {
-          toast.error(AGENT_MATCH_UNAVAILABLE_NOTICE);
-          return;
-        }
-        if (peer.hostId !== POOL_HOST_ID) {
-          open(latest);
-          return;
-        }
-        toast.error(AGENT_REFERENCE_OWNER_UNKNOWN_NOTICE);
-      };
-      const readServingNow = () =>
-        readChatServingNow({ chat, witness, readFacts });
-      const current = readServingNow();
-      if (current !== null) {
-        try {
-          place(current);
-        } finally {
-          pending.current = null;
-        }
+    (event) => {
+      const node = buildOpenRef();
+      if (node.type !== "chat") {
+        toast.error(AGENT_MATCH_UNAVAILABLE_NOTICE);
         return;
       }
-      void readChatServingForOpen({
-        chat,
-        witness,
-        readFacts,
-        subscribeFacts: (listener) => {
-          const offDirectory = directory?.onChange(listener);
-          const offStore = handle.store.subscribe(listener);
-          return () => {
-            offDirectory?.dispose();
-            offStore();
-          };
+      const { placement } = openTileReportingPlacement(
+        {
+          node,
+          target: { epicId },
+          gesture: "explicit",
+          modifiers: modifiersFromMouseEvent(event),
+          placement: null,
+          dedupe: true,
+          source: "direct_ui",
         },
-        signal: control.signal,
-        retainUntil: control.signal,
-      })
-        .then(() => place(readServingNow()))
-        .finally(() => {
-          control.abort();
-          if (pending.current === control) pending.current = null;
-        });
+        "user",
+      );
+      if (placement.kind === "created") {
+        markOwnerlessReferenceTile(placement.instanceId);
+      }
     },
-    [directory, epicId, handle, openTileReportingPlacement, witness],
+    [buildOpenRef, epicId, openTileReportingPlacement],
   );
 }
 
@@ -275,45 +177,28 @@ function ListedChatReferenceButton(props: {
           })
         );
       };
-      const readRow = () =>
-        listedChatAtClick({
-          state: handle.store.getState(),
-          epicId,
-          drawn,
-          askedText,
-        });
-      const row = readRow();
+      const row = listedChatAtClick({
+        state: handle.store.getState(),
+        epicId,
+        drawn,
+        askedText,
+      });
       switch (row.kind) {
         case "gone":
           toast.error(AGENT_NOT_IDENTIFIED_NOTICE);
           return;
         case "ownerless":
-          openDirectly(event, () => {
-            const current = readRow();
-            if (current.kind === "owned") {
-              openByAddress(event, current.shown, (allowPublicId) =>
-                readListedWinner(
-                  current.shown.identity.ownerUserId,
-                  current.shown.ownerHostId,
-                  allowPublicId,
-                ),
-              );
-              return false;
-            }
-            if (
-              current.kind === "ownerless" &&
-              listedChipStillNamedAt({
-                state: handle.store.getState(),
-                text: askedText,
-                chatId: record.id,
-                ownerUserId: null,
-                hostId: null,
-              })
-            )
-              return true;
-            toast.error(AGENT_NOT_IDENTIFIED_NOTICE);
-            return false;
-          });
+          if (
+            listedChipStillNamedAt({
+              state: handle.store.getState(),
+              text: askedText,
+              chatId: record.id,
+              ownerUserId: null,
+              hostId: null,
+            })
+          )
+            openDirectly(event);
+          else toast.error(AGENT_NOT_IDENTIFIED_NOTICE);
           return;
         case "owned":
           openByAddress(event, row.shown, (allowPublicId) =>
@@ -391,6 +276,8 @@ function AgentReferenceButton(props: {
           cursorClass,
           isDragging && "opacity-60",
         )}
+        // Its name is a word of the reply it stands in.
+        data-find-include="true"
         data-agent-reference={props.agent.id}
         // Excluded from quote selection: it's an interactive chip inside quotable
         // prose, so a drag across it must not append its label as quoted text.

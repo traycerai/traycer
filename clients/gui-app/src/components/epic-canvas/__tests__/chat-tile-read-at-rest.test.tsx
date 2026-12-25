@@ -26,7 +26,10 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
@@ -53,9 +56,11 @@ import {
   CHAT_ARTIFACT,
   EPIC_ID,
   POOL_VIEWER_ACCESS,
+  mountOnItsHost,
   mountOnThePoolBoundTo,
   openStream,
   resetEvictedSendFixture,
+  serverSays,
   settleEvictedSendHostTier,
   streams,
   teardownEvictedSendFixture,
@@ -75,17 +80,46 @@ import {
   evictActivityGroupOpenStores,
 } from "@/stores/chats/activity-group-open-store-core";
 import {
+  evictLastLiveChat,
+  readLastLiveChat,
+} from "@/stores/chats/last-live-chat";
+import {
   publishDirectoryReading,
   readAtRestState,
   tabHostState,
 } from "./chat-tile-read-at-rest-state";
 
+// The fixture's task id is fixed, so no sign-in derives it.
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
+}));
+
+// A stand-in, except for the cases about what the real selector keeps.
+const folderSelector = vi.hoisted(() => ({ real: false }));
 vi.mock(
   "@/components/home/host-workspace-selector/host-workspace-selector",
-  () => ({
-    HostWorkspaceSelector: () => <div data-testid="host-workspace-selector" />,
-    ActiveHostWorkspaceControls: () => null,
-  }),
+  async (importActual) => {
+    const actual =
+      await importActual<
+        typeof import("@/components/home/host-workspace-selector/host-workspace-selector")
+      >();
+    return {
+      HostWorkspaceSelector: (
+        props: Parameters<typeof actual.HostWorkspaceSelector>[0],
+      ) =>
+        folderSelector.real ? (
+          <actual.HostWorkspaceSelector {...props} />
+        ) : (
+          <div data-testid="host-workspace-selector" />
+        ),
+      ActiveHostWorkspaceControls: () => null,
+    };
+  },
 );
 
 vi.mock("@/lib/host", async () => {
@@ -151,6 +185,16 @@ vi.mock("@/hooks/host/use-host-directory-reading", async (importActual) => {
     >()),
     useHostDirectoryReading: () =>
       useSyncExternalStore(state.subscribeDirectoryReading, read, read),
+  };
+});
+// The real folder selector's client for the chat's host.
+vi.mock("@/hooks/host/use-host-client-for", async () => {
+  const state = await import("./chat-tile-read-at-rest-state");
+  const { stableTestHostRequester: stable } =
+    await import("@/lib/host/test-support/stable-host-requester");
+  return {
+    useHostClientFor: (entry: HostDirectoryEntry | null) =>
+      entry === null ? null : stable(state.requireSpine(), entry.hostId),
   };
 });
 vi.mock("@/hooks/host/use-host-client-for-host-id", async (importActual) => {
@@ -391,7 +435,10 @@ function assistantMessageWithMcpApp(): SnapshotMessage {
   };
 }
 
-function assistantMessageWithFileChange(): SnapshotMessage {
+function assistantMessageWithFileChange(): Extract<
+  SnapshotMessage,
+  { role: "assistant" }
+> {
   return {
     role: "assistant",
     messageId: "assistant-file-change",
@@ -493,19 +540,44 @@ function poolServes(methods: readonly string[]): void {
   );
 }
 
-/** The owner comes back: the witness now says it serves the chat live, and the chat reopens there. */
-async function ownerComesBack(
+/** The witness changes what serves the chat (its owner, or the cloud), and the chat reopens there. */
+async function servingMovesTo(
   mounted: Mounted,
   serving: ChatServing,
   access: ChatAccessFixture,
 ): Promise<void> {
   const streamsBefore = streams.length;
+  serverSays(mounted, serving);
+  await openNextStream(streamsBefore, access);
+}
+
+/**
+ * The running host's list says that it dropped the chat. Its stream is lost
+ * first: a chat the app has open from its host does not count as dropped.
+ */
+async function hostDropsTheChat(access: ChatAccessFixture): Promise<void> {
+  const streamsBefore = streams.length;
   act(() => {
-    mounted.witnessClient.sessions[0]?.emit(
-      { kind: "serving", hasBinaryPayload: false, serving },
+    streams[streamsBefore - 1].callbacks.onConnectionStatus(
+      "reconnecting",
+      null,
+      null,
       null,
     );
   });
+  act(() => {
+    __getOpenEpicRegistryForTests()
+      .peek(EPIC_ID)
+      ?.store.getState()
+      .applyChatRecordEvictions([{ chatId: CHAT_ARTIFACT.id, evicted: true }]);
+  });
+  await openNextStream(streamsBefore, access);
+}
+
+async function openNextStream(
+  streamsBefore: number,
+  access: ChatAccessFixture,
+): Promise<void> {
   await waitFor(() => {
     expect(streams.length).toBeGreaterThan(streamsBefore);
   });
@@ -544,12 +616,11 @@ async function openChat(input: {
   snapshotMessages.push(...input.snapshotMessages);
   const mounted = await mountOnThePoolBoundTo(
     tabHostState.hostId ?? HOST_ID,
-    AT_REST,
     POOL_VIEWER_ACCESS,
     SOURCE,
   );
   if (input.serving.state !== "at-rest") {
-    await ownerComesBack(mounted, input.serving, POOL_VIEWER_ACCESS);
+    await servingMovesTo(mounted, input.serving, POOL_VIEWER_ACCESS);
   }
   for (const message of input.messages) {
     appendMessage(streams[streams.length - 1].callbacks, message);
@@ -608,6 +679,7 @@ afterEach(() => {
   teardownEvictedSendFixture();
   readAtRestState.peers = null;
   tabHostState.hostId = null;
+  assistant.task = false;
 });
 
 function renderedImage(): HTMLElement | null {
@@ -816,12 +888,7 @@ describe("a chat that moves between Traycer cloud and its computer", () => {
 
     // The computer comes back and serves the chat live; the same message is
     // in the transcript it opens with.
-    act(() => {
-      mounted.witnessClient.sessions[0]?.emit(
-        { kind: "serving", hasBinaryPayload: false, serving: OWNER_LIVE },
-        null,
-      );
-    });
+    serverSays(mounted, OWNER_LIVE);
     await waitFor(() => {
       expect(streams.length).toBeGreaterThan(1);
     });
@@ -1054,7 +1121,7 @@ describe("a feedback draft in a chat Traycer cloud serves", () => {
         },
       }),
     });
-    await ownerComesBack(mounted, OWNER_LIVE, ADMITTED_SAVED_CREATOR_ACCESS);
+    await servingMovesTo(mounted, OWNER_LIVE, ADMITTED_SAVED_CREATOR_ACCESS);
 
     await waitFor(() => {
       expect(feedbackButton("Send").hasAttribute("disabled")).toBe(false);
@@ -1070,7 +1137,7 @@ describe("a feedback draft in a chat Traycer cloud serves", () => {
     expect(feedbackRequestsTo("pool")).toEqual([]);
   });
 
-  /** A chat live on its computer from the first pass: the witness says so at mount. */
+  /** A chat its computer has from the first pass, as the computer's list says. */
   async function openDraftLive(
     access: ChatAccessFixture,
     computerHandlers: Parameters<ReadAtRestPeers["setComputerHandlers"]>[0],
@@ -1081,7 +1148,7 @@ describe("a feedback draft in a chat Traycer cloud serves", () => {
     );
     peers.setComputerHandlers(computerHandlers);
     snapshotMessages.push(assistantMessageWithFeedbackDraft());
-    await mountOnThePoolBoundTo(HOST_ID, OWNER_LIVE, access, SOURCE);
+    await mountOnItsHost(access, SOURCE);
     await advanceLegendListTime(0);
     await screen.findByText(/Include diagnostic data|Only someone who can act/);
     return peers;
@@ -1324,4 +1391,163 @@ describe("a chat link in a tile bound to Traycer cloud", () => {
         ),
     ).toBe(false);
   });
+});
+
+describe("the folders row over the cloud's copy of a chat", () => {
+  const LAST_KNOWN_CHAT = {
+    epicId: EPIC_ID,
+    chatId: CHAT_ARTIFACT.id,
+    hostId: HOST_ID,
+  };
+
+  beforeEach(() => {
+    folderSelector.real = true;
+    evictLastLiveChat(LAST_KNOWN_CHAT);
+  });
+
+  afterEach(() => {
+    folderSelector.real = false;
+  });
+
+  /** The requests about folders that the chat's computer has had. */
+  function folderRequests(peers: ReadAtRestPeers): string[] {
+    return peers
+      .methodsSentTo("computer")
+      .filter((method) => /^(worktree|workspace)\./.test(method));
+  }
+
+  /** A chat open live on its computer, which the cloud then takes over. */
+  async function openLiveThenFromCloud(): Promise<
+    Opened & { readonly askedWhileLive: string[] }
+  > {
+    const peers = createReadAtRestPeers(
+      new QueryClient(),
+      SAVED_CREATOR_USER_ID,
+    );
+    peers.setComputerHandlers({});
+    const mounted = await mountOnItsHost(ADMITTED_SAVED_CREATOR_ACCESS, SOURCE);
+    await screen.findByTestId("host-workspace-selector-host-slot");
+    await advanceLegendListTime(0);
+    const askedWhileLive = folderRequests(peers);
+    await hostDropsTheChat(POOL_VIEWER_ACCESS);
+    await advanceLegendListTime(0);
+    return { mounted, peers, askedWhileLive };
+  }
+
+  it("shows what the chat had live in place of the selector, and asks its computer nothing, opened or not", async () => {
+    const { peers, askedWhileLive } = await openLiveThenFromCloud();
+    const askedAtRest = folderRequests(peers);
+
+    const row = await screen.findByTestId("last-known-workspace");
+    expect(within(row).getByText("Last known")).toBeTruthy();
+    expect(
+      within(row).getByTestId("workspace-summary-trigger").textContent,
+    ).toContain("project");
+    expect(
+      screen.queryByTestId("host-workspace-selector-host-slot"),
+    ).toBeNull();
+    fireEvent.click(within(row).getByTestId("workspace-summary-trigger"));
+    await screen.findByTestId("workspace-readonly-folders-popover");
+    await advanceLegendListTime(1_000);
+
+    // The tile reads its binding again as the cloud takes over; the row adds
+    // no read of its own.
+    expect(folderRequests(peers)).toEqual(askedAtRest);
+    expect(new Set(askedAtRest)).toEqual(new Set(askedWhileLive));
+  });
+
+  it("names the computer with no folders in the assistant task", async () => {
+    assistant.task = true;
+    await openLiveThenFromCloud();
+
+    const row = await screen.findByTestId("last-known-workspace");
+    expect(within(row).getByText("Test host")).toBeTruthy();
+    expect(within(row).getByText("Last known")).toBeTruthy();
+    expect(within(row).queryByTestId("workspace-summary-trigger")).toBeNull();
+  });
+
+  it("shows the context use the chat had live", async () => {
+    snapshotMessages.push({
+      ...assistantMessageWithFileChange(),
+      usage: {
+        inputTokens: 50_000,
+        outputTokens: 1_000,
+        totalTokens: 51_000,
+        contextTokens: 50_000,
+        contextWindow: 200_000,
+      },
+    });
+    await openLiveThenFromCloud();
+
+    await screen.findByTestId("last-known-workspace");
+    expect(screen.getByTestId("context-usage-chip")).toBeTruthy();
+  });
+
+  it("shows no row for a chat that was never live in this app", async () => {
+    await openChat({
+      serving: AT_REST,
+      computerHandlers: null,
+      messages: [],
+      snapshotMessages: [],
+      poolHandlers: {},
+    });
+
+    expect(screen.queryByTestId("last-known-workspace")).toBeNull();
+    expect(
+      screen.queryByTestId("host-workspace-selector-host-slot"),
+    ).toBeNull();
+  });
+
+  /** A way the chat's host or the cloud says this person has no such chat. */
+  function refuseRead(code: "task-denied" | "not-live-owner"): void {
+    streams[streams.length - 1].callbacks.onAccessPublicationChanged({
+      kind: "accessPublicationChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "refused", code },
+      publication: { kind: "published" },
+    });
+  }
+
+  function closeAsNotVisible(): void {
+    streams[streams.length - 1].callbacks.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "CHAT_NOT_VISIBLE",
+          reason: "CHAT_NOT_VISIBLE",
+          incompatibleMethods: [],
+          upgradeGuidance: null,
+        },
+      },
+      null,
+      null,
+    );
+  }
+
+  it.each([
+    { answer: "CHAT_NOT_VISIBLE", say: closeAsNotVisible },
+    { answer: "task-denied", say: () => refuseRead("task-denied") },
+    { answer: "not-live-owner", say: () => refuseRead("not-live-owner") },
+  ])(
+    "drops what it had when the reader is refused with $answer",
+    async ({ say }) => {
+      await openLiveThenFromCloud();
+      await screen.findByTestId("last-known-workspace");
+      expect(
+        readLastLiveChat(SAVED_CREATOR_USER_ID, LAST_KNOWN_CHAT),
+      ).not.toBeNull();
+
+      act(say);
+
+      expect(screen.queryByTestId("last-known-workspace")).toBeNull();
+      expect(
+        readLastLiveChat(SAVED_CREATOR_USER_ID, LAST_KNOWN_CHAT),
+      ).toBeNull();
+    },
+  );
 });

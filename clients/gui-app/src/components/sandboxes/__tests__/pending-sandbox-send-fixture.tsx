@@ -11,7 +11,6 @@ import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
-import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
 import {
   sandboxSettingsEvidence,
   sandboxSettingsFailed,
@@ -74,7 +73,11 @@ import type {
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
-import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  CreateChatResponseV12,
+  UpdateChatRunSettingsRequestV13,
+  UpdateChatRunSettingsResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   SandboxCreateFetchResult,
@@ -142,6 +145,7 @@ import { useStoppedSandboxSendReceiptStore } from "@/stores/sandboxes/stopped-sa
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   composerSurfaceKey,
+  newBotSurfaceKey,
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -178,6 +182,7 @@ vi.mock(
       snapshotLoaded: true,
       snapshotFetchError: null,
     }),
+    useSnapshotShown: () => true,
   }),
 );
 
@@ -292,15 +297,36 @@ const toastSpies = vi.hoisted(() => {
 // The existing chat's session, handed to the message dispatch driver: a real
 // session store over a fake stream (message-session-harness.ts), or none.
 const sessionBridge = vi.hoisted(
-  (): { handle: ChatSessionStoreHandle | null } => ({ handle: null }),
+  (): { handle: ChatSessionStoreHandle | null; holds: number } => ({
+    handle: null,
+    holds: 0,
+  }),
 );
 
-vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/lib/registries/chat-session-registry")
-  >()),
-  useChatSessionHandleForContainer: () => sessionBridge.handle,
-}));
+vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
+  const { useEffect } = await import("react");
+  return {
+    ...(await importOriginal<
+      typeof import("@/lib/registries/chat-session-registry")
+    >()),
+    // `holds` counts who keeps the session open now.
+    useChatSessionHandleForContainer: (
+      _epicId: string,
+      _chatId: string,
+      _hostId: string,
+      enabled: boolean,
+    ) => {
+      useEffect(() => {
+        if (!enabled) return;
+        sessionBridge.holds += 1;
+        return () => {
+          sessionBridge.holds -= 1;
+        };
+      }, [enabled]);
+      return sessionBridge.handle;
+    },
+  };
+});
 
 // The unrecorded-prompt handoff, held open on request: the one place a Cancel
 // of a message to an existing chat can stay "returning" long enough to read.
@@ -508,6 +534,8 @@ const mocks = vi.hoisted(() => ({
     request: PutFileBlobVariables["request"];
   }>,
   rejectFilePut: false,
+  /** The files `drafts.findFiles` says the sandbox lacks. */
+  lackedFiles: [] as string[],
   readSetupLog:
     vi.fn<
       (
@@ -623,7 +651,7 @@ const clients = vi.hoisted(
         readonly requestWithOptions: (
           method: string,
           params: { readonly sha256: string },
-        ) => Promise<DraftsPutBlobResponseV12>;
+        ) => Promise<unknown>;
       }
     >(),
 );
@@ -662,9 +690,18 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
         null,
       requestWithOptions: (
         method: string,
-        params: { readonly sha256: string } | PutFileBlobVariables["request"],
+        params:
+          | { readonly sha256: string }
+          | { readonly epicId: string | null }
+          | PutFileBlobVariables["request"],
       ) => {
+        if (!("sha256" in params)) {
+          mocks.wire.push(method);
+          return Promise.resolve({ missing: mocks.lackedFiles, unread: [] });
+        }
         mocks.wire.push(`${method}:${params.sha256}`);
+        if (method === "drafts.readFile")
+          return Promise.resolve({ ok: false, reason: "missing" } as const);
         if ("kind" in params) {
           mocks.filePuts.push({ hostId, request: params });
           if (mocks.rejectFilePut)
@@ -823,7 +860,18 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   },
 }));
 
+// Stable, as the real mutation's `mutateAsync` is: a new one each render would
+// restart whoever settles a chat's settings through it.
+const chatSettingsWrite = vi.hoisted(() => ({
+  mutateAsync: vi.fn<
+    (
+      request: UpdateChatRunSettingsRequestV13,
+    ) => Promise<UpdateChatRunSettingsResponse>
+  >(() => Promise.resolve({ updated: true })),
+}));
+
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
+  useEpicUpdateChatRunSettingsForClient: () => chatSettingsWrite,
   useEpicCreateChatForHostClient: (client: FakeClient | null) => ({
     mutateAsync: (input: CreateChatMutationInput) => {
       mocks.wire.push("epic.createChat");
@@ -1008,6 +1056,8 @@ const hostBinding = vi.hoisted(() => {
     directory: {
       refresh: () => Promise.resolve(),
       findById: (hostId: string) => mocks.findById(hostId),
+      getLocalHostId: () => null,
+      onChange: () => ({ dispose: () => undefined }),
     },
     get hostClient() {
       return mocks.hostClient;
@@ -2078,6 +2128,8 @@ beforeEach(() => {
   useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
   mocks.hostAnswers.clear();
   mocks.createChatCalls.length = 0;
+  chatSettingsWrite.mutateAsync.mockClear();
+  mocks.lackedFiles = [];
   mocks.createChatError = null;
   mocks.createChatDeferred = null;
   mocks.createChatGate = null;
@@ -2180,7 +2232,7 @@ beforeEach(() => {
   useSurfaceHostSelectionStore.getState().resetForTests();
   useSurfaceHostSelectionStore.setState({
     selections: {
-      [newConversationSurfaceKey("epic-1")]: TASK_PIN_HOST,
+      [newBotSurfaceKey("epic-1")]: TASK_PIN_HOST,
       [composerSurfaceKey(browserTabId())]: START_PAGE_PIN_HOST,
     },
   });
@@ -2368,4 +2420,11 @@ export function openTask(
   return handle;
 }
 
-export { mirrorMountHosts, mocks, handoffHold, sessionBridge, toastSpies };
+export {
+  chatSettingsWrite,
+  handoffHold,
+  mirrorMountHosts,
+  mocks,
+  sessionBridge,
+  toastSpies,
+};

@@ -136,6 +136,7 @@ import {
   toggleGitDiffBundleFileCollapsed,
   toggleSnapshotDiffBundleFileCollapsed,
   rebindPendingBrowserTile,
+  showDashboardTileTab,
   updateBrowserTileViewportPreset,
   updateHtmlArtifactVersion,
   updateFileArtifactVersion,
@@ -161,6 +162,7 @@ import {
   type TilePaneRole,
 } from "@/stores/epics/canvas/tile-tree";
 import {
+  isChatOpeningTileRef,
   isUnsupportedEpicTerminalRef,
   isOpenableEpicNodeKind,
   makeOpenableNodeRef,
@@ -781,6 +783,12 @@ export interface EpicCanvasStore {
     tabId: string,
     tileInstanceId: string,
     viewportPreset: BrowserViewViewportPresetId,
+  ) => void;
+  /** Turns the open dashboard tile, if there is one, to a tab or the first. */
+  showDashboardTileTabInTab: (
+    tabId: string,
+    tileId: string,
+    dashboardTabId: string | null,
   ) => void;
   updateCommGraphTileViewInTab: (
     tabId: string,
@@ -1429,6 +1437,7 @@ function captureClosedTilePayloads(
   const removed = Object.entries(before).flatMap(([instanceId, ref]) =>
     ref !== undefined &&
     (ref.type !== "chat-draft" || keepClosedDraftTile(ref.id)) &&
+    !isChatOpeningTileRef(ref) &&
     after[instanceId] === undefined &&
     !(ref.type === "browser-session" && ref.pending !== undefined)
       ? [ref]
@@ -3160,6 +3169,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           );
         },
 
+        showDashboardTileTabInTab: (tabId, tileId, dashboardTabId) => {
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) =>
+              showDashboardTileTab(canvas, tileId, dashboardTabId),
+            ),
+          );
+        },
+
         updateCommGraphTileViewInTab: (tabId, tileId, view) => {
           set((state) =>
             updateTabCanvas(state, tabId, (canvas) =>
@@ -4517,6 +4534,32 @@ export function tagMatchedChatTile(input: {
   readonly isCurrent: () => boolean;
 }): boolean {
   const { address, token, instanceId, ownerUserId, isCurrent } = input;
+  return tagChatTile({ address, instanceId, ownerUserId }, () =>
+    isCurrent() ? { address, token, instanceId, isCurrent } : null,
+  );
+}
+
+/**
+ * Tags the untagged chat tile `instanceId` with the owner its chat's own record
+ * names, while no open by address expects anything of that chat.
+ */
+export function tagRecordedChatTile(input: {
+  readonly address: ChatPlacementReceipt["address"];
+  readonly instanceId: string;
+  readonly ownerUserId: string;
+}): boolean {
+  return tagChatTile(input, undefined);
+}
+
+function tagChatTile(
+  input: {
+    readonly address: ChatPlacementReceipt["address"];
+    readonly instanceId: string;
+    readonly ownerUserId: string;
+  },
+  authorize: AuthorizeChatPlacement | undefined,
+): boolean {
+  const { address, instanceId, ownerUserId } = input;
   const state = useEpicCanvasStore.getState();
   const tabId = Object.keys(state.canvasByTabId).find(
     (id) =>
@@ -4550,7 +4593,7 @@ export function tagMatchedChatTile(input: {
         };
       }),
     undefined,
-    () => (isCurrent() ? { address, token, instanceId, isCurrent } : null),
+    authorize,
   );
 }
 

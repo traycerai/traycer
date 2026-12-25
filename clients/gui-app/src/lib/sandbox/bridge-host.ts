@@ -10,6 +10,7 @@ import {
   parseCanvasElement,
   parseCanvasPageActivity,
   parseCanvasPageError,
+  parseCanvasPoint,
   parseCanvasRelativeLink,
   parseCanvasTextSelection,
   type CanvasBox,
@@ -18,6 +19,7 @@ import {
   type CanvasMode,
   type CanvasPageActivity,
   type CanvasPageError,
+  type CanvasPoint,
   type CanvasTextSelection,
 } from "./canvas-bridge";
 import type { ResolvedTheme } from "@/lib/theme-applier";
@@ -162,7 +164,10 @@ export interface SandboxBridgeEvents {
   readonly onCanvasZoom?: (gesture: CanvasZoomGesture) => void;
   /** A playing board's wheel gesture it had no room to scroll by. */
   readonly onCanvasPan?: (gesture: CanvasPanGesture) => void;
+  /** The canvas document's first paint is on the screen. */
+  readonly onPainted?: () => void;
   readonly onHtmlZoom?: (scale: number) => void;
+  readonly onHtmlTitle?: (title: string) => void;
   readonly onHtmlScroll?: (scroll: SandboxHtmlScroll) => void;
   readonly onDoubleClick?: (element: CanvasElement) => void;
   readonly onTextSelection?: (selection: CanvasTextSelection | null) => void;
@@ -274,6 +279,8 @@ export const MAX_IN_FLIGHT_APP_REQUESTS = 16;
 /** From mount until the written page proves itself with its nonce. */
 export const LOAD_TIMEOUT_MS = 15_000;
 export const PING_TIMEOUT_MS = 5_000;
+/** A page that hangs must not hold up the one that replaces it. */
+const SCROLL_POSITION_TIMEOUT_MS = 500;
 /**
  * A later page's ready follows its load within milliseconds. A load with no
  * ready after this long is a document without the prelude: a child
@@ -608,6 +615,13 @@ export class SandboxBridgeHost {
     );
   }
 
+  /** Lets go of the text selected in the page, as a press in it would. */
+  clearTextSelection(): Promise<boolean> {
+    return this.canvasRequest("clear-text-selection", {}).then(
+      (result) => result !== null,
+    );
+  }
+
   retypeAt(point: {
     readonly x: number;
     readonly y: number;
@@ -654,6 +668,11 @@ export class SandboxBridgeHost {
     return this.canvasRequest("reveal-element", locator).then(
       (result) => result?.revealed === true,
     );
+  }
+
+  /** Brings an element into view only if some of it is out of it. */
+  async keepElementInView(locator: CanvasElementLocator): Promise<void> {
+    await this.canvasRequest("keep-element-in-view", locator);
   }
 
   /** Writes a source-inserted tid onto the live element, avoiding a reload. */
@@ -748,6 +767,21 @@ export class SandboxBridgeHost {
     );
   }
 
+  /** How far the page itself is scrolled, `null` when it does not answer. */
+  scrollPosition(): Promise<CanvasPoint | null> {
+    return this.canvasRequestWithin(
+      "scroll-position",
+      {},
+      SCROLL_POSITION_TIMEOUT_MS,
+    ).then(parseCanvasPoint);
+  }
+
+  scrollTo(position: CanvasPoint): Promise<boolean> {
+    return this.canvasRequest("scroll-to", position).then(
+      (result) => result !== null,
+    );
+  }
+
   /** A board is the canvas's own document: one page, never navigated. */
   private isCanvasBoard(): boolean {
     return (
@@ -801,6 +835,14 @@ export class SandboxBridgeHost {
     method: string,
     params: object,
   ): Promise<Record<string, unknown> | null> {
+    return this.canvasRequestWithin(method, params, PING_TIMEOUT_MS);
+  }
+
+  private canvasRequestWithin(
+    method: string,
+    params: object,
+    timeoutMs: number,
+  ): Promise<Record<string, unknown> | null> {
     if (!this.canvasEnabled() || this.canvasResponses.size >= 32)
       return Promise.resolve(null);
     return new Promise((settle) => {
@@ -809,7 +851,7 @@ export class SandboxBridgeHost {
       const timer = window.setTimeout(() => {
         this.canvasResponses.delete(id);
         settle(null);
-      }, PING_TIMEOUT_MS);
+      }, timeoutMs);
       this.canvasResponses.set(id, { timer, settle });
       this.post({
         jsonrpc: "2.0",
@@ -850,6 +892,11 @@ export class SandboxBridgeHost {
     if (gesture !== null) this.options.events.onCanvasZoom?.(gesture);
   }
 
+  private receiveCanvasRelativeLink(params: unknown): void {
+    const href = parseCanvasRelativeLink(params);
+    if (href !== null) this.options.events.onRelativeLink?.(href);
+  }
+
   private receiveCanvasPan(params: unknown): void {
     const gesture = parseCanvasPanGesture(params);
     if (gesture !== null) this.options.events.onCanvasPan?.(gesture);
@@ -883,9 +930,10 @@ export class SandboxBridgeHost {
       this.receiveCanvasZoom(params);
     } else if (method === "traycer/canvas/pan") {
       this.receiveCanvasPan(params);
+    } else if (method === "traycer/canvas/painted") {
+      this.options.events.onPainted?.();
     } else if (method === "traycer/canvas/relative-link") {
-      const href = parseCanvasRelativeLink(params);
-      if (href !== null) this.options.events.onRelativeLink?.(href);
+      this.receiveCanvasRelativeLink(params);
     } else {
       const activity = parseCanvasPageActivity(method, params);
       if (activity !== null) this.receivePageActivity(activity);
@@ -1335,7 +1383,7 @@ export class SandboxBridgeHost {
     }
   }
 
-  /** The viewer script's one notification carries a scroll or a zoom. */
+  /** The viewer script's one notification carries a scroll, or a zoom and the page's title. */
   private relayHtmlView(params: unknown): void {
     const scroll = isRecord(params) ? parseHtmlScroll(params.scroll) : null;
     if (scroll !== null) {
@@ -1345,6 +1393,8 @@ export class SandboxBridgeHost {
     const scale = parseHtmlZoom(params);
     if (scale === null) return;
     this.options.events.onHtmlZoom?.(scale);
+    if (isRecord(params) && typeof params.title === "string")
+      this.options.events.onHtmlTitle?.(params.title.trim().slice(0, 200));
     // A zoom moves every box on the page, whether or not it also scrolled.
     if (this.canvasEnabled()) this.receivePageActivity({ kind: "layout" });
   }

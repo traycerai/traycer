@@ -11,12 +11,19 @@ import {
   startDraftTileCase,
   USER,
 } from "@/components/epic-canvas/renderers/__tests__/chat-draft-tile-test-support";
-import { File as NodeFile } from "node:buffer";
+import { Blob as NodeBlob, File as NodeFile } from "node:buffer";
 import { act, fireEvent, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
 import type {
   GuiAgentModelOption,
   GuiHarnessOption,
@@ -27,9 +34,8 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { invalidateChatRunSettings } from "@/hooks/chats/use-chat-run-settings-query";
-import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
-import { sha256Hex } from "@/lib/composer/landing-image-store";
+import { getImageBytes, sha256Hex } from "@/lib/composer/landing-image-store";
 import {
   __getOpenEpicRegistryForTests,
   handleHostIds,
@@ -74,6 +80,27 @@ function withAttachmentDoc(
       },
     ],
   };
+}
+
+interface HeldRead {
+  readonly started: Promise<void>;
+  readonly release: () => void;
+}
+
+/** Holds the next `count` reads of a file, one per move of the draft's file. */
+function holdFileReads(count: number): ReadonlyArray<HeldRead> {
+  const spy = vi.spyOn(NodeBlob.prototype, "arrayBuffer");
+  onTestFinished(() => spy.mockRestore());
+  const bytes = new Uint8Array([1, 2, 3]).buffer;
+  return Array.from({ length: count }, () => {
+    const started = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<ArrayBuffer>();
+    spy.mockImplementationOnce(() => {
+      started.resolve();
+      return answer.promise;
+    });
+    return { started: started.promise, release: () => answer.resolve(bytes) };
+  });
 }
 
 beforeEach(startDraftTileCase);
@@ -218,14 +245,13 @@ describe("ChatDraftTile DraftEditor sending", () => {
     });
   });
 
-  it("disables Retry moving edit with inline AgentSpinningDots and unchanged label while recovery uploads files", async () => {
+  it("disables Retry moving edit with inline AgentSpinningDots and unchanged label while recovery moves files", async () => {
     vi.stubGlobal("File", NodeFile);
     const WINNER = "winner-thread";
     const bytes = new Uint8Array([1, 2, 3]);
     const hash = await sha256Hex(bytes);
     const file = new File([bytes], "notes.txt", { type: "text/plain" });
-    const putStarted = Promise.withResolvers<void>();
-    const putAnswer = Promise.withResolvers<DraftsPutBlobResponseV12>();
+    const [read] = holdFileReads(1);
 
     const { draft } = await mountDraftTile(
       async (created) => {
@@ -280,15 +306,10 @@ describe("ChatDraftTile DraftEditor sending", () => {
           title: "Recovery",
         }),
       ],
-      {
-        "drafts.putBlob": () => {
-          putStarted.resolve();
-          return putAnswer.promise;
-        },
-      },
+      {},
     );
 
-    await putStarted.promise;
+    await read.started;
 
     const retryButton = screen.getByRole("button", {
       name: "Retry moving edit",
@@ -298,20 +319,19 @@ describe("ChatDraftTile DraftEditor sending", () => {
     expect(retryButton.querySelector('[aria-hidden="true"]')).not.toBeNull();
 
     await act(async () => {
-      putAnswer.resolve({ ok: true });
+      read.release();
       await untilClockless(
         () => useChatDrafts.getState().get(draft.id) === undefined,
       );
     });
   });
 
-  it("holds auto-upload across keystrokes while destination is occupied, exposes Retry moving edit, and resumes when cleared", async () => {
+  it("holds the move across keystrokes while destination is occupied, exposes Retry moving edit, and resumes when cleared", async () => {
     vi.stubGlobal("File", NodeFile);
     const WINNER = "winner-thread";
-    const bytes = new Uint8Array([1, 2, 3]);
+    const bytes = new Uint8Array([4, 5, 6]);
     const hash = await sha256Hex(bytes);
     const file = new File([bytes], "notes.txt", { type: "text/plain" });
-    let putCalls = 0;
 
     const { draft } = await mountDraftTile(
       async (created) => {
@@ -351,12 +371,7 @@ describe("ChatDraftTile DraftEditor sending", () => {
           title: "Winner",
         }),
       ],
-      {
-        "drafts.putBlob": () => {
-          putCalls += 1;
-          return { ok: true };
-        },
-      },
+      {},
     );
 
     await untilClockless(() => bodySeam.latestProps !== null);
@@ -365,7 +380,7 @@ describe("ChatDraftTile DraftEditor sending", () => {
     expect(
       screen.getByRole("button", { name: "Retry moving edit" }),
     ).toBeDefined();
-    expect(putCalls).toBe(0);
+    expect(await getImageBytes(hash)).toBeUndefined();
 
     const currentWhileOccupied = await readChatDraft(USER, draft.id);
     if (currentWhileOccupied === undefined) {
@@ -380,7 +395,7 @@ describe("ChatDraftTile DraftEditor sending", () => {
         ),
       });
     });
-    expect(putCalls).toBe(0);
+    expect(await getImageBytes(hash)).toBeUndefined();
 
     const occupiedDraftId = readComposerDraftSnapshot({
       epicId: EPIC,
@@ -404,7 +419,7 @@ describe("ChatDraftTile DraftEditor sending", () => {
       );
     });
 
-    expect(putCalls).toBe(1);
+    expect(Array.from((await getImageBytes(hash)) ?? [])).toEqual([4, 5, 6]);
     expect(
       readComposerDraftSnapshot({ epicId: EPIC, chatId: WINNER }).content,
     ).toEqual(
@@ -482,18 +497,14 @@ describe("ChatDraftTile DraftEditor sending", () => {
     expect(after?.transfer).toBeNull();
   });
 
-  it("re-runs recovery once with latest edit B when edited mid-transfer-upload without committing stale A", async () => {
+  it("re-runs recovery once with latest edit B when edited while its file moves without committing stale A", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.stubGlobal("File", NodeFile);
     const WINNER = "winner-thread";
     const bytes = new Uint8Array([1, 2, 3]);
     const hash = await sha256Hex(bytes);
     const file = new File([bytes], "notes.txt", { type: "text/plain" });
-    const put1Started = Promise.withResolvers<void>();
-    const put1Answer = Promise.withResolvers<DraftsPutBlobResponseV12>();
-    const put2Started = Promise.withResolvers<void>();
-    const put2Answer = Promise.withResolvers<DraftsPutBlobResponseV12>();
-    let putCount = 0;
+    const [readForA, readForB] = holdFileReads(2);
 
     const observedWinnerContents: JsonContent[] = [];
     const unsubscribeComposer = useComposerDraftStore.subscribe(() => {
@@ -538,20 +549,10 @@ describe("ChatDraftTile DraftEditor sending", () => {
             title: "Winner",
           }),
         ],
-        {
-          "drafts.putBlob": () => {
-            putCount += 1;
-            if (putCount === 1) {
-              put1Started.resolve();
-              return put1Answer.promise;
-            }
-            put2Started.resolve();
-            return put2Answer.promise;
-          },
-        },
+        {},
       );
 
-      await put1Started.promise;
+      await readForA.started;
 
       act(() => {
         bodySeam.latestProps?.onDocumentChange(
@@ -561,8 +562,8 @@ describe("ChatDraftTile DraftEditor sending", () => {
       });
 
       await act(async () => {
-        put1Answer.resolve({ ok: true });
-        await put2Started.promise;
+        readForA.release();
+        await readForB.started;
       });
 
       expect(
@@ -574,13 +575,12 @@ describe("ChatDraftTile DraftEditor sending", () => {
       ).toBe(false);
 
       await act(async () => {
-        put2Answer.resolve({ ok: true });
+        readForB.release();
         await untilClockless(
           () => useChatDrafts.getState().get(draft.id) === undefined,
         );
       });
 
-      expect(putCount).toBe(2);
       expect(
         readComposerDraftSnapshot({ epicId: EPIC, chatId: WINNER }).content,
       ).toEqual(withAttachmentDoc("B", hash, bytes.byteLength));
@@ -595,70 +595,6 @@ describe("ChatDraftTile DraftEditor sending", () => {
     } finally {
       unsubscribeComposer();
     }
-  });
-});
-
-describe("ChatDraftTile with another agent shown in place of the bot's", () => {
-  it("stores an effort picked there on the bot's own agent and model", async () => {
-    const botSettings: ChatRunSettings = {
-      ...CLAUDE_SETTINGS,
-      harnessId: "codex",
-      model: "codex-model",
-    };
-    const harnessRows = [
-      harnessRow("claude", {}),
-      harnessRow("codex", { available: false }),
-    ];
-    const { draft } = await mountDraftTile(() => Promise.resolve(), [], {
-      "epic.getChatRunSettings": () => ({ settings: botSettings }),
-      "agent.gui.listHarnesses": () => ({ harnesses: harnessRows }),
-      "agent.gui.listModels": (params) => ({
-        harnessId: params.harnessId,
-        models: [
-          {
-            harnessId: params.harnessId,
-            slug: `${params.harnessId}-model`,
-            label: `${params.harnessId}-model`,
-            description: null,
-            contextWindow: null,
-            maxOutputTokens: null,
-            defaultReasoningEffort: null,
-            supportedReasoningEfforts: ["low", "high"].map((id) => ({
-              id,
-              label: id,
-              description: null,
-            })),
-            defaultServiceTier: null,
-            supportedServiceTiers: [],
-            metadata: {},
-          },
-        ],
-      }),
-    });
-    await untilClockless(() => {
-      const toolbar = bodySeam.latestProps?.toolbarStore.getState();
-      return (
-        toolbar?.selection.harnessId === "claude" &&
-        toolbar.selectedModel !== null
-      );
-    });
-
-    act(() => {
-      bodySeam.latestProps?.toolbarStore.getState().setReasoning("high");
-    });
-    await untilClockless(
-      () =>
-        useChatDrafts.getState().get(draft.id)?.overrides.reasoningEffort ===
-        "high",
-    );
-
-    const stored = await readChatDraft(USER, draft.id);
-    expect(stored?.settings).toMatchObject({
-      harnessId: "codex",
-      model: "codex-model",
-      reasoningEffort: "high",
-    });
-    expect(stored?.overrides).toEqual({ reasoningEffort: "high" });
   });
 });
 

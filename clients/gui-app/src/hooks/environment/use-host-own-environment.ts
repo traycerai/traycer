@@ -63,7 +63,7 @@ export function useHostOwnEnvironment(
   const { personalId, teamIds } = placementIds(listed?.environments);
   const personalMissing =
     onPersonal && listed !== undefined && personalId === null;
-  const hostLists = useEnvironmentHostLists(teamIds, onTeam);
+  const hostLists = useEnvironmentHostLists(teamIds, onTeam, "listed");
   const { isError: statusFailed, refetch: refetchStatus } = status;
   const { isError: listFailed, refetch: refetchList } = environments;
   const { retryFailed: retryHostLists } = hostLists;

@@ -70,6 +70,11 @@ import type {
   WindowSummary,
 } from "../../../ipc-contracts/window-types";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import {
+  ENVIRONMENT_PROVIDERS_RESULT,
+  ENVIRONMENT_SECRETS_ANSWERS,
+  environmentProvidersFetch,
+} from "@traycer-clients/shared/test-fixtures/environment-providers-answers";
 import type {
   createSandboxViaHttp,
   cancelSandboxWakeViaHttp,
@@ -87,7 +92,6 @@ import type {
   runSandboxVerbViaHttp,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
-  fetchEnvironmentProvidersViaHttp,
   fetchSandboxGrantsViaHttp,
   fetchTeamEnvironmentViaHttp,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
@@ -189,17 +193,11 @@ const fetchSandboxGrantsViaHttpMock = vi.hoisted(() =>
     summary: { version: 3, grants: [], github: null },
   })),
 );
-/** The team environment and provider counts the two handlers read, observed. */
+/** The team environment its handler reads, observed. */
 const fetchTeamEnvironmentViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchTeamEnvironmentViaHttp>(async () => ({
     kind: "ok",
     environmentId: "env-acme",
-  })),
-);
-const fetchEnvironmentProvidersViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof fetchEnvironmentProvidersViaHttp>(async () => ({
-    kind: "ok",
-    counts: { providerSecretCount: 2, connectedPlanCount: 1 },
   })),
 );
 vi.mock(
@@ -232,7 +230,6 @@ vi.mock(
     >()),
     fetchSandboxGrantsViaHttp: fetchSandboxGrantsViaHttpMock,
     fetchTeamEnvironmentViaHttp: fetchTeamEnvironmentViaHttpMock,
-    fetchEnvironmentProvidersViaHttp: fetchEnvironmentProvidersViaHttpMock,
   }),
 );
 /**
@@ -573,7 +570,12 @@ class FakeWindowRegistry implements IpcWindowRegistry {
   createFailure: Error | null = null;
 
   add(windowId: string, webContentsId: number, window: IpcManagedWindow): void {
-    this.recordsByWindowId.set(windowId, { windowId, webContentsId, window });
+    this.recordsByWindowId.set(windowId, {
+      windowId,
+      webContentsId,
+      window,
+      initialRoute: null,
+    });
     this.windowIdByWebContentsId.set(webContentsId, windowId);
     this.mruWindowId = windowId;
     this.emitChange();
@@ -2050,6 +2052,60 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
   });
 
+  it("forwards force on Stop from the preload to HTTP, and never on Resume", async () => {
+    const mod = await import("../register-runner-ipc");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    runSandboxVerbViaHttpMock.mockClear();
+    for (const verb of ["stop", "resume"] as const) {
+      await buildAuthBridge().runSandboxVerb(
+        "bearer-1",
+        "sbx_1",
+        verb,
+        null,
+        119_000,
+        false,
+        true,
+        true,
+      );
+    }
+    expect(runSandboxVerbViaHttpMock.mock.calls).toEqual([
+      [
+        config.serverBaseUrl,
+        "bearer-1",
+        IAP_PROXY_TOKEN,
+        "sbx_1",
+        "stop",
+        null,
+        119_000,
+        false,
+        true,
+        true,
+      ],
+      [
+        config.serverBaseUrl,
+        "bearer-1",
+        IAP_PROXY_TOKEN,
+        "sbx_1",
+        "resume",
+        null,
+        119_000,
+        false,
+        true,
+      ],
+    ]);
+    bridge.dispose();
+  });
+
   it("registers and validates cancelSandboxWake arguments before HTTP", async () => {
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({
@@ -2371,6 +2427,8 @@ describe("RunnerIpcBridge", () => {
   });
 
   it("routes the team environment and provider reads to authn with the bearer, and rejects a malformed argument before any request", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
@@ -2393,7 +2451,6 @@ describe("RunnerIpcBridge", () => {
       throw new Error("an environment handler is missing");
     }
     fetchTeamEnvironmentViaHttpMock.mockClear();
-    fetchEnvironmentProvidersViaHttpMock.mockClear();
 
     await expect(
       teamEnvironment(bareEvent(), "bearer-1", "team-acme"),
@@ -2405,18 +2462,28 @@ describe("RunnerIpcBridge", () => {
       "team-acme",
     );
 
-    await expect(
-      providers(bareEvent(), "bearer-2", "env-acme"),
-    ).resolves.toEqual({
-      kind: "ok",
-      counts: { providerSecretCount: 2, connectedPlanCount: 1 },
-    });
-    expect(fetchEnvironmentProvidersViaHttpMock).toHaveBeenCalledTimes(1);
-    expect(fetchEnvironmentProvidersViaHttpMock).toHaveBeenLastCalledWith(
-      "http://localhost:5005",
-      "bearer-2",
-      "env-acme",
-    );
+    for (const { secrets } of ENVIRONMENT_SECRETS_ANSWERS) {
+      fetchMock.mockClear();
+      fetchMock.mockImplementation(environmentProvidersFetch(secrets));
+      await expect(
+        providers(bareEvent(), "bearer-2", "env-acme"),
+      ).resolves.toEqual(ENVIRONMENT_PROVIDERS_RESULT);
+      expect(
+        fetchMock.mock.calls.map(([input, init]) => [
+          input,
+          new Headers(init?.headers).get("authorization"),
+        ]),
+      ).toEqual([
+        [
+          "http://localhost:5005/api/v3/environments/env-acme/secrets?omit=holders,removed",
+          "Bearer bearer-2",
+        ],
+        [
+          "http://localhost:5005/api/v3/environments/env-acme/secrets/harness-connections",
+          "Bearer bearer-2",
+        ],
+      ]);
+    }
 
     for (const bad of [null, undefined, 7, {}]) {
       await expect(
@@ -2435,7 +2502,7 @@ describe("RunnerIpcBridge", () => {
       ).resolves.toMatchObject(INVOKE_FAILURE);
     }
     expect(fetchTeamEnvironmentViaHttpMock).toHaveBeenCalledTimes(1);
-    expect(fetchEnvironmentProvidersViaHttpMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     bridge.dispose();
   });
 

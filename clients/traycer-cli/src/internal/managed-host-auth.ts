@@ -167,12 +167,15 @@ async function teamTimeEnded(teamFile: string): Promise<boolean> {
 }
 
 /**
- * Whether the host's own credential files say a team owns this machine. A
- * team's computer keeps its team file until it leaves the team, whatever the
- * file holds, and the personal credential of whoever gave it to the team may
- * still lie beside it, so that file is looked for first.
+ * Which machine of a team's this is by the host's own credential files, or
+ * null when they name no team. A team's computer keeps its team file until it
+ * leaves the team, whatever the file holds, and the personal credential of
+ * whoever gave it to the team may still lie beside it, so that file is looked
+ * for first. A sandbox has no such file: its device credential names the team.
  */
-export async function hostCredentialNamesTeam(): Promise<boolean> {
+export async function teamMachineOfHostCredential(): Promise<
+  "computer" | "sandbox" | null
+> {
   const teamFile = join(
     hostHomeDir(config.environment),
     "identity",
@@ -182,9 +185,9 @@ export async function hostCredentialNamesTeam(): Promise<boolean> {
     () => true,
     () => false,
   );
-  if (kept) return !(await teamTimeEnded(teamFile));
+  if (kept) return (await teamTimeEnded(teamFile)) ? null : "computer";
   const stored = await readStoredHostAuth(null, "stored-identity");
-  return stored?.identity.kind === "team";
+  return stored?.identity.kind === "team" ? "sandbox" : null;
 }
 
 /**

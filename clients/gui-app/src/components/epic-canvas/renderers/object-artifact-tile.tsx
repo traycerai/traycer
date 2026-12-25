@@ -13,7 +13,11 @@ import {
   type CanvasBoards,
 } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { HtmlArtifactDownloadMenuItem } from "@/components/html-artifact/html-artifact-download-button";
-import { HtmlArtifactVersionPicker } from "@/components/html-artifact/html-artifact-version-picker";
+import {
+  HtmlArtifactVersionMenuItem,
+  HtmlArtifactVersionPicker,
+} from "@/components/html-artifact/html-artifact-version-picker";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { FileArtifactVersionPicker } from "./file-artifact-version-picker";
 import {
   projectedHtmlArtifactSelection,
@@ -25,7 +29,7 @@ import {
   type FileArtifactVersionState,
 } from "@/hooks/epic/use-epic-file-artifact-version";
 import {
-  useIndexArtifactContent,
+  useDisplayedIndexArtifactContent,
   useIndexPagePlacement,
   type IndexArtifactContent,
   type PagePlacement,
@@ -83,8 +87,11 @@ import {
   useStableMount,
   type ServedHead,
 } from "@/hooks/epic/use-index-served-head";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactPinOn } from "@/stores/epics/artifact-index/use-artifact-pin";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 
 type ArtifactSource = Extract<SandboxSource, { kind: "artifact" }>;
@@ -95,7 +102,7 @@ export function ObjectArtifactTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
 }) {
-  const indexed = useArtifactIndexSession() !== null;
+  const indexed = useArtifactIndexDisplaySession() !== null;
   if (indexed && props.node.type === "html")
     return <IndexedHtmlTile node={props.node} epicId={props.epicId} />;
   if (indexed && props.node.type === "file")
@@ -267,7 +274,17 @@ function HtmlTileBody(props: {
   const { node, epicId, source, title, version, pagePlacement } = props;
   const hostId = useTabHostId();
   const viewTabId = useEpicViewTabId();
-  const toolbarControls = <HtmlArtifactVersionPicker version={version} />;
+  const phone = useIsMobileViewport();
+  // The phone's row has no room for a version control that says only Latest,
+  // but an older version is always named in it.
+  const toolbarControls =
+    phone && version.selectedVersion === null ? null : (
+      <HtmlArtifactVersionPicker version={version} />
+    );
+  const versionItem = <HtmlArtifactVersionMenuItem version={version} />;
+  // By artifact, not by tile: opening it from the task's list again is a new
+  // tile, and to the reader the same artifact.
+  const keepPlaceFor = phone ? node.id : undefined;
   const menuItems = (
     <HtmlArtifactDownloadMenuItem
       source={source}
@@ -295,6 +312,8 @@ function HtmlTileBody(props: {
             </>
           }
           menuItems={menuItems}
+          versionItem={versionItem}
+          keepPlaceFor={keepPlaceFor}
         />
       </HtmlArtifactLinks>
     );
@@ -320,6 +339,8 @@ function HtmlTileBody(props: {
         onStatus={noop}
         toolbarControls={toolbarControls}
         menuItems={menuItems}
+        versionItem={versionItem}
+        keepPlaceFor={keepPlaceFor}
         raiseToComment={false}
         commentable
       />
@@ -362,7 +383,7 @@ function IndexedHtmlTile(props: {
 }) {
   const { node, epicId } = props;
   useEpicArtifactBodyLease(node.id);
-  const content = useIndexArtifactContent(node.id);
+  const content = useDisplayedIndexArtifactContent(node.id);
   const head = shownHeadOf(content);
   const served = useServedHead(content, head);
   const capturedAt = head?.capturedAt ?? null;
@@ -453,7 +474,7 @@ function IndexedFileTile(props: {
   const { node, epicId } = props;
   const tabHostId = useTabHostId();
   const viewTabId = useEpicViewTabId();
-  const content = useIndexArtifactContent(node.id);
+  const content = useDisplayedIndexArtifactContent(node.id);
   const shown = content?.state === "shown" ? content.shown : null;
   const pinned = node.fileVersion ?? null;
   const gap = useLatestThroughGap(
@@ -584,10 +605,12 @@ function isCanvasRow(row: EpicIndexPinnedRow): boolean {
 
 /** A canvas tile in an app that draws no canvas: its row says whether it is still one. */
 function IndexedCanvasNeedsApp(props: { readonly artifactId: string }) {
-  const view = useArtifactPin(props.artifactId, "row");
+  const active = useArtifactIndexSession();
+  const display = useArtifactIndexDisplaySession();
+  const view = useArtifactPinOn(display, props.artifactId, "row");
   if (
-    view?.state === "deleted" ||
-    view?.state === "unknownId" ||
+    (active !== null &&
+      (view?.state === "deleted" || view?.state === "unknownId")) ||
     (view?.state === "live" && !isCanvasRow(view.row))
   )
     return <ArtifactUnavailable />;
@@ -600,7 +623,7 @@ function IndexedCanvasContent(props: {
   readonly viewOnly: boolean;
 }) {
   const { node, epicId, viewOnly } = props;
-  const content = useIndexArtifactContent(node.id);
+  const content = useDisplayedIndexArtifactContent(node.id);
   const boards = useIndexCanvasBoards(epicId, content);
   const row = rowOf(content);
   const canvas = row !== null && isCanvasRow(row);

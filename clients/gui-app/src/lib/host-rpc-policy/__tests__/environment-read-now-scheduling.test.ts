@@ -3,7 +3,7 @@ import { HostRequestCoordinator } from "@traycer-clients/shared/host-client/host
 import { hostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 
-it("sends each environment hand-over through the fifo scheduler", async () => {
+it("sends every save's hand-over, with one read open at a time", async () => {
   const coordinator = new HostRequestCoordinator({
     registry: hostRpcRegistry,
     schedulingPolicy: hostRpcSchedulingPolicy,
@@ -14,13 +14,9 @@ it("sends each environment hand-over through the fifo scheduler", async () => {
     bearer: { getBearerToken: () => "token", identity: { userId: "user-1" } },
     abortSignal: new AbortController().signal,
   };
-  let release: (value: { applied: boolean }) => void = () => {};
-  let started: () => void = () => {};
-  const firstSent = new Promise<void>((resolve) => {
-    started = resolve;
-  });
-  let sends = 0;
-  const submit = () =>
+  const sent: AbortSignal[] = [];
+  const answer = Promise.withResolvers<{ applied: boolean }>();
+  const saves = Array.from({ length: 20 }, () =>
     coordinator.request({
       hostId: "host-1",
       userId: "user-1",
@@ -29,23 +25,17 @@ it("sends each environment hand-over through the fifo scheduler", async () => {
       authority,
       authorityDomain: domain,
       signal: undefined,
-      execute: () => {
-        sends += 1;
-        if (sends === 1) {
-          started();
-          return new Promise<{ applied: boolean }>((resolve) => {
-            release = resolve;
-          });
-        }
-        return Promise.resolve({ applied: true });
+      execute: (captured) => {
+        sent.push(captured.abortSignal);
+        return answer.promise;
       },
-    });
-  const first = submit();
-  await firstSent;
-  const second = submit();
-  expect(sends).toBe(1);
-  release({ applied: true });
-  expect(await first).toEqual({ applied: true });
-  expect(await second).toEqual({ applied: true });
-  expect(sends).toBe(2);
+    }),
+  );
+
+  expect(sent).toHaveLength(20);
+  expect(sent.filter((signal) => !signal.aborted)).toEqual([sent[19]]);
+  answer.resolve({ applied: true });
+  expect(await Promise.all(saves)).toEqual(
+    Array.from({ length: 20 }, () => ({ applied: true })),
+  );
 });

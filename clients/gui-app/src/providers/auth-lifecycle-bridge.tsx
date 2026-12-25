@@ -7,6 +7,8 @@ import { disposeAllOpenEpicSessions } from "@/lib/registries/epic-session-regist
 import { clearSessionCreatedEpics } from "@/lib/epics/session-created-epics";
 import { clearLandedInitialChats } from "@/lib/epics/landed-initial-chats";
 import { clearNewTaskOpenings } from "@/stores/epics/initial-chat-handoff-store";
+import { clearComposerFocusHandover } from "@/lib/composer/composer-focus-handover";
+import { clearOpeningSends } from "@/stores/sandboxes/opening-send-store";
 import { clearNewTaskBots } from "@/lib/bots-in-tasks/new-task-bot";
 import { closeAllNewChatPrestarts } from "@/lib/epics/new-chat-prestart";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
@@ -18,7 +20,7 @@ import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
-import { closeSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { clearSandboxPageRequest } from "@/stores/sandboxes/sandbox-page-request-store";
 import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
@@ -97,6 +99,8 @@ export function EpicSessionLifecycleBridge(
       clearLandedInitialChats();
       clearNewTaskBots();
       clearNewTaskOpenings();
+      clearOpeningSends();
+      clearComposerFocusHandover();
       // An agent started for a draft runs as the outgoing account.
       closeAllNewChatPrestarts();
       // A released computer this window remembered was the outgoing person's.
@@ -159,10 +163,11 @@ export function EpicSessionLifecycleBridge(
       // So does a terminal a sandbox row asked the landing panel for: account
       // B's panel would otherwise open one on A's sandbox.
       useLandingPanelStore.getState().clearTerminalRequest();
-      // The Details drawer is mounted at the app root and the Sandboxes page's
-      // store holds a team selection and a pending reveal: account B would
-      // otherwise see A's sandbox id in the drawer and A's team on the page.
-      closeSandboxDetails();
+      // A request for a sandbox's page is answered at the app root and the
+      // Sandboxes page's store holds a team selection and a pending reveal:
+      // account B would otherwise see a dialog about A's sandbox and A's team
+      // on the page.
+      clearSandboxPageRequest();
       resetSandboxesPage();
       // A last-copy draft toast is minted with NO duration, and the app-level
       // `<Toaster />` is mounted outside this tree - so it is the one piece of

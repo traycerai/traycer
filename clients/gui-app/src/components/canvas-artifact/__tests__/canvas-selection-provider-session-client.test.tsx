@@ -109,6 +109,7 @@ function ChatRowSurface() {
             screen: { x: 10, y: 10 },
             canvas: { x: 1, y: 2 },
             page: "index.html",
+            on: null,
           })
         }
       >

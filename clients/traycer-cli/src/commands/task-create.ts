@@ -36,13 +36,13 @@ import {
   invalidHostResponseError,
   isManagedDoorRefusal,
   isRequestVersionProjectionError,
-  parseCanonicalHostResponse,
   parseUserInput,
   PLAIN_DISPATCH,
   resolveEndpoint,
   resolveManagedEndpoint,
   type HostRpcDispatch,
 } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import {
   isManagedSignIn,
   readManagedActor,

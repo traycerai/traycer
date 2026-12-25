@@ -32,6 +32,7 @@ import {
   useMentionItems,
   type UseMentionItemsParams,
 } from "../use-mention-items";
+import { AsleepSandboxContext } from "@/lib/host/asleep-sandbox-context";
 
 const mocks = vi.hoisted(() => ({
   supportsArtifactIndex: false,
@@ -360,6 +361,40 @@ describe("useMentionItems on the index lane", () => {
     expect(searchTitleRequests()).toHaveLength(2);
     expect(offeredIds()).toEqual(["spec:other:b1"]);
     expect(pickerStore.getState().loading).toBe(true);
+  });
+
+  it("does not load on the Artifacts step for a search the sleeping sandbox will not answer, and offers the cloud's entries", async () => {
+    mocks.cloudEntries = [cloudArtifact("other", "b1", "Other B1", 500)];
+    rig.questions.answer("searchTitles", {
+      kind: "unavailable",
+      reason: "loading",
+    });
+    openArtifactsStep("");
+    const params: UseMentionItemsParams = {
+      pickerStore,
+      hostClient: null,
+      mentionRoots: ["/repo"],
+      currentEpicId: EPIC_ID,
+      currentChatId: null,
+    };
+    renderHook(() => useMentionItems(params), {
+      wrapper: (props) => (
+        <AsleepSandboxContext
+          value={{
+            hostId: rig.questions.hostClient.getActiveHostId() ?? "",
+            name: "test-box",
+            listsFromIt: true,
+            start: () => undefined,
+          }}
+        >
+          <rig.Wrapper>{props.children}</rig.Wrapper>
+        </AsleepSandboxContext>
+      ),
+    });
+    await settle(1_000);
+
+    expect(offeredIds()).toEqual(["spec:other:b1"]);
+    expect(pickerStore.getState().loading).toBe(false);
   });
 
   it("stops loading on the Artifacts step once the search fails, and offers the cloud's entries", async () => {

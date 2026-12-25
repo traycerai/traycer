@@ -394,13 +394,6 @@ export function needsCreditsRow(
 
 export const ADD_CREDITS_LINK = "Add credits ↗";
 
-/** Not shown yet: `shown` is the one switch that shows it. */
-export const ONLY_TEAM_ADMINS_CAN_ADD_CREDITS =
-  "Only team admins can add credits.";
-export const ONLY_TEAM_ADMINS_LINE: { readonly shown: boolean } = {
-  shown: false,
-};
-
 // Only a team's Admin can buy its credits, so anyone else reads these instead of
 // being told to add credits. A wake refused by an older server, which does not say
 // whose credits were short, keeps the add-credits sentence.
@@ -814,9 +807,12 @@ export function stoppedAddBotLine(name: string): string {
 export function returnedSandboxMessageLine(savedInDrafts: boolean): string {
   return `Your message wasn't sent. ${savedInDrafts ? "It's saved in your drafts." : "It's back in the composer."}`;
 }
-/** A rest's give-back the composer had no room for, after its state line. */
-export function restedDraftLine(restingLine: string): string {
-  return `${restingLine}. ${returnedSandboxMessageLine(true)}`;
+/** A rest's state line, then where the message it gave back is. */
+export function restedMessageLine(
+  restingLine: string,
+  savedInDrafts: boolean,
+): string {
+  return `${restingLine}. ${returnedSandboxMessageLine(savedInDrafts)}`;
 }
 /** A task with no chat, whose message waits in a composer that isn't on screen. */
 export function restedTaskMessageLine(name: string, stopped: boolean): string {

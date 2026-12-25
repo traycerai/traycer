@@ -47,7 +47,9 @@ import {
 import { TaskBotsSearchDraftScope } from "@/components/task-bots/task-panel/task-bots-search-draft-scope";
 import { TaskRailScope } from "@/components/task-bots/task-panel/task-rail-scope";
 import { PanelTaskHeaderBody } from "@/components/epic-canvas/sidebar/panel-task-header-body";
+import { TracyGlyph } from "@/components/bots/tracy-glyph";
 import { TeamTaskChip } from "@/components/epics/team-task-chip";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicOwningTeamId } from "@/hooks/epics/use-epic-owning-team";
 import { MonogramChip } from "@/components/layout/tabs/monogram-chip";
 import {
@@ -121,9 +123,8 @@ export interface EpicSidebarColumnProps {
   readonly side: EdgeSide;
 }
 
-// Top-level activation rerenders every retained EpicSurface with new activity
-// context values. The sidebar identity does not change, and its live inputs use
-// context or component-owned store subscriptions that update through this memo.
+// Draws for its own props only. Its live inputs, a task switch's among them, use
+// context or component-owned store subscriptions, which update through the memo.
 export const EpicSidebarColumn = memo(function EpicSidebarColumn(
   props: EpicSidebarColumnProps,
 ): ReactNode {
@@ -165,7 +166,11 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
         >
           {sessionReady ? (
             <SidebarSnapshotScope>
-              <TaskPanelMoreMenu epicId={epicId} tabId={tabId} />
+              <TaskPanelMoreMenu
+                epicId={epicId}
+                tabId={tabId}
+                titleRow={false}
+              />
             </SidebarSnapshotScope>
           ) : (
             <OpeningTaskMore />
@@ -308,8 +313,9 @@ function ColumnRail(props: {
 
 /**
  * The row at the top of the column, over the rail: the task's chip and title,
- * then the task's menu once its session is open. The column collapses to its
- * strip of icons from the lit rail icon, its shortcut or the palette.
+ * then the buttons chosen for it and the task's menu once its session is open.
+ * The column collapses to its strip of icons from the lit rail icon, its
+ * shortcut or the palette.
  */
 function ColumnTaskHeader(props: {
   readonly epicId: string;
@@ -319,12 +325,12 @@ function ColumnTaskHeader(props: {
   const { epicId, tabId } = props;
   const handoff = useNewTaskHandoff(epicId);
   return (
-    <div className="flex min-w-0 shrink-0 items-center gap-0.5 pe-2">
+    <div className="group/task-title @container/task-title flex min-w-0 shrink-0 items-center gap-0.5 pe-2">
       <div className="min-w-0 flex-1">
         <PanelTaskHeader epicId={epicId} tabId={tabId} />
       </div>
       {props.sessionReady ? (
-        <TaskPanelMoreMenu epicId={epicId} tabId={tabId} />
+        <TaskPanelMoreMenu epicId={epicId} tabId={tabId} titleRow />
       ) : null}
       {!props.sessionReady && handoff !== null && <OpeningTaskMore />}
     </div>
@@ -355,6 +361,7 @@ function PanelTaskHeaderRow(props: {
   const rename = usePanelTaskTitleRename(props.epicId, resolvedTabName);
   const titleGenerating = useRegisteredEpicTitleGenerating(props.epicId);
   const handoff = useNewTaskHandoff(props.epicId);
+  const assistantTask = useIsAssistantTask(props.epicId);
   const teamId = useEpicOwningTeamId(props.epicId);
   const appearance = tabAppearance(props.tab);
   const Icon = props.tab.icon;
@@ -368,12 +375,16 @@ function PanelTaskHeaderRow(props: {
       teamChip={teamId === null ? null : <TeamTaskChip teamId={teamId} />}
       testId="epic-sidebar-task-header"
       chip={
-        <MonogramChip
-          tile={tile}
-          tint={appearance?.colors.at(0) ?? tabAutoTint(props.epicId)}
-          tinted={tile.kind !== "generating"}
-          unread={false}
-        />
+        assistantTask ? (
+          <TracyTaskMark />
+        ) : (
+          <MonogramChip
+            tile={tile}
+            tint={appearance?.colors.at(0) ?? tabAutoTint(props.epicId)}
+            tinted={tile.kind !== "generating"}
+            unread={false}
+          />
+        )
       }
       title={displayName}
       titleEditor={
@@ -392,7 +403,7 @@ function PanelTaskHeaderRow(props: {
       }
       titleAction={
         <>
-          {rename.canEdit || handoff !== null ? (
+          {!assistantTask && (rename.canEdit || handoff !== null) ? (
             <Button
               type="button"
               variant="ghost"
@@ -408,6 +419,15 @@ function PanelTaskHeaderRow(props: {
         </>
       }
     />
+  );
+}
+
+/** As wide as the letter chip, so the title sits where any task's does. */
+function TracyTaskMark(): ReactNode {
+  return (
+    <span className="flex w-6.5 shrink-0 justify-center text-foreground">
+      <TracyGlyph size="sm" className={undefined} />
+    </span>
   );
 }
 

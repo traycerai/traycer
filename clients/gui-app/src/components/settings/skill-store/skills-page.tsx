@@ -39,7 +39,7 @@ import { ReviewHistoryEntry } from "./review-history-entry";
 import { DeletedSkillsTab } from "./deleted-skills-tab";
 import { NeedsApproval } from "./needs-approval";
 import { SkillListRead } from "./skill-list-read";
-import { SkillListTab } from "./skill-list-tab";
+import { SkillListTab, type TableBot } from "./skill-list-tab";
 import {
   ALL_OPEN,
   NO_TICKS,
@@ -76,10 +76,7 @@ import { useAskedPage } from "./use-asked-page";
 import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
 import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
 import { botPlaceOf } from "@/lib/skill-store/skill-applies-to";
-import {
-  sayChangedWhileLooking,
-  type BotPlace,
-} from "@/lib/skill-store/skill-store-words";
+import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import type {
   DeletedSkill,
@@ -160,7 +157,12 @@ export function SkillsPage(props: {
       showTab(opens === "activity" ? "activity" : "needs-approval");
       return;
     }
-    tables.openBots(botPlaceOf(opens.skillsOf));
+    const { skillsOf, hostId } = opens;
+    tables.openBots({
+      ...botPlaceOf(skillsOf),
+      taskId: skillsOf.taskId,
+      hostId,
+    });
     showTab("skills");
   });
   const page = usePageFromTop(pageOpen);
@@ -335,18 +337,18 @@ export function SkillsPage(props: {
  */
 function useSkillTables(): {
   /** Whose table shows; null while the whole list does. */
-  readonly bot: BotPlace | null;
+  readonly bot: TableBot | null;
   /** The shown table's, as `onView` changes it. */
   readonly view: SkillListView;
   readonly onView: ChangeSkillListView;
-  readonly openBots: (bot: BotPlace) => void;
+  readonly openBots: (bot: TableBot) => void;
   readonly closeBots: () => void;
   /** Shows the bot's table, or the whole list for null, with these ticks, nothing searched and no heading folded. */
-  readonly showAll: (bot: BotPlace | null, ticks: SkillTicks) => void;
+  readonly showAll: (bot: TableBot | null, ticks: SkillTicks) => void;
 } {
   const [list, setList] = useState<SkillListView>(OPENING_VIEW);
   const [bots, setBots] = useState<{
-    readonly bot: BotPlace;
+    readonly bot: TableBot;
     readonly view: SkillListView;
   } | null>(null);
   const changeBots: ChangeSkillListView = (change) =>
@@ -384,7 +386,7 @@ interface AddSkillStart {
   /** A repository to import more of; null with nothing given yet. */
   readonly repository: string | null;
   /** The bot whose table it was pressed on; null anywhere else. */
-  readonly bot: BotPlace | null;
+  readonly bot: TableBot | null;
 }
 
 /** Add skill, null while it is closed. It closes when the person may no longer add. */

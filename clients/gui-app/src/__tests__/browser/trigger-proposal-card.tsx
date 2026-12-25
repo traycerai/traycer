@@ -81,6 +81,7 @@ export function TriggerProposalCardFixture() {
         className="mx-auto w-full max-w-3xl"
       >
         <TriggerProposalCard
+          blockId="proposal-block"
           proposal={PROPOSAL}
           eventLabel="Issue created"
           status={added ? "Trigger added" : null}
@@ -127,6 +128,7 @@ function TriggerStatusesFixture() {
         (["focused", "detailed"] as const).map((view) => (
           <div key={`${view}-${key}`} data-testid={`${view}-${key}`}>
             <TriggerProposalCard
+              blockId="proposal-block"
               proposal={PROPOSAL}
               eventLabel="Issue created"
               disconnected={false}
@@ -136,6 +138,7 @@ function TriggerStatusesFixture() {
                 view === "focused"
                   ? (request) => (
                       <ProposalRequestShell
+                        blockId="proposal-block"
                         request={request}
                         askedAt={askedAt}
                       />
@@ -177,6 +180,7 @@ function PendingRequestsFixture() {
     <main className={TRANSCRIPT}>
       {kinds.map((kind) => (
         <RequestShell
+          find={null}
           key={kind}
           label={kind}
           kind={kind}
@@ -199,12 +203,21 @@ function PendingRequestsFixture() {
         </RequestShell>
       ))}
       <ConnectorProposalCard
+        blockId="proposal-block"
         {...CONNECTOR}
         renderRequest={(request) => (
-          <ProposalRequestShell request={request} askedAt={askedAt} />
+          <ProposalRequestShell
+            blockId="proposal-block"
+            request={request}
+            askedAt={askedAt}
+          />
         )}
       />
-      <ConnectorProposalCard {...CONNECTOR} renderRequest={undefined} />
+      <ConnectorProposalCard
+        blockId="proposal-block"
+        {...CONNECTOR}
+        renderRequest={undefined}
+      />
     </main>
   );
 }

@@ -25,7 +25,10 @@ import type {
   StagedSandbox,
   StagedSandboxFailure,
 } from "@/stores/composer/staged-sandbox-store";
-import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 
 vi.mock("@/hooks/sandboxes/use-configuration-billing-url", () => ({
   useConfigurationBillingUrl: () => "https://example.test/billing",
@@ -36,7 +39,7 @@ vi.mock("@/lib/links/open-link", () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useSandboxDetailsStore.setState({ sandboxId: null });
+  clearSandboxPageRequest();
 });
 
 const clipboardDescriptor = Object.getOwnPropertyDescriptor(
@@ -46,6 +49,7 @@ const clipboardDescriptor = Object.getOwnPropertyDescriptor(
 
 afterEach(() => {
   cleanup();
+  clearSandboxPageRequest();
   if (clipboardDescriptor === undefined) {
     Reflect.deleteProperty(navigator, "clipboard");
   } else {
@@ -254,6 +258,14 @@ describe("withdrawing a message from every refusal or failure", () => {
       );
       expect(onCancel).toHaveBeenCalledTimes(1);
       expect(onOpenTerminal).not.toHaveBeenCalled();
+      if (!resuming && failure.kind !== "settings") {
+        fireEvent.click(within(line).getByRole("button", { name: "Details" }));
+        expect(useSandboxPageRequestStore.getState().request).toEqual({
+          sandboxId: "sbx_made_1",
+          created: null,
+          returnTo: null,
+        });
+      }
     },
   );
 });
@@ -981,7 +993,7 @@ describe("SandboxSetupLine when the settings did not apply", () => {
     const detail = mountSettings(false, ACTIONS);
 
     expect(
-      screen.getByText(
+      within(screen.getByTestId("sandbox-setup-line-toggle")).getByText(
         "api-refactor is awake, but Personal's settings didn't apply",
       ),
     ).toBeTruthy();
@@ -1074,7 +1086,11 @@ describe("SandboxSetupLine when the settings did not apply", () => {
     expect(onStop).toHaveBeenCalledOnce();
     expect(onChooseAnotherHost).toHaveBeenCalledOnce();
     expect(onCancel).toHaveBeenCalledOnce();
-    expect(useSandboxDetailsStore.getState().sandboxId).toBe("sbx_made_1");
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "sbx_made_1",
+      created: null,
+      returnTo: null,
+    });
   });
 
   it("keeps Stop reachable once whether the person collapses the failure or leaves it expanded", () => {

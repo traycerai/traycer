@@ -144,6 +144,8 @@ function renderImageAttachment(
     >
       <span
         key={key}
+        // "Image#1" is the app's name for it, which every message repeats.
+        data-find-skip=""
         aria-label={`Attached ${label.ariaLabel}`}
         className={cn(classNames.root, "text-foreground/90")}
         data-composer-image-id={id ?? undefined}

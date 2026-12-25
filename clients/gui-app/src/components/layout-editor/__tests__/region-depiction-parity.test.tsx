@@ -19,6 +19,7 @@ import { HarnessModelTrigger } from "@/components/home/pickers/harness-model-tri
 import { PermissionsTrigger } from "@/components/home/pickers/permissions-picker";
 import { StatusBarUsageReadings } from "@/components/layout/status-bar/status-bar-usage-readings";
 import { TabStripHomeItemView } from "@/components/layout/tabs/tab-strip-home-item";
+import { TracyStripItemView } from "@/components/layout/tabs/tab-strip-tracy-item";
 import { MinimapRailTick } from "@/components/minimap/minimap-rail-tick";
 import { depictRegion } from "@/components/layout-editor/region-depiction";
 import { LAYOUT_REGION_IDS } from "@/components/layout-editor/regions/region-facts";
@@ -109,6 +110,13 @@ const REGION_PARITY: Readonly<Record<RegionId, ReadonlyArray<ParityCase>>> = {
     realLeaf(
       TabStripHomeItemView,
       "@/components/layout/tabs/tab-strip-home-item",
+      null,
+    ),
+  ],
+  tracyTab: [
+    realLeaf(
+      TracyStripItemView,
+      "@/components/layout/tabs/tab-strip-tracy-item",
       null,
     ),
   ],

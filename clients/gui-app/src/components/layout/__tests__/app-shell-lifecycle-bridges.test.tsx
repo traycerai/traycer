@@ -208,6 +208,7 @@ import { setNativeKeyboardState } from "@/lib/native-keyboard";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
+import { useFillScreen } from "@/stores/layout/screen-filling-tile-store";
 import { useTabsStore } from "@/stores/tabs/store";
 
 // The status-bar toggle is a dynamic handler, and dynamic dispatch never
@@ -346,6 +347,24 @@ describe("<AppShell /> across a form change", () => {
     // unmounts and there is never more than one.
     expect(screen.queryByTestId("phone-tab-commands-stub")).toBeNull();
   }
+
+  /** A tile that needs the whole screen, as a board in full view does. */
+  function TileFillingTheScreen(): null {
+    useFillScreen(true);
+    return null;
+  }
+
+  it("takes the app's header away while a tile fills the screen, and brings it back", async () => {
+    setRootWidth(root, 400);
+    queryClient = renderAppShell();
+    await screen.findByTestId("app-header");
+
+    const tile = render(<TileFillingTheScreen />);
+    expect(screen.queryByTestId("app-header")).toBeNull();
+
+    tile.unmount();
+    expect(screen.getByTestId("app-header")).not.toBeNull();
+  });
 
   // A pending confirmation outlives the menu it was opened from.
   it("holds the hidden sidebar in the swipe drawer and keeps a pending sign-out confirmation across a rotation in the installed app", async () => {

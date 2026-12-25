@@ -1,3 +1,4 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { useMemo, useRef, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { createStore, useStore } from "zustand";
@@ -36,6 +37,7 @@ import { ThemeProvider } from "@/providers/theme-provider";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
 import { useChatTileRevealPaintHold } from "@/components/epic-canvas/renderers/chat-tile-reveal-paint-hold";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
+import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { useRemeasureMovedSurfaces } from "@/components/epic-canvas/surface-host/use-remeasure-moved-surfaces";
 import {
@@ -45,6 +47,8 @@ import {
 import { EpicSurfaceSheets } from "@/components/epic-tabs/epic-surface";
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
 import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-activity";
+import { SandboxFrame } from "@/components/sandbox/sandbox-frame";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
@@ -82,6 +86,7 @@ import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * KEPT THREAD SWITCH: two task tabs, each a REAL `EpicSurfaceSheets` holding a
@@ -105,6 +110,12 @@ const options = new URLSearchParams(window.location.search);
 const STEPS = Number(options.get("steps") ?? 200);
 /** `?samePane`: both threads are chats of one task, in one pane, as two tabs of it. */
 const SAME_PANE = options.has("samePane");
+/**
+ * `?opensShort=left` or `right`: the long thread's task is shown first, and the
+ * short one's mounts at its first showing, as `TopLevelTabHost` mounts a task
+ * that was not shown yet. It stands on that side of the other in the strip.
+ */
+const OPENS_SHORT = options.get("opensShort");
 /** `?phone`: the installed phone app, as its entry point says it. */
 if (options.has("phone")) {
   setMobileApp(true);
@@ -606,6 +617,7 @@ function chatTile(spec: ThreadSpec): EpicCanvasTileRef {
 const EPIC_IDS = [
   ...new Set(Object.values(THREADS).map((spec) => spec.epicId)),
 ];
+if (OPENS_SHORT === "right") EPIC_IDS.reverse();
 const epicHandles = new Map(
   EPIC_IDS.map((epicId) => {
     const handle = openStoreForTest({
@@ -665,7 +677,9 @@ function seedStores(): void {
   useTabsStore.setState({
     version: 2,
     items,
-    activeItemId: tabItemId(epicRef(THREADS.short)),
+    activeItemId: tabItemId(
+      epicRef(THREADS[OPENS_SHORT === null ? "short" : "long"]),
+    ),
     stripOrder: refs,
     systemTabs: { history: null, settings: null },
   });
@@ -673,12 +687,21 @@ function seedStores(): void {
 seedStores();
 
 /** The thread shown: the pane's selected chat, or the strip's active task. */
-const activeThread = createStore<{ readonly name: ThreadName }>(() => ({
-  name: "short",
-}));
+const activeThread = createStore<{
+  readonly name: ThreadName;
+  /** The tasks shown so far, which stay mounted. */
+  readonly opened: ReadonlyArray<string>;
+}>(() =>
+  OPENS_SHORT === null
+    ? { name: "short", opened: EPIC_IDS }
+    : { name: "long", opened: [THREADS.long.epicId] },
+);
 
 function activateThread(name: ThreadName): void {
-  activeThread.setState({ name });
+  activeThread.setState(({ opened }) => ({
+    name,
+    opened: [...new Set([...opened, THREADS[name].epicId])],
+  }));
   useTabsStore.setState({ activeItemId: tabItemId(epicRef(THREADS[name])) });
 }
 
@@ -1006,13 +1029,14 @@ function usePlacementRemeasure(active: ThreadName): void {
 /** `TopLevelTabHost`'s box and its placement remeasure. */
 function TopLevelStandIn(): ReactNode {
   const active = useStore(activeThread, (state) => state.name);
+  const opened = useStore(activeThread, (state) => state.opened);
   usePlacementRemeasure(active);
   return (
     <div
       className="relative flex min-h-0 min-w-0 flex-1 overflow-clip"
       data-testid="top-level-tab-host"
     >
-      {EPIC_IDS.map((epicId) => (
+      {EPIC_IDS.filter((epicId) => opened.includes(epicId)).map((epicId) => (
         <TaskSurface key={epicId} epicId={epicId} active={active} />
       ))}
       <StableTileSurfaceHost renderRecordBody={renderThreadBody} />
@@ -1043,7 +1067,7 @@ function scrollNodeOf(name: ThreadName): HTMLElement | null {
   );
 }
 
-type LateContent = "picture" | "comparison" | "pair";
+type LateContent = "picture" | "comparison" | "pair" | "page";
 
 const LATE_PICTURE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240"><rect width="320" height="240" fill="teal"/></svg>')}`;
 const LATE_PATCH = buildSnapshotUnifiedPatch({
@@ -1058,6 +1082,20 @@ const LATE_PATCH = buildSnapshotUnifiedPatch({
   ).join(""),
   ignoreWhitespace: false,
 });
+
+/**
+ * A page that counts in `#count` by a timer, for as long as it runs, and keeps
+ * there whether the browser last told it that the number is in view.
+ */
+const LATE_PAGE = `<main><p id="count">0</p></main><script>
+  const counted = document.getElementById("count");
+  setInterval(() => {
+    counted.textContent = String(Number(counted.textContent) + 1);
+  }, 20);
+  new IntersectionObserver((entries) => {
+    counted.dataset.inView = String(entries.at(-1).isIntersecting);
+  }).observe(counted);
+</script>`;
 
 /**
  * Content that a row waits for and that sizes itself: an `<img>` with no
@@ -1083,7 +1121,7 @@ function putLateContent(
   const place = document.createElement("div");
   place.dataset.testid = "late-content";
   row.append(place);
-  if (kind !== "comparison") {
+  if (kind === "picture" || kind === "pair") {
     const picture = document.createElement("img");
     picture.style.display = "block";
     if (kind === "pair") {
@@ -1099,6 +1137,35 @@ function putLateContent(
     };
   }
   const root = createRoot(place);
+  if (kind === "page") {
+    return () => {
+      root.render(
+        <QueryClientProvider client={createPageQueryClient()}>
+          <TooltipProvider>
+            <SandboxFrame
+              source={{ kind: "html", html: LATE_PAGE }}
+              kind="page"
+              title="A page in the chat"
+              appName={null}
+              networkPolicy="open"
+              appCsp={null}
+              permissions={[]}
+              appRequests={null}
+              className=""
+              height={100}
+              onSize={() => undefined}
+              onStatus={() => undefined}
+              onRequestTeardown={() => undefined}
+              displayMode="inline"
+              pageNavigation={null}
+              onBridge={null}
+              ref={null}
+            />
+          </TooltipProvider>
+        </QueryClientProvider>,
+      );
+    };
+  }
   return () => {
     root.render(
       <ThemeProvider>
@@ -1180,6 +1247,8 @@ declare global {
         kind: LateContent,
       ) => void;
       readonly deliverLateContent: () => void;
+      /** Every place on the canvas is measured again, as a layout that moves one does. */
+      readonly remeasure: () => void;
       /** The person chooses a theme and a text size in Settings. */
       readonly chooseLook: (theme: "light" | "dark", textSize: number) => void;
       /** The thread's record as painted: its computed opacity and whether its paint is held. */
@@ -1256,6 +1325,7 @@ window.__switchProbe = {
     if (deliverLateContent === null) throw new Error("nothing is waited for");
     deliverLateContent();
   },
+  remeasure: remeasureTileSurfaceGeometry,
   chooseLook: (theme, textSize) => {
     useSettingsStore.getState().setTheme(theme);
     useSettingsStore.getState().setUiFontSize(textSize);
@@ -1274,6 +1344,8 @@ const container = document.querySelector("#root");
 if (container === null) throw new Error("kept thread switch root missing");
 createRoot(container).render(
   <ThemeProvider>
-    <Fixture />
+    <QueryClientProvider client={createPageQueryClient()}>
+      <Fixture />
+    </QueryClientProvider>
   </ThemeProvider>,
 );

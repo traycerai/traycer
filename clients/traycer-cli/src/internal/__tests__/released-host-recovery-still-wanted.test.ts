@@ -1,7 +1,15 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
@@ -21,6 +29,7 @@ import {
   PLAIN_DISPATCH,
   toAgentCliError,
 } from "../host-rpc";
+import { loadHostContract } from "../host-contract";
 import { requireCliHostSession } from "../cli-host-tokens";
 import { nextCasePerson } from "./case-person-test-support";
 
@@ -181,6 +190,11 @@ vi.mock("../../../../shared/host-transport/whatwg-ws-factory", () => {
 let hostCount = 0;
 let hostId = "";
 let workDir = "";
+
+// The first call loads it, and fake time would run on while it does.
+beforeAll(async () => {
+  await loadHostContract();
+});
 
 beforeEach(async () => {
   USER_ID = nextCasePerson().userId;

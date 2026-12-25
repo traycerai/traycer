@@ -38,6 +38,8 @@ import {
   type RefetchQueryFilters,
 } from "@tanstack/react-query";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
+import { ChatSendOffReasonContext } from "@/components/chat/chat-send-off-reason-context";
+import { toast } from "sonner";
 import { ChatFindHighlighter } from "@/components/chat/chat-find-highlighter";
 import { ChatTimeline } from "@/components/chat/chat-timeline";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -1964,12 +1966,15 @@ describe("a saved setup's line in the chat", () => {
   );
   /** Whether the chat takes a message, read when it renders. */
   let canSend = true;
-  /** Renders the chat again, for a changed `canSend`. */
+  /** Why the chat's agent can't start, read when it renders. */
+  let offReason: string | null = null;
+  /** Renders the chat again, for a changed `canSend` or `offReason`. */
   let renderAgain: () => void = () => undefined;
 
   beforeEach(() => {
     onSend.mockClear();
     canSend = true;
+    offReason = null;
   });
 
   /** The stamped proposal, saved by `approver`, with `builds` for it. */
@@ -2058,19 +2063,21 @@ describe("a saved setup's line in the chat", () => {
         true,
         "creator-chat",
         client,
-        <ChatTranscriptProvider
-          value={{
-            chatId: "creator-chat",
-            hostId: "task-host",
-            payerHostId: null,
-          }}
-        >
-          <StampedSandboxSetupProposal
-            stamp={sandboxSetupProposalStamp}
-            nextStepActions={{ canSend, onSend }}
-            findUnitId="saved-proposal"
-          />
-        </ChatTranscriptProvider>,
+        <ChatSendOffReasonContext value={offReason}>
+          <ChatTranscriptProvider
+            value={{
+              chatId: "creator-chat",
+              hostId: "task-host",
+              payerHostId: null,
+            }}
+          >
+            <StampedSandboxSetupProposal
+              stamp={sandboxSetupProposalStamp}
+              nextStepActions={{ canSend, onSend }}
+              findUnitId="saved-proposal"
+            />
+          </ChatTranscriptProvider>
+        </ChatSendOffReasonContext>,
       );
     const { rerender } = render(tree());
     renderAgain = () => rerender(tree());
@@ -2877,9 +2884,9 @@ describe("a saved setup's line in the chat", () => {
       return new TextEncoder().encode(`${header}\n\nnpm ci\n`);
     }
 
-    /** Presses the button, for a log that `stored` answers for. */
-    async function pressAsk(stored: Promise<{ ok: boolean }>) {
-      hostRequest.mockReturnValueOnce(stored);
+    /** Presses the button, for a log whose read waits for `read`. */
+    async function askToFix(read: Promise<void>) {
+      state.logReadGate = () => read;
       state.logPages.set(null, {
         text: "npm ci\n",
         before: null,
@@ -2889,58 +2896,25 @@ describe("a saved setup's line in the chat", () => {
       await openCard();
       const ask = screen.getByRole("button", { name: "Ask the bot to fix" });
       fireEvent.click(ask);
-      return ask;
-    }
-
-    /** Waits for the log to reach a host. */
-    function logSent() {
-      // Reading, hashing and encoding the log take real and faked turns alike.
-      return act(() =>
-        vi.waitFor(() => expect(hostRequest).toHaveBeenCalled()),
-      );
-    }
-
-    async function askToFix(stored: Promise<{ ok: boolean }>) {
-      const ask = await pressAsk(stored);
-      await logSent();
-      return ask;
-    }
-
-    it("stores the log on the chat's host before asking the bot, and asks once", async () => {
-      let endRead: () => void = () => undefined;
-      const read = new Promise<void>((resolve) => {
-        endRead = resolve;
-      });
-      state.logReadGate = () => read;
-      let store: (reply: { ok: boolean }) => void = () => undefined;
-      const ask = await pressAsk(
-        new Promise((resolve) => {
-          store = resolve;
-        }),
-      );
       await advance(10);
+      return ask;
+    }
+
+    it("gives the chat the log once it is read, storing it on no host, and asks once", async () => {
+      const read = Promise.withResolvers<void>();
+      const ask = await askToFix(read.promise);
       expect(ask.hasAttribute("disabled")).toBe(true);
-
-      endRead();
-      await logSent();
-      const bytes = attachedLog();
-      const hash = await sha256Hex(bytes);
-      expect(hostRequest.mock.calls[0]).toEqual([
-        "task-host",
-        "drafts.putBlob",
-        expect.objectContaining({ kind: "file", sha256: hash }),
-      ]);
-      await advance(10);
-      expect(onSend).not.toHaveBeenCalled();
       const goBack = screen.getByRole("button", {
         name: "Go back to the previous setup",
       });
       expect(goBack.hasAttribute("disabled")).toBe(true);
+      expect(onSend).not.toHaveBeenCalled();
 
-      store({ ok: true });
+      read.resolve();
       await act(() => vi.waitFor(() => expect(onSend).toHaveBeenCalled()));
       await advance(10);
 
+      const bytes = attachedLog();
       expect(onSend).toHaveBeenCalledTimes(1);
       const [[step]] = onSend.mock.calls;
       expect(step.id).toBe(sandboxSetupProposalStamp.versionId);
@@ -2948,10 +2922,14 @@ describe("a saved setup's line in the chat", () => {
         "This setup's image did not build. Its log is attached. Fix the setup and propose it again.",
       );
       expect(step.file).toMatchObject({
-        hash,
-        fileName: "build-log.txt",
-        size: bytes.length,
+        attrs: {
+          hash: await sha256Hex(bytes),
+          fileName: "build-log.txt",
+          size: bytes.length,
+        },
+        bytes,
       });
+      expect(hostRequest).not.toHaveBeenCalled();
       expect(ask.hasAttribute("disabled")).toBe(true);
       expect(goBack.hasAttribute("disabled")).toBe(false);
     });
@@ -2969,7 +2947,7 @@ describe("a saved setup's line in the chat", () => {
       },
     ])("can ask the bot again when $when", async ({ answer, alerts }) => {
       onSend.mockReturnValueOnce(answer);
-      const ask = await askToFix(Promise.resolve({ ok: true }));
+      const ask = await askToFix(Promise.resolve());
       await act(() => vi.waitFor(() => expect(onSend).toHaveBeenCalled()));
       await advance(10);
 
@@ -2995,10 +2973,10 @@ describe("a saved setup's line in the chat", () => {
             confirm = resolve;
           }),
         );
-        const ask = await askToFix(Promise.resolve({ ok: true }));
+        const ask = await askToFix(Promise.resolve());
         await act(() => vi.waitFor(() => expect(onSend).toHaveBeenCalled()));
         await advance(10);
-        expect(ask.hasAttribute("disabled")).toBe(false);
+        expect(ask.hasAttribute("disabled")).toBe(true);
 
         if (next !== null) await poll([next, previous]);
         confirm(true);
@@ -3009,18 +2987,41 @@ describe("a saved setup's line in the chat", () => {
       },
     );
 
-    it("says it could not ask when the chat stops taking messages meanwhile", async () => {
-      let store: (reply: { ok: boolean }) => void = () => undefined;
-      await askToFix(
+    it("sends nothing more on a second press before the answer, and can ask again after false", async () => {
+      let confirm: (sent: boolean) => void = () => undefined;
+      onSend.mockReturnValueOnce(
         new Promise((resolve) => {
-          store = resolve;
+          confirm = resolve;
         }),
       );
+      const ask = await askToFix(Promise.resolve());
+      await act(() => vi.waitFor(() => expect(onSend).toHaveBeenCalled()));
+      await advance(10);
+      expect(ask.hasAttribute("disabled")).toBe(true);
+
+      fireEvent.click(ask);
+      await advance(10);
+      expect(state.logReads).toEqual([null]);
+      expect(onSend).toHaveBeenCalledTimes(1);
+
+      confirm(false);
+      await advance(10);
+      expect(ask.hasAttribute("disabled")).toBe(false);
+
+      fireEvent.click(ask);
+      await act(() =>
+        vi.waitFor(() => expect(onSend).toHaveBeenCalledTimes(2)),
+      );
+    });
+
+    it("says it could not ask when the chat stops taking messages meanwhile", async () => {
+      const read = Promise.withResolvers<void>();
+      await askToFix(read.promise);
       canSend = false;
       renderAgain();
       expect(button("Ask the bot to fix")).toBeNull();
 
-      store({ ok: true });
+      read.resolve();
       await act(() =>
         vi.waitFor(() =>
           expect(screen.getByRole("alert").textContent).toBe(
@@ -3032,8 +3033,61 @@ describe("a saved setup's line in the chat", () => {
       expect(onSend).not.toHaveBeenCalled();
     });
 
-    it("says it could not ask, and sends nothing, when the log is not stored", async () => {
-      await askToFix(Promise.resolve({ ok: false }));
+    it("holds the ask, saying why, while the chat's agent is being installed", async () => {
+      canSend = false;
+      offReason = "Preparing Claude Code… 40%";
+      save(editor, [failed, previous]);
+      await openCard();
+      const ask = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Ask the bot to fix",
+      });
+      const toastsBefore = toast.getToasts().length;
+
+      expect(ask.disabled).toBe(false);
+      expect(ask.getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(ask);
+      await advance(10);
+
+      expect(toast.getToasts().slice(toastsBefore)).toEqual([
+        expect.objectContaining({ title: "Preparing Claude Code… 40%" }),
+      ]);
+      expect(state.logReads).toEqual([]);
+      expect(hostRequest).not.toHaveBeenCalled();
+      expect(onSend).not.toHaveBeenCalled();
+    });
+
+    it("says why it could not ask when an install begins before the log is read", async () => {
+      const read = Promise.withResolvers<void>();
+      await askToFix(read.promise);
+      canSend = false;
+      offReason = "Preparing Claude Code… 40%";
+      renderAgain();
+      const toastsBefore = toast.getToasts().length;
+
+      read.resolve();
+      await act(() =>
+        vi.waitFor(() =>
+          expect(screen.getByRole("alert").textContent).toBe(
+            "Could not ask the bot.",
+          ),
+        ),
+      );
+
+      expect(onSend).not.toHaveBeenCalled();
+      expect(toast.getToasts().slice(toastsBefore)).toEqual([
+        expect.objectContaining({ title: "Preparing Claude Code… 40%" }),
+      ]);
+      expect(
+        screen
+          .getByRole("button", { name: "Ask the bot to fix" })
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
+    });
+
+    it("says it could not ask, and sends nothing, when the log cannot be read", async () => {
+      const read = Promise.withResolvers<void>();
+      await askToFix(read.promise);
+      read.reject(new Error("offline"));
       await act(() =>
         vi.waitFor(() =>
           expect(screen.getByRole("alert").textContent).toBe(

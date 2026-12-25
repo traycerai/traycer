@@ -28,10 +28,15 @@ import {
   connectedOAuthAuthnServer,
   mountEnvPage,
   press,
-  requireSingleItem,
   settled,
   startedOAuthAuthnServer,
 } from "./environment-connectors-plain-row-support";
+import {
+  connectorNamed,
+  menuOf,
+  offeredBy,
+  waitForOffer,
+} from "./connector-list-test-support";
 
 const NAME = "work-linear";
 const SECRET_ID = "77777777-7777-4777-8777-777777777777";
@@ -136,13 +141,6 @@ function mountHandNamed(signIn: "browser" | "pasted_token", bot: BotState) {
   return { harness, service };
 }
 
-/** The row's buttons in document order, the server's switch among them. */
-function controls(): (string | null)[] {
-  return Array.from(
-    requireSingleItem(NAME).querySelectorAll("button:not([aria-expanded])"),
-  ).map((button) => button.getAttribute("aria-label") ?? button.textContent);
-}
-
 /** Every piece of text the open question shows, in order. */
 function questionText(): string[] {
   const walker = document.createTreeWalker(
@@ -155,12 +153,15 @@ function questionText(): string[] {
   return texts;
 }
 
+/** What a partly connected server offers: on its row, then in its "⋯". */
+const OFFERED = ["Reconnect", "Edit", "Tools", "Turn off", "Disconnect"];
+
 const CASES = [
   {
     state: "a browser sign-in and the bot off",
     signIn: "browser",
     bot: "disconnected",
-    buttons: ["Reconnect", "Disconnect", NAME, `Remove ${NAME}`],
+    buttons: [...OFFERED, "Remove"],
     question: [TITLE, REACH],
     removes: false,
   },
@@ -168,7 +169,7 @@ const CASES = [
     state: "a pasted token and the bot off",
     signIn: "pasted_token",
     bot: "disconnected",
-    buttons: ["Reconnect", "Disconnect", NAME],
+    buttons: OFFERED,
     question: [TITLE, REACH, SECRET_LINE],
     removes: true,
   },
@@ -176,7 +177,7 @@ const CASES = [
     state: "a pasted token and the bot waiting for approval",
     signIn: "pasted_token",
     bot: "awaiting_approval",
-    buttons: ["Reconnect", "Disconnect", NAME, `Remove ${NAME}`],
+    buttons: [...OFFERED, "Remove"],
     question: [TITLE, REACH, SECRET_LINE],
     removes: false,
   },
@@ -188,7 +189,9 @@ describe("Disconnect on a partly connected server named by hand", () => {
     async ({ signIn, bot, buttons, question, removes }) => {
       const { harness, service } = mountHandNamed(signIn, bot);
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      await waitFor(() => expect(controls()).toEqual(buttons));
+      await waitForOffer(() =>
+        expect(offeredBy(connectorNamed(NAME))).toEqual(buttons),
+      );
       await settled(harness);
 
       await press(NAME, "Disconnect");
@@ -249,28 +252,31 @@ describe("Disconnect on a partly connected server named by hand", () => {
         text: JSON.stringify({ status: "disconnected" }),
       };
     });
-    const buttons = ["Reconnect", "Disconnect", NAME, `Remove ${NAME}`];
-    const button = (name: string): HTMLElement =>
-      within(requireSingleItem(NAME)).getByRole("button", { name });
+    const buttons = [...OFFERED, "Remove"];
+    const menu = (): HTMLElement =>
+      within(connectorNamed(NAME)).getByRole("button", {
+        name: `More for ${NAME}`,
+      });
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await waitFor(() => expect(controls()).toEqual(buttons));
+    await waitForOffer(() =>
+      expect(offeredBy(connectorNamed(NAME))).toEqual(buttons),
+    );
     await settled(harness);
-    expect(button(`Remove ${NAME}`)).toHaveProperty("disabled", false);
 
     await press(NAME, "Disconnect");
     confirmDisconnect();
     await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
+    // Remove is in the "⋯", which stays shut until the answer.
     await waitFor(() =>
-      expect(button("Disconnect")).toHaveProperty("disabled", true),
+      expect(menu().getAttribute("aria-disabled")).toBe("true"),
     );
-    expect(button(`Remove ${NAME}`)).toHaveProperty("disabled", true);
+    expect(menuOf(connectorNamed(NAME))).toEqual([]);
 
     answer.resolve();
     await settled(harness);
-    await waitFor(() =>
-      expect(button(`Remove ${NAME}`)).toHaveProperty("disabled", false),
+    await waitForOffer(() =>
+      expect(offeredBy(connectorNamed(NAME))).toEqual(buttons),
     );
-    expect(controls()).toEqual(buttons);
   });
 
   it("speaks of your bots in Personal", async () => {

@@ -10,13 +10,12 @@ import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import { createHostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import { createHostTokenFilePersistence } from "@traycer-clients/shared/auth/host-token-file";
 import { mintHostTokenViaHttp } from "@traycer-clients/shared/host-transport/remote/grant-client";
-import { app, dialog, nativeImage, safeStorage } from "electron";
+import { app, dialog, safeStorage } from "electron";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import { DesktopConnectorAttemptStore } from "../auth/connector-attempt-store";
 import { registerConnectorAttemptIpc } from "../ipc/connector-attempt-ipc";
 import type { Event as ElectronEvent } from "electron";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { describeLogError, initLogger, log } from "../app/logger";
@@ -36,7 +35,7 @@ import {
   inspectDefaultDataRoot,
   type DefaultDataRootFinding,
 } from "@traycer/protocol/config/data-root-default-check";
-import { configureNativeAboutPanel } from "../app/about";
+import { configureAppIdentity } from "../app/app-identity";
 import {
   findJumplistCommandInArgv,
   registerJumplistCommandHandling,
@@ -660,9 +659,11 @@ async function timed(
 export function runPreReady(state: BootState): void {
   trimUnusedChromiumFeatures();
   configureV8HeapSize();
-  // No `setWebRTCIPHandlingPolicy` call, deliberately - full write-up in
-  // `traycer-host`'s `BROWSER_CAPTURE_HELPER_PERMISSIONS`
-  // (browser-capture-helper.ts).
+  // No `setWebRTCIPHandlingPolicy` call for the app's own window,
+  // deliberately - full write-up in `traycer-host`'s
+  // `BROWSER_CAPTURE_HELPER_PERMISSIONS` (browser-capture-helper.ts). Only the
+  // pages of a machine whose traffic leaves from that machine get one
+  // (webview-guest-birth.ts).
   applyHardwareAccelerationPreference();
   applyRemoteDebuggingPortPreference(state.config.environment);
   suppressWslKernelCoreDumps();
@@ -700,9 +701,7 @@ async function runOnReady(state: BootState): Promise<void> {
     timed("on-ready", "sandbox-protocol", () =>
       installSandboxProtocolHandler(state.sandboxArtifacts),
     ),
-    timed("on-ready", "app-identity", () =>
-      configureAppIdentity(state.config.iconPath),
-    ),
+    timed("on-ready", "app-identity", () => configureAppIdentity(state.config)),
     timed("on-ready", "app-user-model-id", () => configureAppUserModelId()),
     timed("on-ready", "v8-code-cache", () => configureV8CodeCache()),
     timed("on-ready", "user-agent", () => configureUserAgent()),
@@ -1035,7 +1034,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
         devWindowTitle,
         preloadPath: config.preloadPath,
         windowId: request.windowId,
-        initialRoute: request.initialRoute,
         zoomFactor,
         placement,
       });
@@ -2444,29 +2442,4 @@ export function createMruWindowProxy<TWindow extends RegistryManagedWindow>(
       registry.focusMru();
     },
   };
-}
-
-async function configureAppIdentity(iconPath: string): Promise<void> {
-  configureNativeAboutPanel(app.getName(), iconPath);
-  if (process.platform !== "darwin") {
-    return;
-  }
-  let buffer: Buffer;
-  try {
-    buffer = await readFile(iconPath);
-  } catch (err) {
-    log.warn("[desktop] app icon missing or unreadable", {
-      error: loggableError(err),
-    });
-    return;
-  }
-  const image = nativeImage.createFromBuffer(buffer);
-  if (image.isEmpty()) {
-    log.warn("[desktop] app icon decoded empty");
-    return;
-  }
-  app.dock?.setIcon(image);
-  log.debug("[desktop] configured app identity", {
-    appName: app.getName(),
-  });
 }

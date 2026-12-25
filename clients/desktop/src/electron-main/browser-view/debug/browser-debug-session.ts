@@ -1,6 +1,10 @@
 import { guestCdpResult } from "@traycer/protocol/host/browser/connector-guest-policy";
-import type { MouseInputEvent, Point } from "electron";
+import type { MouseInputEvent, Point, WebFrameMain } from "electron";
 import { config } from "../../../config";
+import type {
+  GuestEmbedAgain,
+  GuestEmbedAnswer,
+} from "../../../ipc-contracts/guest-embed-channel";
 import type {
   BrowserCdpCommand,
   BrowserCdpError,
@@ -39,6 +43,8 @@ import {
   DesktopTouchFrames,
   mapTouchPointsForDispatch,
   UNUSED_TOUCH_ID,
+  wheelScaleOf,
+  type DesktopTouchEmbed,
   type DesktopTouchInput,
   type DesktopTouchPlan,
   type DesktopTouchPoint,
@@ -52,11 +58,17 @@ import {
   DesktopTouchGestures,
   type DesktopTouchGesturesObserverSink,
 } from "./desktop-touch-gestures";
+import { DesktopZoomedDrag } from "./desktop-zoomed-drag";
 import { registerClosedFrames } from "./browser-closed-frames";
-import { askGuestForEmbed, hasForeignFrame } from "./guest-embed-question";
+import {
+  askGuestForEmbed,
+  embedTargetId,
+  embeddedFrameIds,
+  hasForeignFrame,
+} from "./guest-embed-question";
 import { isViewerWheel } from "./viewer-wheel";
 import { FileChooserInterception } from "./file-chooser-interception";
-import { isRecord, recordValue } from "../guards";
+import { isRecord, recordValue, stringValue } from "../guards";
 import { isNear } from "../manager/browser-view-mouse-aim";
 import {
   type BrowserInputDispatch,
@@ -152,6 +164,7 @@ export class BrowserDebugSession {
   private readonly touchFrames: DesktopTouchFrames;
   private readonly touchZoom: DesktopTouchZoom;
   private readonly touchGestures: DesktopTouchGestures;
+  private readonly zoomedDrag: DesktopZoomedDrag;
   private contextMenuDispatcher: LongPressContextMenuDispatcher | null = null;
   private readonly bindingCalledListeners = new Set<
     (params: Record<string, unknown>) => void
@@ -279,7 +292,7 @@ export class BrowserDebugSession {
     this.touchFrames = new DesktopTouchFrames({
       ...documentPort,
       isPageChanging: this.isPageChanging,
-      isEmbedAt: (point) => this.isEmbedAt(point),
+      embedAt: (point) => this.embedAt(point),
     });
     this.touchZoom = new DesktopTouchZoom({
       isReady: () => this.isReady(),
@@ -291,6 +304,7 @@ export class BrowserDebugSession {
       onBindingCalled: (listener) => this.onBindingCalled(listener),
       cancelTouch: (sessionId) => this.touchFrames.sendCancel(sessionId),
       isEmbedPinchFree: () => this.touchFrames.isEmbedPinchFree(),
+      hasEmbedKept: () => this.touchFrames.hasEmbedKept(),
       onRenewed: (listener) => this.onRenewed(listener),
       now: () => Date.now(),
     });
@@ -337,6 +351,24 @@ export class BrowserDebugSession {
       onRenewed: (listener) => this.onRenewed(listener),
       now: () => Date.now(),
     });
+    this.zoomedDrag = new DesktopZoomedDrag({
+      isTouchApplied: () => this.isTouchApplied(),
+      sendCommand: (method, params, sessionId) =>
+        this.askDocument(method, params, sessionId),
+      readViewportMetrics: (sessionId) =>
+        this.touchFrames.readViewportMetrics(sessionId),
+      cancelTouch: (sessionId) => this.touchFrames.sendCancel(sessionId),
+      liftTouch: (sessionId, seconds) =>
+        this.touchFrames.sendLift(sessionId, seconds),
+      handToPinch: () => {
+        this.touchZoom.takeGesture();
+      },
+      reportGlide: (active) => {
+        this.touchGestures.setGliding(active);
+      },
+      onRenewed: (listener) => this.onRenewed(listener),
+      now: () => Date.now(),
+    });
   }
 
   setLongPressContextMenuDispatcher(
@@ -360,6 +392,7 @@ export class BrowserDebugSession {
   notifyTouchNavigationStarted(): void {
     this.touchZoom.navigationStarted();
     this.touchGestures.navigationStarted();
+    this.zoomedDrag.navigationStarted();
   }
 
   /** The tab shows another document, and none of its embedded pages is left. */
@@ -415,19 +448,89 @@ export class BrowserDebugSession {
   }
 
   /** An unanswered question ends with the page it is about, or the session. */
-  private async isEmbedAt(point: Point): Promise<boolean> {
-    const { mainFrame } = this.webContents;
-    if (mainFrame === undefined || mainFrame === null) return true;
-    if (!hasForeignFrame(mainFrame)) return false;
+  private askForEmbed(
+    page: WebFrameMain,
+    point: Point,
+    again: GuestEmbedAgain | null,
+  ): Promise<GuestEmbedAnswer> {
     const { answer, stop } = askGuestForEmbed(
       this.webContents,
-      mainFrame,
+      page,
       point,
+      again,
     );
     return this.raceWithDebugSessionEnd(
       this.untilDocumentEnds(answer, undefined),
       "Browser debugger detached during command",
     ).finally(stop);
+  }
+
+  /** Whether a page of another process is at `point`, asked past the debugger. */
+  private async isEmbedAt(point: Point): Promise<boolean> {
+    const { mainFrame } = this.webContents;
+    if (mainFrame === undefined || mainFrame === null) return true;
+    if (!hasForeignFrame(mainFrame)) return false;
+    return (await this.askForEmbed(mainFrame, point, null)).isEmbed;
+  }
+
+  /**
+   * The page of another process at `point`, found while the tab's own page
+   * answers the debugger nothing: its preload and the browser itself still do.
+   */
+  private async embedAt(
+    point: Point,
+  ): Promise<DesktopTouchEmbed | "unknown" | null> {
+    const { mainFrame } = this.webContents;
+    if (mainFrame === undefined || mainFrame === null) return "unknown";
+    if (!hasForeignFrame(mainFrame)) return null;
+    const before = embeddedFrameIds(mainFrame);
+    const { id, isEmbed, place } = await this.askForEmbed(
+      mainFrame,
+      point,
+      null,
+    );
+    if (!isEmbed) return null;
+    if (place === null) return "unknown";
+    // Once the page is gone, its frames can't be read any more.
+    const [own, all] = await this.untilDocumentEnds(
+      Promise.all([
+        this.sendCommand("Target.getTargetInfo", {}, undefined),
+        this.sendCommand("Target.getTargets", {}, undefined),
+      ]),
+      undefined,
+    );
+    const pageId = stringValue(
+      recordValue(recordValue(own)?.targetInfo)?.targetId,
+    );
+    if (pageId === null || !this.frameRoutes.recordRootFrame(pageId))
+      return "unknown";
+    const frameId = embedTargetId(
+      mainFrame,
+      before,
+      place,
+      pageId,
+      recordValue(all)?.targetInfos,
+    );
+    if (frameId === null) return "unknown";
+    const session = await this.outOfProcessFrameSession(
+      frameId,
+      pageId,
+      undefined,
+    );
+    if (session === null) return "unknown";
+    return {
+      frameId,
+      session,
+      place,
+      placeNow: async (mayHaveScrolled) => {
+        const again = { id, mayHaveScrolled };
+        try {
+          return (await this.askForEmbed(mainFrame, point, again)).place;
+        } catch {
+          return null;
+        }
+      },
+    };
   }
 
   private sendToDocument(
@@ -836,6 +939,7 @@ export class BrowserDebugSession {
     if (issuedAt !== this.inputResets) {
       return cdpFailure(command, "not_attached", INPUT_RESET_MESSAGE, null);
     }
+    if (endsGlide(command)) this.zoomedDrag.endGlide();
     if (!this.isReady()) {
       return cdpFailure(
         command,
@@ -934,6 +1038,7 @@ export class BrowserDebugSession {
           ...(outcome.tapDelayed === true ? { tapDelayed: true } : {}),
         };
       }
+      let reply: unknown = null;
       const result = await dispatchCuratedCdp((method, params) => {
         const aimed =
           target.kind === "root" ? aimedPointerInput(command) : null;
@@ -999,11 +1104,24 @@ export class BrowserDebugSession {
             this.deviceMetricsOverride = dispatchParams;
             this.deviceMetricsRecordAfter = issued;
           }
+          reply = sent;
           return sent;
         });
       }, command);
       if (result.ok && result.kind === "cdpGetFrameTree") {
-        this.frameRoutes.requireCurrentTargetRoute(route, true);
+        const isRootTree = route.sessionId === null;
+        this.frameRoutes.requireCurrentTargetRoute(route, !isRootTree);
+        // Only promise steps lie between the reply and here, so no frame event
+        // can come after a reply and be lost when its tree is recorded.
+        if (isRootTree && this.frameRoutes.isReplacedDocument(route, reply)) {
+          return await this.dispatchAround(
+            target,
+            command,
+            issuedAt,
+            around,
+            refusal,
+          );
+        }
         this.frameRoutes.recordFrameTreeRoute(route, result.frames);
       }
       return guestCdpResult(result, config);
@@ -1067,12 +1185,33 @@ export class BrowserDebugSession {
     };
     // The command itself: a long press knows its finger's start by it.
     const rawTouchInput: DesktopTouchInput = command;
+    const caughtUp = await this.touchZoom.catchUpBefore(
+      rawTouchInput.type,
+      ensureSendable,
+    );
+    const owedPlace = await this.zoomedDrag.placeOwedBefore(rawTouchInput);
+    // Without it the step itself still goes: a lift left out keeps the finger.
+    if (owedPlace !== null && this.touchFrames.hasActiveContacts())
+      await this.dispatchAimedTouch(
+        route,
+        { ...command, type: "touchMove", touchPoints: [owedPlace] },
+        method,
+        params,
+        issuedAt,
+        around,
+        refusal,
+      ).catch(() => undefined);
     const initialPlan = await this.touchFrames.plan(rawTouchInput);
     const gesturePre = await this.touchGestures.beforeTouchDispatch(
       rawTouchInput,
       initialPlan,
     );
-    const touchInput = gesturePre.effectiveInput;
+    const dragStep = await this.zoomedDrag.beforeTouchDispatch(
+      gesturePre.effectiveInput,
+      initialPlan,
+      command.timestamp,
+    );
+    const touchInput = dragStep.input;
     const plan =
       touchInput === rawTouchInput
         ? initialPlan
@@ -1096,6 +1235,7 @@ export class BrowserDebugSession {
         appliedDensityScale = this.currentViewportDensityScale();
         if (
           zoomPre.suppressRawTouch ||
+          dragStep.suppressRawTouch ||
           // Chromium refuses a lift or a cancel with no finger down.
           (plan.previousContactCount === 0 && plan.nextContactCount === 0)
         ) {
@@ -1146,10 +1286,18 @@ export class BrowserDebugSession {
       }
     });
     this.touchGestures.afterTouchDispatched(touchInput, plan, issuedAt);
-    if (gesturePre.consumedByLongPress) {
-      return {};
+    await this.zoomedDrag.afterTouchDispatched(
+      rawTouchInput,
+      plan,
+      command.timestamp,
+      appliedGuestScale,
+      appliedDensityScale,
+      this.embedZoom(),
+    );
+    if (gesturePre.consumedByLongPress || dragStep.stoppedGlide) {
+      return caughtUp;
     }
-    return await this.touchZoom.afterTouchDispatched(
+    const outcome = await this.touchZoom.afterTouchDispatched(
       touchInput,
       plan,
       command.timestamp,
@@ -1157,6 +1305,7 @@ export class BrowserDebugSession {
       appliedDensityScale,
       this.isPhoneLayoutHeld(),
     );
+    return { ...caughtUp, ...outcome };
   }
 
   /**
@@ -1555,6 +1704,7 @@ export class BrowserDebugSession {
   async setViewportDensityOverride(
     override: BrowserViewportDensityOverride | null,
   ): Promise<void> {
+    this.zoomedDrag.endGlide();
     if (override !== null) {
       this.viewportDensityOverride = override;
       this.viewportDensityClearOwed = false;
@@ -1679,6 +1829,7 @@ export class BrowserDebugSession {
   async resetTouchViewport(): Promise<void> {
     this.touchZoom.reset();
     this.touchGestures.reset();
+    this.zoomedDrag.reset();
     if (this.isReady()) {
       await this.touchFrames.cancelActiveTouch();
       this.touchFrames.disableFrameTouchEmulation();
@@ -2123,6 +2274,7 @@ export class BrowserDebugSession {
     if (this.disposed) return;
     this.touchZoom.dispose();
     this.touchGestures.dispose();
+    this.zoomedDrag.dispose();
     this.contextMenuDispatcher = null;
     this.disposed = true;
     this.enablePromise = null;
@@ -2500,7 +2652,7 @@ class StalePointerSessionError extends Error {
   }
 }
 
-/** Scales wheel deltas by `guestScale` without mutating `params`. */
+/** Scales wheel deltas for a page drawn at `guestScale` without mutating `params`. */
 function scaleWheelParams(
   command: Extract<
     BrowserCdpCommand,
@@ -2509,13 +2661,21 @@ function scaleWheelParams(
   params: Record<string, unknown>,
   guestScale: number,
 ): Record<string, unknown> {
-  if (!Number.isFinite(guestScale) || guestScale <= 0 || guestScale === 1) {
-    return params;
-  }
+  const scale = wheelScaleOf(guestScale);
   const scaled = { ...params };
-  if (command.deltaX !== null) scaled.deltaX = command.deltaX * guestScale;
-  if (command.deltaY !== null) scaled.deltaY = command.deltaY * guestScale;
+  if (command.deltaX !== null) scaled.deltaX = command.deltaX * scale;
+  if (command.deltaY !== null) scaled.deltaY = command.deltaY * scale;
   return scaled;
+}
+
+/** Another click, wheel turn or page size: a glide under way is over. */
+function endsGlide(command: BrowserCdpCommand): boolean {
+  return (
+    command.kind === "cdpSetDeviceMetricsOverride" ||
+    ((command.kind === "cdpDispatchPointerEvent" ||
+      command.kind === "cdpDispatchMouseEvent") &&
+      command.type !== "mouseMoved")
+  );
 }
 
 /** A pointer input that names a point, as the frame lookup reads it. */

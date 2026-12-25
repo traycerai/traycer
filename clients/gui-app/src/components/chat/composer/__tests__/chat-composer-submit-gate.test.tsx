@@ -138,6 +138,7 @@ describe("chat-composer submit gate (path resolution)", () => {
           queueEditTargetId: null,
           // The gate is off in these fixtures: they predate it and assert the
           // inline behaviour, which is what `false` preserves exactly.
+          supplyFiles: () => null,
           getDraftBlobBridgeSupported: () => false,
         }),
       { initialProps: true },
@@ -1001,6 +1002,7 @@ function mountSubmitHookWith(args: {
         queueEditTargetId: null,
         // The gate is off in these fixtures: they predate it and assert the
         // inline behaviour, which is what `false` preserves exactly.
+        supplyFiles: () => null,
         getDraftBlobBridgeSupported: () => false,
       }),
     { wrapper: args.wrapper },

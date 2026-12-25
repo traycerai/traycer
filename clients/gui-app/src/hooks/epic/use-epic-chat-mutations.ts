@@ -84,6 +84,7 @@ import {
   reportOpeningMismatch,
 } from "@/lib/epics/report-epic-create-refusal";
 import { hashOnlyImageHashes } from "@/lib/composer/image-atoms";
+import type { SendableMessage } from "@/lib/composer/message-files";
 import {
   currentDraftBlobOwnerId,
   invalidateDraftBlobConfirmations,
@@ -107,6 +108,7 @@ import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { blobClientOnPress, writePressEnded } from "@/hooks/use-write-press";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { markSentToSandbox } from "@/stores/host/in-use-sandboxes";
 
 /**
  * Whether a draft's thread names its own computer or folders. One on its bot's
@@ -120,6 +122,10 @@ function placesItsThread(request: CreateChatRequestV18): boolean {
   );
 }
 
+type SendChatDraftRequest = CreateChatRequestV18 & {
+  readonly initialMessage?: SendableMessage | null | undefined;
+};
+
 /**
  * Draft receipts may point at an existing chat; never seed the proposal.
  * Host-parametric because top-level bot drafts can switch target computers
@@ -129,14 +135,14 @@ export function useEpicSendChatDraft(
   client: HostClient<HostRpcRegistry> | null,
   userId: string,
 ) {
-  const current = (request: CreateChatRequestV18) =>
+  const current = (request: SendChatDraftRequest) =>
     client?.getActiveHostId() === request.hostId &&
     sendsAsQueueOwner(client, userId);
   return useHostMutation<
     HostRpcRegistry,
     "epic.createChat",
     void,
-    CreateChatRequestV18
+    SendChatDraftRequest
   >({
     client,
     method: "epic.createChat",
@@ -178,6 +184,7 @@ export function useEpicSendChatDraft(
  * on the wrong machine.
  */
 export type CreateChatMutationInput = CreateChatRequestV16 & {
+  readonly initialMessage?: SendableMessage | null | undefined;
   /** The viewer who started a clone, carried on both attempts. Client-only. */
   readonly expectedViewerUserId?: string | null;
   /** The clone's dispatch fence. Client-only. */
@@ -576,12 +583,16 @@ function useCreateChatForClient<TVariables>(
     },
     options: {
       mutationKey: epicMutationKeys.createChat(),
-      onMutate: (variables) => ({
-        hostId: client?.getActiveHostId() ?? null,
-        ownerUserId:
-          dispatchInput(variables).expectedOwnerUserId ??
-          currentProfileUserId(),
-      }),
+      onMutate: (variables) => {
+        const hostId = client?.getActiveHostId() ?? null;
+        markSentToSandbox(hostId);
+        return {
+          hostId,
+          ownerUserId:
+            dispatchInput(variables).expectedOwnerUserId ??
+            currentProfileUserId(),
+        };
+      },
       onSuccess: (data, variables, ctx) => {
         const { request: params, expectedOwnerUserId } =
           dispatchInput(variables);
@@ -854,7 +865,17 @@ export function useEpicUpdateChatRunSettings(): UseMutationResult<
   HostRpcError,
   UpdateChatRunSettingsRequestV13
 > {
-  const client = useTabHostClient();
+  return useEpicUpdateChatRunSettingsForClient(useTabHostClient());
+}
+
+/** The same write where no tab names the host. */
+export function useEpicUpdateChatRunSettingsForClient(
+  client: HostClient<HostRpcRegistry> | null,
+): UseMutationResult<
+  UpdateChatRunSettingsResponse,
+  HostRpcError,
+  UpdateChatRunSettingsRequestV13
+> {
   const queryClient = useQueryClient();
   return useHostMutation<
     HostRpcRegistry,

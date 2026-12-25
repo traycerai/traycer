@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  act,
   cleanup,
   fireEvent,
   render as renderWithProviders,
@@ -22,10 +21,6 @@ import {
   createTerminalSessionStore,
   type TerminalSessionStoreHandle,
 } from "@/stores/terminals/terminal-session-store";
-import type {
-  SandboxBatchResult,
-  SandboxDestroyBatchRequest,
-} from "@/hooks/sandboxes/use-sandbox-destroy-batch-mutation";
 import {
   agentSessionFixture,
   liveSessionReport,
@@ -37,8 +32,6 @@ import {
   WAKE_STRING_MEMORY,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
-import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 
 const mocks = vi.hoisted(() => ({
   report: { kind: "unknown" } as SandboxSessionReport,
@@ -51,24 +44,6 @@ const mocks = vi.hoisted(() => ({
   routeNotification: vi.fn<(navigate: unknown, target: unknown) => boolean>(),
   destroyMutate: vi.fn<(variables: undefined, options: object) => void>(),
   patchMutate: vi.fn<(variables: object, options: object) => void>(),
-  batch: {
-    isPending: false,
-    mutate: vi.fn<
-      (
-        request: SandboxDestroyBatchRequest,
-        options: {
-          readonly onSuccess: (results: readonly SandboxBatchResult[]) => void;
-        },
-      ) => void
-    >(),
-    mutateAsync:
-      vi.fn<
-        (
-          request: SandboxDestroyBatchRequest,
-        ) => Promise<readonly SandboxBatchResult[]>
-      >(),
-    reset: vi.fn(),
-  },
 }));
 
 vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
@@ -111,9 +86,6 @@ vi.mock("@/hooks/sandboxes/use-sandbox-keep-mutation", () => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-patch-mutation", () => ({
   useSandboxPatch: () => ({ isPending: false, mutate: mocks.patchMutate }),
 }));
-vi.mock("@/hooks/sandboxes/use-sandbox-destroy-batch-mutation", () => ({
-  useSandboxDestroyBatch: () => mocks.batch,
-}));
 vi.mock("@/hooks/sandboxes/use-sandbox-destroy-mutation", () => ({
   useSandboxDestroy: () => ({
     isPending: false,
@@ -142,7 +114,6 @@ vi.mock("@/lib/registries/terminal-session-registry", () => ({
 }));
 
 import {
-  SandboxDestroyAllIdleDialog,
   SandboxDestroyDialog,
   SandboxIdleSettingsDialog,
   SandboxKeepDialog,
@@ -197,8 +168,6 @@ describe("sandbox confirm dialogs", () => {
     mocks.routeNotification.mockReset();
     mocks.destroyMutate.mockReset();
     mocks.patchMutate.mockReset();
-    mocks.batch.mutate.mockReset();
-    mocks.batch.mutateAsync.mockReset();
   });
   afterEach(() => {
     cleanup();
@@ -312,6 +281,27 @@ describe("sandbox confirm dialogs", () => {
     },
   );
 
+  it("asks Suspend anyway for one's own unnamed terminal outside a task", () => {
+    mocks.wake = WAKE_STRING_MEMORY;
+    mocks.report = liveSessionReport(
+      {
+        agents: [],
+        terminals: [terminalSessionFixture({ taskId: null, name: null })],
+      },
+      true,
+    );
+
+    renderSuspendQuestion(SANDBOX);
+
+    expect(
+      screen.getByRole("heading", { name: `Suspend ${NAME} anyway?` }),
+    ).toBeTruthy();
+    expect(screen.getByText(SESSIONS_CARRY_ON)).toBeTruthy();
+    expect(screen.getByTestId("sandbox-confirm-session-pill").textContent).toBe(
+      "Terminal",
+    );
+  });
+
   it.each<readonly [string, SandboxSessionReport, SandboxSummary]>([
     [
       "no session is open",
@@ -319,11 +309,17 @@ describe("sandbox confirm dialogs", () => {
       SANDBOX,
     ],
     [
-      "a session is another member's",
+      "a chat is another member's",
       liveSessionReport(
         {
-          agents: [],
-          terminals: [terminalSessionFixture({ taskId: null, name: null })],
+          agents: [
+            agentSessionFixture({
+              taskId: null,
+              sessionId: "opaque-1",
+              name: null,
+            }),
+          ],
+          terminals: [],
         },
         true,
       ),
@@ -348,14 +344,6 @@ describe("sandbox confirm dialogs", () => {
       "a chat of one's own has no name yet",
       liveSessionReport(
         { agents: [agentSessionFixture({ name: null })], terminals: [] },
-        true,
-      ),
-      SANDBOX,
-    ],
-    [
-      "a terminal of one's own has no name",
-      liveSessionReport(
-        { agents: [], terminals: [terminalSessionFixture({ name: null })] },
         true,
       ),
       SANDBOX,
@@ -1287,160 +1275,6 @@ describe("sandbox confirm dialogs", () => {
     );
     pickRestingNever();
     expect(screen.queryByTestId("sandbox-idle-settings-preview")).toBeNull();
-  });
-
-  it("withdraws an unsubmitted idle destroy on demotion", () => {
-    const onOpenChange = vi.fn();
-    const targets = [sandboxSummaryFixture({ state: "suspended" })];
-    const dialog = (role: "editor" | "viewer") => (
-      <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
-        <SandboxDestroyAllIdleDialog
-          targets={targets}
-          open
-          onOpenChange={onOpenChange}
-        />
-      </ConfigurationSourceContext.Provider>
-    );
-    const view = render(dialog("editor"));
-    const confirm = screen.getByTestId<HTMLButtonElement>("confirm-action");
-    expect(confirm.disabled).toBe(false);
-    view.rerender(dialog("viewer"));
-    expect(onOpenChange).toHaveBeenCalledWith(false);
-    expect(confirm.disabled).toBe(true);
-    fireEvent.click(confirm);
-    expect(mocks.batch.mutateAsync).not.toHaveBeenCalled();
-  });
-
-  it("keeps the confirmed idle batch on demotion and gates Retry on edit access", async () => {
-    mocks.report = { kind: "stale", count: 1, at: 1_000 };
-    const targets = [
-      sandboxSummaryFixture({
-        id: "sbx-a",
-        hostId: "host-a",
-        displayName: "box-a",
-        state: "suspended",
-      }),
-      sandboxSummaryFixture({
-        id: "sbx-b",
-        hostId: "host-b",
-        displayName: "box-b",
-        state: "stopped",
-      }),
-    ];
-    const requestTargets = targets.map((target) => ({
-      sandboxId: target.id,
-      hostId: target.hostId,
-      name: target.displayName,
-    }));
-    const onOpenChange = vi.fn();
-    const dialog = (live: typeof targets, role: "editor" | "viewer") => (
-      <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
-        <SandboxDestroyAllIdleDialog
-          targets={live}
-          open
-          onOpenChange={onOpenChange}
-        />
-      </ConfigurationSourceContext.Provider>
-    );
-    const batch = Promise.withResolvers<readonly SandboxBatchResult[]>();
-    mocks.batch.mutateAsync
-      .mockReturnValueOnce(batch.promise)
-      .mockResolvedValueOnce([
-        {
-          sandboxId: requestTargets[1].sandboxId,
-          name: requestTargets[1].name,
-          outcome: { kind: "destroyed" },
-        },
-      ]);
-    const { rerender } = render(dialog(targets, "editor"));
-    const confirm = screen.getByTestId<HTMLButtonElement>("confirm-action");
-    expect(confirm.disabled).toBe(true);
-    for (const { name } of requestTargets) {
-      fireEvent.change(screen.getByPlaceholderText(name), {
-        target: { value: name },
-      });
-    }
-    fireEvent.click(confirm);
-    expect(mocks.batch.mutateAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ targets: requestTargets }),
-    );
-
-    rerender(dialog([targets[1]], "viewer"));
-    expect(screen.getByRole("heading").textContent).toBe(
-      "Destroy 2 idle sandboxes?",
-    );
-    await act(async () => {
-      batch.resolve([
-        {
-          sandboxId: requestTargets[0].sandboxId,
-          name: requestTargets[0].name,
-          outcome: { kind: "destroyed" },
-        },
-        {
-          sandboxId: requestTargets[1].sandboxId,
-          name: requestTargets[1].name,
-          outcome: { kind: "failed", message: "busy" },
-        },
-      ]);
-      await batch.promise;
-    });
-    rerender(dialog([], "viewer"));
-    expect(onOpenChange).not.toHaveBeenCalled();
-    screen.getByText("box-a · destroyed");
-    screen.getByText("box-b · couldn't be destroyed: busy");
-    const retry = screen.getByRole<HTMLButtonElement>("button", {
-      name: "Retry",
-    });
-    expect(retry.disabled).toBe(true);
-    fireEvent.click(retry);
-    expect(mocks.batch.mutateAsync).toHaveBeenCalledTimes(1);
-
-    rerender(dialog([], "editor"));
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await screen.findByText("box-b · destroyed");
-    expect(mocks.batch.mutateAsync).toHaveBeenLastCalledWith(
-      expect.objectContaining({ targets: [requestTargets[1]] }),
-    );
-  });
-  it("sends one destroy when confirm is pressed twice before the first settles", async () => {
-    const target = sandboxSummaryFixture({
-      id: "sbx-a",
-      hostId: "host-a",
-      displayName: "box-a",
-      state: "suspended",
-    });
-    let settle: (results: readonly SandboxBatchResult[]) => void = () =>
-      undefined;
-    mocks.batch.mutateAsync.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          settle = resolve;
-        }),
-    );
-    render(
-      <SandboxDestroyAllIdleDialog
-        targets={[target]}
-        open
-        onOpenChange={vi.fn()}
-      />,
-    );
-    const confirm = screen.getByTestId("confirm-action");
-    await act(async () => {
-      fireEvent.click(confirm);
-      fireEvent.click(confirm);
-      await Promise.resolve();
-    });
-    await act(async () => {
-      settle([
-        {
-          sandboxId: target.id,
-          name: target.displayName,
-          outcome: { kind: "destroyed" },
-        },
-      ]);
-      await Promise.resolve();
-    });
-    expect(mocks.batch.mutateAsync).toHaveBeenCalledTimes(1);
   });
 
   describe("a team pod", () => {

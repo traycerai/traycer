@@ -8,18 +8,14 @@ import {
   SandboxHeaderActions,
   SandboxHeaderNotices,
 } from "@/components/hosts/sandbox-card";
-import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
 import {
   recordSandboxRowAnswer,
   useSandboxList,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { recordAnsweredDestroyState } from "@/hooks/sandboxes/record-answered-destroy-state";
 import type { QueryClient } from "@tanstack/react-query";
-import {
-  closeSandboxDetails,
-  openSandboxDetails,
-  useSandboxDetailsStore,
-} from "@/stores/sandboxes/sandbox-details-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import {
   afterEach,
   beforeEach,
@@ -77,7 +73,6 @@ import {
   offlineSandboxHost,
   sandboxHostEntry,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
-import { SANDBOX_FIRST_BOOT_FAILURE_COPIES } from "@/lib/sandboxes/__tests__/sandbox-first-boot-failure-copies";
 import {
   authQueryKeys,
   sandboxMutationKeys,
@@ -104,6 +99,11 @@ import {
   createAuthenticatedUserFixture,
 } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type { SandboxSessionReport } from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  chooseInRowMenu,
+  menuLines,
+  openRowMenu,
+} from "./sandbox-row-menu-fixture";
 import { toast } from "sonner";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -114,17 +114,16 @@ import {
   liveSessionReport,
   sandboxOperationFixture,
   sandboxSummaryFixture,
-  terminalSessionFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   formatSandboxDate,
+  formatSandboxUtcDay,
   sandboxRowActionLabel,
   sandboxRowActions,
   type SandboxPageConfiguration,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import { SANDBOXES_CANT_BE_CREATED } from "@/lib/sandboxes/sandbox-strings";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
-import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import {
   SettingsModalContent,
   SettingsPanelForSection,
@@ -450,15 +449,20 @@ vi.mock(
         report: mocks.report,
         failed: mocks.sessionFailed,
       }),
-      useSandboxRowSessionReport: (summary: SandboxSummary) => {
+      useSandboxRowSessionReport: (
+        summary: SandboxSummary,
+        reading: boolean,
+      ) => {
         mocks.renders.rows += 1;
         useSyncExternalStore(mocks.changes.subscribe, mocks.changes.version);
-        const real = original.useSandboxRowSessionReport(summary);
+        const real = original.useSandboxRowSessionReport(summary, reading);
         return mocks.realSessions
           ? real
           : {
               report: mocks.reports.get(summary.id) ?? mocks.report,
               failed: mocks.sessionFailed,
+              answered: reading,
+              answeredAt: 1,
               resumePending: mocks.resumePending,
             };
       },
@@ -548,11 +552,17 @@ vi.mock(
       ) => {
         if (mocks.realActions) return <original.SandboxRowActions {...props} />;
         const { primary } = sandboxRowActions(props);
-        return props.children(
-          <span data-testid="row-primary">
-            {primary === null ? "" : sandboxRowActionLabel(primary)}
-          </span>,
-        );
+        return props.children({
+          outcome: null,
+          menu: (
+            <span data-testid="row-primary">
+              {primary === null ? "" : sandboxRowActionLabel(primary)}
+            </span>
+          ),
+          fix: null,
+          rowRef: null,
+          focusRow: () => undefined,
+        });
       },
     };
   },
@@ -810,6 +820,67 @@ function names(): string[] {
     .map((node) => node.textContent);
 }
 
+/** A row's first status line: what it is doing, or what is wrong with it. */
+function stateOf(id: string): string {
+  return within(rowOf(id)).getByTestId("sandboxes-row-state").textContent;
+}
+
+/** A row's second status line; `null` where it has none. */
+function nextOf(id: string): string | null {
+  const line = within(rowOf(id)).queryByTestId("sandboxes-row-next");
+  return line === null ? null : line.textContent;
+}
+
+function purposeOf(row: HTMLElement): string {
+  return within(row).getByTestId("sandboxes-row-purpose").textContent;
+}
+
+/**
+ * What the row's menu offers; the menu is closed again. Opened by the keyboard,
+ * which leaves an open drawer or dialog around the page where it is.
+ */
+async function menuOfRow(id: string): Promise<readonly string[]> {
+  const trigger = within(rowOf(id)).getByRole("button", {
+    name: /^Actions for /,
+    // An open drawer or dialog hides the page behind it from the query.
+    hidden: true,
+  });
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  const menu = await screen.findByRole("menu");
+  const lines = menuLines(menu);
+  fireEvent.keyDown(menu, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  return lines;
+}
+
+const HEALTHY_AWAKE_MENU = [
+  "Suspend",
+  "Open terminal",
+  "New task here",
+  "—",
+  "Rename",
+  "Idle settings…",
+  "Stop",
+  "—",
+  "Destroy",
+];
+
+const UNREACHABLE_MENU = ["Stop", "—", "Rename", "—", "Destroy"];
+
+function setupFailedMenu(repair: "Retry applying" | "Repair setup"): string[] {
+  return [
+    repair,
+    "—",
+    "Open terminal",
+    "Stop",
+    "Choose another host",
+    "—",
+    "Rename",
+    "—",
+    "Destroy",
+  ];
+}
+
 function tab(name: string | RegExp): HTMLElement {
   return screen.getByRole("tab", { name });
 }
@@ -879,6 +950,7 @@ function machineSetupRouter(initialEntry: string) {
 describe("<SandboxesSettingsPanel />", () => {
   beforeEach(() => {
     useSetupAfter.setState(new Map(), true);
+    setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
     mocks.binding = null;
     mocks.fallbackBinding = createFakeSandboxBinding();
     mocks.entry = null;
@@ -898,7 +970,7 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.realSetupReads = false;
     mocks.report = { kind: "unknown" };
     mocks.reports.clear();
-    useSettingsSearchStore.getState().clearReveal();
+    useSettingsSearchStore.setState({ pendingReveal: null });
     mocks.sessionFailed = false;
     mocks.resumePending = false;
     mocks.realSessions = false;
@@ -1392,15 +1464,18 @@ describe("<SandboxesSettingsPanel />", () => {
   });
   afterEach(() => {
     cleanup();
+    setSystemTabModalApi(null);
     resetNegotiatedManifests();
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
     resetTeamPageHarness();
   });
 
-  it("renders one row per state with its badge and primary action", () => {
+  it("renders one row per state with its state line and primary action", () => {
     mocks.personalEnvironmentId = PERSONAL_ENV;
     renderPanel([
       row("awake-1", { state: "awake" }),
+      row("starting-1", { state: "starting" }),
+      row("resuming-1", { state: "resuming" }),
       row("suspended-1", { state: "suspended" }),
       row("stopped-1", { state: "stopped" }),
       row("frozen-1", {
@@ -1414,38 +1489,32 @@ describe("<SandboxesSettingsPanel />", () => {
 
     const expected: Record<string, [string, string]> = {
       "awake-1": ["Awake", "Suspend"],
+      "starting-1": ["Starting…", ""],
+      "resuming-1": ["Resuming…", ""],
       "suspended-1": ["Suspended", "Resume"],
       "stopped-1": ["Stopped", "Start"],
-      "frozen-1": ["Suspended", "Add credits ↗"],
-      "failed-1": ["Failed", "Retry"],
+      "frozen-1": ["Out of credits", "Add credits ↗"],
+      "failed-1": ["Failed to start", "Retry"],
     };
-    for (const [id, [badge, primary]] of Object.entries(expected)) {
-      const element = rowOf(id);
-      expect(
-        within(element).getByTestId("sandboxes-row-state").textContent,
-      ).toBe(badge);
-      expect(within(element).getByTestId("row-primary").textContent).toBe(
+    for (const [id, [state, primary]] of Object.entries(expected)) {
+      expect(stateOf(id)).toBe(state);
+      expect(within(rowOf(id)).getByTestId("row-primary").textContent).toBe(
         primary,
       );
-      if (id === "frozen-1") {
-        expect(within(element).getByText("Out of credits")).toBeDefined();
-      }
     }
   });
 
   it.each(["stopping", "starting"] as const)(
-    "shows an updating %s automation badge",
+    "reads Updating for an updating %s automation",
     (state) => {
       const id = `updating-${state}`;
       renderPanel([row(id, { kind: "automation", state, updating: true })]);
 
-      const element = within(rowOf(id)).getByTestId("sandboxes-row-state");
-      expect(element.textContent).toBe("Updating");
-      expect(element.getAttribute("data-variant")).toBe("info");
+      expect(stateOf(id)).toBe("Updating…");
     },
   );
 
-  it("keeps the stopping state word and badge when an automation is not updating", () => {
+  it("reads Stopping for a stopping automation that is not updating", () => {
     renderPanel([
       row("stopping-automation", {
         kind: "automation",
@@ -1454,11 +1523,7 @@ describe("<SandboxesSettingsPanel />", () => {
       }),
     ]);
 
-    const badge = within(rowOf("stopping-automation")).getByTestId(
-      "sandboxes-row-state",
-    );
-    expect(badge.textContent).toBe("Stopping");
-    expect(badge.getAttribute("data-variant")).toBe("muted");
+    expect(stateOf("stopping-automation")).toBe("Stopping…");
   });
 
   it("offers no Add credits on a frozen row whose owner is not known", () => {
@@ -1478,7 +1543,7 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(within(element).queryByText("Add credits ↗")).toBeNull();
   });
 
-  it("holds setup across Settings, Details and overview after a connected list refresh fails", async () => {
+  it("holds setup across Settings and overview after a connected list refresh fails", async () => {
     await expectConnectedRefresh(false);
   });
 
@@ -1549,33 +1614,26 @@ describe("<SandboxesSettingsPanel />", () => {
     const refresh = () =>
       act(() => queryClient.invalidateQueries({ queryKey }));
 
-    openSandboxDetails(original.id);
-    onTestFinished(closeSandboxDetails);
     renderUi(
       <>
         <SandboxesSettingsPanel />
-        <SandboxDetailsDrawerHost />
         <ConnectedOverview />
       </>,
     );
 
+    const repair = guestConfigured ? "Retry applying" : "Repair setup";
     function expectSetupVisible() {
-      expect(rowOf(original.id).textContent).toContain("SBX-0520");
-      expect(
-        screen.getByTestId("sandbox-details-settings-delivery").textContent,
-      ).toContain("SBX-0520");
+      expect(stateOf(original.id)).toBe("Setup failed");
+      expect(nextOf(original.id)).toBe(
+        `0 of ${guestConfigured ? 1 : 2} settings applied · SBX-0520`,
+      );
       if (guestConfigured) {
-        expect(screen.getByTestId("sandbox-row-retry-applying")).toBeTruthy();
         expect(
           screen.queryByTestId("sandbox-card-guest-config-failure"),
         ).toBeNull();
         expect(screen.queryByTestId("sandbox-card-repair")).toBeNull();
         return;
       }
-      expect(screen.getByTestId("sandbox-row-repair-setup")).toBeTruthy();
-      expect(
-        screen.getByTestId("sandbox-details-status").textContent,
-      ).toContain("didn't apply");
       expect(
         screen.getByTestId("sandbox-card-guest-config-failure"),
       ).toBeTruthy();
@@ -1587,20 +1645,7 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(settings.textContent).not.toMatch(
         /didn't apply|SBX-0520|Repair setup|Retry applying/,
       );
-      expect(within(settings).getByTestId("sandbox-row-suspend")).toBeTruthy();
-      expect(
-        within(settings).getByTestId("sandboxes-row-state").textContent,
-      ).toBe("Awake");
-      const drawer = screen.getByTestId("sandbox-details-drawer");
-      expect(drawer.textContent).not.toMatch(
-        /didn't apply|SBX-0520|Repair setup/,
-      );
-      expect(
-        screen.queryByTestId("sandbox-details-settings-delivery"),
-      ).toBeNull();
-      expect(
-        screen.getByTestId("sandbox-details-status").textContent,
-      ).toContain("Awake");
+      expect(stateOf(original.id)).toBe("Nothing running");
       expect([
         screen.queryByTestId("sandbox-card-guest-config-failure") !== null,
         screen.queryByTestId("sandbox-card-repair") !== null,
@@ -1609,6 +1654,7 @@ describe("<SandboxesSettingsPanel />", () => {
     }
 
     await waitFor(expectSetupVisible);
+    expect(await menuOfRow(original.id)).toEqual(setupFailedMenu(repair));
     expect(cached()).toBe(original);
     if (guestConfigured) {
       // Keep the cached row but start without the in-memory setup guard.
@@ -1621,6 +1667,7 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(queryClient.getQueryState(queryKey)?.status).toBe("error");
     expect(cached()).toBe(original);
     await waitFor(expectSetupHeld);
+    expect(await menuOfRow(original.id)).toEqual(HEALTHY_AWAKE_MENU);
     expect(reads).toHaveBeenCalledTimes(2);
 
     // A lifecycle write for the sibling cannot confirm this row's setup.
@@ -1649,14 +1696,17 @@ describe("<SandboxesSettingsPanel />", () => {
     expectSetupHeld();
     expect(reads).toHaveBeenCalledTimes(2);
 
+    expect(await menuOfRow(original.id)).toEqual(HEALTHY_AWAKE_MENU);
+
     await refresh();
     await waitFor(expectSetupVisible);
+    expect(await menuOfRow(original.id)).toEqual(setupFailedMenu(repair));
     expect(cached()).toBe(original);
     expectTiedListOutcome(queryClient, queryKey, "success");
     expect(reads).toHaveBeenCalledTimes(3);
   }
 
-  it("holds stale setup and cached settings repairs while preserving Stop and withdrawal", async () => {
+  it("holds stale setup and cached settings repairs on an unreachable row, preserving Stop", async () => {
     mocks.realActions = true;
     mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
     recordNegotiatedHostManifest("host-setup-failed", {
@@ -1682,21 +1732,11 @@ describe("<SandboxesSettingsPanel />", () => {
 
     renderUi(<SandboxesSettingsPanel />);
 
-    await waitFor(() =>
-      expect(
-        within(rowOf(sandbox.id)).getByTestId("sandboxes-row-clock")
-          .textContent,
-      ).toBe("Running, but Traycer can't connect"),
-    );
-    const held = within(rowOf(sandbox.id));
-    expect(held.queryByText(/settings didn't apply/)).toBeNull();
-    expect(held.queryByRole("button", { name: "Retry applying" })).toBeNull();
-    expect(held.queryByRole("button", { name: "Repair setup" })).toBeNull();
-    expect(held.getByRole("button", { name: "Stop" })).toBeTruthy();
-    expect(held.getByTestId("sandboxes-row-withdrawal")).toBeTruthy();
+    await waitFor(() => expect(stateOf(sandbox.id)).toBe("Can't connect"));
+    expect(await menuOfRow(sandbox.id)).toEqual(UNREACHABLE_MENU);
   });
 
-  it("keeps a legacy row's current setup failure until an outage, then restores it only for a fresh ready matching row", () => {
+  it("keeps a legacy row's current setup failure until an outage, then restores it only for a fresh ready matching row", async () => {
     mocks.realActions = true;
     mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
     const legacy = row("legacy", {
@@ -1715,25 +1755,24 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(useSetupAfter.getState().get(legacy.hostId)?.report).toBeUndefined();
 
     const panel = renderUi(<SandboxesSettingsPanel />);
-    const settings = () => within(rowOf(legacy.id));
     function expectFailureShown() {
-      expect(settings().getByTestId("sandboxes-row-clock").textContent).toMatch(
-        /settings didn't apply · SBX-0520/,
-      );
-      expect(settings().getByTestId("sandbox-row-retry-applying")).toBeTruthy();
+      expect(stateOf(legacy.id)).toBe("Setup failed");
+      expect(nextOf(legacy.id)).toBe("0 of 1 settings applied · SBX-0520");
     }
     function expectFailureHeld() {
-      expect(rowOf(legacy.id).textContent).not.toMatch(
-        /didn't apply|SBX-0520|Retry applying/,
-      );
-      expect(settings().getByTestId("sandbox-row-suspend")).toBeTruthy();
+      expect(stateOf(legacy.id)).toBe("Awake");
+      expect(rowOf(legacy.id).textContent).not.toContain("SBX-0520");
     }
     expectFailureShown();
+    expect(await menuOfRow(legacy.id)).toEqual(
+      setupFailedMenu("Retry applying"),
+    );
 
     act(() =>
       observeSandboxSetup([offlineSandboxHost(legacy.hostId)], new Set()),
     );
     expectFailureHeld();
+    expect(await menuOfRow(legacy.id)).toEqual(HEALTHY_AWAKE_MENU);
 
     // The host returns: a configured flag alone does not restore it, and
     // neither does another read with no ready phase.
@@ -1752,7 +1791,7 @@ describe("<SandboxesSettingsPanel />", () => {
     expectFailureShown();
   });
 
-  it("keeps the charge notice and Stop action when setup failed and the host is unreachable", async () => {
+  it("offers Stop on an unreachable row whose setup failed", async () => {
     useAuthStore.setState({
       status: "signed-in",
       contextMetadata: { userId: "u-viewer", username: "viewer" },
@@ -1772,24 +1811,29 @@ describe("<SandboxesSettingsPanel />", () => {
 
     renderUi(<SandboxesSettingsPanel />);
 
-    await waitFor(() =>
-      expect(
-        within(rowOf(sandbox.id)).getByTestId("sandboxes-row-clock")
-          .textContent,
-      ).toBe("Running, but Traycer can't connect"),
-    );
+    await waitFor(() => expect(stateOf(sandbox.id)).toBe("Can't connect"));
     expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
-    const failed = within(rowOf(sandbox.id));
-    expect(failed.getAllByText("You pay while it is awake.")).toHaveLength(1);
-    expect(failed.getByTestId("row-primary").textContent).toBe("Stop");
+    expect(
+      within(rowOf(sandbox.id)).getByTestId("row-primary").textContent,
+    ).toBe("Stop");
   });
 
   it.each([
-    { signal: "guest setup failed", guestConfigured: false, failed: false },
-    { signal: "a setting failed", guestConfigured: true, failed: true },
+    {
+      signal: "guest setup failed and its host reports no settings",
+      guestConfigured: false,
+      failed: false,
+      line: "SBX-0520",
+    },
+    {
+      signal: "a setting failed",
+      guestConfigured: true,
+      failed: true,
+      line: "0 of 1 settings applied · SBX-0520",
+    },
   ])(
-    "shows the setup facts and each inline recovery action when $signal",
-    async ({ guestConfigured, failed: settingFailed }) => {
+    "reads Setup failed with each recovery action when $signal",
+    async ({ guestConfigured, failed: settingFailed, line }) => {
       mocks.realActions = true;
       recordNegotiatedHostManifest("host-setup-failed", {
         "host.sandbox.repairGuestConfiguration": { major: 1, minor: 1 },
@@ -1807,149 +1851,62 @@ describe("<SandboxesSettingsPanel />", () => {
 
       renderUi(<SandboxesSettingsPanel />);
 
-      const failed = within(rowOf(sandbox.id));
-      expect(failed.getByTestId("sandboxes-row-clock").textContent).toBe(
-        "Personal's settings didn't apply · SBX-0520",
+      expect(stateOf(sandbox.id)).toBe("Setup failed");
+      expect(nextOf(sandbox.id)).toBe(line);
+      expect(await menuOfRow(sandbox.id)).toEqual(
+        setupFailedMenu("Retry applying"),
       );
-      expect(failed.getAllByText("You pay while it is awake.")).toHaveLength(1);
-      for (const name of [
-        "Retry applying",
-        "Open terminal",
-        "Stop",
-        "Choose another host",
-        "Details",
-      ]) {
-        expect(failed.getAllByRole("button", { name })).toHaveLength(1);
-      }
-      await userEvent.click(
-        failed.getByRole("button", { name: "More actions for setup-failed" }),
-      );
-      expect(
-        screen.getAllByRole("menuitem").map((item) => item.textContent),
-      ).toEqual(["Rename", "Destroy"]);
     },
   );
 
-  it("puts an agent sandbox's creator on the shape line and keeps the setup evidence", () => {
-    const sandbox = row("burst-setup", {
-      environmentId: PERSONAL_ENV,
-      state: "awake",
-      burst: true,
-      guestConfigured: false,
-      createdByAgentId: "agent-1",
-      createdByAgentName: "Planner",
+  it.each([
+    {
+      made: "for a task",
       createdByTaskTitle: "Sandbox setup",
-    });
-    renderPanel([sandbox]);
+      purpose: "Sandbox setup",
+    },
+    {
+      made: "by an agent with no task",
+      createdByTaskTitle: null,
+      purpose: "Created by Planner",
+    },
+  ])(
+    "says what a Personal sandbox made $made is for under its name",
+    ({ createdByTaskTitle, purpose }) => {
+      renderPanel([
+        row("made", {
+          burst: true,
+          createdByAgentId: "agent-1",
+          createdByAgentName: "Planner",
+          createdByTaskTitle,
+        }),
+      ]);
 
-    const burst = within(rowOf(sandbox.id));
-    expect(burst.getByText("Agent sandbox")).toBeTruthy();
-    expect(burst.queryByText("Setup failed")).toBeNull();
-    expect(
-      burst.getByText(
-        "Linux · 2 vCPU · 4 GB · $0.12 an hour while awake · created by Planner for Sandbox setup",
-      ),
-    ).toBeTruthy();
-    expect(burst.getByTestId("sandboxes-row-clock").textContent).toBe(
-      "Personal's settings didn't apply · SBX-0520",
-    );
-    expect(burst.getByText("You pay while it is awake.")).toBeTruthy();
-    expect(burst.getByText("Sandbox setup did not apply.")).toBeTruthy();
-  });
+      expect(purposeOf(rowOf("made"))).toBe(purpose);
+    },
+  );
 
-  it("keeps setup evidence without a personal charge claim when ownership is unknown", () => {
-    const sandbox = row("setup-unknown", {
-      state: "awake",
-      environmentId: null,
-      guestConfigured: false,
-    });
-    renderPanel([sandbox]);
-
-    const failed = within(rowOf(sandbox.id));
-    expect(failed.getByText("Sandbox setup did not apply.")).toBeTruthy();
-    expect(failed.queryByText(/you pay while it is awake/i)).toBeNull();
-  });
-
-  it("does not show the setup charge notice for healthy or frozen sandboxes", () => {
-    const healthy = row("healthy", {
-      state: "awake",
-      guestConfigured: true,
-      environmentId: PERSONAL_ENV,
-    });
-    const frozen = row("frozen", {
-      state: "suspended",
-      frozen: true,
-      frozenAt: 1,
-      environmentId: PERSONAL_ENV,
-    });
-    mocks.sandboxes = [healthy, frozen];
-
-    renderUi(<SandboxesSettingsPanel />);
-
-    for (const sandbox of [healthy, frozen]) {
-      expect(
-        within(rowOf(sandbox.id)).queryByText("You pay while it is awake."),
-      ).toBeNull();
-    }
-  });
-
-  it("renders the failed-create sentence and keeps Retry, Destroy and Details", () => {
+  it("reads Failed to start with its support reference and keeps Retry and Destroy", async () => {
     mocks.realActions = true;
     renderPanel([
       row("build-box", {
         state: "failed",
         failureCode: "create:kube-create-service-account",
-        lastTransitionAt: new Date(2026, 9, 25, 11, 1).getTime(),
       }),
     ]);
 
-    const failed = within(rowOf("build-box"));
-    expect(failed.getByTestId("sandboxes-row-clock").textContent).toBe(
-      "Couldn't start at 11:01 · The sandbox service couldn't start it. · SBX-0412",
-    );
-    expect(
-      failed.getByRole("button", { name: "Retry" }).hasAttribute("disabled"),
-    ).toBe(false);
-    expect(failed.queryByText("Add credits ↗")).toBeNull();
-    const destroy = failed.getByRole("button", {
-      name: "Destroy build-box",
-    });
-    expect(destroy.textContent).toBe("Destroy");
-    expect(failed.getByRole("button", { name: "Details" })).toBeTruthy();
-    expect(
-      failed.queryByRole("button", { name: "More actions for build-box" }),
-    ).toBeNull();
+    expect(stateOf("build-box")).toBe("Failed to start");
+    expect(nextOf("build-box")).toBe("SBX-0412");
+    expect(await menuOfRow("build-box")).toEqual(["Retry", "—", "Destroy"]);
   });
 
-  it("offers a creating row Destroy inline, with Details and no menu", () => {
+  it("offers a creating row only Destroy", async () => {
     mocks.realActions = true;
     renderPanel([row("fresh-box", { state: "creating" })]);
 
-    const creating = within(rowOf("fresh-box"));
-    expect(
-      creating.queryByRole("button", { name: "More actions for fresh-box" }),
-    ).toBeNull();
-    expect(
-      creating.getByRole("button", { name: "Destroy fresh-box" }),
-    ).toBeTruthy();
-    expect(creating.getByRole("button", { name: "Details" })).toBeTruthy();
+    expect(stateOf("fresh-box")).toBe("Creating…");
+    expect(await menuOfRow("fresh-box")).toEqual(["Destroy"]);
   });
-
-  it.each(SANDBOX_FIRST_BOOT_FAILURE_COPIES)(
-    "shows the %s failure reason on the failed row",
-    (stage, explanation) => {
-      const failed = row("first-boot", {
-        state: "failed",
-        failureCode: stage,
-        lastTransitionAt: new Date(2026, 9, 25, 11, 1).getTime(),
-      });
-      renderPanel([failed]);
-
-      const clock = within(rowOf(failed.id)).getByTestId("sandboxes-row-clock");
-      expect(clock.textContent).toContain(explanation);
-      expect(clock.textContent).not.toContain(stage);
-    },
-  );
 
   it("offers an awake agent sandbox Keep instead of Suspend", () => {
     renderPanel([row("agent-1", { state: "awake", burst: true })]);
@@ -1959,10 +1916,6 @@ describe("<SandboxesSettingsPanel />", () => {
   });
 
   describe("an agent sandbox's idle and resting line", () => {
-    function clockOf(id: string): string {
-      return within(rowOf(id)).getByTestId("sandboxes-row-clock").textContent;
-    }
-
     it("says a setup build's sandbox is removed when the build ends, with no Keep, awake or at rest", () => {
       renderPanel([
         row("build", { state: "awake", burst: true, setupBuild: true }),
@@ -1972,66 +1925,28 @@ describe("<SandboxesSettingsPanel />", () => {
           setupBuild: true,
         }),
       ]);
-      expect(clockOf("build")).toContain("· removed when the setup build ends");
+      expect(nextOf("build")).toBe("Removed when the setup build ends");
       expect(
         within(rowOf("build")).getByTestId("row-primary").textContent,
       ).toBe("");
-      expect(clockOf("build-rest")).toContain(
-        "· removed when the setup build ends",
-      );
+      expect(nextOf("build-rest")).toBe("Removed when the setup build ends");
     });
 
-    it("draws no Keep and no primary button on an awake setup build's row, and keeps its menu", async () => {
+    it("offers no Keep on an awake setup build's row, and keeps the rest of its menu", async () => {
       mocks.realActions = true;
       renderPanel([
         row("build", { state: "awake", burst: true, setupBuild: true }),
       ]);
-      const build = within(rowOf("build"));
-      expect(build.queryByTestId("sandbox-row-keep")).toBeNull();
-      expect(
-        build.getAllByRole("button").map((button) => button.textContent),
-      ).toEqual(["Details", ""]);
-      await userEvent.click(
-        build.getByRole("button", { name: "More actions for build" }),
-      );
-      const menu = await screen.findByTestId("sandbox-row-menu-content");
-      expect(
-        within(menu)
-          .getAllByRole("menuitem")
-          .map((item) => item.textContent),
-      ).toEqual([
-        "Open a tab",
+      expect(await menuOfRow("build")).toEqual([
         "Open terminal",
+        "New task here",
+        "—",
         "Rename",
         "Idle settings…",
         "Stop",
+        "—",
         "Destroy",
       ]);
-    });
-
-    it("starts an agent's and a setup build's clause lowercase mid-line, as an ordinary row's", () => {
-      renderPanel([
-        row("ordinary", { state: "awake" }),
-        row("agent", {
-          state: "awake",
-          burst: true,
-          setupBuild: false,
-          destroyAfterRestingMinutes: 7 * 24 * 60,
-        }),
-        row("build-rest", {
-          state: "suspended",
-          burst: true,
-          setupBuild: true,
-        }),
-      ]);
-      expect(clockOf("ordinary")).toContain("· suspends after 10 idle min");
-      expect(clockOf("agent")).toContain("· suspends after 10 idle min");
-      expect(clockOf("agent")).toContain(
-        " · destroyed after 7 days suspended or stopped",
-      );
-      expect(clockOf("build-rest")).toContain(
-        "· resumes on your next action · removed when the setup build ends",
-      );
     });
 
     it("keeps a kept setup build's ordinary actions and gives it no Keep", () => {
@@ -2042,15 +1957,13 @@ describe("<SandboxesSettingsPanel />", () => {
           setupBuild: true,
         }),
       ]);
-      expect(clockOf("kept-build")).toContain(
-        "· removed when the setup build ends",
-      );
+      expect(nextOf("kept-build")).toBe("Removed when the setup build ends");
       expect(
         within(rowOf("kept-build")).getByTestId("row-primary").textContent,
       ).toBe("Suspend");
     });
 
-    it("says an agent sandbox with no resting period is kept until you destroy it, awake and at rest", () => {
+    it("says an agent sandbox with no resting period is kept until you destroy it, once at rest", () => {
       renderPanel([
         row("kept", {
           state: "awake",
@@ -2065,10 +1978,8 @@ describe("<SandboxesSettingsPanel />", () => {
           destroyAfterRestingMinutes: null,
         }),
       ]);
-      expect(clockOf("kept")).toContain(
-        "· suspends after 10 idle min · kept until you destroy it",
-      );
-      expect(clockOf("kept-rest")).toContain("kept until you destroy it");
+      expect(nextOf("kept")).toBe("Suspends after 10 min idle");
+      expect(nextOf("kept-rest")).toBe("Kept until you destroy it");
     });
 
     it("says only the idle rule when the server reports neither a setup build nor a resting period", () => {
@@ -2084,40 +1995,24 @@ describe("<SandboxesSettingsPanel />", () => {
           destroyAfterRestingMinutes: null,
         }),
       ]);
-      expect(clockOf("unreported")).toContain("· suspends after 10 idle min");
-      expect(clockOf("unreported")).not.toContain("kept until you destroy it");
-      expect(clockOf("unreported-rest")).not.toContain(
-        "kept until you destroy it",
-      );
-      expect(clockOf("unreported-rest")).not.toContain("destroyed after");
+      expect(nextOf("unreported")).toBe("Suspends after 10 min idle");
+      expect(nextOf("unreported-rest")).toBeNull();
     });
 
-    it("says an agent sandbox with a resting period is destroyed after it", () => {
+    it("says the day a resting agent sandbox is removed", () => {
+      const destroyAt = new Date(2027, 2, 1, 12).getTime();
       renderPanel([
         row("periodic", {
-          state: "awake",
+          state: "suspended",
           burst: true,
           setupBuild: false,
           destroyAfterRestingMinutes: 7 * 24 * 60,
+          destroyAt,
         }),
       ]);
-      expect(clockOf("periodic")).toContain(
-        "· suspends after 10 idle min · destroyed after 7 days suspended or stopped",
+      expect(nextOf("periodic")).toBe(
+        `Removed on ${formatSandboxDate(destroyAt, false)}`,
       );
-    });
-
-    it("says only the idle rule on a withdrawn agent sandbox", () => {
-      renderPanel([
-        row("withdrawn", {
-          state: "awake",
-          burst: true,
-          setupBuild: false,
-          destroyAfterRestingMinutes: 7 * 24 * 60,
-          withdrawalEndsAt: 1_900_000_000_000,
-        }),
-      ]);
-      expect(clockOf("withdrawn")).toContain("· suspends after 10 idle min");
-      expect(clockOf("withdrawn")).not.toContain("destroyed after");
     });
 
     it("still offers an ordinary awake agent sandbox Keep", () => {
@@ -2165,7 +2060,7 @@ describe("<SandboxesSettingsPanel />", () => {
         row("held", { lastActivityAt: 200 }),
         row("last", { state: "suspended", lastActivityAt: 100 }),
       ]);
-      fireEvent.click(within(rowOf("held")).getByTestId("sandbox-row-suspend"));
+      await chooseInRowMenu("held", "Suspend");
       const dialog = await screen.findByRole("dialog");
 
       page.readAwake("last", 400);
@@ -2188,9 +2083,7 @@ describe("<SandboxesSettingsPanel />", () => {
         readonly settled: boolean;
       }>();
       page.binding.auth.destroySandbox.mockImplementation(() => answer.promise);
-      fireEvent.click(
-        within(rowOf("held")).getByTestId("sandbox-row-menu-destroy"),
-      );
+      await chooseInRowMenu("held", "Destroy");
       const dialog = await screen.findByRole("dialog");
 
       page.readAwake("last", 400);
@@ -2303,10 +2196,7 @@ describe("<SandboxesSettingsPanel />", () => {
         "older refreshed",
         "sleeping refreshed",
       ]);
-      expect(
-        within(rowOf("older")).getByTestId("sandboxes-row-sessions")
-          .textContent,
-      ).toContain("1 session running");
+      expect(stateOf("older")).toBe("1 session running");
     });
 
     it("orders awake and resuming rows first, and moves a row that freezes among the rest", () => {
@@ -2460,23 +2350,25 @@ describe("<SandboxesSettingsPanel />", () => {
     });
   });
 
-  it("shows a row's withdrawal notice only when the server announces one", () => {
-    const endsAt = new Date(2026, 11, 1).getTime();
+  it("says when a withdrawn row is removed, only where the server announces one", () => {
+    const endsAt = Date.UTC(2026, 11, 1);
     renderPanel([
-      row("withdrawn", { withdrawalEndsAt: endsAt }),
+      row("withdrawn", {
+        burst: true,
+        setupBuild: false,
+        destroyAfterRestingMinutes: 7 * 24 * 60,
+        withdrawalEndsAt: endsAt,
+      }),
       row("plain", { withdrawalEndsAt: null }),
     ]);
 
-    expect(
-      within(rowOf("withdrawn")).getByTestId("sandboxes-row-withdrawal")
-        .textContent,
-    ).toContain("stops running");
-    expect(
-      within(rowOf("plain")).queryByTestId("sandboxes-row-withdrawal"),
-    ).toBeNull();
+    expect(nextOf("withdrawn")).toBe(
+      `Removed on ${formatSandboxUtcDay(endsAt)}`,
+    );
+    expect(nextOf("plain")).toBe("Suspends after 10 min idle");
   });
 
-  it("keeps a frozen payer consequence once on its own line before the removal date", () => {
+  it("says when a frozen Personal row is removed, ahead of its withdrawal day", () => {
     const frozenAt = Date.UTC(2026, 9, 9);
     mocks.personalEnvironmentId = PERSONAL_ENV;
     renderPanel([
@@ -2490,51 +2382,9 @@ describe("<SandboxesSettingsPanel />", () => {
       }),
     ]);
 
-    expect(
-      within(rowOf("frozen")).getByTestId("sandboxes-row-withdrawal")
-        .textContent,
-    ).toBe(
-      "This sandbox stops running and is rebuilt from your environment. Files outside the repository are lost.",
-    );
-    const frozen = rowOf("frozen");
-    expect(within(frozen).getByTestId("sandboxes-row-clock").textContent).toBe(
-      `Will be removed on ${formatSandboxDate(frozenDestroyAt(frozenAt), false)}`,
-    );
-    const consequence = within(frozen).getByTestId(
-      "sandboxes-row-payer-consequence",
-    );
-    expect(consequence.textContent).toBe("Your credits ran out.");
-    expect(consequence.className).toContain("wrap-anywhere");
-    expect(frozen.textContent.match(/Your credits ran out\./gu)).toHaveLength(
-      1,
-    );
-    expect(
-      consequence.compareDocumentPosition(
-        within(frozen).getByTestId("row-primary"),
-      ) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).not.toBe(0);
-    expect(within(rowOf("frozen")).getAllByText("Out of credits")).toHaveLength(
-      1,
-    );
-  });
-
-  it("tells a stopped row its paused session was lost and that its files are unchanged, since the list says nothing else of them", () => {
-    renderPanel([
-      row("stopped-lost", {
-        state: "stopped",
-        operation: sandboxOperationFixture({
-          fromState: "suspended",
-          state: "stopped",
-          outcomeDetail: "suspended-session-lost",
-        }),
-      }),
-    ]);
-
-    expect(
-      within(rowOf("stopped-lost")).getByTestId("sandboxes-row-session-notice")
-        .textContent,
-    ).toBe(
-      "Your paused session was lost when your sandbox stopped. Your files are unchanged.",
+    expect(stateOf("frozen")).toBe("Out of credits");
+    expect(nextOf("frozen")).toBe(
+      `Removed on ${formatSandboxDate(frozenDestroyAt(frozenAt), false)}`,
     );
   });
 
@@ -2567,8 +2417,8 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(segmentCounts()).toEqual(["All3", "Awake1", "Asleep2"]);
   });
 
-  describe("Destroy all idle through the Settings list query", () => {
-    function prepareList(rows: readonly SandboxSummary[]) {
+  describe("destroying ticked rows through the Settings list query", () => {
+    function mount(rows: readonly SandboxSummary[]) {
       const binding = createFakeSandboxBinding();
       // The Destroy dialog's focus and notification hooks read the local entry.
       Object.assign(binding.directory, { getLocalEntry: () => null });
@@ -2582,244 +2432,47 @@ describe("<SandboxesSettingsPanel />", () => {
         kind: "ok",
         response: { sandboxes: rows },
       });
-      return binding;
-    }
-
-    function mount(rows: readonly SandboxSummary[]) {
-      const binding = prepareList(rows);
-      const page = hostPage();
+      hostPage();
       renderUi(<SandboxesSettingsPanel />);
-      return { binding, client: page.queryClient };
+      return { binding };
     }
 
-    async function choose(group: string, value: string): Promise<void> {
-      await userEvent.click(
-        screen.getByRole("button", { name: "Filter sandboxes" }),
-      );
-      await userEvent.click(
-        screen.getByTestId(`sandboxes-filter-${group}-${value}`),
-      );
-      await userEvent.keyboard("{Escape}");
-    }
-
-    async function chooseSegment(name: "All" | "Asleep"): Promise<void> {
-      await userEvent.click(segment(name));
-    }
-
-    async function confirmIdle(): Promise<HTMLElement> {
+    /** Ticks each row and presses the bar's Destroy; answers the dialog. */
+    async function confirmTicked(
+      rows: readonly SandboxSummary[],
+    ): Promise<HTMLElement> {
+      for (const target of rows) {
+        fireEvent.click(
+          await screen.findByRole("checkbox", {
+            name: `Select ${target.displayName}`,
+          }),
+        );
+      }
+      const noun = rows.length === 1 ? "sandbox" : "sandboxes";
       fireEvent.click(
-        await screen.findByRole("button", { name: "Destroy all idle" }),
+        screen.getByRole("button", {
+          name: `Destroy ${rows.length} selected ${noun}`,
+        }),
       );
-      return screen.getByRole("dialog", { name: /Destroy \d+ idle sandbox/ });
+      return screen.getByRole("dialog", {
+        name: `Destroy ${rows.length} ${noun}?`,
+      });
+    }
+
+    function targetLines(dialog: HTMLElement): readonly string[] {
+      return within(dialog)
+        .getAllByTestId("sandbox-destroy-selected-target")
+        .map((target) => target.textContent);
     }
 
     const first = row("idle-a", { state: "suspended", burst: true });
     const second = row("idle-b", { state: "suspended", burst: false });
-    const automation = row("Automations", {
-      state: "suspended",
-      kind: "automation",
-    });
 
-    it.each(["suspended", "stopped"] as const)(
-      "offers Destroy all idle on Asleep only, for %s rows that are not Automations",
-      async (state) => {
-        mount([
-          { ...second, state },
-          { ...automation, state },
-        ]);
-        await screen.findByText("idle-b");
-        const offer = () =>
-          screen.queryByRole<HTMLButtonElement>("button", {
-            name: "Destroy all idle",
-          });
-        expect(offer()).toBeNull();
-        await userEvent.click(segment("Awake"));
-        expect(offer()).toBeNull();
-
-        await chooseSegment("Asleep");
-        for (const kind of ["sandbox", "automation", "all"]) {
-          await choose("kind", kind);
-          expect(offer()?.disabled).toBe(kind === "automation");
-        }
-      },
-    );
-
-    it("disables Destroy all idle when no sleeping row is suspended or stopped", async () => {
-      mount([
-        row("broken", { state: "failed", failureCode: "boom" }),
-        row("chilled", { state: "awake", frozen: true, frozenAt: 1 }),
-      ]);
-      await screen.findByText("broken");
-      await chooseSegment("Asleep");
-      expect(names().sort()).toEqual(["broken", "chilled"]);
-      expect(
-        screen.getByRole<HTMLButtonElement>("button", {
-          name: "Destroy all idle",
-        }).disabled,
-      ).toBe(true);
-    });
-
-    it("disables Destroy all idle for a picked team viewer and restores it for an editor", async () => {
-      mocks.catalogue = CATALOGUE;
-      const environmentId = "env-a";
-      mocks.configurations.push({
-        kind: "team",
-        teamId: "team-a",
-        teamName: "Acme",
-        environmentId,
-      });
-      host.environments.push(
-        descriptor(environmentId, "organization", "team-a", "viewer"),
-      );
-      useSettingsEnvironmentPickStore.setState({
-        pick: { kind: "team", environmentId },
-      });
-      prepareList([{ ...first, environmentId }]);
-      const panel = (role: "viewer" | "editor") => (
-        <ConfigurationSourceContext.Provider value={poolSource(role)}>
-          <SandboxesSettingsPanel />
-        </ConfigurationSourceContext.Provider>
-      );
-      const view = renderUi(panel("viewer"));
-
-      await screen.findByText(first.displayName);
-      await chooseSegment("Asleep");
-      const opener = screen.getByRole<HTMLButtonElement>("button", {
-        name: "Destroy all idle",
-      });
-      expect(opener.disabled).toBe(true);
-      view.rerender(panel("editor"));
-      expect(opener.disabled).toBe(false);
-    });
-
-    it("confirms the enumerated filtered names and count without Automations, then keeps that set", async () => {
-      mocks.configurations.push({
-        kind: "team",
-        teamId: "t1",
-        teamName: "Acme",
-        environmentId: TEAM_ENV,
-      });
-      const { binding, client } = mount([
-        first,
-        second,
-        automation,
-        row("elsewhere", { state: "suspended", environmentId: TEAM_ENV }),
-        row("awake", { state: "awake" }),
-      ]);
-      await screen.findByText("idle-a");
-      await chooseSegment("Asleep");
-      const dialog = await confirmIdle();
-      expect(within(dialog).getByRole("heading").textContent).toBe(
-        "Destroy 2 idle sandboxes?",
-      );
-      expect(
-        within(dialog).getByTestId("sandbox-destroy-all-idle-targets")
-          .textContent,
-      ).toBe("idle-aidle-b");
-      expect(dialog.textContent).toContain(
-        "Files on these sandboxes cannot be recovered; published conversations stay readable.",
-      );
-      const expanded = [
-        first,
-        second,
-        automation,
-        row("idle-new", { state: "suspended" }),
-      ];
-      binding.auth.listSandboxes.mockResolvedValue({
-        kind: "ok",
-        response: { sandboxes: expanded },
-      });
-      await act(async () => {
-        await client.invalidateQueries({
-          queryKey: sandboxQueryKeys.listAll(),
-        });
-      });
-      expect(within(dialog).getByRole("heading").textContent).toBe(
-        "Destroy 2 idle sandboxes?",
-      );
-      fireEvent.click(
-        within(dialog).getByRole("button", { name: "Destroy 2" }),
-      );
-      await waitFor(() =>
-        expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [first.id, true, true],
-          [second.id, true, true],
-        ]),
-      );
-    });
-
-    it("destroys only the kept Stopped row matching Kind, Started by and search", async () => {
-      const kept = row("keep-match", { state: "stopped", burst: false });
-      const { binding } = mount([
-        kept,
-        row("keep-agent", { state: "stopped", burst: true }),
-        row("keep-other", {
-          state: "stopped",
-          createdBy: { userId: "u2", displayName: "Bea" },
-        }),
-        row("other-name", { state: "stopped" }),
-        { ...automation, state: "stopped" },
-      ]);
-      await screen.findByText(kept.displayName);
-      await chooseSegment("Asleep");
-      await choose("kind", "sandbox");
-      await choose("started", "you");
-      fireEvent.change(
-        screen.getByRole("textbox", { name: "Search by name or task" }),
-        { target: { value: "keep" } },
-      );
-      const dialog = await confirmIdle();
-      expect(within(dialog).getByRole("heading").textContent).toBe(
-        "Destroy 1 idle sandbox?",
-      );
-      expect(
-        within(dialog).getByTestId("sandbox-destroy-all-idle-targets")
-          .textContent,
-      ).toBe("keep-match");
-      fireEvent.click(
-        within(dialog).getByRole("button", { name: "Destroy 1" }),
-      );
-      await waitFor(() =>
-        expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [kept.id, true, true],
-        ]),
-      );
-    });
-
-    it("requires the running target's typed name before destroying any target", async () => {
-      mocks.report = liveSessionReport(
-        { agents: [agentSessionFixture({ working: true })], terminals: [] },
-        true,
-      );
-      const { binding } = mount([first]);
-      await screen.findByText("idle-a");
-      await chooseSegment("Asleep");
-      const dialog = await confirmIdle();
-      const confirm = within(dialog).getByRole("button", { name: "Destroy 1" });
-      expect(confirm.hasAttribute("disabled")).toBe(true);
-      const input = within(dialog).getByRole("textbox", {
-        name: "Type the name to confirm",
-      });
-      fireEvent.change(input, { target: { value: "wrong" } });
-      fireEvent.click(confirm);
-      expect(binding.auth.destroySandbox).not.toHaveBeenCalled();
-      fireEvent.change(input, { target: { value: "idle-a" } });
-      fireEvent.click(confirm);
-      await waitFor(() =>
-        expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [first.id, true, true],
-        ]),
-      );
-    });
-
-    it("rechecks each target and skips one that wakes, loses authority, or becomes Automations", async () => {
+    it("skips a ticked row that woke or became an Automations host, saying why, and reads one the list no longer has as destroyed", async () => {
       const lost = row("idle-lost", { state: "suspended" });
       const changed = row("idle-changed", { state: "suspended" });
-      const raced = row("idle-race", { state: "suspended" });
-      const { binding } = mount([first, second, lost, changed, raced]);
-      await screen.findByText("idle-a");
-      await chooseSegment("Asleep");
-      const dialog = await confirmIdle();
+      const { binding } = mount([first, second, changed, lost]);
+      const dialog = await confirmTicked([first, second, changed, lost]);
       binding.auth.listSandboxes.mockResolvedValue({
         kind: "ok",
         response: {
@@ -2827,133 +2480,88 @@ describe("<SandboxesSettingsPanel />", () => {
             first,
             { ...second, state: "awake" },
             { ...changed, kind: "automation" },
-            raced,
           ],
         },
       });
-      binding.auth.destroySandbox.mockImplementation((sandboxId) =>
-        Promise.resolve(
-          sandboxId === raced.id
-            ? refusal(409, "sandbox_transition_conflict")
-            : { kind: "ok", settled: true },
-        ),
-      );
       fireEvent.click(
-        within(dialog).getByRole("button", { name: "Destroy 5" }),
+        within(dialog).getByRole("button", { name: "Destroy 4" }),
       );
+
       await waitFor(() =>
-        expect(dialog.textContent).toContain(
-          "idle-lost · no longer available to destroy, left as it is",
-        ),
-      );
-      expect(dialog.textContent).toContain(
-        "idle-b · no longer idle, left as it is",
-      );
-      expect(dialog.textContent).toContain(
-        "idle-changed · no longer available to destroy, left as it is",
-      );
-      expect(dialog.textContent).toContain(
-        "idle-race · no longer idle, left as it is",
+        expect(targetLines(dialog)).toEqual([
+          "idle-aDestroyed",
+          "idle-bSkipped · no longer idle, left as it is",
+          "idle-changedSkipped · no longer available to destroy, left as it is",
+          "idle-lostDestroyed",
+        ]),
       );
       expect(binding.auth.destroySandbox.mock.calls).toEqual([
         [first.id, true, true],
-        [raced.id, true, true],
       ]);
+      expect(names()).toContain(second.displayName);
     });
 
-    it("shows per-row pending and failure, and retries only failed targets after the list grows", async () => {
-      const { binding, client } = mount([first, second]);
-      const pending = Promise.withResolvers<SandboxVerbFetchResult>();
-      binding.auth.destroySandbox
-        .mockReturnValueOnce(pending.promise)
-        .mockResolvedValueOnce(refusal(503, "provider-error"));
-      await screen.findByText("idle-a");
-      await chooseSegment("Asleep");
-      const dialog = await confirmIdle();
+    it("says Destroying… on each row while the batch runs, then puts Retry destroy on the row that failed and Retry in the dialog", async () => {
+      const { binding } = mount([first, second]);
+      const firstAnswer = Promise.withResolvers<SandboxVerbFetchResult>();
+      const secondAnswer = Promise.withResolvers<SandboxVerbFetchResult>();
+      binding.auth.destroySandbox.mockImplementation((sandboxId) =>
+        sandboxId === first.id ? firstAnswer.promise : secondAnswer.promise,
+      );
+      const dialog = await confirmTicked([first, second]);
       fireEvent.click(
         within(dialog).getByRole("button", { name: "Destroy 2" }),
       );
-      expect(
-        (await within(rowOf(first.id)).findByRole("status", { hidden: true }))
-          .textContent,
-      ).toBe("Destroying · pending");
-      await act(async () => {
-        pending.resolve({ kind: "ok", settled: true });
-        await pending.promise;
-      });
-      const failed = await within(rowOf(second.id)).findByRole("alert", {
-        hidden: true,
-      });
-      expect(failed.textContent).toContain(
-        "Couldn't destroy idle-b. Traycer refused that request.",
-      );
-      expect(failed.textContent).toContain("Support reference: SBX-0413");
-      expect(
-        within(failed).getByRole("button", { name: "Retry", hidden: true }),
-      ).toBeTruthy();
-      expect(
-        within(failed).getByRole("button", { name: "Details", hidden: true }),
-      ).toBeTruthy();
-      const newcomer = row("idle-new", { state: "suspended" });
-      binding.auth.listSandboxes.mockResolvedValue({
-        kind: "ok",
-        response: { sandboxes: [first, second, newcomer] },
-      });
-      await act(async () => {
-        await client.invalidateQueries({
-          queryKey: sandboxQueryKeys.listAll(),
-        });
-      });
-      fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
       await waitFor(() =>
-        expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [first.id, true, true],
-          [second.id, true, true],
-          [second.id, true, true],
+        expect([stateOf(first.id), stateOf(second.id)]).toEqual([
+          "Destroying…",
+          "Destroying…",
         ]),
       );
+      await act(async () => {
+        firstAnswer.resolve({ kind: "ok", settled: true });
+        secondAnswer.resolve(refusal(503, "provider-error"));
+        await Promise.all([firstAnswer.promise, secondAnswer.promise]);
+      });
+
+      await within(rowOf(second.id)).findByRole("alert", { hidden: true });
+      expect(stateOf(second.id)).toBe("Couldn't destroy");
+      expect(nextOf(second.id)).toBe("SBX-0413");
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Retry" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+      expect((await menuOfRow(second.id))[0]).toBe("Retry destroy");
     });
 
-    it.each([
-      {
-        status: 409,
-        code: "sandbox_transition_conflict",
-        message: "no longer idle, left as it is",
-      },
-      {
-        status: 404,
-        code: "sandbox_not_found",
-        message: "no longer available to destroy, left as it is",
-      },
-    ])(
-      "sends the idle precondition and renders $code as that target's skip",
-      async ({ status, code, message }) => {
-        const { binding } = mount([first]);
-        binding.auth.destroySandbox.mockResolvedValueOnce(
-          refusal(status, code),
-        );
-        await screen.findByText("idle-a");
-        await chooseSegment("Asleep");
-        const dialog = await confirmIdle();
-        fireEvent.click(
-          within(dialog).getByRole("button", { name: "Destroy 1" }),
-        );
-        await waitFor(() =>
-          expect(dialog.textContent).toContain(`idle-a · ${message}`),
-        );
-        expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [first.id, true, true],
-        ]);
-        expect(
-          within(dialog)
-            .getByRole("button", { name: "Retry" })
-            .hasAttribute("disabled"),
-        ).toBe(true);
-        expect(
-          within(rowOf(first.id)).queryByRole("alert", { hidden: true }),
-        ).toBeNull();
-      },
-    );
+    it("says a target the server no longer finds was left, with nothing to retry and no failure on its row", async () => {
+      const { binding } = mount([first]);
+      binding.auth.destroySandbox.mockResolvedValueOnce(
+        refusal(404, "sandbox_not_found"),
+      );
+      const dialog = await confirmTicked([first]);
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Destroy 1" }),
+      );
+
+      await waitFor(() =>
+        expect(dialog.textContent).toContain(
+          "Skipped · no longer available to destroy, left as it is",
+        ),
+      );
+      expect(binding.auth.destroySandbox.mock.calls).toEqual([
+        [first.id, true, true],
+      ]);
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Retry" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      expect(
+        within(rowOf(first.id)).queryByRole("alert", { hidden: true }),
+      ).toBeNull();
+    });
 
     it("shows a refused Destroy (HTTP 400) on an awake row and keeps the row", async () => {
       const awake = row("awake-a", { state: "awake", burst: false });
@@ -2968,14 +2576,7 @@ describe("<SandboxesSettingsPanel />", () => {
       const error = vi.spyOn(toast, "error");
       onTestFinished(() => error.mockRestore());
       await screen.findByText("awake-a");
-      await userEvent.click(
-        within(rowOf(awake.id)).getByRole("button", {
-          name: "More actions for awake-a",
-        }),
-      );
-      await userEvent.click(
-        await screen.findByTestId("sandbox-row-menu-destroy"),
-      );
+      await chooseInRowMenu("awake-a", "Destroy");
       const dialog = await screen.findByRole("dialog", {
         name: "Destroy awake-a?",
       });
@@ -2998,33 +2599,42 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(names()).toEqual(["awake-a"]);
     });
 
-    it("rechecks a row Retry from a failed batch instead of destroying a target that woke", async () => {
+    it("asks again on a row Retry from a failed batch, and destroys a target that woke only once confirmed, with no guard", async () => {
       const { binding } = mount([first]);
       binding.auth.destroySandbox.mockResolvedValueOnce(
         refusal(503, "provider-error"),
       );
-      await screen.findByText("idle-a");
-      await chooseSegment("Asleep");
-      const dialog = await confirmIdle();
+      const dialog = await confirmTicked([first]);
       fireEvent.click(
         within(dialog).getByRole("button", { name: "Destroy 1" }),
       );
       await within(rowOf(first.id)).findByRole("alert", { hidden: true });
       fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-      await chooseSegment("All");
       binding.auth.listSandboxes.mockResolvedValue({
         kind: "ok",
         response: { sandboxes: [{ ...first, state: "awake" }] },
       });
-      fireEvent.click(
-        within(rowOf(first.id)).getByRole("button", { name: "Retry" }),
-      );
-      await waitFor(() =>
-        expect(rowOf(first.id).textContent).toContain("Skipped idle-a"),
-      );
+      await chooseInRowMenu("idle-a", "Retry destroy");
+      const asked = await screen.findByRole("dialog", {
+        name: "Destroy idle-a?",
+      });
       expect(binding.auth.destroySandbox.mock.calls).toEqual([
         [first.id, true, true],
       ]);
+
+      await userEvent.type(
+        within(asked).getByTestId("sandbox-confirm-destroy-typed"),
+        "idle-a",
+      );
+      await userEvent.click(
+        within(asked).getByRole("button", { name: "Destroy" }),
+      );
+      await waitFor(() =>
+        expect(binding.auth.destroySandbox.mock.calls).toEqual([
+          [first.id, true, true],
+          [first.id, false, true],
+        ]),
+      );
     });
   });
 
@@ -3389,16 +2999,17 @@ describe("<SandboxesSettingsPanel />", () => {
     useStagedSandboxStore.setState({ bySurface: {} });
   });
 
-  it("shows starter, keeper and task details with one inline Details control", async () => {
+  it("names a row in full and says what it is for", () => {
     useAuthStore.setState({
       status: "signed-in",
       contextMetadata: { userId: "user-me", username: "me" },
     });
     mocks.realActions = true;
+    const displayName =
+      "A sandbox name that must stay completely visible on one wrapping line";
     renderPanel([
       row("sbx-kept", {
-        displayName:
-          "A sandbox name that must stay completely visible on one wrapping line",
+        displayName,
         burst: false,
         createdByAgentId: "agent-1",
         createdByAgentName: "Planner",
@@ -3409,145 +3020,41 @@ describe("<SandboxesSettingsPanel />", () => {
     ]);
 
     const kept = rowOf("sbx-kept");
-    const name = within(kept).getByTestId("sandboxes-row-name");
-    expect(name.textContent).toBe(
-      "A sandbox name that must stay completely visible on one wrapping line",
+    expect(within(kept).getByTestId("sandboxes-row-name").textContent).toBe(
+      displayName,
     );
-    expect(within(kept).getByText("Started by Planner")).toBeTruthy();
-    expect(within(kept).getByText("Kept by you")).toBeTruthy();
-    expect(kept.textContent).toContain("created by Planner for Sandbox setup");
-    expect(kept.textContent).not.toContain("For task");
-    await userEvent.click(
-      within(kept).getByRole("button", { name: "Details" }),
-    );
-    expect(useSandboxDetailsStore.getState().sandboxId).toBe("sbx-kept");
-    await userEvent.click(
-      within(kept).getByRole("button", { name: /^More actions for/ }),
-    );
-    const menu = await screen.findByTestId("sandbox-row-menu-content");
-    expect(
-      within(menu).queryByRole("menuitem", { name: "Details" }),
-    ).toBeNull();
+    expect(purposeOf(kept)).toBe("Sandbox setup");
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   });
 
-  describe("inline session details", () => {
-    const AWAKE = row("sbx-awake", { state: "awake" });
-
-    it("shows the live session count and names on the row", () => {
-      mocks.report = liveSessionReport(
+  describe("a row's sessions", () => {
+    function running(count: number): SandboxSessionReport {
+      return liveSessionReport(
         {
-          agents: [agentSessionFixture({ name: "Planner", working: true })],
-          terminals: [terminalSessionFixture({ name: "make watch" })],
+          agents: Array.from({ length: count }, (_, index) =>
+            agentSessionFixture({
+              sessionId: `chat-${index}`,
+              name: "Planner",
+              working: true,
+            }),
+          ),
+          terminals: [],
         },
-        true,
+        count > 0,
       );
-      renderPanel([AWAKE]);
-
-      expect(
-        within(rowOf("sbx-awake")).getByTestId("sandboxes-row-sessions")
-          .textContent,
-      ).toContain("2 sessions running");
-      expect(within(rowOf("sbx-awake")).getByText("Planner")).toBeTruthy();
-      expect(within(rowOf("sbx-awake")).getByText("make watch")).toBeTruthy();
-    });
-
-    it("shows an empty live report without inventing session names", () => {
-      mocks.report = liveSessionReport({ agents: [], terminals: [] }, false);
-      renderPanel([AWAKE]);
-
-      expect(
-        within(rowOf("sbx-awake")).queryByTestId("sandboxes-row-session-pill"),
-      ).toBeNull();
-    });
-
-    it("shows that the session count is unknown", () => {
-      renderPanel([AWAKE]);
-
-      expect(
-        within(rowOf("sbx-awake")).getByText(/Sessions unknown/u),
-      ).toBeTruthy();
-    });
-  });
-
-  describe("a row's session notice follows its own state, not the public grouping", () => {
-    const NOTICE = "sandboxes-row-session-notice";
+    }
 
     it.each([
-      { state: "starting", word: "Starting" },
-      { state: "resuming", word: "Resuming" },
-    ] as const)(
-      "says Restarting beside its own $word badge for a $state row grouped under awake",
-      ({ state, word }) => {
-        renderPanel([
-          row("sbx-retry", {
-            state,
-            operation: sandboxOperationFixture({
-              fromState: state === "starting" ? "stopped" : "suspended",
-              state,
-              outcomeDetail: "wake-retry",
-            }),
-          }),
-        ]);
+      { report: running(1), line: "1 session running" },
+      { report: running(12), line: "12 sessions running" },
+      { report: running(0), line: "Nothing running" },
+      { report: { kind: "unknown" } as const, line: "Awake" },
+    ])("reads $line, naming no session", ({ report, line }) => {
+      mocks.report = report;
+      renderPanel([row("sbx-awake", { state: "awake" })]);
 
-        expect(
-          within(rowOf("sbx-retry")).getByTestId("sandboxes-row-state")
-            .textContent,
-        ).toBe(word);
-        expect(within(rowOf("sbx-retry")).getByTestId(NOTICE).textContent).toBe(
-          "Restarting your sandbox",
-        );
-      },
-    );
-
-    it("says the session expired for a resuming row that a conversion is stopping", () => {
-      renderPanel([
-        row("sbx-converting", {
-          state: "resuming",
-          operation: sandboxOperationFixture({
-            state: "resuming",
-            outcomeDetail: "suspended-session-expiry",
-          }),
-        }),
-      ]);
-
-      expect(
-        within(rowOf("sbx-converting")).getByTestId(NOTICE).textContent,
-      ).toBe("Your paused session has expired. Your sandbox is being stopped.");
-    });
-
-    it("says the session was lost, and that the files are unchanged, for a stopped row that is also frozen", () => {
-      renderPanel([
-        row("sbx-lost-frozen", {
-          state: "stopped",
-          frozen: true,
-          frozenAt: 1,
-          operation: sandboxOperationFixture({
-            state: "stopped",
-            outcomeDetail: "suspended-session-lost",
-          }),
-        }),
-      ]);
-
-      expect(
-        within(rowOf("sbx-lost-frozen")).getByTestId(NOTICE).textContent,
-      ).toBe(
-        "Your paused session was lost when your sandbox stopped. Your files are unchanged.",
-      );
-    });
-
-    it("says nothing for a stopped row whose last operation was an ordinary stop", () => {
-      renderPanel([
-        row("sbx-plain-stop", {
-          state: "stopped",
-          operation: sandboxOperationFixture({
-            state: "stopped",
-            outcomeDetail: null,
-          }),
-        }),
-      ]);
-
-      expect(within(rowOf("sbx-plain-stop")).queryByTestId(NOTICE)).toBeNull();
+      expect(stateOf("sbx-awake")).toBe(line);
+      expect(rowOf("sbx-awake").textContent).not.toContain("Planner");
     });
   });
 
@@ -3686,257 +3193,126 @@ describe("<SandboxesSettingsPanel />", () => {
     });
   });
 
-  describe("a team row's credits", () => {
+  describe("a team's list", () => {
     const ACME = {
       kind: "team",
       teamId: "team-1",
       teamName: "Acme",
       environmentId: TEAM_ENV,
     } as const;
-    const PAYER = { userId: "user-payer", displayName: "Priya" };
 
-    function viewAs(userId: string): void {
+    function viewAs(role: "admin" | "editor"): void {
       useAuthStore.setState({
         status: "signed-in",
-        contextMetadata: { userId, username: userId },
+        contextMetadata: { userId: "user-me", username: "me" },
       });
+      mocks.catalogue = CATALOGUE;
       mocks.configurations = [ACME];
       host.environments = [
-        descriptor(TEAM_ENV, "organization", "team-1", "editor"),
+        descriptor(TEAM_ENV, "organization", "team-1", role),
       ];
+      mocks.fallbackBinding?.auth.getTeamEnvironment.mockResolvedValue({
+        kind: "ok",
+        environmentId: TEAM_ENV,
+      });
       useSettingsEnvironmentPickStore.setState({
         pick: { kind: "team", environmentId: TEAM_ENV },
       });
     }
 
-    function clockOf(id: string): string {
-      return within(rowOf(id)).getByTestId("sandboxes-row-clock").textContent;
-    }
+    it("is titled for the team", () => {
+      viewAs("editor");
+      renderPanel([]);
 
-    function shapeOf(id: string): string {
-      const line = within(rowOf(id)).getByText((_content, element) => {
-        if (element === null || element.tagName !== "P") return false;
-        return element.textContent.startsWith("Linux ·");
-      });
-      return line.textContent;
-    }
-
-    it("names the team's credits and has no Paid by badge for either member", () => {
-      const awake = row("sbx-paid", {
-        state: "awake",
-        environmentId: TEAM_ENV,
-        wakePayer: PAYER,
-      });
-      viewAs(PAYER.userId);
-      renderPanel([awake]);
-      expect(within(rowOf(awake.id)).queryByText(/Paid by/)).toBeNull();
-      expect(shapeOf(awake.id)).toContain("uses Acme's credits");
       expect(tab(/^Acme's sandboxes/)).toBeTruthy();
       expect(
         screen.getByText(
           "Cloud machines your team's agents and shells run on.",
         ),
       ).toBeTruthy();
-      cleanup();
-
-      viewAs("user-other");
-      renderPanel([awake]);
-      expect(within(rowOf(awake.id)).queryByText(/Paid by/)).toBeNull();
-      expect(shapeOf(awake.id)).toBe(
-        "Linux · 2 vCPU · 4 GB · $0.12 an hour while awake · uses Acme's credits",
-      );
-      expect(within(rowOf(awake.id)).queryByText(/a member/)).toBeNull();
     });
 
-    it("keeps team credits and setup evidence without a personal charge claim when another member woke the sandbox", () => {
-      viewAs("user-other");
-      const sandbox = row("team-setup-failed", {
-        state: "awake",
-        environmentId: TEAM_ENV,
-        guestConfigured: false,
-        wakePayer: PAYER,
-      });
-      renderPanel([sandbox]);
+    it.each([
+      {
+        starter: "You",
+        createdBy: { userId: "user-me", displayName: "Me" },
+      },
+      {
+        starter: "Grace",
+        createdBy: { userId: "user-grace", displayName: "Grace" },
+      },
+    ])(
+      "says under a row's name that $starter started it, and what for",
+      ({ starter, createdBy }) => {
+        viewAs("editor");
+        renderPanel([
+          row("sbx-task", {
+            environmentId: TEAM_ENV,
+            createdBy,
+            createdByTaskTitle: "Sandbox setup",
+          }),
+        ]);
 
-      const failed = within(rowOf(sandbox.id));
-      expect(shapeOf(sandbox.id)).toContain("uses Acme's credits");
-      expect(failed.getByText("Sandbox setup did not apply.")).toBeTruthy();
-      expect(failed.queryByText(/you pay while it is awake/i)).toBeNull();
+        expect(purposeOf(rowOf("sbx-task"))).toBe(`${starter} · Sandbox setup`);
+      },
+    );
+
+    it("names who stopped a sandbox", () => {
+      viewAs("editor");
+      renderPanel([
+        row("sbx-stopped", {
+          state: "stopped",
+          environmentId: TEAM_ENV,
+          operation: sandboxOperationFixture({
+            state: "stopped",
+            actor: { userId: "user-grace", displayName: "Grace" },
+          }),
+        }),
+      ]);
+
+      expect(stateOf("sbx-stopped")).toBe("Stopped by Grace");
     });
 
-    it("shows no Paid by badge on a personal row, a resting row, or an unnamed payer", () => {
-      renderPanel([row("sbx-personal", { state: "awake", wakePayer: PAYER })]);
-      expect(within(rowOf("sbx-personal")).queryByText(/Paid by/)).toBeNull();
-      cleanup();
+    it.each([
+      { role: "admin", first: "Add credits ↗" },
+      { role: "editor", first: "Resume" },
+    ] as const)(
+      "says a frozen row's team ran out of credits and offers an $role $first first",
+      async ({ role, first }) => {
+        mocks.realActions = true;
+        viewAs(role);
+        renderPanel([
+          row("sbx-frozen", {
+            state: "suspended",
+            frozen: true,
+            frozenAt: Date.UTC(2026, 9, 20),
+            environmentId: TEAM_ENV,
+          }),
+        ]);
 
-      viewAs("user-other");
-      const resting = row("sbx-rest-badge", {
-        state: "suspended",
-        environmentId: TEAM_ENV,
-        wakePayer: PAYER,
-      });
-      renderPanel([resting]);
-      expect(within(rowOf(resting.id)).queryByText(/Paid by/)).toBeNull();
-      cleanup();
-
-      const unnamed = row("sbx-unnamed", {
-        state: "awake",
-        environmentId: TEAM_ENV,
-        wakePayer: { userId: "user-hidden", displayName: null },
-      });
-      renderPanel([unnamed]);
-      expect(within(rowOf(unnamed.id)).queryByText(/Paid by/)).toBeNull();
-      expect(within(rowOf(unnamed.id)).queryByText(/a member/)).toBeNull();
-      expect(shapeOf(unnamed.id)).not.toContain("paid by");
-      expect(shapeOf(unnamed.id)).toBe(
-        "Linux · 2 vCPU · 4 GB · $0.12 an hour while awake · uses Acme's credits",
-      );
-    });
-
-    it("names team storage and credits when the payer has no display name", () => {
-      viewAs("user-other");
-      const resting = row("sbx-unnamed-rest", {
-        state: "suspended",
-        environmentId: TEAM_ENV,
-        wakePayer: { userId: "user-hidden", displayName: null },
-      });
-      renderPanel([resting]);
-      expect(clockOf(resting.id)).toContain("storage uses Acme's credits");
-      expect(clockOf(resting.id)).not.toContain("a member");
-      expect(shapeOf(resting.id)).toBe(
-        "Linux · 2 vCPU · 4 GB · $0.12 an hour while awake · uses Acme's credits",
-      );
-      expect(shapeOf(resting.id)).not.toContain(
-        "waking it makes you the payer",
-      );
-      expect(
-        within(rowOf(resting.id)).queryByTestId(
-          "sandboxes-row-payer-consequence",
-        ),
-      ).toBeNull();
-      cleanup();
-
-      const awake = row("sbx-unnamed-awake", {
-        state: "awake",
-        environmentId: TEAM_ENV,
-        wakePayer: { userId: "user-hidden", displayName: null },
-      });
-      renderPanel([awake]);
-      expect(within(rowOf(awake.id)).queryByText(/Paid by/)).toBeNull();
-      expect(within(rowOf(awake.id)).queryByText(/a member/)).toBeNull();
-      expect(shapeOf(awake.id)).toBe(
-        "Linux · 2 vCPU · 4 GB · $0.12 an hour while awake · uses Acme's credits",
-      );
-    });
-
-    it("names team storage and credits for a resting row despite its previous payer", () => {
-      const resting = row("sbx-resting", {
-        state: "suspended",
-        environmentId: TEAM_ENV,
-        wakePayer: PAYER,
-      });
-      viewAs(PAYER.userId);
-      renderPanel([resting]);
-      expect(clockOf(resting.id)).toContain("storage uses Acme's credits");
-      expect(clockOf(resting.id)).not.toContain("Storage uses");
-      expect(shapeOf(resting.id)).toBe(
-        "Linux · 2 vCPU · 4 GB · $0.12 an hour while awake · uses Acme's credits",
-      );
-      expect(shapeOf(resting.id)).not.toContain(
-        "waking it makes you the payer",
-      );
-      expect(
-        within(rowOf(resting.id)).queryByTestId(
-          "sandboxes-row-payer-consequence",
-        ),
-      ).toBeNull();
-      expect(within(rowOf(resting.id)).queryByText(/Paid by/)).toBeNull();
-      cleanup();
-
-      viewAs("user-other");
-      renderPanel([resting]);
-      expect(clockOf(resting.id)).toContain("storage uses Acme's credits");
-      expect(clockOf(resting.id)).not.toContain("Resuming changes the payer");
-      expect(shapeOf(resting.id)).toBe(
-        "Linux · 2 vCPU · 4 GB · $0.12 an hour while awake · uses Acme's credits",
-      );
-      expect(
-        within(rowOf(resting.id)).queryByTestId(
-          "sandboxes-row-payer-consequence",
-        ),
-      ).toBeNull();
-    });
-
-    it("names team storage with no wake payer and preserves personal storage wording", () => {
-      viewAs("user-other");
-      const unnamed = row("sbx-no-payer", {
-        state: "stopped",
-        environmentId: TEAM_ENV,
-        wakePayer: null,
-      });
-      renderPanel([unnamed]);
-      expect(clockOf(unnamed.id)).toContain("storage uses Acme's credits");
-      expect(shapeOf(unnamed.id)).toBe(
-        "Linux · 2 vCPU · 4 GB · $0.12 an hour while awake · uses Acme's credits",
-      );
-      expect(shapeOf(unnamed.id)).not.toContain(
-        "waking it makes you the payer",
-      );
-      cleanup();
-
-      useAuthStore.setState({ status: "signed-out", contextMetadata: null });
-      mocks.configurations = [{ kind: "personal" }];
-      host.environments = [descriptor(PERSONAL_ENV, "user", "u1", "owner")];
-      useSettingsEnvironmentPickStore.setState({ pick: PERSONAL_PICK });
-      mocks.personalEnvironmentId = PERSONAL_ENV;
-      const personal = row("sbx-personal-rest", {
-        state: "suspended",
-        environmentId: PERSONAL_ENV,
-      });
-      renderPanel([personal]);
-      expect(clockOf(personal.id)).toContain("storage uses your credits");
-      expect(shapeOf(personal.id)).not.toContain(
-        "waking it makes you the payer",
-      );
-      expect(within(rowOf(personal.id)).queryByText(/Paid by/)).toBeNull();
-    });
-
-    it("names the team's frozen credits once before Resume", () => {
-      const frozen = row("sbx-frozen-payer", {
-        state: "suspended",
-        frozen: true,
-        frozenAt: Date.UTC(2026, 9, 20),
-        environmentId: TEAM_ENV,
-        wakePayer: PAYER,
-      });
-      viewAs("user-other");
-      renderPanel([frozen]);
-
-      const frozenRow = rowOf(frozen.id);
-      const consequence = within(frozenRow).getByTestId(
-        "sandboxes-row-payer-consequence",
-      );
-      expect(consequence.textContent).toBe("Acme's credits ran out.");
-      expect(frozenRow.textContent).not.toContain("Resuming changes the payer");
-      expect(frozenRow.textContent).not.toContain(
-        "waking it makes you the payer",
-      );
-      expect(frozenRow.textContent).not.toContain("storage uses");
-      expect(
-        within(frozenRow).getByText(
-          "Linux · 2 vCPU · 4 GB · $0.12 an hour while awake · uses Acme's credits",
-        ),
-      ).toBeTruthy();
-      expect(within(frozenRow).queryByText(/Paid by/)).toBeNull();
-      expect(within(frozenRow).getByTestId("row-primary").textContent).toBe(
-        "Resume",
-      );
-      expect(
-        within(frozenRow).getByTestId("sandboxes-row-clock").textContent,
-      ).toBe(
-        `Will be removed on ${formatSandboxDate(frozenDestroyAt(frozen.frozenAt ?? 0), false)}`,
-      );
-    });
+        expect(stateOf("sbx-frozen")).toBe("Out of credits");
+        expect(nextOf("sbx-frozen")).toBe("Acme's credits ran out");
+        // Nobody is an Admin until the person's environments are read.
+        await waitFor(() =>
+          expect(
+            harness?.queryClient
+              .getQueryCache()
+              .getAll()
+              .filter((query) =>
+                JSON.stringify(query.queryKey).includes("environment.list"),
+              )
+              .map((query) => query.state.status),
+          ).toEqual(["success"]),
+        );
+        expect(await menuOfRow("sbx-frozen")).toEqual([
+          first,
+          "—",
+          "Rename",
+          "—",
+          "Destroy",
+        ]);
+      },
+    );
   });
 
   it.each([false, true])(
@@ -3959,21 +3335,8 @@ describe("<SandboxesSettingsPanel />", () => {
       mocks.sandboxes = [sandbox];
       const panel = renderUi(<SandboxesSettingsPanel />);
       const destroying = rowOf(sandbox.id);
-      expect(
-        within(destroying).getByTestId("sandboxes-row-state").textContent,
-      ).toBe("Destroying");
-      if (frozen) {
-        expect(
-          within(destroying).queryByTestId("sandboxes-row-clock"),
-        ).toBeNull();
-      } else {
-        expect(
-          within(destroying).getByTestId("sandboxes-row-clock").textContent,
-        ).toBe("Pending.");
-      }
-      expect(
-        within(destroying).queryByTestId("sandboxes-row-sessions"),
-      ).toBeNull();
+      expect(stateOf(sandbox.id)).toBe("Destroying…");
+      expect(within(destroying).queryByTestId("sandboxes-row-next")).toBeNull();
 
       // GET /api/sandboxes excludes destroyed rows.
       mocks.sandboxes = [];
@@ -3989,33 +3352,24 @@ describe("<SandboxesSettingsPanel />", () => {
     // A previous wake's count must not accompany this pending line.
     mocks.report = { kind: "stale", count: 4, at: Date.now() };
     const panel = renderUi(<SandboxesSettingsPanel />);
-    const clock = (): string =>
-      within(rowOf(sandbox.id)).getByTestId("sandboxes-row-clock").textContent;
-    expect(clock()).toBe("Pending.");
-    expect(
-      within(rowOf(sandbox.id)).queryByTestId("sandboxes-row-sessions"),
-    ).toBeNull();
+    expect(stateOf(sandbox.id)).toBe("Resuming…");
 
     mocks.sandboxes = [{ ...sandbox, state: "awake" }];
     mocks.sessionFailed = true;
     panel.rerender(<SandboxesSettingsPanel />);
-    expect(clock()).toBe("Pending.");
+    expect(stateOf(sandbox.id)).toBe("Resuming…");
 
     mocks.resumePending = false;
     mocks.sessionFailed = false;
     mocks.report = liveSessionReport({ agents: [], terminals: [] }, false);
     panel.rerender(<SandboxesSettingsPanel />);
-    expect(clock()).not.toBe("Pending.");
-    expect(
-      within(rowOf(sandbox.id)).getByTestId("sandboxes-row-sessions")
-        .textContent,
-    ).toContain("0 sessions running");
+    expect(stateOf(sandbox.id)).toBe("Nothing running");
 
     // Lifecycle state changes always take over from the pending wake.
     mocks.resumePending = false;
     mocks.sandboxes = [{ ...sandbox, state: "stopped" }];
     panel.rerender(<SandboxesSettingsPanel />);
-    expect(clock()).toContain("Stopped");
+    expect(stateOf(sandbox.id)).toBe("Stopped");
   });
 
   it("yields an unanswered Resume to the lifecycle-confirmed unreachable line", async () => {
@@ -4040,17 +3394,15 @@ describe("<SandboxesSettingsPanel />", () => {
       .mockReturnValue(confirmation.promise);
     const page = hostPage();
     const panel = renderUi(<SandboxesSettingsPanel />);
-    const clock = (): string =>
-      within(rowOf(resuming.id)).getByTestId("sandboxes-row-clock").textContent;
     await waitFor(() => expect(host.status).toHaveBeenCalledTimes(1));
-    expect(clock()).toBe("Pending.");
+    expect(stateOf(resuming.id)).toBe("Resuming…");
 
     await act(() =>
       page.queryClient.invalidateQueries({
         queryKey: sandboxQueryKeys.list(binding.auth, "u-viewer"),
       }),
     );
-    expect(clock()).toBe("Pending.");
+    expect(stateOf(resuming.id)).toBe("Resuming…");
 
     const offline: RemoteHostDirectoryEntry = {
       ...online,
@@ -4063,15 +3415,13 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(3),
     );
     // Losing the host alone does not replace the pending lifecycle line.
-    expect(clock()).toBe("Pending.");
+    expect(stateOf(resuming.id)).toBe("Resuming…");
     await act(async () => {
       confirmation.resolve({ kind: "ok", response: { sandboxes: [awake] } });
       await confirmation.promise;
     });
     // host.status is still unanswered; the fresh lifecycle read owns this verdict.
-    await waitFor(() =>
-      expect(clock()).toBe("Running, but Traycer can't connect"),
-    );
+    await waitFor(() => expect(stateOf(resuming.id)).toBe("Can't connect"));
   });
 
   it.each(["destroying", "awake", "destroyed"] as const)(
@@ -4108,10 +3458,9 @@ describe("<SandboxesSettingsPanel />", () => {
       binding.auth.listSandboxes.mockReturnValue(answer.promise);
       const page = hostPage();
       const panel = renderUi(<SandboxesSettingsPanel />);
-      const initialRow = await screen.findByTestId("sandboxes-row");
-      const lifecycle = within(initialRow).getByTestId(
-        "sandboxes-row-clock",
-      ).textContent;
+      await screen.findByTestId("sandboxes-row");
+      const lifecycle = stateOf(sandbox.id);
+      expect(lifecycle).toBe("Awake");
       expect(page.queryClient.getMutationCache().getAll()).toEqual([]);
 
       // Both a missing row and an offline registry row must check the server.
@@ -4128,10 +3477,7 @@ describe("<SandboxesSettingsPanel />", () => {
       await waitFor(() =>
         expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2),
       );
-      expect(
-        within(rowOf(sandbox.id)).getByTestId("sandboxes-row-clock")
-          .textContent,
-      ).toBe(lifecycle);
+      expect(stateOf(sandbox.id)).toBe(lifecycle);
 
       // A flapping directory joins the outstanding read, never cancels/restarts it.
       mocks.entry = online;
@@ -4139,10 +3485,7 @@ describe("<SandboxesSettingsPanel />", () => {
       mocks.entry = gone;
       panel.rerender(<SandboxesSettingsPanel />);
       expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
-      expect(
-        within(rowOf(sandbox.id)).getByTestId("sandboxes-row-clock")
-          .textContent,
-      ).toBe(lifecycle);
+      expect(stateOf(sandbox.id)).toBe(lifecycle);
 
       await act(async () => {
         answer.resolve({
@@ -4162,15 +3505,8 @@ describe("<SandboxesSettingsPanel />", () => {
         );
       } else {
         const expected =
-          nextState === "destroying"
-            ? "Pending."
-            : "Running, but Traycer can't connect";
-        await waitFor(() =>
-          expect(
-            within(rowOf(sandbox.id)).getByTestId("sandboxes-row-clock")
-              .textContent,
-          ).toBe(expected),
-        );
+          nextState === "destroying" ? "Destroying…" : "Can't connect";
+        await waitFor(() => expect(stateOf(sandbox.id)).toBe(expected));
         panel.rerender(<SandboxesSettingsPanel />);
         expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
         if (nextState === "destroying") {
@@ -4208,18 +3544,15 @@ describe("<SandboxesSettingsPanel />", () => {
     binding.auth.listSandboxes.mockReturnValue(answer.promise);
     const page = hostPage();
     const panel = renderUi(<SandboxesSettingsPanel />);
-    const initial = await screen.findByTestId("sandboxes-row");
-    const lifecycle = within(initial).getByTestId(
-      "sandboxes-row-clock",
-    ).textContent;
+    await screen.findByTestId("sandboxes-row");
+    const lifecycle = stateOf(sandbox.id);
+    expect(lifecycle).toBe("Awake");
     mocks.sessionFailed = true;
     panel.rerender(<SandboxesSettingsPanel />);
     await waitFor(() =>
       expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2),
     );
-    expect(
-      within(rowOf(sandbox.id)).getByTestId("sandboxes-row-clock").textContent,
-    ).toBe(lifecycle);
+    expect(stateOf(sandbox.id)).toBe(lifecycle);
     await act(async () => {
       answer.resolve({ kind: "network-error", detail: "offline" });
       await answer.promise;
@@ -4231,9 +3564,7 @@ describe("<SandboxesSettingsPanel />", () => {
         )?.status,
       ).toBe("error"),
     );
-    expect(
-      within(rowOf(sandbox.id)).getByTestId("sandboxes-row-clock").textContent,
-    ).toBe(lifecycle);
+    expect(stateOf(sandbox.id)).toBe(lifecycle);
 
     binding.auth.listSandboxes.mockImplementation(() =>
       Promise.resolve({ kind: "ok", response: { sandboxes: [sandbox] } }),
@@ -4243,12 +3574,7 @@ describe("<SandboxesSettingsPanel />", () => {
         queryKey: authQueryKeys.registeredHostsAll(),
       }),
     );
-    await waitFor(() =>
-      expect(
-        within(rowOf(sandbox.id)).getByTestId("sandboxes-row-clock")
-          .textContent,
-      ).toBe("Running, but Traycer can't connect"),
-    );
+    await waitFor(() => expect(stateOf(sandbox.id)).toBe("Can't connect"));
     expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(3);
   });
 
@@ -4283,16 +3609,8 @@ describe("<SandboxesSettingsPanel />", () => {
     const page = hostPage();
     const queryKey = sandboxQueryKeys.list(binding.auth, "u-viewer");
     const panel = renderUi(<SandboxesSettingsPanel />);
-    const clock = () =>
-      within(rowOf(cachedAwake.id)).getByTestId("sandboxes-row-clock")
-        .textContent;
-    const suspend = () =>
-      within(rowOf(cachedAwake.id)).queryByTestId("sandbox-row-suspend");
-    const stop = () =>
-      within(rowOf(cachedAwake.id)).queryByRole("button", { name: "Stop" });
-    await waitFor(() =>
-      expect(rowOf(cachedAwake.id).textContent).toContain("SBX-0520"),
-    );
+    const lines = () => [stateOf(cachedAwake.id), nextOf(cachedAwake.id)];
+    await waitFor(() => expect(stateOf(cachedAwake.id)).toBe("Setup failed"));
 
     // The host disconnects: the outage's lifecycle read is the second request.
     const offline = offlineSandboxHost(cachedAwake.hostId);
@@ -4304,30 +3622,21 @@ describe("<SandboxesSettingsPanel />", () => {
     await waitFor(() =>
       expect(page.queryClient.getQueryState(queryKey)?.status).toBe("error"),
     );
-    const heldClock = clock();
-    expect(heldClock).not.toBe("Running, but Traycer can't connect");
-    expect(suspend()).toBeTruthy();
-    expect(stop()).toBeNull();
+    const held = lines();
+    expect(held[0]).toBe("Awake");
+    expect(await menuOfRow(cachedAwake.id)).toEqual(HEALTHY_AWAKE_MENU);
 
     // A successful Destroy of another sandbox rewrites the list with the old
     // read's provenance: it is not a newer list read for this row.
-    await recordSiblingDestroy(
-      page.queryClient,
-      queryKey,
-      destroyedOther,
-      () => {
-        expect(clock()).toBe(heldClock);
-        expect(suspend()).toBeTruthy();
-        expect(stop()).toBeNull();
-      },
+    await recordSiblingDestroy(page.queryClient, queryKey, destroyedOther, () =>
+      expect(lines()).toEqual(held),
     );
     await waitFor(() =>
       expect(rowOf(other.id).getAttribute("data-state")).toBe("stopped"),
     );
     panel.rerender(<SandboxesSettingsPanel />);
-    expect(clock()).toBe(heldClock);
-    expect(suspend()).toBeTruthy();
-    expect(stop()).toBeNull();
+    expect(lines()).toEqual(held);
+    expect(await menuOfRow(cachedAwake.id)).toEqual(HEALTHY_AWAKE_MENU);
     expect(reads).toHaveBeenCalledTimes(2);
 
     // A real list read that still lists the row awake confirms the outage.
@@ -4338,11 +3647,8 @@ describe("<SandboxesSettingsPanel />", () => {
       }),
     );
     await act(() => page.queryClient.invalidateQueries({ queryKey }));
-    await waitFor(() =>
-      expect(clock()).toBe("Running, but Traycer can't connect"),
-    );
-    expect(stop()).toBeTruthy();
-    expect(suspend()).toBeNull();
+    await waitFor(() => expect(stateOf(cachedAwake.id)).toBe("Can't connect"));
+    expect(await menuOfRow(cachedAwake.id)).toEqual(UNREACHABLE_MENU);
     expectTiedListOutcome(page.queryClient, queryKey, "success");
     expect(reads).toHaveBeenCalledTimes(3);
   });
@@ -4432,7 +3738,8 @@ describe("<SandboxesSettingsPanel />", () => {
     }
 
     async function clickRetryHeldInLookup(binding: FakeSandboxBinding) {
-      await userEvent.click(await screen.findByTestId("sandbox-row-retry"));
+      await screen.findByTestId("sandboxes-row");
+      await chooseInRowMenu("Automations", "Retry");
       await waitFor(() => {
         expect(binding.auth.getSandboxAutomation).toHaveBeenCalled();
       });
@@ -4465,7 +3772,7 @@ describe("<SandboxesSettingsPanel />", () => {
           .getState()
           .setPick({ kind: "team", environmentId: "env-beta" });
       });
-      expect(screen.queryByTestId("sandbox-row-retry")).toBeNull();
+      expect(screen.queryByTestId("sandboxes-row")).toBeNull();
       answerLookup();
       await settleHeldRetry("u1");
 
@@ -4478,7 +3785,7 @@ describe("<SandboxesSettingsPanel />", () => {
       await clickRetryHeldInLookup(binding);
 
       await userEvent.type(screen.getByTestId("sandboxes-search"), "zzz");
-      expect(screen.queryByTestId("sandbox-row-retry")).toBeNull();
+      expect(screen.queryByTestId("sandboxes-row")).toBeNull();
       answerLookup();
       await settleHeldRetry("u1");
 
@@ -4529,38 +3836,31 @@ describe("<SandboxesSettingsPanel />", () => {
       return screen.getByTestId("sandboxes-row-automations-unstarted");
     }
 
-    it("lists a released Automations row with Open terminal and no menu, and counts it", () => {
+    it("lists a released Automations row whose menu holds only Open terminal, and counts it", async () => {
       mocks.automation = NOT_CREATED;
       renderPanel([row("sbx-a", {}), row("sbx-b", {})]);
 
-      const automations = unstarted();
-      expect(
-        within(automations).getByTestId("sandboxes-row-name").textContent,
-      ).toBe("Automations");
-      expect(
-        within(automations).getByTestId("sandboxes-row-state").textContent,
-      ).toBe("Not running");
-      expect(
-        within(automations).getByTestId("sandboxes-row-clock").textContent,
-      ).toBe("Files are kept; starts when you open a shell.");
-      expect(
-        within(automations).getAllByText("Automations").length,
-      ).toBeGreaterThan(1);
-      expect(
-        within(automations).getByText(
-          "Runs your long-running shells · agents can't run here",
-        ),
-      ).toBeTruthy();
-      expect(
-        within(automations).getByRole("button", { name: "Open terminal" }),
-      ).toBeDefined();
-      expect(
-        within(automations).queryByRole("button", {
-          name: /^More actions/,
-        }),
-      ).toBeNull();
+      const automations = within(unstarted());
+      expect(automations.getByTestId("sandboxes-row-name").textContent).toBe(
+        "Automations",
+      );
+      expect(purposeOf(unstarted())).toBe(
+        "Built in, for your long-running shells",
+      );
+      expect(automations.getByTestId("sandboxes-row-state").textContent).toBe(
+        "Not running",
+      );
+      expect(automations.getByTestId("sandboxes-row-next").textContent).toBe(
+        "The next shell starts it",
+      );
+      expect(automations.getByTestId("sandboxes-row-cost").textContent).toBe(
+        "—",
+      );
       expect(tabCount()).toBe("3");
       expect(figure("Awake now")).toBe("2of 3 sandboxes");
+      expect(menuLines(await openRowMenu("Automations"))).toEqual([
+        "Open terminal",
+      ]);
     });
 
     it("lists the Automations row ahead of the sandboxes, on page 1 only", () => {
@@ -4592,13 +3892,13 @@ describe("<SandboxesSettingsPanel />", () => {
       );
     });
 
-    it("badges a listed Automations row beside its state", () => {
+    it("describes a listed Automations row as built in", () => {
       renderPanel([OPENED]);
-      const listed = rowOf(OPENED.id);
-      expect(
-        within(listed).getByTestId("sandboxes-row-state").textContent,
-      ).toBe("Awake");
-      expect(within(listed).getByText("Automations")).toBeTruthy();
+
+      expect(stateOf(OPENED.id)).toBe("Awake");
+      expect(purposeOf(rowOf(OPENED.id))).toBe(
+        "Built in, for your long-running shells",
+      );
     });
 
     it("describes a team's unstarted Automations host without an hourly price", () => {
@@ -4621,14 +3921,15 @@ describe("<SandboxesSettingsPanel />", () => {
       mocks.automation = NOT_CREATED;
       renderPanel([]);
 
-      expect(
-        within(unstarted()).getByText(
-          "Runs Acme's long-running shells · agents can't run here · uses Acme's shared credits, not a member's allowance",
-        ),
-      ).toBeTruthy();
+      expect(purposeOf(unstarted())).toBe(
+        "Built in, for the team's long-running shells",
+      );
       expect(
         within(unstarted()).getByTestId("sandboxes-row-state").textContent,
       ).toBe("Not running");
+      expect(
+        within(unstarted()).getByTestId("sandboxes-row-cost").textContent,
+      ).toBe("—");
     });
 
     it("leaves the row out where a filter excludes it", () => {
@@ -4656,13 +3957,10 @@ describe("<SandboxesSettingsPanel />", () => {
       ).toBeNull();
     });
 
-    it("reserves the first terminal pane and closes Settings before Automations enrollment", () => {
+    it("reserves the first terminal pane and closes Settings before Automations enrollment", async () => {
       mocks.automation = NOT_CREATED;
       renderPanel([row("sbx-a", {})]);
-      const button = within(unstarted()).getByRole("button", {
-        name: "Open terminal",
-      });
-      fireEvent.click(button);
+      await chooseInRowMenu("Automations", "Open terminal");
       const pending = useLandingPanelStore.getState().placeholder;
       expect(pending?.automation).toMatchObject({
         existing: null,
@@ -4675,7 +3973,7 @@ describe("<SandboxesSettingsPanel />", () => {
       });
       // Network work belongs to the pane, which this Settings test does not mount.
       expect(mocks.openAutomation).not.toHaveBeenCalled();
-      fireEvent.click(button);
+      await chooseInRowMenu("Automations", "Open terminal");
       expect(useLandingPanelStore.getState().placeholder).toBe(pending);
       expect(mocks.close).toHaveBeenCalledTimes(1);
       expect(
@@ -4683,12 +3981,10 @@ describe("<SandboxesSettingsPanel />", () => {
       ).toBeNull();
     });
 
-    it("keeps the pane request through row replacement and Settings unmount", () => {
+    it("keeps the pane request through row replacement and Settings unmount", async () => {
       mocks.automation = NOT_CREATED;
       const panel = renderUi(<SandboxesSettingsPanel />);
-      fireEvent.click(
-        within(unstarted()).getByRole("button", { name: "Open terminal" }),
-      );
+      await chooseInRowMenu("Automations", "Open terminal");
       const pending = useLandingPanelStore.getState().placeholder;
       mocks.automation = { available: true, sandbox: OPENED, pods: [] };
       mocks.sandboxes = [OPENED];
@@ -5658,20 +4954,23 @@ describe("<SandboxesSettingsPanel />", () => {
       return within(rowOf(id)).getByTestId("sandboxes-row-name").textContent;
     }
 
-    /** The pod row's More menu, or `null` when Rename stands alone. */
-    async function menuOf(
-      id: string,
-      label: string,
-    ): Promise<readonly string[] | null> {
-      const more = within(rowOf(id)).queryByRole("button", {
-        name: `More actions for ${label}`,
-      });
-      if (more === null) return null;
-      await userEvent.click(more);
-      return (await screen.findAllByRole("menuitem")).map(
-        (item) => item.textContent,
-      );
-    }
+    const LIFECYCLE_MENU = [
+      "Open terminal",
+      "—",
+      "Rename",
+      "Stop",
+      "—",
+      "Destroy",
+    ];
+    const WITHHELD_MENU = ["Open terminal", "—", "Rename"];
+    const RELEASED_MENU = [
+      "Open terminal",
+      "—",
+      "Rename",
+      "Start",
+      "—",
+      "Destroy",
+    ];
 
     it("labels each pod by its slot, keeping a gap's number", () => {
       mountTeam(
@@ -5725,11 +5024,7 @@ describe("<SandboxesSettingsPanel />", () => {
         MEMBER_READ,
         AUTHENTICATED_USER_FIXTURE_ID,
       );
-      expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
-        "Rename",
-        "Stop",
-        "Destroy",
-      ]);
+      expect(await menuOfRow("pod-a")).toEqual(LIFECYCLE_MENU);
     });
 
     it("withholds lifecycle actions while the list read has an error", async () => {
@@ -5740,12 +5035,7 @@ describe("<SandboxesSettingsPanel />", () => {
         MEMBER_READ,
         AUTHENTICATED_USER_FIXTURE_ID,
       );
-      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
-      expect(
-        within(rowOf("pod-a")).getByRole("button", {
-          name: "Rename Auto (Pod 1)",
-        }),
-      ).toBeTruthy();
+      expect(await menuOfRow("pod-a")).toEqual(WITHHELD_MENU);
     });
 
     function mountFailedPod(listFailed: boolean): void {
@@ -5762,28 +5052,24 @@ describe("<SandboxesSettingsPanel />", () => {
     it("withholds a team pod's setup failure and lifecycle actions while the list read has an error, keeping Rename", async () => {
       mountFailedPod(true);
 
-      expect(
-        within(rowOf("pod-a")).queryByText(
-          "Sandbox setup and Setup script did not apply.",
-        ),
-      ).toBeNull();
-      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
-      expect(
-        within(rowOf("pod-a")).getByRole("button", {
-          name: "Rename Auto (Pod 1)",
-        }),
-      ).toBeTruthy();
+      expect(stateOf("pod-a")).toBe("Awake");
+      expect(await menuOfRow("pod-a")).toEqual(WITHHELD_MENU);
     });
 
     it("shows a team pod's setup failure and its lifecycle menu when the list read answered", async () => {
       mountFailedPod(false);
 
-      expect(
-        within(rowOf("pod-a")).getByText(
-          "Sandbox setup and Setup script did not apply.",
-        ),
-      ).toBeTruthy();
-      expect(await menuOf("pod-a", "Auto (Pod 1)")).toContain("Rename");
+      expect(stateOf("pod-a")).toBe("Setup failed");
+      expect(nextOf("pod-a")).toBe("0 of 2 settings applied · SBX-0520");
+      expect(await menuOfRow("pod-a")).toEqual([
+        "Open terminal",
+        "Choose another host",
+        "—",
+        "Rename",
+        "Stop",
+        "—",
+        "Destroy",
+      ]);
     });
 
     it("keeps a pod's lifecycle actions withheld through a lifecycle answer for another sandbox until a real list read", async () => {
@@ -5820,46 +5106,36 @@ describe("<SandboxesSettingsPanel />", () => {
         MEMBER_READ,
         AUTHENTICATED_USER_FIXTURE_ID,
       );
-      const more = () =>
-        within(rowOf("pod-a")).queryByRole("button", {
-          name: "More actions for Auto (Pod 1)",
-        });
-      await waitFor(() => expect(more()).toBeTruthy());
+      await vi.waitFor(async () =>
+        expect(await menuOfRow("pod-a")).toEqual(LIFECYCLE_MENU),
+      );
 
       reads.mockResolvedValueOnce({ kind: "network-error", detail: "offline" });
       await act(() => page.queryClient.invalidateQueries({ queryKey }));
       await waitFor(() =>
         expect(page.queryClient.getQueryState(queryKey)?.status).toBe("error"),
       );
-      await waitFor(() => expect(more()).toBeNull());
+      expect(await menuOfRow("pod-a")).toEqual(WITHHELD_MENU);
       expect(reads).toHaveBeenCalledTimes(2);
 
       await recordSiblingDestroy(
         page.queryClient,
         queryKey,
         destroyedOther,
-        () => expect(more()).toBeNull(),
+        () => expect(stateOf("pod-a")).toBe("Awake"),
       );
       await waitFor(() =>
         expect(rowOf(other.id).getAttribute("data-state")).toBe("stopped"),
       );
-      expect(more()).toBeNull();
-      expect(
-        within(rowOf("pod-a")).getByRole("button", {
-          name: "Rename Auto (Pod 1)",
-        }),
-      ).toBeTruthy();
+      expect(await menuOfRow("pod-a")).toEqual(WITHHELD_MENU);
       expect(reads).toHaveBeenCalledTimes(2);
 
       reads.mockResolvedValue({ kind: "ok", response: { sandboxes: [pod] } });
       await act(() => page.queryClient.invalidateQueries({ queryKey }));
-      await waitFor(() => expect(more()).toBeTruthy());
       expectTiedListOutcome(page.queryClient, queryKey, "success");
-      expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
-        "Rename",
-        "Stop",
-        "Destroy",
-      ]);
+      await vi.waitFor(async () =>
+        expect(await menuOfRow("pod-a")).toEqual(LIFECYCLE_MENU),
+      );
     });
 
     it("withholds lifecycle actions when the membership read failed", async () => {
@@ -5869,12 +5145,7 @@ describe("<SandboxesSettingsPanel />", () => {
         { data: undefined, isPending: false, isError: true },
         AUTHENTICATED_USER_FIXTURE_ID,
       );
-      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
-      expect(
-        within(rowOf("pod-a")).getByRole("button", {
-          name: "Rename Auto (Pod 1)",
-        }),
-      ).toBeTruthy();
+      expect(await menuOfRow("pod-a")).toEqual(WITHHELD_MENU);
     });
 
     it("withholds lifecycle actions when a refetch failed after an earlier answer", async () => {
@@ -5884,7 +5155,7 @@ describe("<SandboxesSettingsPanel />", () => {
         { data: member("t-acme"), isPending: false, isError: true },
         AUTHENTICATED_USER_FIXTURE_ID,
       );
-      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
+      expect(await menuOfRow("pod-a")).toEqual(WITHHELD_MENU);
     });
 
     it("withholds lifecycle actions when the viewer's read does not name this team", async () => {
@@ -5894,7 +5165,7 @@ describe("<SandboxesSettingsPanel />", () => {
         { data: member("t-other"), isPending: false, isError: false },
         AUTHENTICATED_USER_FIXTURE_ID,
       );
-      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
+      expect(await menuOfRow("pod-a")).toEqual(WITHHELD_MENU);
     });
 
     it("warns of running shells in a released pod's Destroy while the host registry reports it awake", async () => {
@@ -5911,12 +5182,8 @@ describe("<SandboxesSettingsPanel />", () => {
         MEMBER_READ,
         AUTHENTICATED_USER_FIXTURE_ID,
       );
-      expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
-        "Rename",
-        "Start",
-        "Destroy",
-      ]);
-      await userEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+      expect(await menuOfRow("pod-a")).toEqual(RELEASED_MENU);
+      await chooseInRowMenu("Auto (Pod 1)", "Destroy");
       const dialog = await screen.findByRole("dialog");
       expect(dialog.textContent).toContain(
         "Destroying this pod ends any running shells.",
@@ -5947,12 +5214,8 @@ describe("<SandboxesSettingsPanel />", () => {
         MEMBER_READ,
         AUTHENTICATED_USER_FIXTURE_ID,
       );
-      expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
-        "Rename",
-        "Start",
-        "Destroy",
-      ]);
-      await userEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+      expect(await menuOfRow("pod-a")).toEqual(RELEASED_MENU);
+      await chooseInRowMenu("Auto (Pod 1)", "Destroy");
       return screen.findByRole("dialog");
     }
 
@@ -5981,12 +5244,7 @@ describe("<SandboxesSettingsPanel />", () => {
         MEMBER_READ,
         "someone-else",
       );
-      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
-      expect(
-        within(rowOf("pod-a")).getByRole("button", {
-          name: "Rename Auto (Pod 1)",
-        }),
-      ).toBeTruthy();
+      expect(await menuOfRow("pod-a")).toEqual(WITHHELD_MENU);
     });
   });
 });

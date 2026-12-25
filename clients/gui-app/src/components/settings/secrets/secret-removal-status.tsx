@@ -1,8 +1,15 @@
 import type { ReactNode } from "react";
-import type { EnvironmentSecretRemovalV12 } from "@traycer/protocol/host/environment-schemas";
-import { failedHostsText } from "@/components/settings/secrets/secret-removal-lines";
+import type { ListedSecretRemoval } from "@traycer-clients/shared/environment/configuration-secrets";
+import {
+  failedHostsText,
+  namedWaitingHosts,
+  removalHostCounts,
+  type RemovalTarget,
+} from "@/components/settings/secrets/secret-removal-lines";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+
+const UNNAMED_HOST = "your host";
 
 /**
  * A removal still under way, collapsed to one line on the secret's row. The
@@ -12,7 +19,7 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
  * couldn't delete its copy.
  */
 export function SecretRemovalStatus(props: {
-  readonly removal: EnvironmentSecretRemovalV12;
+  readonly removal: ListedSecretRemoval;
   /** A host's name by its id, for a target the removal names by id only. */
   readonly hostName: (hostId: string) => string;
   readonly pending: boolean;
@@ -21,7 +28,7 @@ export function SecretRemovalStatus(props: {
   const nameOf = (target: RemovalTarget) =>
     target.hostName ??
     (target.hostId === null ? null : props.hostName(target.hostId)) ??
-    "your host";
+    UNNAMED_HOST;
   const failed = failedHostsText(props.removal, nameOf);
   const retry = props.removal.outcome !== "destroyed";
   return (
@@ -57,22 +64,19 @@ export function SecretRemovalStatus(props: {
   );
 }
 
-type RemovalTarget = EnvironmentSecretRemovalV12["targets"][number];
-
 function removalRowLine(
-  removal: EnvironmentSecretRemovalV12,
+  removal: ListedSecretRemoval,
   nameOf: (target: RemovalTarget) => string,
   failed: string | null,
 ): string {
   if (failed !== null) return `Removing · no longer usable · ${failed}`;
-  const waiting = removal.targets.filter(
-    (target) => target.target === "host" && target.state === "requested",
-  );
-  if (waiting.length === 1) {
-    return `Removing · no longer usable · waiting for ${nameOf(waiting[0])} to delete its copy`;
+  const { waiting } = removalHostCounts(removal);
+  if (waiting === 1) {
+    const host = namedWaitingHosts(removal).at(0);
+    return `Removing · no longer usable · waiting for ${host === undefined ? UNNAMED_HOST : nameOf(host)} to delete its copy`;
   }
-  if (waiting.length > 1) {
-    return `Removing · no longer usable · waiting for ${waiting.length} hosts to delete their copies`;
+  if (waiting > 1) {
+    return `Removing · no longer usable · waiting for ${waiting} hosts to delete their copies`;
   }
   return "Removing · no longer usable";
 }

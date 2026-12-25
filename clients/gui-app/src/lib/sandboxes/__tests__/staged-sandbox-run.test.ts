@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
 import { HostRuntimeProvider, hostRpcRegistry } from "@/lib/host";
 import { createAppQueryClient } from "@/lib/query-client";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
@@ -18,6 +19,7 @@ import {
   readTerminalRequest,
   swapTerminalRequest,
 } from "@/lib/sandboxes/pending-stage-storage";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
   installFakeWebLocks,
   type FakeWebLocks,
@@ -72,6 +74,8 @@ import {
 import {
   composerSurfaceKey,
   landingDraftOwnSurfaceKey,
+  newBotSurfaceKey,
+  newConversationSurfaceKey,
   tabSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -105,6 +109,7 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
+  sandboxHostEntryFixture,
   sandboxOperationFixture,
   sandboxSummaryFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -124,6 +129,12 @@ import {
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import { markSentToSandbox } from "@/stores/host/in-use-sandboxes";
+import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
   created,
   DIALABLE,
@@ -4737,6 +4748,68 @@ describe("a setup draft's own stage once its draft is gone", () => {
     expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
   });
 
+  it.each([
+    [
+      "a bot another composer sent to it",
+      (): void => {
+        markSentToSandbox(NEW_HOST_ID);
+      },
+    ],
+    [
+      "a draft of a task held on it",
+      (): void => {
+        const drafts = useNewConversationModalStore.getState();
+        drafts.setContent("task-in-use", {
+          type: "doc",
+          content: [
+            { type: "paragraph", content: [{ type: "text", text: "hi" }] },
+          ],
+        });
+        drafts.setPlacedHost("task-in-use", {
+          hostId: NEW_HOST_ID,
+          chosenBy: "hold",
+        });
+      },
+    ],
+  ])(
+    "keeps the sandbox a create made when %s while it was being made, though the draft's tab closed",
+    async (_label, putInUse) => {
+      onTestFinished(() => {
+        resetHostConnectionRegistryForTest();
+        useNewConversationModalStore.getState().resetForTests();
+      });
+      installHostConnectionRegistrySource({
+        directory: {
+          findById: (hostId) =>
+            hostId === NEW_HOST_ID
+              ? sandboxHostEntryFixture(NEW_HOST_ID, "awake", false)
+              : null,
+          onDirectoryChanged: () => ({ dispose: () => undefined }),
+        },
+        leases: null,
+      });
+      const unmount = openSetupDraft(PERSONAL_NEW);
+      const { auth, deps } = harness(
+        {
+          createSandbox: () => {
+            closeDraftTab(unmount);
+            putInUse();
+            return created;
+          },
+          lists: [SETTINGS_FAILED],
+        },
+        true,
+      );
+      const removed = stageRemoved();
+
+      await runOwnStage(deps);
+      await removed;
+      await releaseStopsSettled(deps);
+
+      expect(auth.verbs).toEqual([]);
+    },
+  );
+
   it("stops the sandbox, removes the stage and refreshes what the line's Stop refreshes when the run stopped short while the draft was open and its tab closes after", async () => {
     const unmount = openSetupDraft(PERSONAL_NEW);
     const { auth, directory, refreshFleet, deps } = harness(
@@ -5089,6 +5162,7 @@ describe("a setup draft's own stage once its draft is gone", () => {
         ownerId: DRAFT_ID,
         claimsSend: true,
         chooseAnotherHostLabel: "Use This computer",
+        onChooseModel: undefined,
       });
       return createElement(
         "div",
@@ -5599,6 +5673,59 @@ describe("runStagedSandbox just after a wake", () => {
     expect(inWindow(refreshesAt)).toBeLessThanOrEqual(10_000 / 2_000);
   });
 
+  it.each([
+    { window: "visible", readMs: 0, reads: 107, pauses: [16, 82, 8] },
+    { window: "visible", readMs: 700, reads: 47, pauses: [11, 29, 6] },
+    { window: "hidden", readMs: 700, reads: 31, pauses: [11, 0, 19] },
+  ])(
+    "waits for settings of 60 s with $reads reads of $readMs ms in a $window window: every 500 ms until 45 s after awake, but only while it is seen",
+    async ({ window: shown, readMs, reads, pauses: expected }) => {
+      setDesktopWindowOnScreen(shown === "visible");
+      onTestFinished(() => setDesktopWindowOnScreen(true));
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const built = harness({ lists: [ready()] }, true);
+      const { auth, clock, deps } = built;
+      const list = auth.listSandboxes.bind(auth);
+      const listReads = vi
+        .spyOn(auth, "listSandboxes")
+        .mockImplementation(() => {
+          clock.now += readMs;
+          return list();
+        });
+      let settingsReads = 0;
+
+      const pauses = await pausesOfRun(
+        built,
+        {
+          ...deps,
+          readSettings: () => {
+            settingsReads += 1;
+            const { stepAt } = stageOf();
+            const applied = clock.now - (stepAt ?? clock.now) >= 60_000;
+            return Promise.resolve({
+              ...LEGACY_READY_SETTINGS,
+              receivedRevision: applied
+                ? LEGACY_READY_SETTINGS.receivedRevision
+                : null,
+            });
+          },
+        },
+        () => false,
+      );
+
+      const taken = (ms: number) => pauses.filter((pause) => pause.ms === ms);
+      expect(stageOf().phase).toBe("handoff");
+      expect(
+        [taken(250), taken(500), taken(2_000)].map((of) => of.length),
+      ).toEqual(expected);
+      expect(
+        taken(500).every((pause) => (pause.applyingFor ?? 0) < 45_000),
+      ).toBe(true);
+      expect(listReads).toHaveBeenCalledTimes(reads);
+      expect(settingsReads).toBe(reads);
+    },
+  );
+
   it("shares one list read and one 250 ms pause between two held messages for a sandbox", async () => {
     const built = harness({ lists: [unreported()] }, true);
     const { auth, clock, deps } = built;
@@ -5770,5 +5897,144 @@ describe("runStagedSandbox just after a wake", () => {
 
     expect(auth.listReads).toBe(reads);
     expect(held.calls).toHaveLength(1);
+  });
+});
+
+describe("handOff for a New bot dialog whose draft was moved", () => {
+  const TEXT_DOC = {
+    type: "doc" as const,
+    content: [
+      {
+        type: "paragraph" as const,
+        content: [{ type: "text" as const, text: "keep on picked host" }],
+      },
+    ],
+  };
+  const EMPTY_DOC = {
+    type: "doc" as const,
+    content: [{ type: "paragraph" as const }],
+  };
+
+  it.each([
+    {
+      holding: "text",
+      fill: (epicId: string) =>
+        useNewConversationModalStore.getState().setContent(epicId, TEXT_DOC),
+    },
+    {
+      holding: "only a model",
+      fill: (epicId: string) =>
+        useNewConversationModalStore
+          .getState()
+          .setSettings(epicId, PICKED_SETTINGS),
+    },
+  ])(
+    "keeps a draft with $holding on the computer a person picked while a New bot create ran, sets no pin, and clears the stage",
+    async ({ fill }) => {
+      const epicId = "epic-handoff-picked";
+      surfaceKey = newConversationSurfaceKey(epicId);
+      onTestFinished(() =>
+        useNewConversationModalStore.getState().resetForTests(),
+      );
+      const { deps } = harness(
+        {
+          createSandbox: () => {
+            fill(epicId);
+            useNewConversationModalStore.getState().setPlacedHost(epicId, {
+              hostId: "computer-a",
+              chosenBy: "person",
+            });
+            return created;
+          },
+        },
+        true,
+      );
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+
+      await run(false, deps);
+
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+          ?.placedHost,
+      ).toEqual({ hostId: "computer-a", chosenBy: "person" });
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[
+          newBotSurfaceKey(epicId)
+        ],
+      ).toBeUndefined();
+      expect(readStagedSandbox(surfaceKey)).toBeNull();
+    },
+  );
+
+  it("takes the sandbox as usual when the draft is empty even though its host was picked", async () => {
+    const epicId = "epic-handoff-empty";
+    surfaceKey = newConversationSurfaceKey(epicId);
+    onTestFinished(() =>
+      useNewConversationModalStore.getState().resetForTests(),
+    );
+    const { deps } = harness(
+      {
+        createSandbox: () => {
+          const drafts = useNewConversationModalStore.getState();
+          drafts.setContent(epicId, EMPTY_DOC);
+          drafts.setPlacedHost(epicId, {
+            hostId: "computer-a",
+            chosenBy: "person",
+          });
+          return created;
+        },
+      },
+      true,
+    );
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+
+    await run(false, deps);
+
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+        ?.placedHost,
+    ).toBeUndefined();
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[
+        newBotSurfaceKey(epicId)
+      ],
+    ).toBe(NEW_HOST_ID);
+    expect(readStagedSandbox(surfaceKey)?.phase).toBe("handoff");
+  });
+
+  it("takes the sandbox as usual when the draft's host was only held", async () => {
+    const epicId = "epic-handoff-held";
+    surfaceKey = newConversationSurfaceKey(epicId);
+    onTestFinished(() =>
+      useNewConversationModalStore.getState().resetForTests(),
+    );
+    const { deps } = harness(
+      {
+        createSandbox: () => {
+          const drafts = useNewConversationModalStore.getState();
+          drafts.setContent(epicId, TEXT_DOC);
+          drafts.setPlacedHost(epicId, {
+            hostId: "computer-a",
+            chosenBy: "hold",
+          });
+          return created;
+        },
+      },
+      true,
+    );
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+
+    await run(false, deps);
+
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+        ?.placedHost,
+    ).toBeUndefined();
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[
+        newBotSurfaceKey(epicId)
+      ],
+    ).toBe(NEW_HOST_ID);
+    expect(readStagedSandbox(surfaceKey)?.phase).toBe("handoff");
   });
 });

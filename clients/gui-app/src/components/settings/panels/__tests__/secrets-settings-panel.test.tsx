@@ -17,85 +17,36 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostClient: () => scopeOverrides.current.client,
 }));
 
-// What the host's handshake says about `environment.secrets.list`.
-const support = vi.hoisted((): { current: boolean | null } => ({
-  current: null,
-}));
-vi.mock("@/hooks/host/use-host-supports-method", () => ({
-  useHostMethodSupport: () => support.current,
-  useHostSupportsMethod: () => support.current === true,
-}));
-
-// What `environment.status` says about whose host this is.
-const statusRead = vi.hoisted(
-  (): { current: EnvironmentStatusResponse | null } => ({ current: null }),
-);
-vi.mock("@/hooks/environment/use-environment-reads", () => ({
-  useEnvironmentStatusRead: () => ({
-    supported: true,
-    data: statusRead.current,
-    isError: false,
-  }),
-}));
-
-// Update now's own reads. The request it makes is asserted with the real hook
-// in `secrets-settings-panel-local-pick.test.tsx`.
-vi.mock("@/hooks/host/use-older-host-update", () => ({
-  useOlderHostUpdate: () => ({
-    update: () => undefined,
-    stopWork: null,
-    pending: false,
-    writable: true,
-    remotePending: false,
-    failure: null,
-  }),
-}));
-vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
-  useReactiveLocalHostId: () => null,
-}));
-vi.mock("@/hooks/host/use-host-provisioning-progress", () => ({
-  useHostProvisioningProgress: () => null,
-}));
-
-// The page itself is `secrets-page.test.tsx`'s subject: here it is a marker
-// that the panel chose it.
+// The page itself is `secrets-page.test.tsx`'s subject: here it says only what
+// it calls the hosts it lists.
 vi.mock("@/components/settings/secrets/secrets-page", () => ({
-  SecretsPage: () => <div data-testid="secrets-page" />,
+  SecretsPage: (props: { readonly hostName: (hostId: string) => string }) => (
+    <div data-testid="secrets-page">
+      {props.hostName("host-a")}, {props.hostName("host-unlisted")}
+    </div>
+  ),
 }));
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { EnvironmentStatusResponse } from "@traycer/protocol/host/environment-schemas";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { SecretsSettingsPanel } from "@/components/settings/panels/secrets-settings-panel";
-import {
-  buildEnvironmentClient,
-  environmentStatusFixture,
-} from "@/lib/environment/__tests__/environment-test-support";
-import { TEAM_SECRETS_LINE } from "@/lib/sandboxes/secrets-page-copy";
+import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
 
 const HOST_ID = "host-a";
-const HOST_NAME = "Old laptop";
 
 afterEach(() => {
   cleanup();
   scopeOverrides.current = {};
-  support.current = null;
-  statusRead.current = null;
 });
 
-function renderPanel(options: {
-  readonly supported: boolean | null;
-  readonly status: EnvironmentStatusResponse | null;
-  readonly hasClient: boolean;
-}): void {
-  support.current = options.supported;
-  statusRead.current = options.status;
+function renderPanel(options: { readonly hasClient: boolean }): void {
+  const host = hostScopeOptionFixture({ hostId: HOST_ID, name: "Old laptop" });
   scopeOverrides.current = {
-    host: hostScopeOptionFixture({ hostId: HOST_ID, name: HOST_NAME }),
+    host,
+    hosts: [host],
     hostId: HOST_ID,
-    hostLabel: HOST_NAME,
     status: "ready",
     client: options.hasClient
       ? buildEnvironmentClient({ hostId: HOST_ID, handlers: {} }).client
@@ -109,94 +60,19 @@ function renderPanel(options: {
   );
 }
 
-describe("<SecretsSettingsPanel />", () => {
-  it("shows the page on a personal host that serves the secrets list", () => {
-    renderPanel({
-      supported: true,
-      status: environmentStatusFixture({ principal: { kind: "personal" } }),
-      hasClient: true,
-    });
+describe("<SecretsSettingsPanel /> on a computer that runs Personal", () => {
+  it("shows the page, with the listed hosts by name and any other as a sandbox", () => {
+    renderPanel({ hasClient: true });
 
-    expect(screen.getByTestId("secrets-page")).toBeTruthy();
-    expect(screen.queryByTestId("secrets-team-view")).toBeNull();
-    expect(screen.queryByTestId("secrets-update-host")).toBeNull();
-  });
-
-  it("shows the page while the host's principal is not yet read", () => {
-    renderPanel({ supported: true, status: null, hasClient: true });
-
-    expect(screen.getByTestId("secrets-page")).toBeTruthy();
-  });
-
-  it("shows the team line, and no page, on a team's host", () => {
-    renderPanel({
-      supported: true,
-      status: environmentStatusFixture({
-        principal: { kind: "team", teamName: "Acme" },
-      }),
-      hasClient: true,
-    });
-
-    expect(screen.getByTestId("secrets-team-view")).toBeTruthy();
-    expect(screen.getByTestId("secrets-team-line").textContent).toBe(
-      TEAM_SECRETS_LINE,
+    expect(screen.getByTestId("secrets-page").textContent).toBe(
+      "Old laptop, a sandbox",
     );
-    expect(screen.getByTestId("team-owned-line").textContent).toContain("Acme");
-    expect(screen.queryByTestId("secrets-page")).toBeNull();
-    expect(screen.queryByTestId("secrets-update-host")).toBeNull();
   });
 
-  it("shows the team line on a team's host that predates the page", () => {
-    renderPanel({
-      supported: false,
-      status: environmentStatusFixture({
-        principal: { kind: "team", teamName: "Acme" },
-      }),
-      hasClient: true,
-    });
+  it("shows the page loading while there is no client to read through", () => {
+    renderPanel({ hasClient: false });
 
-    expect(screen.getByTestId("secrets-team-view")).toBeTruthy();
-    expect(screen.queryByTestId("secrets-update-host")).toBeNull();
-  });
-
-  it("says the page is not on a host that predates it, with Update now", () => {
-    renderPanel({
-      supported: false,
-      status: environmentStatusFixture({ principal: { kind: "personal" } }),
-      hasClient: true,
-    });
-
-    const card = screen.getByTestId("secrets-update-host");
-    expect(within(card).getByText(`Not on ${HOST_NAME}`)).toBeTruthy();
-    expect(
-      within(card).getByText(`Update ${HOST_NAME} to use Secrets.`),
-    ).toBeTruthy();
-    expect(
-      within(card).getByRole("button", { name: "Update now" }),
-    ).toBeTruthy();
-    expect(screen.queryByTestId("secrets-page")).toBeNull();
-    expect(screen.queryByTestId("secrets-team-view")).toBeNull();
-  });
-
-  it("shows neither before the host's handshake says what it serves", () => {
-    renderPanel({
-      supported: null,
-      status: environmentStatusFixture({ principal: { kind: "personal" } }),
-      hasClient: true,
-    });
-
-    expect(screen.queryByTestId("secrets-page")).toBeNull();
-    expect(screen.queryByTestId("secrets-update-host")).toBeNull();
-    expect(screen.queryByTestId("secrets-team-view")).toBeNull();
-  });
-
-  it("does not show the page without a client to read through", () => {
-    renderPanel({
-      supported: true,
-      status: environmentStatusFixture({ principal: { kind: "personal" } }),
-      hasClient: false,
-    });
-
+    expect(screen.getByTestId("secrets-loading")).toBeTruthy();
     expect(screen.queryByTestId("secrets-page")).toBeNull();
   });
 });

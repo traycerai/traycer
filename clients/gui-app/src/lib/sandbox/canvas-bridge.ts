@@ -126,6 +126,15 @@ function coordinate(value: unknown): value is number {
     Math.abs(value) <= 10_000_000
   );
 }
+export interface CanvasPoint {
+  readonly x: number;
+  readonly y: number;
+}
+export function parseCanvasPoint(value: unknown): CanvasPoint | null {
+  return canvasRecord(value) && coordinate(value.x) && coordinate(value.y)
+    ? { x: value.x, y: value.y }
+    : null;
+}
 export function parseCanvasBox(value: unknown): CanvasBox | null {
   if (!canvasRecord(value)) return null;
   const { x, y, width, height } = value;

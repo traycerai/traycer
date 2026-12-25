@@ -1,4 +1,5 @@
 import { use, useCallback, useMemo, useState } from "react";
+import { chatFindNextStepsUnitId } from "@/components/chat/chat-find";
 import { withMemberAdded } from "@/lib/immutable-set";
 import type { TraycerNextStepOption } from "@/markdown/traycer-next-steps";
 import {
@@ -57,6 +58,7 @@ export function ReplyNextSteps(props: {
       actionHandler={props.actionHandler}
       onLockOption={markUsed}
       rowCorner={props.rowCorner}
+      findUnitId={chatFindNextStepsUnitId(props.blockId)}
     />
   );
 }

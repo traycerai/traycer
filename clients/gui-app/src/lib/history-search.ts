@@ -1,8 +1,8 @@
 import { z } from "zod";
 import {
-  taskKindSchema,
-  type TaskKind,
-} from "@traycer/protocol/host/epic/task-kind";
+  listedTaskKindSchema,
+  type ListedTaskKind,
+} from "@/lib/epics/listed-task-kind";
 import type {
   HistoryMatchMode,
   HistoryOwnershipScope,
@@ -114,7 +114,7 @@ export const historySearchParamsSchema = z.object({
   historyChatHosts: tolerantStringOrArraySchema(),
   historyChatHostMode: historyMatchModeSchema.optional().catch(undefined),
   historyOwnership: tolerantEnumOrArraySchema(historyOwnershipSchema),
-  historyKinds: tolerantEnumOrArraySchema(taskKindSchema),
+  historyKinds: tolerantEnumOrArraySchema(listedTaskKindSchema),
   historyLabels: tolerantStringOrArraySchema(),
   historyLabelMode: historyMatchModeSchema.optional().catch(undefined),
   historyEnvironments: tolerantStringOrArraySchema(),
@@ -122,7 +122,7 @@ export const historySearchParamsSchema = z.object({
 });
 
 export interface HistorySearchState {
-  readonly taskKinds?: ReadonlyArray<TaskKind>;
+  readonly taskKinds?: ReadonlyArray<ListedTaskKind>;
   readonly labelNames?: ReadonlyArray<string>;
   readonly labelMode?: HistoryMatchMode;
   readonly environmentIds?: ReadonlyArray<string>;
@@ -207,8 +207,55 @@ export function hasActiveHistoryFilters(search: HistorySearchState): boolean {
   );
 }
 
+/**
+ * How many filters "Clear filters" would turn off. All / Tasks / Factories is a
+ * view of History, not a filter, so `taskKinds` is not counted; neither is the
+ * search text nor the sort.
+ */
+export function clearableHistoryFilterCount(
+  search: HistorySearchState,
+): number {
+  return (
+    (search.labelNames?.length ?? 0) +
+    (search.environmentIds?.length ?? 0) +
+    search.ownershipScopes.length +
+    search.chatHosts.length +
+    search.repos.length +
+    search.workspaces.length
+  );
+}
+
+/** Turns every filter off and every Any / All back to Any; keeps the view, the search text and the sort. */
+export const CLEARED_HISTORY_FILTERS: HistorySearchPatch = {
+  labelNames: [],
+  labelMode: "any",
+  environmentIds: [],
+  ownershipScopes: [],
+  chatHosts: [],
+  chatHostMode: "any",
+  repos: [],
+  repoMode: "any",
+  workspaces: [],
+  workspaceMode: "any",
+};
+
+/**
+ * What typing `query` changes: emptying the box also drops a picked Relevance,
+ * which orders nothing without a search.
+ */
+export function historyQueryPatch(
+  search: HistorySearchState,
+  query: string,
+): HistorySearchPatch {
+  return query.trim().length === 0 &&
+    search.sortExplicit &&
+    search.sort === "relevance"
+    ? { query, sort: DEFAULT_SORT, sortExplicit: false }
+    : { query };
+}
+
 const persistedHistorySearchSchema = z.object({
-  taskKinds: tolerantEnumArraySchema(taskKindSchema),
+  taskKinds: tolerantEnumArraySchema(listedTaskKindSchema),
   labelNames: tolerantStringArraySchema(),
   labelMode: historyMatchModeSchema.optional().catch(undefined),
   environmentIds: tolerantStringArraySchema(),
@@ -379,9 +426,10 @@ export type HistorySearchParamKey =
   | "historyLabels"
   | "historyLabelMode"
   | "historyEnvironments"
-  // Retired filters, still cleared so an old link's value leaves the URL.
+  // Retired, still cleared so an old link's value leaves the URL.
   | "historyGroups"
   | "historyUngrouped"
+  | "historyScope"
   | "historyQuery"
   | "historyRepos"
   | "historyRepoMode"
@@ -410,6 +458,7 @@ export function clearHistorySearchParams<
     historyEnvironments: _historyEnvironments,
     historyGroups: _historyGroups,
     historyUngrouped: _historyUngrouped,
+    historyScope: _historyScope,
     historyQuery: _historyQuery,
     historyRepos: _historyRepos,
     historyRepoMode: _historyRepoMode,
@@ -438,8 +487,8 @@ function normalizeArray<T extends string>(
 }
 
 function normalizeTaskKinds(
-  value: TaskKind | readonly TaskKind[] | undefined,
-): ReadonlyArray<TaskKind> {
+  value: ListedTaskKind | readonly ListedTaskKind[] | undefined,
+): ReadonlyArray<ListedTaskKind> {
   return [...normalizeArray(value)].sort((left, right) =>
     left.localeCompare(right),
   );
