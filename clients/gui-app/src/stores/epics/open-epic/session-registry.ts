@@ -53,7 +53,6 @@ import { appLogger, describeLogError } from "@/lib/logger";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
 import { epicHoldsUnsavedDraft } from "@/lib/epics/epic-draft-guard";
-import { useSyncExternalStore } from "react";
 import {
   agentActivityPlaneAnswers,
   agentActivityPlaneCoversHost,
@@ -3651,21 +3650,3 @@ function readLiveTitle(handle: OpenEpicStoreHandle): string {
   const epic = state.epic;
   return typeof epic?.title === "string" ? epic.title : "";
 }
-
-/**
- * React-side hook that returns the current aggregated unsynced-edits map
- * from a registry. The snapshot reference is cached - if nothing has
- * changed (same entries and queue sizes), the prior reference is returned
- * so consumers subscribed via `useSyncExternalStore` do not re-render.
- */
-export function useRegistryUnsyncedEdits(
-  registry: OpenEpicSessionRegistry,
-): ReadonlyArray<UnsyncedEditsEntry> {
-  return useSyncExternalStore(
-    (listener) => registry.subscribe(listener),
-    () => registry.getUnsyncedEdits(),
-    () => EMPTY_UNSYNCED,
-  );
-}
-
-const EMPTY_UNSYNCED: ReadonlyArray<UnsyncedEditsEntry> = [];
