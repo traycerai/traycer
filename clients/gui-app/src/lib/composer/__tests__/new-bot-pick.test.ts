@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
+  capturedTaskPin,
   letGoOfStagedNewBotHost,
   pickNewBotHost,
 } from "@/lib/composer/new-bot-pick";
@@ -103,4 +104,84 @@ describe("letGoOfStagedNewBotHost", () => {
       ).toBeUndefined();
     },
   );
+});
+
+describe("capturedTaskPin", () => {
+  it("keeps a pin that moved to another host and back after capture", () => {
+    const pinKey = newBotSurfaceKey(EPIC);
+    const pins = useSurfaceHostSelectionStore.getState();
+    pins.setSelection(pinKey, "pc-a");
+
+    const release = capturedTaskPin(EPIC);
+    pins.setSelection(pinKey, OTHER_HOST);
+    pins.setSelection(pinKey, "pc-a");
+    release();
+
+    expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
+      "pc-a",
+    );
+  });
+
+  it("drops the pin when nothing changed after capture", () => {
+    const pinKey = newBotSurfaceKey(EPIC);
+    useSurfaceHostSelectionStore.getState().setSelection(pinKey, "pc-a");
+
+    const release = capturedTaskPin(EPIC);
+    release();
+
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[pinKey],
+    ).toBeUndefined();
+  });
+
+  it("shares one subscription across repeated captures until the pin changes", () => {
+    const pinKey = newBotSurfaceKey(EPIC);
+    const pins = useSurfaceHostSelectionStore.getState();
+    pins.setSelection(pinKey, "pc-a");
+
+    const subscribe = useSurfaceHostSelectionStore.subscribe;
+    let added = 0;
+    let ended = 0;
+    const spy = vi
+      .spyOn(useSurfaceHostSelectionStore, "subscribe")
+      .mockImplementation((listener) => {
+        added += 1;
+        const stop = subscribe(listener);
+        return () => {
+          ended += 1;
+          stop();
+        };
+      });
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+
+    capturedTaskPin(EPIC);
+    capturedTaskPin(EPIC);
+    capturedTaskPin(EPIC);
+
+    expect(added).toBe(1);
+    expect(ended).toBe(0);
+
+    pins.setSelection(pinKey, OTHER_HOST);
+
+    expect(ended).toBe(1);
+  });
+
+  it("keeps a re-picked same host when an earlier capture releases after it", () => {
+    const pinKey = newBotSurfaceKey(EPIC);
+    const pins = useSurfaceHostSelectionStore.getState();
+    pins.setSelection(pinKey, "pc-a");
+
+    const first = capturedTaskPin(EPIC);
+    const second = capturedTaskPin(EPIC);
+
+    first();
+    pins.setSelection(pinKey, "pc-a");
+    second();
+
+    expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
+      "pc-a",
+    );
+  });
 });

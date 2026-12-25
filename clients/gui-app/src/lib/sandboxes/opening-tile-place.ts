@@ -3,9 +3,11 @@ import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import {
   readOpeningSend,
   type OpeningSend,
+  useOpeningSendStore,
 } from "@/stores/sandboxes/opening-send-store";
 
 export interface OpeningTilePlace {
@@ -41,6 +43,19 @@ export function openingTilePlace(
       return { epicId, tabId, paneId: pane.id, instanceId, name: tile.name };
   }
   return null;
+}
+
+/** Whether a box for the task's next bot is still open: the dialog, or an ended chat's tile. */
+export function newBotBoxOpen(epicId: string): boolean {
+  const { request } = useNewConversationModalOpenStore.getState();
+  if (request?.epicId === epicId) return true;
+  return Object.values(useOpeningSendStore.getState().byChatId).some(
+    (opening) =>
+      opening.epicId === epicId &&
+      opening.ended !== null &&
+      opening.ended !== "returning" &&
+      openingTilePlace(opening) !== null,
+  );
 }
 
 /** Puts another chat, on its way or on its computer, where the opening tile stood. */
