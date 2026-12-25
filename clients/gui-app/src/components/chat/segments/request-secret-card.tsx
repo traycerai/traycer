@@ -21,7 +21,10 @@ import {
   outcomeLook,
   REQUEST_END_TARGET,
   REQUEST_PRIMARY_TARGET,
+  REQUEST_TARGET,
 } from "@/components/chat/segments/request-look";
+import type { SecretCardView } from "@/components/chat/segments/request-secret-policy";
+import { useSecretRequestAnswer } from "@/components/chat/segments/use-secret-request-answer";
 import {
   useRequestSession,
   type RequestSession,
@@ -29,6 +32,7 @@ import {
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import type { SecretEnvironment } from "@/hooks/environment/team/use-requested-secret";
 import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
 import { cn } from "@/lib/utils";
 
@@ -192,7 +196,7 @@ function SecretAsk(props: {
 
 /**
  * The open card. The field's value is this component's own state, so it is
- * gone once the request settles and the card folds; a save the host refused
+ * gone once the request settles and the card folds; a save that was refused
  * keeps it for another try.
  */
 function OpenSecretCard(props: {
@@ -203,62 +207,23 @@ function OpenSecretCard(props: {
 }): ReactNode {
   const { requestId, secret, session } = props;
   const [value, setValue] = useState("");
-  const [shown, setShown] = useState(false);
   const [pressed, setPressed] = useState<"save" | "skip" | null>(null);
-  const field = useRef<HTMLInputElement>(null);
   const live = session.live;
   const find = useCardFind(requestId);
   // Per card, not per request: two tiles can show the same request.
   const formId = useId();
-  const provide = (next: string | null): void => {
-    setPressed(next === null ? "skip" : "save");
-    session.provideRequestSecret(requestId, next);
-  };
-  const spinner = (press: "save" | "skip"): ReactNode =>
-    session.busy && pressed === press ? (
-      <AgentSpinningDots
-        className={undefined}
-        testId={undefined}
-        variant={undefined}
-      />
-    ) : null;
   const canAnswer = live !== null && session.isOwner && session.supported;
-  let footer: ReactNode = null;
-  if (live !== null && !session.isOwner) {
-    footer = (
-      <RequestWhy>
-        Only {session.ownerName ?? "the chat owner"} can answer this.
-      </RequestWhy>
-    );
-  } else if (canAnswer) {
-    footer = (
-      <>
-        <Button
-          type="submit"
-          form={formId}
-          size="sm"
-          variant="default"
-          className={REQUEST_PRIMARY_TARGET}
-          disabled={session.busy}
-        >
-          Save
-          {spinner("save")}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className={REQUEST_END_TARGET}
-          disabled={session.busy}
-          onClick={() => provide(null)}
-        >
-          Skip
-          {spinner("skip")}
-        </Button>
-      </>
-    );
-  }
-  return (
+  const answer = useSecretRequestAnswer({
+    requestId,
+    name: secret.name,
+    session,
+    enabled: canAnswer,
+  });
+  const { view } = answer;
+  const save = view.save;
+  const busy = session.busy || answer.saving;
+  const spinning = busy ? pressed : null;
+  const shell = (body: ReactNode, footer: ReactNode): ReactNode => (
     <RequestShell
       find={find}
       label="Secret request from the agent"
@@ -268,47 +233,195 @@ function OpenSecretCard(props: {
       footer={footer}
       settled={null}
     >
-      <SecretAsk requestId={props.requestId} secret={secret} />
-      {canAnswer ? (
-        <form
-          id={formId}
-          className="flex min-w-0 items-center gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (session.busy) return;
-            // Nothing to save yet: the field is where the value goes.
-            if (value.length === 0) {
-              field.current?.focus();
-              return;
-            }
-            provide(value);
-          }}
-        >
-          <Input
-            variant="inset"
-            ref={field}
-            type={shown ? "text" : "password"}
-            autoComplete="new-password"
-            spellCheck={false}
-            aria-label={`Value for ${secret.name}`}
-            placeholder="Value"
-            value={value}
-            disabled={session.busy}
-            onChange={(event) => setValue(event.currentTarget.value)}
-          />
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="ghost"
-            aria-label={shown ? "Hide value" : "Show value"}
-            aria-pressed={shown}
-            onClick={() => setShown(!shown)}
-          >
-            {shown ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
-          </Button>
-        </form>
-      ) : null}
-      {canAnswer ? <RequestWhy>Saved to Settings › Secrets.</RequestWhy> : null}
+      <SecretAsk requestId={requestId} secret={secret} />
+      {body}
     </RequestShell>
   );
+  if (answer.telling) {
+    return shell(
+      <div role="status">
+        <RequestWhy>
+          Saved. Telling the agent… <Spinner shown />
+        </RequestWhy>
+      </div>,
+      null,
+    );
+  }
+  if (!canAnswer) {
+    return shell(
+      null,
+      live !== null && !session.isOwner ? (
+        <RequestWhy>
+          Only {session.ownerName ?? "the chat owner"} can answer this.
+        </RequestWhy>
+      ) : null,
+    );
+  }
+  return shell(
+    <>
+      {save === null ? null : (
+        <SecretValueForm
+          formId={formId}
+          name={secret.name}
+          value={value}
+          onChange={setValue}
+          disabled={session.busy}
+          readOnly={answer.saving}
+          onSubmit={() => {
+            setPressed("save");
+            answer.save(save, value, () => setValue(""));
+          }}
+        />
+      )}
+      {answer.problem === null ? null : (
+        <p role="alert" className="text-ui-xs text-destructive">
+          {answer.problem}
+        </p>
+      )}
+      {view.lines.map((line) => (
+        <RequestWhy key={line}>{line}</RequestWhy>
+      ))}
+    </>,
+    <>
+      <SecretCardActions
+        view={view}
+        formId={formId}
+        disabled={session.busy}
+        saving={answer.saving}
+        spinning={spinning === "save"}
+        onKeep={answer.keep}
+        onRetry={answer.retry}
+      />
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        className={REQUEST_END_TARGET}
+        disabled={busy}
+        onClick={() => {
+          setPressed("skip");
+          session.provideRequestSecret(requestId, null);
+        }}
+      >
+        Skip
+        <Spinner shown={spinning === "skip"} />
+      </Button>
+    </>,
+  );
+}
+
+function SecretValueForm(props: {
+  readonly formId: string;
+  readonly name: string;
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+  readonly disabled: boolean;
+  /** A save is on its way: the field keeps the focus and takes no typing. */
+  readonly readOnly: boolean;
+  readonly onSubmit: () => void;
+}): ReactNode {
+  const { value, disabled, readOnly } = props;
+  const [shown, setShown] = useState(false);
+  const field = useRef<HTMLInputElement>(null);
+  return (
+    <form
+      id={props.formId}
+      className="flex min-w-0 items-center gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (disabled || readOnly) return;
+        // Nothing to save yet: the field is where the value goes.
+        if (value.length === 0) field.current?.focus();
+        else props.onSubmit();
+      }}
+    >
+      <Input
+        variant="inset"
+        ref={field}
+        type={shown ? "text" : "password"}
+        autoComplete="new-password"
+        spellCheck={false}
+        aria-label={`Value for ${props.name}`}
+        placeholder="Value"
+        value={value}
+        disabled={disabled}
+        readOnly={readOnly}
+        onChange={(event) => props.onChange(event.currentTarget.value)}
+      />
+      <Button
+        type="button"
+        size="icon-sm"
+        variant="ghost"
+        aria-label={shown ? "Hide value" : "Show value"}
+        aria-pressed={shown}
+        onClick={() => setShown(!shown)}
+      >
+        {shown ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
+      </Button>
+    </form>
+  );
+}
+
+/** The card's buttons but Skip: what the place it saves to allows. */
+function SecretCardActions(props: {
+  readonly view: SecretCardView;
+  readonly formId: string;
+  readonly disabled: boolean;
+  readonly saving: boolean;
+  /** The save button's own press is on its way. */
+  readonly spinning: boolean;
+  readonly onKeep: (environment: SecretEnvironment) => void;
+  readonly onRetry: () => void;
+}): ReactNode {
+  const { save, keep, checking, retry } = props.view;
+  return (
+    <>
+      {keep === null ? null : (
+        <Button
+          type="button"
+          size="sm"
+          variant="default"
+          className={REQUEST_PRIMARY_TARGET}
+          disabled={props.disabled || props.saving}
+          onClick={() => props.onKeep(keep)}
+        >
+          Keep the saved one
+        </Button>
+      )}
+      {save === null && !checking ? null : (
+        <Button
+          type="submit"
+          form={props.formId}
+          size="sm"
+          variant={keep === null ? "default" : "outline"}
+          className={keep === null ? REQUEST_PRIMARY_TARGET : REQUEST_TARGET}
+          disabled={props.disabled || props.saving || save === null}
+        >
+          {save?.kind === "replace" ? "Replace" : "Save"}
+          <Spinner shown={props.spinning || checking} />
+        </Button>
+      )}
+      {retry ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className={REQUEST_TARGET}
+          onClick={props.onRetry}
+        >
+          Retry
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
+function Spinner(props: { readonly shown: boolean }): ReactNode {
+  return props.shown ? (
+    <AgentSpinningDots
+      className={undefined}
+      testId={undefined}
+      variant={undefined}
+    />
+  ) : null;
 }

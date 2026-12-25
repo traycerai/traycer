@@ -133,7 +133,7 @@ function renderSandboxPages(world: World, preflight: () => void) {
     owner: null,
     timezone: "UTC",
     windowDays: 7,
-    page: { limit: 1, cursor: null },
+    page: { limit: 1, cursor: null, sortBy: "charge" },
     sandboxId: null,
   };
   return renderHook(
@@ -147,7 +147,10 @@ function renderSandboxPages(world: World, preflight: () => void) {
         client: world.requester,
         method: "host.usage.sandboxSummary",
         params,
-        pageRequest: (cursor) => ({ ...params, page: { limit: 1, cursor } }),
+        pageRequest: (cursor) => ({
+          ...params,
+          page: { limit: 1, cursor, sortBy: "charge" },
+        }),
         nextCursor: (page) => page.nextCursor,
         checkPage: () => undefined,
         select: (data) =>
