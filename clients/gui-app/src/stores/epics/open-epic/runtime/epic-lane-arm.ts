@@ -628,7 +628,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       : legacyStatusEpoch === cursor.authorityEpoch;
     if (!matchesStatus) {
       if (sources.taskSelectedState !== undefined) return false;
-      if (kind === "snapshot" || kind === "resumed") missedLead = true;
+      missedLead = true;
       forgetRecordsLead();
       return false;
     }
