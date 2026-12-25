@@ -185,7 +185,7 @@ async function createConnectorServer(
   }
   const serverId = saved.serverId;
   if (serverId === null) throw hostClientUnavailableError(SAVE_METHOD);
-  await handOver(action.environmentId);
+  handOver(action.environmentId);
   return { reason: null, sent: true };
 }
 
@@ -201,7 +201,7 @@ async function performConnectorAction(
       action.serverId,
       action.fence?.stamp ?? null,
     );
-    await handOver(action.environmentId);
+    handOver(action.environmentId);
     return {
       reason: null,
       sent: true,

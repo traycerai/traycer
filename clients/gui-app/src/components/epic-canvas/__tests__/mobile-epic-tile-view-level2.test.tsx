@@ -63,6 +63,7 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicLiveArtifactTitleGenerating: () => false,
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => true,
+  useEpicShown: () => true,
   useEpicHostTransportStatus: () => "open",
   useEpicTitle: () => "Release train",
 }));

@@ -646,7 +646,6 @@ function harness(options: Partial<HarnessOptions>): Harness {
     },
     handOver: () => {
       writes.push("hand-over");
-      return Promise.resolve();
     },
   };
   const press: ConnectorPress = {

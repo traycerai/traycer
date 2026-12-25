@@ -1,7 +1,12 @@
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type { RequestOfMethod } from "../host-transport/host-messenger";
 
-export type RpcSchedulingMode = "latest" | "fifo" | "join";
+/**
+ * `newest` sends each request at once in place of the one still out, whose
+ * callers get the newer answer: for a call whose answer covers every earlier
+ * one's.
+ */
+export type RpcSchedulingMode = "latest" | "fifo" | "join" | "newest";
 
 /**
  * Registry-declared scheduling behavior for unary host RPCs.
@@ -16,7 +21,7 @@ export interface RpcSchedulingPolicy<Registry extends VersionedRpcRegistry> {
   ): RpcSchedulingMode;
   /**
    * A latest-wins resource shared by different payloads. Omitted keeps the
-   * full canonical request identity. FIFO and join requests ignore this scope.
+   * full canonical request identity. The other modes ignore this scope.
    */
   latestScopeFor?<Method extends keyof Registry & string>(
     method: Method,

@@ -20,7 +20,6 @@ import {
   useSecretsWrite,
 } from "@/hooks/environment/use-environment-secrets-calls";
 import type { HostRpcRegistry } from "@/lib/host";
-import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
 import {
   failedWriteLine,
@@ -118,7 +117,7 @@ export function useSecretRemove() {
           "environment.secrets.versions",
         ]);
         if (environmentId !== null) {
-          void handOver(environmentId).catch(ignoreError);
+          handOver(environmentId);
         }
         return { outcome: "revoked" };
       }

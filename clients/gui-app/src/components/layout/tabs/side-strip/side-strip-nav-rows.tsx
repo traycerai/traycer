@@ -17,15 +17,27 @@ import {
 } from "./side-strip-tokens";
 
 /**
- * The strip's bell. In the phone shell's hidden sidebar it is drawn in the
- * header instead, beside the sidebar button, until the sidebar slides in over
- * it: one bell, so one center opens. Its place in the strip's row keeps a still
- * glyph meanwhile, which is what a finger pulling the sidebar out sees.
+ * The strip's bell. On the open Duo's rail it is drawn there, first, whatever
+ * the sidebar's state, and the strip's row keeps no place for it; its center
+ * opens toward the content. Otherwise, in the phone shell's hidden sidebar it
+ * is drawn in the header instead, beside the sidebar button, until the sidebar
+ * slides in over it: one bell, so one center opens. Its place in the strip's
+ * row keeps a still glyph meanwhile, which is what a finger pulling the
+ * sidebar out sees.
  */
 export function StripNotifications(): ReactNode {
   const slot = useMobileHeaderStore((state) => state.notificationSlot);
   const over = useMobileNavStore((state) => state.open);
   const admitted = useAuthStore((state) => admitsLocalPlane(state.status));
+  const railSlot = useMobileHeaderStore((state) => state.railNotificationSlot);
+  if (railSlot !== null) {
+    return createPortal(
+      <ColumnEdgeContext value="right">
+        <HeaderNotificationsBell />
+      </ColumnEdgeContext>,
+      railSlot,
+    );
+  }
   if (slot === null || over || !admitted) {
     // The center opens from the header's bell, not over the sidebar, so a tap
     // on this one puts the sidebar away as History's does.
