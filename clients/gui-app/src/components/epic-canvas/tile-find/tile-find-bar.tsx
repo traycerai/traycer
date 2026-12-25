@@ -36,6 +36,8 @@ const SEARCHING_LABEL_DELAY_MS = 150;
 interface TileFindBarProps {
   readonly tileInstanceId: string;
   readonly placement?: "overlay" | "row";
+  /** Where an overlaid bar starts; its usual place when left out. */
+  readonly top?: string;
 }
 
 function placementClass(placement: TileFindBarProps["placement"]): string {
@@ -229,7 +231,7 @@ export function TileFindBar(props: TileFindBarProps) {
         autoComplete="off"
         autoCorrect="off"
         spellCheck={false}
-        className="h-7 w-[min(42vw,14rem)] min-w-[8rem] px-1"
+        className="h-7 w-[min(42vw,14rem)] min-w-[6rem] grow basis-24 px-1"
         variant="bare"
       />
       {!replaceEnabled ? statusLabel : null}
@@ -290,6 +292,7 @@ export function TileFindBar(props: TileFindBarProps) {
         placementClass(props.placement),
         replaceEnabled ? "items-start" : "flex-wrap items-center",
       )}
+      style={{ top: props.top }}
       aria-label="Find in tile"
     >
       {replaceEnabled ? (

@@ -605,6 +605,8 @@ function CommentEntry(props: CommentEntryProps) {
     onSubmitEdit,
     onDelete,
   } = props;
+  const editBox = useRef<CommentComposerHandle | null>(null);
+  const editChosen = useRef(false);
 
   const isCommentAuthor =
     currentUserId !== null && currentUserId === comment.author.userId;
@@ -645,8 +647,26 @@ function CommentEntry(props: CommentEntryProps) {
                 <MoreHorizontal className="size-4" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" container={fullscreenContainer}>
-              <DropdownMenuItem onSelect={onStartEdit}>Edit</DropdownMenuItem>
+            <DropdownMenuContent
+              align="end"
+              container={fullscreenContainer}
+              // The closing menu gives the focus to its button, which would
+              // take it from an edit box that had it already.
+              onCloseAutoFocus={(event) => {
+                if (!editChosen.current) return;
+                editChosen.current = false;
+                event.preventDefault();
+                editBox.current?.focusEnd();
+              }}
+            >
+              <DropdownMenuItem
+                onSelect={() => {
+                  editChosen.current = true;
+                  onStartEdit();
+                }}
+              >
+                Edit
+              </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onSelect={onDelete}>
                 Delete
@@ -657,6 +677,7 @@ function CommentEntry(props: CommentEntryProps) {
       </header>
       {isEditing ? (
         <CommentComposer
+          ref={editBox}
           epicId={epicId}
           hostClient={hostClient}
           initialContent={comment.content}

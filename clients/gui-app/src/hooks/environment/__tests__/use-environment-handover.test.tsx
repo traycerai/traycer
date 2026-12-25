@@ -113,15 +113,15 @@ describe("environment hand-over", () => {
     expect(f.toast).not.toHaveBeenCalled();
   });
   it("does not hand over a read", async () => {
-    f.transport.mockResolvedValue({ status: 200, text: '{"items":[]}' });
+    f.transport.mockResolvedValue({ status: 200, text: '{"revision":"3"}' });
     const { result } = renderHook(() => useOperation(), {
       wrapper,
     });
     expect(
-      await result.current()("environment.configuration.items", {
+      await result.current()("environment.configuration.revision", {
         environmentId: "env-1",
       }),
-    ).toEqual({ items: [] });
+    ).toEqual({ revision: "3" });
     expect(f.scoped).not.toHaveBeenCalled();
   });
   it("hands over a refused write and preserves its answer", async () => {

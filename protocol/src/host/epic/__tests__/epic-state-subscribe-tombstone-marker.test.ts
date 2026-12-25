@@ -56,7 +56,6 @@ function bornObjectEntry(kind: (typeof MARKDOWN_KINDS)[number]) {
     layout: "folder",
     relativePath: `docs/art-${kind}`,
     artifactRoomId: "artifact-room-0",
-    assignee: "user-1",
     status: 2,
     markdownBody: "object",
   };
@@ -233,7 +232,7 @@ describe("epic.state.subscribe drops a rich tombstone's content pointer and plac
 function markdownHead(kind: (typeof MARKDOWN_KINDS)[number]) {
   const scalars =
     kind === "ticket" || kind === "story"
-      ? { kind, title: `Title ${kind}`, assignee: "user-1", status: 2 }
+      ? { kind, title: `Title ${kind}`, status: 2 }
       : { kind, title: `Title ${kind}` };
   return {
     files: {
@@ -247,6 +246,29 @@ function markdownHead(kind: (typeof MARKDOWN_KINDS)[number]) {
       },
     },
     capturedAt: 1000,
+  };
+}
+
+/** A live entry of 1.6 and older, which names an assignee on a ticket or story. */
+function olderLiveMarkdownEntry(kind: (typeof MARKDOWN_KINDS)[number]) {
+  const entry = liveMarkdownEntry(kind);
+  if (kind !== "ticket" && kind !== "story") return entry;
+  const file = entry.head.files[MARKDOWN_REVISION_HEAD_PATH];
+  return {
+    ...entry,
+    assignee: "user-1",
+    head: {
+      ...entry.head,
+      files: {
+        [MARKDOWN_REVISION_HEAD_PATH]: {
+          ...file,
+          [MARKDOWN_REVISION_HEAD_SCALARS_FIELD]: {
+            ...file[MARKDOWN_REVISION_HEAD_SCALARS_FIELD],
+            assignee: "user-1",
+          },
+        },
+      },
+    },
   };
 }
 
@@ -277,9 +299,7 @@ function liveMarkdownEntry(kind: (typeof MARKDOWN_KINDS)[number]) {
     layout: "folder" as const,
     relativePath: `docs/live-${kind}`,
     artifactRoomId: "artifact-room-0",
-    ...(kind === "ticket" || kind === "story"
-      ? { assignee: "user-1", status: 2 }
-      : {}),
+    ...(kind === "ticket" || kind === "story" ? { status: 2 } : {}),
     head: markdownHead(kind),
     markdownBody: "object" as const,
     revision: REVISION,
@@ -342,10 +362,26 @@ const PRE_MARKDOWN_OBJECT_FRAME_SCHEMAS = [
 ];
 
 const MARKDOWN_OBJECT_FRAME_SCHEMAS = [
-  { minor: "1.6", schema: epicStateSubscribeServerFrameSchemaV16 },
-  { minor: "1.7", schema: epicStateSubscribeServerFrameSchemaV17 },
-  { minor: "1.8", schema: epicStateSubscribeServerFrameSchemaV18 },
-  { minor: "1.9", schema: epicStateSubscribeServerFrameSchemaV19 },
+  {
+    minor: "1.6",
+    schema: epicStateSubscribeServerFrameSchemaV16,
+    entry: olderLiveMarkdownEntry,
+  },
+  {
+    minor: "1.7",
+    schema: epicStateSubscribeServerFrameSchemaV17,
+    entry: liveMarkdownEntry,
+  },
+  {
+    minor: "1.8",
+    schema: epicStateSubscribeServerFrameSchemaV18,
+    entry: liveMarkdownEntry,
+  },
+  {
+    minor: "1.9",
+    schema: epicStateSubscribeServerFrameSchemaV19,
+    entry: liveMarkdownEntry,
+  },
 ];
 
 // html and canvas kinds did not exist on the wire before 1.3
@@ -365,10 +401,11 @@ const STRIP_CASES = PRE_MARKDOWN_OBJECT_FRAME_SCHEMAS.flatMap(
 );
 
 const RETAIN_CASES = MARKDOWN_OBJECT_FRAME_SCHEMAS.flatMap(
-  ({ minor, schema }) =>
+  ({ minor, schema, entry }) =>
     (["snapshot", "delta"] as const).map((frame) => ({
       minor,
       schema,
+      entry,
       frame,
     })),
 );
@@ -393,7 +430,9 @@ describe("epic.state.subscribe strips a live markdown entry's head and born-obje
   it.each(STRIP_CASES)(
     "@$minor $frame frame strips head and markdownBody from every live markdown kind",
     ({ schema, frame }) => {
-      const records = MARKDOWN_KINDS.map((kind) => liveMarkdownEntry(kind));
+      const records = MARKDOWN_KINDS.map((kind) =>
+        olderLiveMarkdownEntry(kind),
+      );
       const parsed = schema.parse(
         frame === "snapshot"
           ? liveSnapshotFrame(records)
@@ -411,8 +450,8 @@ describe("epic.state.subscribe strips a live markdown entry's head and born-obje
 
   it.each(RETAIN_CASES)(
     "@$minor $frame frame retains head and markdownBody for every live markdown kind",
-    ({ schema, frame }) => {
-      const records = MARKDOWN_KINDS.map((kind) => liveMarkdownEntry(kind));
+    ({ schema, entry, frame }) => {
+      const records = MARKDOWN_KINDS.map((kind) => entry(kind));
       const parsed = schema.parse(
         frame === "snapshot"
           ? liveSnapshotFrame(records)
@@ -440,60 +479,59 @@ describe("epic.state.subscribe strips a live markdown entry's head and born-obje
   );
 });
 
-describe("epic.state.subscribe accepts a ticket or story row without an assignee from 1.7", () => {
+describe("epic.state.subscribe has no assignee on a ticket or story from 1.7", () => {
   const cases = (["ticket", "story"] as const).flatMap((kind) =>
     (["snapshot", "delta"] as const).map((frame) => ({ kind, frame })),
   );
-
-  it.each(cases)("$kind in a $frame frame", ({ kind, frame }) => {
-    // No head: its scalars are pinned per minor too, with their own case below.
-    const { head: _head, ...assigned } = liveMarkdownEntry(kind);
-    const { assignee: _assignee, ...unassigned } = assigned;
-    const framed = (row: object) =>
-      frame === "snapshot" ? liveSnapshotFrame([row]) : liveDeltaFrame([row]);
-
-    const [row] = artifactRecordsOf(
-      epicStateSubscribeServerFrameSchemaV17.parse(framed(unassigned)),
-    );
-
-    expect(row).not.toHaveProperty("assignee");
-    for (const schema of [
-      epicStateSubscribeServerFrameSchemaV15,
-      epicStateSubscribeServerFrameSchemaV16,
-    ]) {
-      expect(schema.safeParse(framed(assigned)).success).toBe(true);
-      expect(schema.safeParse(framed(unassigned)).success).toBe(false);
-    }
-  });
+  const framed = (frame: "snapshot" | "delta", row: object) =>
+    frame === "snapshot" ? liveSnapshotFrame([row]) : liveDeltaFrame([row]);
 
   it.each(cases)(
-    "$kind in a $frame frame whose head's scalars hold none",
+    "a $frame frame that names somebody on a $kind and in its head holds neither",
     ({ kind, frame }) => {
-      const entry = liveMarkdownEntry(kind);
+      const [row] = artifactRecordsOf(
+        epicStateSubscribeServerFrameSchemaV17.parse(
+          framed(frame, olderLiveMarkdownEntry(kind)),
+        ),
+      );
+
+      expect(row).not.toHaveProperty("assignee");
+      expect(row).toHaveProperty("head", liveMarkdownEntry(kind).head);
+    },
+  );
+
+  it.each(cases)(
+    "1.5 and 1.6 require one on a $kind in a $frame frame",
+    ({ kind, frame }) => {
+      // No head: 1.6 pins its scalars too, with their own case below.
+      const { head: _olderHead, ...named } = olderLiveMarkdownEntry(kind);
+      const { head: _head, ...unnamed } = liveMarkdownEntry(kind);
+
+      for (const schema of [
+        epicStateSubscribeServerFrameSchemaV15,
+        epicStateSubscribeServerFrameSchemaV16,
+      ]) {
+        expect(schema.safeParse(framed(frame, named)).success).toBe(true);
+        expect(schema.safeParse(framed(frame, unnamed)).success).toBe(false);
+      }
+    },
+  );
+
+  it.each(cases)(
+    "1.6 requires one in the head of a $kind in a $frame frame",
+    ({ kind, frame }) => {
       const row = {
-        ...entry,
-        head: {
-          ...entry.head,
-          files: {
-            [MARKDOWN_REVISION_HEAD_PATH]: {
-              ...entry.head.files[MARKDOWN_REVISION_HEAD_PATH],
-              [MARKDOWN_REVISION_HEAD_SCALARS_FIELD]: {
-                kind,
-                title: entry.title,
-                status: 2,
-              },
-            },
-          },
-        },
+        ...olderLiveMarkdownEntry(kind),
+        head: liveMarkdownEntry(kind).head,
       };
-      const framed =
-        frame === "snapshot" ? liveSnapshotFrame([row]) : liveDeltaFrame([row]);
 
       expect(
-        epicStateSubscribeServerFrameSchemaV17.safeParse(framed).success,
+        epicStateSubscribeServerFrameSchemaV17.safeParse(framed(frame, row))
+          .success,
       ).toBe(true);
       expect(
-        epicStateSubscribeServerFrameSchemaV16.safeParse(framed).success,
+        epicStateSubscribeServerFrameSchemaV16.safeParse(framed(frame, row))
+          .success,
       ).toBe(false);
     },
   );

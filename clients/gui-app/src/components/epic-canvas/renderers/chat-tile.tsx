@@ -498,6 +498,10 @@ import {
   useRemoteSessionPollReadiness,
   type HostReachability,
 } from "@/hooks/agent/use-host-reachability";
+import {
+  useUnrecordedChat,
+  type StatedChat,
+} from "@/hooks/chats/use-unrecorded-chat";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { useHostLease } from "@/hooks/host/use-host-lease";
@@ -895,6 +899,12 @@ interface ChatTileProps {
 interface ChatTileSessionViewProps {
   readonly titleOwner?: ChatTitleOwner;
   readonly cloudChat?: CloudChatSummaryV13;
+  /** What a live chat with no record in the task is, as {@link useUnrecordedChat} says. */
+  readonly statedChat?: StatedChat;
+  /** {@link statedChat} is on its way: which view to draw is not known yet. */
+  readonly statedChatAwaited?: boolean;
+  /** The transcript was on screen before {@link statedChat} was known. */
+  readonly drawnBeforeStated?: boolean;
   readonly onRetryPublishedRead?: () => void;
   readonly ownerHostId?: string;
   /** The person whose chat a published copy is, as its tile names them. */
@@ -1958,6 +1968,14 @@ function LiveChatTile(props: ChatTileProps) {
     composing: useComposedWordHolds(composition.composing),
     arrival,
   });
+  const unrecordedChat = useUnrecordedChat({
+    epicId,
+    chatId: node.id,
+    hostId: tabHostId,
+    ownerUserId: routingOwnerUserId ?? snapshotOwnerUserId ?? undefined,
+    record: chatRecord,
+    snapshotLoaded,
+  });
   const onSandbox = useSandboxHostListed(tabHostId);
   // The session this tile acquired, for the transcript's own readers of it.
   const tileSession = useMemo<ChatTileSessionValue | null>(
@@ -2232,6 +2250,9 @@ function LiveChatTile(props: ChatTileProps) {
                       <ChatTileCompositionContext value={composition}>
                         <ChatTileSessionView
                           titleOwner={titleOwner}
+                          statedChat={unrecordedChat.stated}
+                          statedChatAwaited={unrecordedChat.awaited}
+                          drawnBeforeStated={unrecordedChat.drawnBefore}
                           handle={handle}
                           node={node}
                           viewTabId={viewTabId}
@@ -2903,22 +2924,29 @@ export function ChatTileSessionView(props: ChatTileSessionViewProps) {
     props.handle.store,
     (s) => s.retirementHold?.kind === "previous_run",
   );
+  const statedChat = props.cloudChat ?? props.statedChat;
   const cloudHistoryContext =
     useMemo((): PublishedCloudChatHistoryInfo | null => {
       if (
-        props.cloudChat === undefined &&
+        statedChat === undefined &&
         props.onRetryPublishedRead === undefined
       ) {
         return null;
       }
       return {
         chatId: props.node.id,
-        chatKind: props.cloudChat?.chatKind,
-        threadOf: props.cloudChat?.threadOf,
-        oldHistory: props.cloudChat?.oldHistory,
+        chatKind: statedChat?.chatKind,
+        threadOf: statedChat?.threadOf,
+        oldHistory: statedChat?.oldHistory,
+        drawnBefore: props.drawnBeforeStated,
         restartRead: props.onRetryPublishedRead,
       };
-    }, [props.cloudChat, props.node.id, props.onRetryPublishedRead]);
+    }, [
+      statedChat,
+      props.drawnBeforeStated,
+      props.node.id,
+      props.onRetryPublishedRead,
+    ]);
   return (
     <ChatSessionHandleContext value={props.handle}>
       <PublishedCloudChatHistoryContext value={cloudHistoryContext}>
@@ -8300,6 +8328,7 @@ function useChatTileSessionViewModel(
     courierChat,
     transcriptLoaded:
       transcript.snapshotLoaded &&
+      props.statedChatAwaited !== true &&
       (isCopy || chatHostId !== laneHostId || !viewPending),
     drawsOpening,
     droppedChatBox: droppedChatBoxOf({

@@ -187,6 +187,13 @@ function mountOverlay(options: {
   };
 }
 
+/** The dim around the message, which a click outside it lands on. */
+function dimPath(): SVGPathElement {
+  const path = screen.getByTestId("courier-focus-dim").querySelector("path");
+  if (path === null) throw new Error("the dim has no path");
+  return path;
+}
+
 afterEach(() => {
   cleanup();
   for (const bubble of mountedBubbles.splice(0)) {
@@ -330,16 +337,18 @@ describe("CourierFocusOverlay", () => {
     expect(onDismiss).toHaveBeenCalledExactlyOnceWith("escape");
   });
 
-  it("calls onDismiss with outside when the dim path is clicked", () => {
+  it("calls onDismiss with outside for a click on the dim only if the press began there", () => {
     const { onDismiss } = mountOverlay({
       rect: VISIBLE_RECT,
       includeReactions: true,
     });
 
-    const path = screen.getByTestId("courier-focus-dim").querySelector("path");
-    expect(path).not.toBeNull();
-    if (path !== null) fireEvent.click(path);
+    // The end of a double tap, whose press came before the dim did.
+    fireEvent.click(dimPath());
+    expect(onDismiss).not.toHaveBeenCalled();
 
+    fireEvent.pointerDown(dimPath());
+    fireEvent.click(dimPath());
     expect(onDismiss).toHaveBeenCalledExactlyOnceWith("outside");
   });
 
@@ -442,8 +451,8 @@ describe("CourierFocusOverlay", () => {
       includeReactions: true,
     });
     rerenderOverlay({ closing: true });
-    const path = screen.getByTestId("courier-focus-dim").querySelector("path");
-    if (path !== null) fireEvent.click(path);
+    fireEvent.pointerDown(dimPath());
+    fireEvent.click(dimPath());
     expect(onDismiss).not.toHaveBeenCalled();
   });
 

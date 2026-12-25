@@ -523,10 +523,10 @@ export const epicDeletedArtifactRecordSchemaPreCancelled = lazySchema(() =>
  * shipped it on `epic.state.subscribe@1.0`, hand-frozen.
  *
  * The live tombstone grew the artifact's metadata (`folderName`, `parentId`,
- * `createdAt`, `createdManually`, `assignee`, and a nullish `status` on every
- * kind) so a deleted artifact can be revived with what it had. A released
- * `@1.0` peer's schema neither carries those keys nor tolerates `status`
- * missing on a ticket or story, so the `@1.0` line stays bound to THIS copy
+ * `createdAt`, `createdManually`, and a nullish `status` on every kind) so a
+ * deleted artifact can be revived with what it had. A released `@1.0` peer's
+ * schema neither carries those keys nor tolerates `status` missing on a ticket
+ * or story, so the `@1.0` line stays bound to THIS copy
  * and `@1.1` below takes the live union. Written out in full rather than
  * derived from the live persistence schemas on purpose: a frozen copy that
  * reads a live sub-schema freezes nothing (`.omit()`/`.extend()` off

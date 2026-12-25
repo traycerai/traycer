@@ -32,7 +32,7 @@ export function MentionMenuItem(props: MentionMenuItemProps) {
   const { entry } = props;
   const trailing = entry.detail || entry.description;
   return (
-    <div className="flex min-w-0 items-center gap-2 px-1 py-0.5">
+    <div className="flex min-w-0 flex-1 items-center gap-2 px-1 py-0.5">
       <span className="shrink-0">{entry.icon}</span>
       {entry.labelPrefix === null ? null : (
         // Never shrinks: this is the row's identity (`#4917`), and a truncated

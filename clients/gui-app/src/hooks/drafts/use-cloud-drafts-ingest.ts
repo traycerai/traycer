@@ -48,6 +48,7 @@ import {
   waitCloudDraftTurn,
 } from "@/lib/drafts/cloud-draft-read-admission";
 import { useCloudDraftsDirectory } from "./use-cloud-drafts-directory";
+import { useDraftPlacePeer } from "./use-draft-place-peer";
 import {
   MAX_CLOUD_DRAFT_HEAD_READS,
   queueCloudDraftHeadRead,
@@ -83,12 +84,31 @@ function guardMaySkip(summary: CloudChatSummary): boolean {
 const MAX_HEAD_READ_ATTEMPTS = 3;
 const HEAD_READ_RETRY_BASE_MS = 2_000;
 
-/** Read published drafts owned by other hosts. */
+function reserveListedHeads(
+  chats: ReadonlyArray<CloudChatSummary>,
+  listedAtSeq: number,
+): void {
+  for (const summary of chats) {
+    if (summary.headSha256 === null) continue;
+    reserveCloudDraftSweepFence(
+      summary.identity.chatId,
+      summary.ownerHostId,
+      listedAtSeq,
+    );
+  }
+}
+
+/**
+ * Read published drafts owned by hosts other than `hostId`, through it on
+ * `computerClient`, or through the pool while its drafts are kept in the cloud.
+ * The images of a head are then the pool's to read, too.
+ */
 export function useCloudDraftsIngest(
-  client: HostClient<HostRpcRegistry> | null,
+  computerClient: HostClient<HostRpcRegistry> | null,
   hostId: string | null,
 ): void {
-  const directory = useCloudDraftsDirectory(client, hostId);
+  const { peerHostId, client } = useDraftPlacePeer(hostId, computerClient);
+  const directory = useCloudDraftsDirectory(client, hostId, peerHostId);
   const accountLifetime = useSyncExternalStore(
     subscribeDraftMirrorSessions,
     readDesktopDraftMirrorAccountLifetime,
@@ -117,6 +137,7 @@ export function useCloudDraftsIngest(
       !directory.visible ||
       client === null ||
       hostId === null ||
+      peerHostId === null ||
       accountLifetime !== readDesktopDraftMirrorAccountLifetime()
     )
       return;
@@ -201,15 +222,7 @@ export function useCloudDraftsIngest(
     // Stamped at this directory's dispatch position, not at the walk: a walk
     // of a cached snapshot can run after a newer request left, and a stamp
     // taken now would outrank that response's absence.
-    const listedAtSeq = snapshotIngestSeq();
-    for (const summary of directory.chats) {
-      if (summary.headSha256 === null) continue;
-      reserveCloudDraftSweepFence(
-        summary.identity.chatId,
-        summary.ownerHostId,
-        listedAtSeq,
-      );
-    }
+    reserveListedHeads(directory.chats, snapshotIngestSeq());
     if (directory.settled && landingRetirementsReady) {
       // Every listed row, keyed by id with the owners it is listed under:
       // cloud ids are host-minted, so absence is judged per (id, owner).
@@ -259,7 +272,7 @@ export function useCloudDraftsIngest(
       // host's directory cached at the head, and a later head of the row
       // that settles with images on another host must register this host as
       // a source for them, as it does a host that merely listed the row.
-      noteCloudDraftHeadHost(summary, hostId);
+      noteCloudDraftHeadHost(summary, peerHostId);
       const settle = (): void => {
         unsettledKeys.delete(key);
       };
@@ -363,8 +376,8 @@ export function useCloudDraftsIngest(
         // continuation, so this starts before that continuation yields.
         try {
           await ingestCloudDraftSummary({
-            hostId,
-            ...(hostId === POOL_HOST_ID ? { poolClient: client } : {}),
+            hostId: peerHostId,
+            ...(peerHostId === POOL_HOST_ID ? { poolClient: client } : {}),
             summary,
             document,
             ...readAdmission,
@@ -467,7 +480,7 @@ export function useCloudDraftsIngest(
         // host already ingested), and is remembered on the row so a stash
         // entry's conversion can ask it for the bytes the reading host
         // misses.
-        noteCloudDraftHeadHost(summary, hostId);
+        noteCloudDraftHeadHost(summary, peerHostId);
         continue;
       }
       startRead(summary);
@@ -550,6 +563,7 @@ export function useCloudDraftsIngest(
     directory.settled,
     directory.visible,
     hostId,
+    peerHostId,
     landingRetirementsReady,
     snapshotIngestSeq,
   ]);
