@@ -162,6 +162,15 @@ interface SettledWebhookWrite {
   readonly listed: (webhooks: WebhookList) => WebhookList;
 }
 
+function isNewerInstant(
+  candidate: string | null,
+  current: string | null,
+): boolean {
+  if (candidate === null) return false;
+  if (current === null) return true;
+  return Date.parse(candidate) > Date.parse(current);
+}
+
 async function sendWebhookWrite(
   pressed: PressedWebhookWrite,
   write: BotWebhookWrite,
@@ -192,18 +201,35 @@ async function sendWebhookWrite(
     };
   }
   const { webhook } = answer;
+  if (answer.op === "webhooks.test") {
+    return {
+      webhook,
+      listed: (webhooks) =>
+        webhooks.map((entry) =>
+          entry.bindingId === webhook.bindingId &&
+          isNewerInstant(webhook.lastTest, entry.lastTest)
+            ? { ...entry, lastTest: webhook.lastTest }
+            : entry,
+        ),
+    };
+  }
+  if (answer.op === "webhooks.create") {
+    return {
+      webhook,
+      listed: (webhooks) =>
+        webhooks.some((entry) => entry.bindingId === webhook.bindingId)
+          ? webhooks.map((entry) =>
+              entry.bindingId === webhook.bindingId ? webhook : entry,
+            )
+          : [...webhooks, webhook],
+    };
+  }
   return {
     webhook,
     listed: (webhooks) =>
-      webhooks.some((entry) => entry.bindingId === webhook.bindingId)
-        ? webhooks.map((entry) =>
-            // A Test's answer may be older than a write made meanwhile.
-            entry.bindingId === webhook.bindingId &&
-            Date.parse(entry.updatedAt) <= Date.parse(webhook.updatedAt)
-              ? webhook
-              : entry,
-          )
-        : [...webhooks, webhook],
+      webhooks.map((entry) =>
+        entry.bindingId === webhook.bindingId ? webhook : entry,
+      ),
   };
 }
 

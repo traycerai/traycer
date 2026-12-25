@@ -148,6 +148,7 @@ function KeyForm(props: {
         onChanged(change.keyKind);
         return;
       }
+      if (outcome === "held") return;
       const offline = outcome === "offline";
       setFailure({
         text: webhookFailure("Couldn’t change the key", offline),

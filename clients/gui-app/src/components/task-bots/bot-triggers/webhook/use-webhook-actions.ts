@@ -109,7 +109,7 @@ export function useWebhookActions(
       });
     },
     test: () => {
-      const release = slot.holder === null ? testSlot.take("test") : null;
+      const release = slot.isHeld() ? null : testSlot.take("test");
       if (release === null) return;
       const press = Symbol("test");
       lastPress.current = press;

@@ -1,7 +1,8 @@
 /**
  * The bot's webhooks as a fake server keeps them, for the suites of the
  * settings dialog and of the Triggers section. A call can be made to fail
- * (`failures`) or be held until the test lets it go (`holds`).
+ * (`failures`), answer a fixed result (`answers`), or be held until the test
+ * lets it go (`holds`).
  */
 import type {
   ConnectorWebhook,
@@ -67,6 +68,7 @@ export interface WebhookServer {
   /** Recent requests by webhook. */
   requests: Partial<Record<string, ReadonlyArray<ConnectorWebhookRequest>>>;
   failures: Partial<Record<WebhookOp, BotConnectorSettingsFailure>>;
+  answers: Partial<Record<WebhookOp, BotConnectorSettingsResult>>;
   holds: Partial<Record<WebhookOp, Promise<void>>>;
   /** How many writes moved a webhook's version. */
   writes: number;
@@ -75,7 +77,14 @@ export interface WebhookServer {
 export function webhookServer(
   webhooks: ReadonlyArray<ConnectorWebhook>,
 ): WebhookServer {
-  return { webhooks, requests: {}, failures: {}, holds: {}, writes: 0 };
+  return {
+    webhooks,
+    requests: {},
+    failures: {},
+    answers: {},
+    holds: {},
+    writes: 0,
+  };
 }
 
 function webhookCallOf(
@@ -337,7 +346,7 @@ export function answerWebhookRequest(
   const call = webhookCallOf(state, request);
   if (call === null) return null;
   const settle = (): BotConnectorSettingsResult =>
-    state.failures[call.op] ?? answer(state, call);
+    state.failures[call.op] ?? state.answers[call.op] ?? answer(state, call);
   const hold = state.holds[call.op];
   return hold === undefined ? Promise.resolve(settle()) : hold.then(settle);
 }
