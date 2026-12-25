@@ -6526,9 +6526,13 @@ function useChatTileSessionViewModel(
   const unfoldedPaintedMessages = useMemo(
     () =>
       withholdUnpaintedRows(
-        withWorkerSkillChanges(displayedMessages, workerSkillChanges),
+        withWorkerSkillChanges(
+          displayedMessages,
+          workerSkillChanges,
+          foldWindow,
+        ),
       ),
-    [displayedMessages, workerSkillChanges],
+    [displayedMessages, foldWindow, workerSkillChanges],
   );
   // Reactions are paired from the chat's rows: a person's reaction is a row
   // the view never draws (it withholds it after its projection), read here as

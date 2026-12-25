@@ -1,7 +1,12 @@
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import { isPersonReactionEntry } from "@/lib/chat/person-reaction-rows";
 import type { WorkerSkillChange } from "@/lib/skill-store/skill-store-answers";
-import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import {
+  focusedIndexLeavesOut,
+  skeletonOrdinalByRowId,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
 import type {
   ChatMessage,
   MessageSegment,
@@ -15,9 +20,18 @@ import type {
  * in, as the segment a skill change of the bot's own is. A row of its own would
  * not do. The list places rows by the host's numbering, and draws a row that
  * numbering does not know after every other.
+ *
+ * The Focused index names no turn that draws nothing by itself. A change made
+ * in one goes by the rows the index does list: into the turn drawn before it,
+ * or, past a message the person sent since, into the turn after that message.
+ * Where another message stands there, it does get a row of its own, which the
+ * list seats after the first ({@link rowBeforeRowBetweenTurns}).
  */
 
-/** The changes each turn holds, by turn key. */
+/**
+ * The changes each turn holds, by turn key. In a Focused window also those that
+ * stand after a row that is no turn, by {@link afterRowKey}.
+ */
 export type WorkerSkillChangesByTurn = ReadonlyMap<
   string,
   readonly WorkerSkillChange[]
@@ -96,6 +110,8 @@ export function workerSkillChangesByTurn(
   window: TranscriptWindow | null,
 ): WorkerSkillChangesByTurn {
   if (changes.length === 0) return NO_WORKER_SKILL_CHANGES;
+  if (window !== null && window.focused !== null)
+    return focusedChangesByTurn(changes, rows, window);
   const byTurn = new Map<string, WorkerSkillChange[]>();
   const known = [loadedTurns(rows)];
   if (window !== null)
@@ -115,10 +131,113 @@ export function workerSkillChangesByTurn(
   return byTurn;
 }
 
+const AFTER_ROW_KEY = "after:";
+
+/** Where the changes that stand after the row `rowId`, no turn's, are kept. */
+function afterRowKey(rowId: string): string {
+  return `${AFTER_ROW_KEY}${rowId}`;
+}
+
+/** A row the Focused view draws, and when what it shows began. */
+interface FocusedPlace {
+  /** `null` for a row that is no turn's. */
+  readonly turnKey: string | null;
+  readonly rowId: string;
+  readonly at: number;
+}
+
+/** Whether the Focused view draws no row for `entry`: a person's reaction is a mark. */
+function takesNoPlace(
+  entry: RowSkeletonEntry,
+  exchangePeers: TranscriptWindow["exchangePeers"],
+): boolean {
+  return (
+    focusedIndexLeavesOut(entry, exchangePeers) || isPersonReactionEntry(entry)
+  );
+}
+
+/**
+ * The rows that take a place in the Focused view, in order. A message that
+ * steered a turn has the turn's start in the index, as every piece of the turn
+ * has: the loaded row says when it was sent, and the pieces after it began no
+ * earlier. Turns the index does not name yet follow.
+ */
+function focusedPlaces(
+  rows: readonly ChatMessage[],
+  window: TranscriptWindow,
+): readonly FocusedPlace[] {
+  const { rowCount, skeleton, carriedSkeleton, exchangePeers } = window;
+  const loaded = new Map(rows.map((row) => [row.id, row]));
+  const indexed = new Set<string>();
+  const places: FocusedPlace[] = [];
+  let start = Number.NEGATIVE_INFINITY;
+  let at = start;
+  for (let ordinal = 0; ordinal < rowCount; ordinal += 1) {
+    const entry = skeleton[ordinal] ?? carriedSkeleton[ordinal];
+    // While the index is replaced, a row that moved stands in both.
+    if (entry === undefined || indexed.has(entry.rowId)) continue;
+    indexed.add(entry.rowId);
+    if (takesNoPlace(entry, exchangePeers)) continue;
+    if (entry.createdAt !== start) at = entry.createdAt;
+    start = entry.createdAt;
+    const turnKey = assistantRowTurnKey(entry.rowId);
+    if (turnKey === null)
+      at = Math.max(at, loaded.get(entry.rowId)?.sentAt ?? start);
+    places.push({ turnKey, rowId: entry.rowId, at });
+  }
+  const unnamed = rows.filter((row) => !indexed.has(row.id));
+  for (const { turnKey, startedAt } of loadedTurns(unnamed))
+    places.push({ turnKey, rowId: "", at: startedAt });
+  return places;
+}
+
+/**
+ * `rows` without those that take no place in the Focused view. Loaded or not,
+ * they cut no turn there, and a change put in one would not be drawn.
+ */
+function rowsWithPlace(
+  rows: readonly ChatMessage[],
+  window: TranscriptWindow,
+): readonly ChatMessage[] {
+  const { skeleton, carriedSkeleton, exchangePeers } = window;
+  const ordinals = skeletonOrdinalByRowId(skeleton);
+  const carriedOrdinals = skeletonOrdinalByRowId(carriedSkeleton);
+  return rows.filter(({ id }) => {
+    const entry =
+      skeleton[ordinals.get(id) ?? -1] ??
+      carriedSkeleton[carriedOrdinals.get(id) ?? -1];
+    return entry === undefined || !takesNoPlace(entry, exchangePeers);
+  });
+}
+
+/** {@link workerSkillChangesByTurn} by the rows a Focused window lists. */
+function focusedChangesByTurn(
+  changes: readonly WorkerSkillChange[],
+  rows: readonly ChatMessage[],
+  window: TranscriptWindow,
+): WorkerSkillChangesByTurn {
+  const places = focusedPlaces(rows, window);
+  const byTurn = new Map<string, WorkerSkillChange[]>();
+  for (const change of changes) {
+    const before = places.findLastIndex(({ at }) => at <= change.at);
+    if (before === -1) continue;
+    const key =
+      places[before].turnKey ??
+      places.at(before + 1)?.turnKey ??
+      afterRowKey(places[before].rowId);
+    const held = byTurn.get(key);
+    if (held === undefined) byTurn.set(key, [change]);
+    else held.push(change);
+  }
+  return byTurn;
+}
+
 /** A row of a turn, and when the message that steered the turn into it was sent. */
 interface TurnSlice {
   readonly row: ChatMessage;
   readonly steeredAt: number;
+  /** Whether that message is loaded, between this row and the turn's row before it. */
+  readonly steerLoaded: boolean;
 }
 
 /** Each turn's rows, in order. A steer stands between two of them, and all share one start. */
@@ -139,8 +258,10 @@ function slicesByTurn(
     if (turnKey === null) continue;
     const slices = byTurn.get(turnKey);
     if (slices === undefined)
-      byTurn.set(turnKey, [{ row, steeredAt: Number.NEGATIVE_INFINITY }]);
-    else slices.push({ row, steeredAt });
+      byTurn.set(turnKey, [
+        { row, steeredAt: Number.NEGATIVE_INFINITY, steerLoaded: false },
+      ]);
+    else slices.push({ row, steeredAt, steerLoaded: sinceSlice });
     sinceSlice = false;
   }
   return byTurn;
@@ -158,6 +279,25 @@ function rowAt(slices: readonly TurnSlice[], at: number): ChatMessage {
 }
 
 /**
+ * {@link rowAt} in the Focused view, which does not load every steer. One that
+ * is not loaded does not say where it cut the turn, but what the rows on both
+ * sides of it hold does: the change is not past the first with something begun
+ * later.
+ */
+function focusedRowAt(slices: readonly TurnSlice[], at: number): ChatMessage {
+  const reached = slices.filter(({ steeredAt }) => steeredAt <= at);
+  const lastSteer = reached.findLastIndex(({ steerLoaded }) => steerLoaded);
+  const beganLater = (segment: MessageSegment): boolean =>
+    (beganAt(segment) ?? at) > at;
+  return (
+    reached
+      .slice(Math.max(lastSteer, 0))
+      .find(({ row }) => row.segments.some(beganLater))?.row ??
+    rowAt(slices, at)
+  );
+}
+
+/**
  * `rows` with each change of `byTurn` in its turn. One whose turn is not loaded
  * is left out, and comes with the turn. Every other row stays the object it
  * was, and a row that holds changes does while neither it nor they change: the
@@ -166,58 +306,131 @@ function rowAt(slices: readonly TurnSlice[], at: number): ChatMessage {
 export function withWorkerSkillChanges(
   rows: readonly ChatMessage[],
   byTurn: WorkerSkillChangesByTurn,
+  window: TranscriptWindow | null,
 ): readonly ChatMessage[] {
   if (byTurn.size === 0) return rows;
-  const slices = slicesByTurn(rows);
+  const focused = window !== null && window.focused !== null;
+  const slices = slicesByTurn(focused ? rowsWithPlace(rows, window) : rows);
   const byRow = new Map<ChatMessage, WorkerSkillChange[]>();
   for (const [turnKey, ofTurn] of byTurn) {
     const ofRow = slices.get(turnKey);
     if (ofRow === undefined) continue;
     for (const change of ofTurn) {
-      const row = rowAt(ofRow, change.at);
+      const row = (focused ? focusedRowAt : rowAt)(ofRow, change.at);
       const held = byRow.get(row);
       if (held === undefined) byRow.set(row, [change]);
       else held.push(change);
     }
   }
-  if (byRow.size === 0) return rows;
-  return rows.map((row) => {
+  const isAfterRow = (row: ChatMessage): boolean =>
+    byTurn.has(afterRowKey(row.id));
+  if (byRow.size === 0 && !rows.some(isAfterRow)) return rows;
+  return rows.flatMap((row) => {
     const held = byRow.get(row);
-    return held === undefined ? row : rowWithChanges(row, held);
+    const after = byTurn.get(afterRowKey(row.id));
+    // In Focused a change can stand in a turn that started after it was made.
+    const opensAt = focused ? row.createdAt : Number.NEGATIVE_INFINITY;
+    const laid = held === undefined ? row : rowWithChanges(row, held, opensAt);
+    return after === undefined
+      ? [laid]
+      : [
+          laid,
+          rowWithChanges(rowBetweenTurns(row.id, after[0]), after, opensAt),
+        ];
   });
+}
+
+const BETWEEN_TURNS_ROW = "worker-skills:";
+
+/**
+ * The id of the row that a row of nothing but workers' changes stands right
+ * after, or `null` when `rowId` is no such row. The index names none of them.
+ */
+export function rowBeforeRowBetweenTurns(rowId: string): string | null {
+  return rowId.startsWith(BETWEEN_TURNS_ROW)
+    ? rowId.slice(BETWEEN_TURNS_ROW.length)
+    : null;
+}
+
+const rowsBetweenTurns = new WeakMap<WorkerSkillChange, ChatMessage>();
+
+/** The empty row after the row `rowId`, for changes of which `first` is the first. */
+function rowBetweenTurns(rowId: string, first: WorkerSkillChange): ChatMessage {
+  const id = `${BETWEEN_TURNS_ROW}${rowId}`;
+  const held = rowsBetweenTurns.get(first);
+  if (held?.id === id) return held;
+  const row: ChatMessage = {
+    id,
+    role: "assistant",
+    content: "",
+    segments: [],
+    structuredContent: null,
+    attachments: [],
+    settings: null,
+    createdAt: first.at,
+    completedAt: first.at,
+    showCompletionFooter: false,
+    stopped: null,
+    persistentMessageId: null,
+    senderLabel: null,
+    assistantMeta: null,
+    statusLabel: null,
+    agentSenderInfo: null,
+    agentMessage: null,
+    runState: null,
+    sessionAnchor: null,
+    steerBadge: null,
+  };
+  rowsBetweenTurns.set(first, row);
+  return row;
 }
 
 const rowsWithChanges = new WeakMap<
   ChatMessage,
   {
     readonly changes: readonly WorkerSkillChange[];
+    readonly opensAt: number;
     readonly row: ChatMessage;
   }
 >();
 
+/** `row` with `changes` in it, those from before `opensAt` first. */
 function rowWithChanges(
   row: ChatMessage,
   changes: readonly WorkerSkillChange[],
+  opensAt: number,
 ): ChatMessage {
   const held = rowsWithChanges.get(row);
   if (
     held !== undefined &&
+    held.opensAt === opensAt &&
     held.changes.length === changes.length &&
     held.changes.every((change, index) => change === changes[index])
   )
     return held.row;
-  const laid = { ...row, segments: laidBetween(row.segments, changes) };
-  rowsWithChanges.set(row, { changes, row: laid });
+  const laid = {
+    ...row,
+    segments: laidBetween(row.segments, changes, opensAt),
+  };
+  rowsWithChanges.set(row, { changes, opensAt, row: laid });
   return laid;
 }
 
-/** `segments` with each change before the first that says it began later. */
+/**
+ * `segments` with each change before the first that says it began later, and
+ * those from before `opensAt` before them all.
+ */
 function laidBetween(
   segments: readonly MessageSegment[],
   changes: readonly WorkerSkillChange[],
+  opensAt: number,
 ): readonly MessageSegment[] {
   const laid: MessageSegment[] = [];
   let next = 0;
+  while (next < changes.length && changes[next].at < opensAt) {
+    laid.push(segmentOf(changes[next]));
+    next += 1;
+  }
   for (const segment of segments) {
     const began = beganAt(segment);
     while (

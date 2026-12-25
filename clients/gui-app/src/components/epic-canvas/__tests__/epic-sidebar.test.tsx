@@ -138,6 +138,11 @@ vi.mock("@dnd-kit/core", async (importOriginal) => {
   };
 });
 
+// An embedded page's frame follows the real canvas store, which stands in here.
+vi.mock("@/components/sandbox/sandbox-frame", () => ({
+  SandboxFrame: () => null,
+}));
+
 vi.mock("@/stores/epics/canvas/store", () => ({
   useActiveEpicArtifactId: () => testState.activeArtifactId,
   useActiveEpicArtifactRef: () =>

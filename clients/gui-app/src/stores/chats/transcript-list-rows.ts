@@ -25,6 +25,7 @@ import {
   personReactionOfRow,
 } from "@/lib/chat/person-reaction-rows";
 import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
+import { rowBeforeRowBetweenTurns } from "@/components/chat/worker-skill-changes";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import {
   isOldHistoryRow,
@@ -997,6 +998,8 @@ function displacedSendLookup(window: TranscriptWindow) {
   const holdsSlice = heldSliceLookup(window);
   return (model: ChatMessageModel): boolean => {
     if (window.rowCount === 0) return false;
+    // No index names it either: it is seated after the row it follows.
+    if (rowBeforeRowBetweenTurns(model.id) !== null) return true;
     if (
       model.role === "user" &&
       window.snapshotProvisionalMessageIds.includes(model.id)
@@ -2166,6 +2169,8 @@ function appendRowsWithoutOrdinals(
       row: TranscriptListRow,
     ): boolean => {
       if (row.kind !== "placeholder" && row.kind !== "hydrated") return false;
+      const before = rowBeforeRowBetweenTurns(send.id);
+      if (before !== null) return standsAfter(window, row, before);
       const time =
         row.kind === "placeholder" ? row.entry?.createdAt : row.model.createdAt;
       if (time !== undefined && send.createdAt !== time)
@@ -2193,6 +2198,18 @@ function appendRowsWithoutOrdinals(
     while (next < displaced.length) appendWithoutOrdinal(displaced[next++]);
   }
   for (const model of unplaced) appendWithoutOrdinal(model);
+}
+
+/** Whether `row` stands anywhere after the row `rowId` of the index. */
+function standsAfter(
+  window: TranscriptWindow,
+  row: Extract<TranscriptListRow, { kind: "placeholder" | "hydrated" }>,
+  rowId: string,
+): boolean {
+  const ordinal =
+    skeletonOrdinalByRowId(window.skeleton).get(rowId) ??
+    skeletonOrdinalByRowId(window.carriedSkeleton).get(rowId);
+  return ordinal !== undefined && row.ordinal !== null && row.ordinal > ordinal;
 }
 
 // Two seats in the same outgoing index order a sibling the same way whether

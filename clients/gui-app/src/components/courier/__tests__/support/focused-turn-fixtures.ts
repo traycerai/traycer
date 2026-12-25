@@ -102,7 +102,7 @@ export interface FocusedFixture {
 // Records
 // ---------------------------------------------------------------------------
 
-type Raw = Record<string, unknown>;
+export type Raw = Record<string, unknown>;
 
 const PERSON = { type: "user", userId: "u-1" } as const;
 
@@ -117,14 +117,14 @@ function agentSender(agentId: string): Raw {
   };
 }
 
-function doc(words: string) {
+export function doc(words: string) {
   return {
     type: "doc",
     content: [{ type: "paragraph", content: [{ type: "text", text: words }] }],
   };
 }
 
-function personMessage(
+export function personMessage(
   messageId: string,
   content: unknown,
   timestamp: number,
@@ -139,7 +139,7 @@ function personMessage(
   });
 }
 
-function agentMessage(
+export function agentMessage(
   messageId: string,
   agentId: string,
   words: string,
@@ -162,7 +162,7 @@ function agentMessage(
   });
 }
 
-function assistant(
+export function assistant(
   turnId: string,
   blocks: readonly Raw[],
   timestamp: number,
@@ -205,7 +205,7 @@ function event(
   });
 }
 
-function completed(turnId: string, timestamp: number): ChatEvent {
+export function completed(turnId: string, timestamp: number): ChatEvent {
   return event(`e-done-${turnId}`, "turn.completed", turnId, timestamp);
 }
 
@@ -225,7 +225,7 @@ function prose(blockId: string, at: number): Raw {
   });
 }
 
-function call(blockId: string, at: number, extra: Raw): Raw {
+export function call(blockId: string, at: number, extra: Raw): Raw {
   return block(blockId, "tool_call", at, {
     toolName: "Read",
     error: null,
@@ -247,7 +247,11 @@ function send(blockId: string, at: number, receiver: string, extra: Raw): Raw {
   });
 }
 
-function reachedSend(blockId: string, at: number, receiver: string): Raw {
+export function reachedSend(
+  blockId: string,
+  at: number,
+  receiver: string,
+): Raw {
   return send(blockId, at, receiver, {
     agentMessageReceipt: {
       receiverAgentId: receiver,
@@ -256,7 +260,7 @@ function reachedSend(blockId: string, at: number, receiver: string): Raw {
   });
 }
 
-function sendToPerson(blockId: string, at: number, extra: Raw): Raw {
+export function sendToPerson(blockId: string, at: number, extra: Raw): Raw {
   return call(blockId, at, {
     toolName: "traycer_send_message",
     agentMessageSend: {
@@ -269,7 +273,7 @@ function sendToPerson(blockId: string, at: number, extra: Raw): Raw {
   });
 }
 
-function steerBlock(input: {
+export function steerBlock(input: {
   readonly blockId: string;
   readonly at: number;
   readonly messageId: string;
@@ -799,7 +803,7 @@ const dashboardPreviews = fixtureOf(
 );
 
 /** The card the host writes for a skill an agent's tool changed. */
-function skillCard(
+export function skillCard(
   blockId: string,
   at: number,
   tool: "save" | "delete" | "reconcile",
@@ -809,7 +813,7 @@ function skillCard(
     toolName: `traycer_${tool}_skill`,
     skillChange: {
       operation: tool === "delete" ? "delete" : "update",
-      environmentId: "environment-1",
+      environmentId: "env-a",
       skillId: "skill-notes",
       version: `version-${blockId}`,
       name: "notes",

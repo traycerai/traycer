@@ -95,8 +95,13 @@ function Scene(props: SceneProps): ReactElement {
     [props.messages, props.transcriptWindow, props.workerSkillChanges],
   );
   const messages = useMemo(
-    () => withWorkerSkillChanges(props.messages, workerSkillChanges),
-    [props.messages, workerSkillChanges],
+    () =>
+      withWorkerSkillChanges(
+        props.messages,
+        workerSkillChanges,
+        props.transcriptWindow,
+      ),
+    [props.messages, props.transcriptWindow, workerSkillChanges],
   );
   return (
     <CourierSkinContext value={props.courierSkin}>
