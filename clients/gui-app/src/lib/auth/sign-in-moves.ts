@@ -103,6 +103,8 @@ export function signInReadMeta<TData>(
  * again. So each mounted read marked with {@link signInReadMeta} for the
  * person signed in now is read again when it holds a failure and the sign-in
  * moves, or when it ends in a failure and the sign-in moved after it was sent.
+ * Failed idle reads with no active observer are cleared from the cache so the
+ * next mount reads afresh instead of waiting behind a mount-retry pause.
  * A read in flight is never cancelled: whatever it spends, a refresh of the
  * sign-in included, it finishes.
  */
@@ -120,6 +122,17 @@ export function subscribeSignInReadsReask(args: {
       { predicate: (query) => picked.has(query) },
       { cancelRefetch: false },
     );
+  };
+  const clearInactiveFailure = (query: Query, viewer: string): void => {
+    if (query.state.fetchStatus !== "idle" || query.isActive()) return;
+    if (!holdsViewerFailure(query, viewer)) return;
+    if (query.getObserversCount() === 0) {
+      cache.remove(query);
+      return;
+    }
+    if (query.state.status === "error" && query.state.data === undefined) {
+      query.reset();
+    }
   };
   // Cache events are delivered as they happen, so a read's mark is taken
   // before its query function runs.
@@ -141,20 +154,32 @@ export function subscribeSignInReadsReask(args: {
     if (
       mark !== undefined &&
       viewer !== null &&
-      holdsFailure(query, viewer) &&
+      holdsViewerFailure(query, viewer) &&
       signInMovedSince(auth, mark, viewer)
-    )
-      askAgain([query]);
+    ) {
+      if (query.isActive()) {
+        askAgain([query]);
+      } else {
+        clearInactiveFailure(query, viewer);
+      }
+    }
   });
   const stopMoves = subscribeSignInMoved(auth, () => {
     const viewer = auth.currentAuthEra().identity;
     if (viewer === null) return;
-    askAgain(
-      cache.findAll({
-        predicate: (query) =>
-          query.state.fetchStatus === "idle" && holdsFailure(query, viewer),
-      }),
-    );
+    const failedIdle = cache.findAll({
+      predicate: (query) =>
+        query.state.fetchStatus === "idle" && holdsViewerFailure(query, viewer),
+    });
+    const active: Query[] = [];
+    for (const query of failedIdle) {
+      if (query.isActive()) {
+        active.push(query);
+      } else {
+        clearInactiveFailure(query, viewer);
+      }
+    }
+    askAgain(active);
   });
   return () => {
     stopReads();
@@ -166,9 +191,9 @@ function isSignInRead(query: Query): boolean {
   return query.meta?.[SIGN_IN_READ_OF] !== undefined;
 }
 
-function holdsFailure(query: Query, viewer: string): boolean {
+function holdsViewerFailure(query: Query, viewer: string): boolean {
   const meta = query.meta;
-  if (meta?.[SIGN_IN_READ_OF] !== viewer || !query.isActive()) return false;
+  if (meta?.[SIGN_IN_READ_OF] !== viewer) return false;
   const { status, data } = query.state;
   if (status === "error") return true;
   const failedAnswer = meta[FAILED_ANSWER];

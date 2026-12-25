@@ -57,7 +57,8 @@ interface Batch {
   readonly generation: number;
   tail: RendererBodyBasis | null;
   // Discard removes only edits authored or already placed in this window.
-  custody: "held" | "claimed" | "unplaced";
+  custody: "held" | "claimed" | "unplaced" | "abandoned";
+  readonly liveCuts: Set<RendererBodyCutRef>;
 }
 
 interface TakenHeldEdit extends RestoredRendererEdit {
@@ -102,8 +103,16 @@ export interface HeldBodyJournal {
   isWriteFailed(cut: RendererBodyCutRef): boolean;
   /** A server covered `cut`, or the person discarded it. */
   release(cut: RendererBodyCutRef): void;
+  /**
+   * A binding fence retired `cut` without a server covering it or the person
+   * discarding it: keep its device copy and release custody once no live cut
+   * references its batch so the task can restore again.
+   */
+  abandonCut(cut: RendererBodyCutRef): void;
   releaseEpic(accountSubject: string, epicId: string): void;
   purgeEpic(account: string, epic: string): void;
+  /** Whether any pending draft for `(accountSubject, epicId)` exists in memory or IndexedDB. */
+  hasStoredTask(accountSubject: string, epicId: string): Promise<boolean>;
   closeTask(account: string, epic: string, keepHeld: boolean): void;
   observe(listener: JournalObserver): () => void;
   take(accountSubject: string, epicId: string): Promise<readonly ClaimedBody[]>;
@@ -323,6 +332,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
       placedEarlier: readonly EditPlacement[];
     }
   >();
+  let abandonedCuts = new WeakSet<RendererBodyCutRef>();
   /** The document each body's kept edits were last to be placed in. */
   const placing = new Map<string, string>();
   /** The batches with a place the device has not taken yet. */
@@ -454,6 +464,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
           for (const purge of purges.values()) purge.done.resolve();
           purges.clear();
           entries = new WeakMap();
+          abandonedCuts = new WeakSet();
           placing.clear();
           lacking.clear();
           overdue.clear();
@@ -662,7 +673,9 @@ function createHeldBodyJournal(): HeldBodyJournal {
       if (
         keepHeld &&
         [...batches.values()].some(
-          (b) => b.key[3] === id && b.custody !== "unplaced",
+          (b) =>
+            b.key[3] === id &&
+            (b.custody === "held" || b.custody === "claimed"),
         )
       )
         continue;
@@ -680,7 +693,11 @@ function createHeldBodyJournal(): HeldBodyJournal {
 
   function canRead(key: JournalKey): boolean {
     const batch = batches.get(JSON.stringify(key));
-    return !batch || (batch.custody === "unplaced" && !dirty.has(batch));
+    return (
+      !batch ||
+      ((batch.custody === "unplaced" || batch.custody === "abandoned") &&
+        !dirty.has(batch))
+    );
   }
 
   function appendRestoredBody(
@@ -708,6 +725,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
           index,
           bindDeviceCopy: (cut) => {
             entries.set(cut, { batch, index, placedEarlier });
+            batch.liveCuts.add(cut);
             // A placing may be under way that this edit joins.
             const next = placing.get(JSON.stringify(batch.key.slice(0, 3)));
             if (next !== undefined) announce(batch, next);
@@ -756,6 +774,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
           },
           tail: null,
           custody: "held",
+          liveCuts: new Set(),
         };
         batches.set(JSON.stringify(batch.key), batch);
         open.set(scope, batch);
@@ -766,6 +785,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
         index: batch.data.edits.length,
         placedEarlier: [],
       });
+      batch.liveCuts.add(cut);
       const next = placing.get(scope);
       batch.data.edits.push({
         sequence: cut.sequence,
@@ -801,7 +821,9 @@ function createHeldBodyJournal(): HeldBodyJournal {
       if (!browser.indexedDB) return null;
       placing.set(JSON.stringify([account, epicId, artifactId]), docGuid);
       const kept = taskBatches(account, epicId).filter(
-        ({ key, custody }) => key[2] === artifactId && custody !== "unplaced",
+        ({ key, custody }) =>
+          key[2] === artifactId &&
+          (custody === "held" || custody === "claimed"),
       );
       for (const batch of kept) announce(batch, docGuid);
       if (!kept.some((b) => lacking.has(b) && !overdue.has(b))) return null;
@@ -835,6 +857,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
       const ref = entries.get(cut);
       if (ref === undefined) return;
       entries.delete(cut);
+      ref.batch.liveCuts.delete(cut);
       const edit = ref.batch.data.edits[ref.index];
       if (ref.batch.custody === "claimed" || !edit.pending) return;
       edit.pending = false;
@@ -842,9 +865,24 @@ function createHeldBodyJournal(): HeldBodyJournal {
       mark(ref.batch);
     },
 
+    abandonCut(cut) {
+      const ref = entries.get(cut);
+      if (ref === undefined) return;
+      entries.delete(cut);
+      abandonedCuts.add(cut);
+      ref.batch.liveCuts.delete(cut);
+      ref.batch.tail = null;
+      const path = JSON.stringify(ref.batch.key.slice(0, 3));
+      if (open.get(path) === ref.batch) open.delete(path);
+      if (ref.batch.liveCuts.size === 0) {
+        ref.batch.custody =
+          ref.batch.custody === "held" ? "abandoned" : "unplaced";
+      }
+    },
+
     releaseEpic(account, epic) {
       for (const batch of taskBatches(account, epic)) {
-        if (batch.custody !== "held") continue;
+        if (batch.custody !== "held" && batch.custody !== "abandoned") continue;
         for (const edit of batch.data.edits) edit.pending = false;
         batch.tail = null;
         mark(batch);
@@ -866,6 +904,41 @@ function createHeldBodyJournal(): HeldBodyJournal {
       closeTask(account, epic, false);
     },
 
+    hasStoredTask(accountSubject, epicId) {
+      if (!browser.indexedDB) return Promise.resolve(false);
+      const task = epicScope(accountSubject, epicId);
+      if (
+        !purges.has(task) &&
+        taskBatches(accountSubject, epicId).some((batch) =>
+          batch.data.edits.some((edit) => edit.pending),
+        )
+      ) {
+        return Promise.resolve(true);
+      }
+      return chain.then(async () => {
+        if (
+          taskBatches(accountSubject, epicId).some((batch) =>
+            batch.data.edits.some((edit) => edit.pending),
+          )
+        ) {
+          return true;
+        }
+        try {
+          const tx = await openTransaction("readonly", "default");
+          return await new Promise<boolean>((resolve, reject) => {
+            const request = tx
+              .objectStore(CUTS_STORE)
+              .openKeyCursor(epicRange(accountSubject, epicId));
+            request.onsuccess = () => resolve(request.result !== null);
+            request.onerror = () =>
+              reject(request.error ?? new Error("Journal lookup failed"));
+          });
+        } catch {
+          return false;
+        }
+      });
+    },
+
     closeTask,
 
     observe(listener) {
@@ -881,6 +954,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
       if (!browser.indexedDB) return Promise.resolve([]);
       const task = epicScope(accountSubject, epicId);
       activeTasks.add(task);
+      if (dirty.size) scheduleDrain();
       return chain.then(async () => {
         await purges.get(task)?.done.promise;
         const prefix = lockPrefix(accountSubject, epicId);
@@ -947,6 +1021,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
                 generation,
                 custody: "claimed",
                 tail: null,
+                liveCuts: new Set(),
               });
           };
         }
@@ -978,8 +1053,13 @@ function createHeldBodyJournal(): HeldBodyJournal {
     settle(edits, cuts) {
       for (const [i, { batch, index }] of edits.entries()) {
         const cut = cuts[i];
-        batch.custody = cut ? "held" : "unplaced";
-        if (!cut) continue;
+        if (!cut || abandonedCuts.has(cut)) {
+          if (batch.liveCuts.size === 0 && batch.custody === "claimed") {
+            batch.custody = "unplaced";
+          }
+          continue;
+        }
+        batch.custody = "held";
         // Coverage may arrive in the install before its placement promise settles.
         if (!entries.has(cut)) {
           batch.data.edits[index].pending = false;
@@ -994,6 +1074,8 @@ function createHeldBodyJournal(): HeldBodyJournal {
 
     forgetHeld() {
       entries = new WeakMap();
+      abandonedCuts = new WeakSet();
+      for (const batch of batches.values()) batch.liveCuts.clear();
       placing.clear();
       lacking.clear();
       overdue.clear();
