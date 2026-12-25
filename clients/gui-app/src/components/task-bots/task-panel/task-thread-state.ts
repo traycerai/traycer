@@ -60,6 +60,7 @@ const NEEDS_YOU_ASK = {
   secret: "approve a secret",
   credits: "add credits",
   sign_in: "sign in again",
+  access_ended: "reconnect a service",
   permissions: "allow new permissions",
   removed: "add it again",
   request: "a request",

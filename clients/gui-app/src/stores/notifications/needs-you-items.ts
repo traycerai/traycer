@@ -5,6 +5,7 @@ import {
   type HostNotificationBotServicePayload,
   type HostNotificationChatSender,
 } from "@traycer/protocol/host/notifications/contracts";
+import { botAccessEndedCopy } from "@traycer/protocol/host/notifications/presentation";
 import {
   useRegisteredEpicLiveAgents,
   useRegisteredEpicTitles,
@@ -18,7 +19,8 @@ import {
 
 /**
  * What a notification says an agent is waiting on the person for: an answer to
- * something it asked, or what lets a bot answer in a chat service again.
+ * something it asked, or what lets a bot answer in a chat service or hear from
+ * a service again.
  */
 export type FiledNeedsYouReason =
   | "approval"
@@ -54,6 +56,7 @@ const ASK_BY_REASON: Readonly<
   reply: "Question waiting",
   secret: "Secret requested",
   credits: "Out of credits",
+  access_ended: "Access ended",
 };
 
 /** Which sign-in a bot lost: "Sign-in to Priya's Account ran out". */
@@ -67,9 +70,10 @@ function askOf(
   row: MergedNotificationRow,
   reason: FiledNeedsYouReason,
 ): string {
-  return reason === "sign_in"
-    ? signInRanOut(row.botService?.account ?? null)
-    : ASK_BY_REASON[reason];
+  const service = row.botService ?? null;
+  if (reason === "sign_in") return signInRanOut(service?.account ?? null);
+  const ended = service === null ? null : botAccessEndedCopy(service);
+  return ended?.body ?? ASK_BY_REASON[reason];
 }
 
 /**
@@ -80,6 +84,7 @@ export const FILED_ONLY_REASONS: ReadonlySet<FiledNeedsYouReason> = new Set([
   "secret",
   "credits",
   "sign_in",
+  "access_ended",
 ]);
 
 /**

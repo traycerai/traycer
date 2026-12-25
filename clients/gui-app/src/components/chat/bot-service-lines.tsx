@@ -45,12 +45,14 @@ import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 interface ServiceStop {
   /** This occurrence of the cause: one that comes back later is drawn again. */
   readonly key: string;
+  readonly ask: string;
   readonly payload: HostNotificationBotServicePayload;
 }
 
 /**
- * What keeps the bot of this chat from answering in a chat service, under its
- * last message: one line for each cause, with the way out of it.
+ * What keeps the bot of this chat from answering in a chat service, or from
+ * hearing from a service, under its last message: one line for each cause,
+ * with the way out of it.
  */
 export function BotServiceLines(): ReactNode {
   const session = useChatTileSession();
@@ -84,7 +86,7 @@ function BotChatServiceLines(props: {
     const payload = item.row.botService ?? null;
     if (payload === null || needsYouItemChatId(item) !== chatId) return [];
     const key = `${item.row.feedId}@${String(item.createdAt)}`;
-    return dismissedStops.has(key) ? [] : [{ key, payload }];
+    return dismissedStops.has(key) ? [] : [{ key, ask: item.ask, payload }];
   });
   const serviceNeeds = useChatServiceNeeds(epicId, chatId);
   const bot = useServiceRowBot();
@@ -105,18 +107,14 @@ function BotChatServiceLines(props: {
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
-      {stops.map(({ key, payload }) => (
+      {stops.map(({ key, ask, payload }) => (
         <ServiceLine
           key={key}
           label="Dismiss"
           disabled={false}
           onDismiss={() => dismissStop(key)}
         >
-          {payload.cause === "credits" ? (
-            <OutOfCredits />
-          ) : (
-            <SignInRanOut payload={payload} hostId={hostId} />
-          )}
+          <ServiceStopLine ask={ask} payload={payload} hostId={hostId} />
         </ServiceLine>
       ))}
       {bot === null || serviceNeeds.kept.length === 0 ? null : (
@@ -309,6 +307,32 @@ function ServiceLine(props: {
       </Button>
     </div>
   );
+}
+
+function ServiceStopLine({
+  ask,
+  payload,
+  hostId,
+}: {
+  readonly ask: string;
+  readonly payload: HostNotificationBotServicePayload;
+  readonly hostId: string;
+}): ReactNode {
+  switch (payload.cause) {
+    case "credits":
+      return <OutOfCredits />;
+    case "sign_in":
+      return <SignInRanOut payload={payload} hostId={hostId} />;
+    case "access_ended":
+      return <span className="min-w-0 truncate">{ask}</span>;
+    case "post_failed":
+      return null;
+    default: {
+      // A ReactNode may be undefined, so only this fails on an unlisted cause.
+      const unlisted: never = payload.cause;
+      return unlisted;
+    }
+  }
 }
 
 function OutOfCredits(): ReactNode {

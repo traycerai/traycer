@@ -167,6 +167,11 @@ describe("selectNeedsYouItems", () => {
       ask: "Sign-in to Priya’s Account ran out",
     },
     { cause: "sign_in" as const, account: null, ask: "Its sign-in ran out" },
+    {
+      cause: "access_ended" as const,
+      account: null,
+      ask: "Slack access ended",
+    },
   ])("asks '$ask' for a bot kept from answering", ({ cause, account, ask }) => {
     const row = rowFromHostEntry(
       botServiceEntry({

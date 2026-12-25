@@ -124,6 +124,16 @@ describe("BotServiceLines", () => {
     ).container;
   }
 
+  it("says a service ended its access, and asks for no sign-in", () => {
+    file(BOT, { cause: "access_ended", account: null }, 10);
+    mountLines();
+
+    expect(screen.getByText("Slack access ended")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText("Slack access ended")).toBeNull();
+  });
+
   it("says the bot is out of credits and opens billing from it", () => {
     file(BOT, CREDITS, 10);
     mountLines();
