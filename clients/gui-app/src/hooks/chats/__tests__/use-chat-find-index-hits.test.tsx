@@ -1,6 +1,7 @@
 /**
  * What chat find asks `chat.find`, and when it asks for more, over the real
- * host client and query layer; only the host's answers are scripted.
+ * host client and query layer and a real open task; only the host's answers
+ * are scripted.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -20,9 +21,22 @@ import {
   CHAT_FIND_INDEX_MAX_PAGES,
   type ChatFindIndexDemand,
 } from "@/components/chat/chat-find-index";
+import {
+  CourierChatScopeContext,
+  type CourierChatScope,
+} from "@/components/courier/courier-chat-scope";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { useChatFindIndexHits } from "@/hooks/chats/use-chat-find-index-hits";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
 
 const methodSupport = vi.hoisted(() => ({ served: new Set<string>() }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
@@ -36,10 +50,40 @@ function demandOf(query: string, pages: number): ChatFindIndexDemand {
   return { search: { query, matchCase: false }, pages };
 }
 
+const SCOPE: CourierChatScope = {
+  taskId: "epic-1",
+  chatId: "chat-1",
+  hostId: mockLocalHostEntry.hostId,
+  botChatId: "chat-1",
+  botName: "Deploy bot",
+  botTitle: "Deploy bot",
+  canCreateThread: true,
+};
+
+type View = Pick<
+  Parameters<typeof useChatFindIndexHits>[0],
+  "corpus" | "drawsNames"
+>;
+
+const FOCUSED: View = { corpus: "conversation", drawsNames: true };
+
+/** The task the chat is in, with one other bot for a search to name. */
+function openTask() {
+  warmEpic("epic-1", [
+    chatProjection("chat-1", { title: "Deploy bot", chatKind: "bot" }),
+    chatProjection("peer-1", { title: "The Needle bot", chatKind: "bot" }),
+  ]);
+  const handle = __getOpenEpicRegistryForTests().peek("epic-1");
+  if (handle === null) throw new Error("task is not warm");
+  return handle;
+}
+
 function renderFindHits(
   host: (request: ChatFindRequest) => ChatFindResponse,
   initialDemand: ChatFindIndexDemand,
+  view: View,
 ) {
+  const task = openTask();
   const queryClient = new QueryClient();
   const requests: ChatFindRequest[] = [];
   const hostClient = new HostClient<HostRpcRegistry>({
@@ -62,26 +106,30 @@ function renderFindHits(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
   const client = hostClient.createRequester(mockLocalHostEntry);
-  const view = renderHook(
+  const rendered = renderHook(
     ({ demand }: { readonly demand: ChatFindIndexDemand }) =>
       useChatFindIndexHits({
         client,
         hostId: mockLocalHostEntry.hostId,
         epicId: "epic-1",
         chatId: "chat-1",
-        corpus: "conversation",
+        ...view,
         demand,
       }),
     {
       initialProps: { demand: initialDemand },
       wrapper: (props: { readonly children: ReactNode }) => (
         <QueryClientProvider client={queryClient}>
-          {props.children}
+          <EpicSessionContext value={task}>
+            <CourierChatScopeContext value={SCOPE}>
+              {props.children}
+            </CourierChatScopeContext>
+          </EpicSessionContext>
         </QueryClientProvider>
       ),
     },
   );
-  return { ...view, requests };
+  return { ...rendered, requests };
 }
 
 /** Lets answers, and the follow-ups they ask for, happen. */
@@ -99,6 +147,7 @@ describe("useChatFindIndexHits", () => {
 
   afterEach(() => {
     cleanup();
+    coolAllEpics();
     vi.useRealTimers();
   });
 
@@ -110,6 +159,7 @@ describe("useChatFindIndexHits", () => {
         return { hits: [HIT], nextCursor: "c3" };
       },
       demandOf("needle", 1),
+      FOCUSED,
     );
     await advance();
 
@@ -135,6 +185,7 @@ describe("useChatFindIndexHits", () => {
         return { hits: [], nextCursor: `c${served}` };
       },
       demandOf("needle", 1),
+      FOCUSED,
     );
     await advance();
 
@@ -155,6 +206,7 @@ describe("useChatFindIndexHits", () => {
         nextCursor: request.cursor === null ? "c1" : null,
       }),
       demandOf("needle", 1),
+      FOCUSED,
     );
     await advance();
     expect(requests).toHaveLength(1);
@@ -165,30 +217,43 @@ describe("useChatFindIndexHits", () => {
     expect(requests.map((request) => request.cursor)).toEqual([null, "c1"]);
   });
 
-  it("sends the query as typed, with its case setting", async () => {
-    const { requests } = renderFindHits(
-      () => ({ hits: [], nextCursor: null }),
-      { search: { query: " Needle ", matchCase: true }, pages: 1 },
-    );
-    await advance();
+  it.each<{
+    readonly drawsNames: boolean;
+    readonly ids: ReadonlyArray<string>;
+  }>([
+    { drawsNames: true, ids: ["peer-1"] },
+    { drawsNames: false, ids: [] },
+  ])(
+    "sends the query as typed, its case setting and, by whether names are drawn ($drawsNames), ids",
+    async ({ drawsNames, ids }) => {
+      // A folded old chat draws names, though it asks for the transcript.
+      const { requests } = renderFindHits(
+        () => ({ hits: [], nextCursor: null }),
+        { search: { query: " Needle ", matchCase: true }, pages: 1 },
+        { corpus: "transcript", drawsNames },
+      );
+      await advance();
 
-    expect(requests).toEqual([
-      {
-        epicId: "epic-1",
-        chatId: "chat-1",
-        corpus: "conversation",
-        query: " Needle ",
-        matchCase: true,
-        cursor: null,
-        limit: CHAT_FIND_MAX_PAGE_SIZE,
-      },
-    ]);
-  });
+      expect(requests).toEqual([
+        {
+          epicId: "epic-1",
+          chatId: "chat-1",
+          corpus: "transcript",
+          query: " Needle ",
+          matchCase: true,
+          ids,
+          cursor: null,
+          limit: CHAT_FIND_MAX_PAGE_SIZE,
+        },
+      ]);
+    },
+  );
 
   it("does not send a query of one character besides spaces", async () => {
     const { result, rerender, requests } = renderFindHits(
       () => ({ hits: [], nextCursor: null }),
       demandOf("  a  ", 1),
+      FOCUSED,
     );
     await advance();
     expect(requests).toEqual([]);
@@ -204,6 +269,7 @@ describe("useChatFindIndexHits", () => {
     const { result, requests } = renderFindHits(
       () => ({ hits: [HIT], nextCursor: null }),
       demandOf("needle", 1),
+      FOCUSED,
     );
     await advance();
 

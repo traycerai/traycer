@@ -2,11 +2,18 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   capturedTaskPin,
+  dropEmptyNewBotPick,
   letGoOfStagedNewBotHost,
   pickNewBotHost,
 } from "@/lib/composer/new-bot-pick";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  forgetPlacementPick,
+  placementPickedSince,
+  supersedeReturnedSandbox,
+} from "@/lib/sandboxes/returned-sandbox";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
   newBotSurfaceKey,
@@ -183,5 +190,58 @@ describe("capturedTaskPin", () => {
     expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
       "pc-a",
     );
+  });
+});
+
+describe("dropEmptyNewBotPick", () => {
+  it("clears the task pin and placement pick when the box is closed and empty", () => {
+    useNewConversationModalStore.getState().resetForTests();
+    const surfaceKey = newConversationSurfaceKey(EPIC);
+    const pinKey = newBotSurfaceKey(EPIC);
+    const sentAt = Date.now() - 1;
+    onTestFinished(() => {
+      forgetPlacementPick(surfaceKey);
+    });
+
+    pickNewBotHost(EPIC, OTHER_HOST);
+    supersedeReturnedSandbox(surfaceKey);
+    expect(placementPickedSince(surfaceKey, sentAt)).toBe(true);
+    expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
+      OTHER_HOST,
+    );
+
+    dropEmptyNewBotPick(EPIC);
+
+    expect(placementPickedSince(surfaceKey, sentAt)).toBe(false);
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[pinKey],
+    ).toBeUndefined();
+  });
+
+  it.each([
+    { why: "the draft is occupied", open: false },
+    { why: "the box is open", open: true },
+  ])("keeps the placement pick while $why", ({ open }) => {
+    const surfaceKey = newConversationSurfaceKey(EPIC);
+    const sentAt = Date.now() - 1;
+    if (open) {
+      useNewConversationModalStore.getState().resetForTests();
+      useNewConversationModalOpenStore.getState().open({
+        epicId: EPIC,
+        tabId: "tab-1",
+        placement: null,
+        parentId: null,
+        hostId: null,
+      });
+    }
+    onTestFinished(() => {
+      useNewConversationModalOpenStore.getState().close();
+      forgetPlacementPick(surfaceKey);
+    });
+
+    supersedeReturnedSandbox(surfaceKey);
+    dropEmptyNewBotPick(EPIC);
+
+    expect(placementPickedSince(surfaceKey, sentAt)).toBe(true);
   });
 });

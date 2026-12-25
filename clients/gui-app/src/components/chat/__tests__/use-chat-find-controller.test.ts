@@ -1297,6 +1297,49 @@ describe("useChatFindController - deferred settle gates reveal", () => {
     act(() => capturedThens[0]());
     expect(scrollToLocation).toHaveBeenCalledTimes(1);
   });
+
+  it("takes the last search's highlight off when the landing on the new match is blocked", () => {
+    const messages = [
+      ...transcriptWithOffscreenText("msg-first", "first-needle"),
+      ...transcriptWithOffscreenText("msg-second", "second-needle"),
+    ];
+    const { getAdapter } = renderController(messages, {
+      rowIndexByKey: new Map([["msg-first", 0]]),
+      revealRowInSlice: () => "blocked",
+      thread: null,
+    });
+    const adapter = getAdapter();
+    mountUnit(
+      mountRow("msg-first"),
+      chatFindSegmentUnitId("msg-first-seg"),
+      "first-needle",
+    );
+
+    act(() => {
+      void adapter.search({
+        requestId: 1,
+        query: "first-needle",
+        matchCase: false,
+      });
+    });
+    flushFrames();
+
+    expect(adapter.getSnapshot().exactHighlight).toBe("painted");
+    expect(activeHighlightTexts()).toEqual(["first-needle"]);
+
+    act(() => {
+      void adapter.search({
+        requestId: 2,
+        query: "second-needle",
+        matchCase: false,
+      });
+    });
+    flushFrames();
+
+    expect(activeHighlightTexts()).toEqual([]);
+    expect(adapter.getSnapshot().exactHighlight).toBe("pending");
+  });
+
   describe("in a thread, with the opening above the rows", () => {
     const OPENING_NEEDLE = "opening-needle";
     const CENTERED = { block: "center", inline: "nearest", behavior: "auto" };
@@ -1512,9 +1555,24 @@ function makeTranscriptWithOrdinaryFallbackNeedle(): ReadonlyArray<ChatMessageMo
 }
 
 class TestHighlight {
-  constructor(..._ranges: ReadonlyArray<Range>) {}
+  readonly ranges: Range[];
+  constructor(...ranges: ReadonlyArray<Range>) {
+    this.ranges = [...ranges];
+  }
 
-  add(): void {}
+  add(range: Range): void {
+    this.ranges.push(range);
+  }
+}
+
+const highlightRegistry = new Map<string, TestHighlight>();
+
+function activeHighlightTexts(): string[] {
+  return [...highlightRegistry]
+    .filter(([name]) => name.startsWith("traycer-find-active-"))
+    .flatMap(([, highlight]) =>
+      highlight.ranges.map((range) => range.toString()),
+    );
 }
 
 function installMockHighlights(): () => void {
@@ -1529,13 +1587,11 @@ function installMockHighlights(): () => void {
     configurable: true,
     writable: true,
     value: {
-      highlights: {
-        set: () => undefined,
-        delete: () => undefined,
-      },
+      highlights: highlightRegistry,
     },
   });
   return () => {
+    highlightRegistry.clear();
     Object.defineProperty(globalThis, "CSS", {
       configurable: true,
       writable: true,

@@ -1,4 +1,4 @@
-import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
+import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import {
   buildChatActivityTimeline,
@@ -797,12 +797,12 @@ function courierRequestItem(
         />
       );
     }
-    const previewed = dashboardPreviewRequestId(segment);
+    const previewed = dashboardPreviewCall(segment);
     if (previewed !== null) {
       return (
         <DashboardPreviewRequest
           key={itemKey}
-          requestId={previewed}
+          call={previewed}
           renderRequest={renderRequest}
         />
       );
