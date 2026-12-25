@@ -413,10 +413,7 @@ describe("chat find projection", () => {
 
     const text = rowSearchText(
       buildChatFindRows(messages, TILE_INSTANCE_ID, new Set(), {
-        hideReasoning: false,
-        queuePauseReasonProtocolSupported: null,
-        splitLongTurns: true,
-        drawnReplyQuote: null,
+        ...PLAIN_FIND_RENDERING,
         isBotConversationRow: () => true,
       })[0],
     );
