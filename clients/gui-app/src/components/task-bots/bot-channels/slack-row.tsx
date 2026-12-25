@@ -30,6 +30,8 @@ export function SlackServiceRow(
   props: SlackRowProps & {
     /** Opens what the bot listens to there. */
     readonly menu: ChannelRowMenu | null;
+    /** Holds "⋯" and ✕, which work on after the bot's sandbox is gone. */
+    readonly removeLocked: boolean;
   },
 ): ReactNode {
   const { state } = props;
@@ -54,7 +56,7 @@ export function SlackServiceRow(
     >
       <div className="flex items-center gap-1.5 empty:hidden">
         {phone || entry !== null ? null : buttons}
-        <SlackRowEnd {...props} />
+        <SlackRowEnd {...props} locked={props.removeLocked} />
       </div>
     </ServiceRow>
   );

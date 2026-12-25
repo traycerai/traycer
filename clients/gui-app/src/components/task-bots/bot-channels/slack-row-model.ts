@@ -57,8 +57,10 @@ export interface SlackRowFacts {
   readonly holder: BotSlackApp["holder"];
   /** An attempt that belongs to this bot. */
   readonly attempt: ReturnView | null;
-  /** The person pressed Slack, and one more thing has to happen first. */
+  /** The person pressed Slack, and somebody has to connect it first. */
   readonly asked: boolean;
+  /** Slack's page could not be opened for the last press. */
+  readonly noPage: boolean;
   /** "It was turned down", ✕ or the permissions press did not go through. */
   readonly pressFailed: boolean;
 }
@@ -160,6 +162,25 @@ function everythingIn(names: readonly string[]): string {
   return ` · everything in ${names.length === 1 ? placeName(names[0], null) : `${names.length} channels`}`;
 }
 
+function inSlackStatus(
+  name: string,
+  permissions: ChatService["permissions"] | null,
+  service: ChatService | null,
+): ServiceRowStatus {
+  if (service !== null && service.pausedSince !== null)
+    return plain(
+      `Slack is pausing messages to ${service.account === null ? "this workspace's" : `${service.account}'s`} bots.`,
+    );
+  return {
+    text: `@${name}`,
+    detail:
+      permissions === "requested"
+        ? " · permissions waiting for approval"
+        : everythingIn(service?.everything ?? []),
+    tone: "plain",
+  };
+}
+
 function inSlack(
   name: string,
   { canEdit, failed: write, pressFailed, service }: SlackRowFacts,
@@ -181,27 +202,10 @@ function inSlack(
   const buttons = outdated ? [button("permissions", ask, "next")] : [OPEN];
   if (write === "disconnect")
     return state(failed("Couldn't remove it. Try again."), buttons);
-  if (pressFailed)
+  if (pressFailed && outdated)
     return state(failed("Couldn't ask Slack. Try again."), buttons);
   if (outdated) return state(plain("Needs new permissions in Slack"), buttons);
-  if (service !== null && service.pausedSince !== null)
-    return state(
-      plain(
-        `Slack is pausing messages to ${service.account === null ? "this workspace's" : `${service.account}'s`} bots.`,
-      ),
-      buttons,
-    );
-  return state(
-    {
-      text: `@${name}`,
-      detail:
-        permissions === "requested"
-          ? " · permissions waiting for approval"
-          : everythingIn(service?.everything ?? []),
-      tone: "plain",
-    },
-    buttons,
-  );
+  return state(inSlackStatus(name, permissions, service), buttons);
 }
 
 /** Slack's admins decide, about Traycer or about this bot's own app. */
@@ -280,8 +284,10 @@ function stillOpen(
   return null;
 }
 
-/** The person pressed Slack, and somebody has to connect it first. */
-function needsConnection(service: ChatService | null): SlackRowState | null {
+/** Somebody has to connect Slack before this bot can be added. */
+export function needsConnection(
+  service: ChatService | null,
+): SlackRowState | null {
   if (service === null) return null;
   if (service.whoCanConnect !== null)
     return row(
@@ -332,25 +338,38 @@ function underWay(
   return app.state === "creating" ? adding : null;
 }
 
+function settledOutsideSlack(
+  app: Exclude<SlackAppState, { readonly state: "connected" }>,
+  facts: SlackRowFacts,
+): SlackRowState | null {
+  const { refusal, service } = facts;
+  return (
+    // The last press outranks what the server knew before it.
+    (facts.asked ? needsConnection(service) : null) ??
+    stillOpen(app, facts) ??
+    (facts.failed === "connect" ? COULD_NOT_CONNECT : null) ??
+    (refusal === null ? null : refused(refusal, service)) ??
+    (service?.removed === true ? REMOVED_IN_SLACK : null)
+  );
+}
+
 function outsideSlack(
   app: Exclude<SlackAppState, { readonly state: "connected" }>,
   facts: SlackRowFacts,
 ): SlackRowState | null {
-  const { attempt, refusal, service } = facts;
+  const { attempt, service } = facts;
   const busy =
     (attempt === null ? null : browserTrip(attempt, service)) ??
     underWay(app, facts);
   if (busy !== null) return busy;
+  const settled = settledOutsideSlack(app, facts);
+  const noPage = attempt === null && facts.noPage;
+  if (settled === null) return noPage ? COULD_NOT_CONNECT : null;
   if (facts.pressFailed)
-    return row(failed("Couldn't update Slack. Try again."), [], "Dismiss");
-  return (
-    stillOpen(app, facts) ??
-    // The last press outranks what the server knew before it.
-    (facts.failed === "connect" ? COULD_NOT_CONNECT : null) ??
-    (refusal === null ? null : refused(refusal, service)) ??
-    (service?.removed === true ? REMOVED_IN_SLACK : null) ??
-    (facts.asked ? needsConnection(service) : null)
-  );
+    return { ...settled, status: failed("Couldn't update Slack. Try again.") };
+  return noPage
+    ? { ...settled, status: failed("Couldn't connect. Try again.") }
+    : settled;
 }
 
 /** What "Remove from Slack" costs, before it is done. */
