@@ -7749,17 +7749,22 @@ function buildChatSessionStore(
     };
 
     /**
-     * A spoken send the host has neither answered nor recorded when this
-     * session ends. It has no composer to go back to, so its chat keeps it.
+     * What was said and the host had not recorded when this session ends,
+     * whether or not it had taken it. It has no composer to go back to, so its
+     * chat keeps it, until it shows the message.
      */
-    const keepUnansweredSpeech = (): void => {
-      const { pendingActions, messageDelivery } = get();
-      for (const send of Object.values(pendingActions)) {
-        if (
-          send.spoken === true &&
-          !send.messageConfirmedByHost &&
-          !messageDeliveryNames(messageDelivery, send.messageId)
-        ) {
+    const keepUnrecordedSpeech = (): void => {
+      const { pendingActions, acceptedActions, messageDelivery } = get();
+      const unrecorded = [
+        ...Object.values(pendingActions).filter(
+          (send) => send.spoken === true && !send.messageConfirmedByHost,
+        ),
+        ...Object.values(acceptedActions).flatMap((accepted) =>
+          accepted.confirmedByHost ? [] : (accepted.spokenSend ?? []),
+        ),
+      ];
+      for (const send of unrecorded) {
+        if (!messageDeliveryNames(messageDelivery, send.messageId)) {
           keepUnsentSend(send, null);
         }
       }
@@ -20195,7 +20200,7 @@ function buildChatSessionStore(
         // it.
         if (!identityTeardownInProgress) {
           handOffUnrecordedPromptToStash();
-          keepUnansweredSpeech();
+          keepUnrecordedSpeech();
         }
         transcripts?.dispose();
         clearSuppressedNotices();

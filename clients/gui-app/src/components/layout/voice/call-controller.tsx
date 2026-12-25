@@ -1107,6 +1107,11 @@ export function CallController(): ReactNode {
         return;
       }
       ensureSpeech().handoff();
+      // The line that ends the call was the one being said.
+      if (useVoiceSessionStore.getState().phase === "idle") {
+        void settleAttempt(old);
+        return;
+      }
       store.engineReplacing();
       const generation = useVoiceSessionStore.getState().engineGeneration;
       await settleAttempt(old);

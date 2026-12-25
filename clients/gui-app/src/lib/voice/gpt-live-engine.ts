@@ -143,18 +143,16 @@ export function createGptLiveEngine(deps: GptLiveEngineDeps): VoiceEngine {
   let closeTimer: number | null = null;
   let startTimer: number | null = null;
   let appendSerial = 0;
-  /** Rejects a `connect` still waiting for `session.started`. */
-  let rejectStart: (() => void) | null = null;
-  // Read through a call: `closed` is written by `finish` from event handlers,
-  // which control flow cannot see.
-  const isClosed = (): boolean => closed;
+  /** Aborted by the first close, the app's or the vendor's: `connect` ends there. */
+  const closing = new AbortController();
   /** Settled by `finish`: what `close()` resolves on. */
   let resolveFinished: () => void = () => undefined;
   const finished = new Promise<void>((resolve) => {
     resolveFinished = resolve;
   });
 
-  // Through a call, like `isClosed`: `finish` runs from event handlers.
+  // Through a call: `finish` runs from event handlers, which control flow
+  // cannot see.
   const clearStartTimer = (): void => {
     if (startTimer === null) return;
     window.clearTimeout(startTimer);
@@ -169,10 +167,16 @@ export function createGptLiveEngine(deps: GptLiveEngineDeps): VoiceEngine {
       closeTimer = null;
     }
     clearStartTimer();
-    const pendingStart = rejectStart;
-    rejectStart = null;
-    pendingStart?.();
+    closing.abort();
     const activePeer = peer;
+    if (activePeer !== null) {
+      activePeer.ontrack = null;
+      activePeer.onconnectionstatechange = null;
+    }
+    if (channel !== null) {
+      channel.onmessage = null;
+      channel.onclose = null;
+    }
     peer = null;
     channel = null;
     try {
@@ -200,8 +204,6 @@ export function createGptLiveEngine(deps: GptLiveEngineDeps): VoiceEngine {
     if (events === null) return;
     switch (event.type) {
       case "session.started":
-        // The app's own close is already out: this session never starts.
-        if (closeTimer !== null) return;
         started = true;
         onStarted();
         return;
@@ -274,15 +276,7 @@ export function createGptLiveEngine(deps: GptLiveEngineDeps): VoiceEngine {
       // said or heard without it.
       activeChannel.onclose = onTransportGone;
 
-      const closedBeforeStart = (): VoiceEngineError =>
-        new VoiceEngineError(
-          "PEER_FAILED",
-          "The voice session closed before it started.",
-        );
-      const startedPromise = new Promise<void>((resolve, reject) => {
-        // A close before the session starts rejects `connect`; the consumer
-        // still hears `onClosed` once, from `finish`.
-        rejectStart = () => reject(closedBeforeStart());
+      const sessionStarted = new Promise<void>((resolve) => {
         activeChannel.onmessage = (message: MessageEvent<unknown>) => {
           let parsed: unknown;
           try {
@@ -293,54 +287,52 @@ export function createGptLiveEngine(deps: GptLiveEngineDeps): VoiceEngine {
           } catch {
             return;
           }
-          if (!isVendorEvent(parsed)) return;
-          handleEvent(parsed, () => {
-            rejectStart = null;
-            resolve();
-          });
+          if (isVendorEvent(parsed)) handleEvent(parsed, resolve);
         };
       });
-      // Observed here as well as awaited below: a failed step ends the engine,
-      // which rejects it while `connect` is still throwing the step's own
-      // error, and an unobserved rejection is a crash report.
-      startedPromise.catch(() => undefined);
 
+      const closedBeforeStart = (): VoiceEngineError =>
+        new VoiceEngineError(
+          "PEER_FAILED",
+          "The voice session closed before it started.",
+        );
+      const closedEarly = new Promise<never>((_, reject) => {
+        closing.signal.addEventListener("abort", () =>
+          reject(closedBeforeStart()),
+        );
+      });
+      // Every session closes in the end, mostly with no step left to observe it.
+      closedEarly.catch(() => undefined);
       /** A step of the handshake, given up as soon as the engine closes. */
       const unlessClosed = async <T>(step: Promise<T>): Promise<T> => {
-        const result = await Promise.race([
-          step,
-          startedPromise.then(() => step),
-        ]);
-        if (isClosed()) throw closedBeforeStart();
+        const result = await Promise.race([closedEarly, step]);
+        if (closing.signal.aborted) throw closedBeforeStart();
         return result;
       };
       try {
         const offer = await unlessClosed(activePeer.createOffer());
         await unlessClosed(activePeer.setLocalDescription(offer));
-        await unlessClosed(waitForIceGathering(activePeer));
+        await unlessClosed(waitForIceGathering(activePeer, closing.signal));
         const offerSdp = activePeer.localDescription?.sdp ?? offer.sdp ?? "";
         const answerSdp = await unlessClosed(input.exchangeSdp(offerSdp));
         await unlessClosed(
           activePeer.setRemoteDescription({ type: "answer", sdp: answerSdp }),
         );
+        startTimer = window.setTimeout(() => {
+          startTimer = null;
+          finish("failed");
+        }, SESSION_STARTED_TIMEOUT_MS);
+        await unlessClosed(sessionStarted);
+        clearStartTimer();
       } catch (error) {
-        const failure =
-          error instanceof VoiceEngineError
-            ? error
-            : new VoiceEngineError(
-                "EXCHANGE_FAILED",
-                error instanceof Error ? error.message : String(error),
-              );
-        finish("failed");
-        throw failure;
+        // One the app is closing already ends as the app's own close.
+        if (closeTimer === null) finish("failed");
+        if (error instanceof VoiceEngineError) throw error;
+        throw new VoiceEngineError(
+          "EXCHANGE_FAILED",
+          error instanceof Error ? error.message : String(error),
+        );
       }
-      startTimer = window.setTimeout(() => {
-        startTimer = null;
-        finish("failed");
-      }, SESSION_STARTED_TIMEOUT_MS);
-      await startedPromise;
-      clearStartTimer();
-      if (isClosed()) throw closedBeforeStart();
     },
 
     appendCommentary(text: string, delegationId: string | null): string {
@@ -383,24 +375,31 @@ export function createGptLiveEngine(deps: GptLiveEngineDeps): VoiceEngine {
         closeTimer = null;
         finish("app");
       }, CLOSE_CONFIRM_TIMEOUT_MS);
+      clearStartTimer();
+      closing.abort();
       return finished;
     },
   };
 }
 
-function waitForIceGathering(peer: GptLivePeer): Promise<void> {
+function waitForIceGathering(
+  peer: GptLivePeer,
+  closing: AbortSignal,
+): Promise<void> {
   if (peer.iceGatheringState === "complete") return Promise.resolve();
   return new Promise<void>((resolve) => {
     const timer = window.setTimeout(done, ICE_GATHERING_TIMEOUT_MS);
     function done(): void {
       window.clearTimeout(timer);
       peer.removeEventListener("icegatheringstatechange", onChange);
+      closing.removeEventListener("abort", done);
       resolve();
     }
     function onChange(): void {
       if (peer.iceGatheringState === "complete") done();
     }
     peer.addEventListener("icegatheringstatechange", onChange);
+    closing.addEventListener("abort", done);
   });
 }
 
