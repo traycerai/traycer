@@ -115,6 +115,7 @@ export function makeIndicatorFlags(
     unreadDone: false,
     pendingFork: false,
     unreadCount: 0,
+    unreadWorthReading: false,
     ...overrides,
   };
 }

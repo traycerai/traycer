@@ -35,6 +35,7 @@ export function scopeWith(
     artifactId: "artifact-1",
     hostId: "host-1",
     hostVersion: "1.2.3",
+    imageWaitsFor: null,
     client: { requestWithSignal },
   };
 }

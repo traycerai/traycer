@@ -72,6 +72,19 @@ import {
   useBotLeavingStore,
 } from "@/stores/task-bots/bot-leaving-store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { FakeClient } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import {
+  setBotConfirmSkipped,
+  useBotRulesListStore,
+  type BotLeaveWindow,
+} from "@/stores/task-bots/bot-rules-list-store";
+import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
+import { useUnaskedBotLeaveStore } from "@/stores/task-bots/unasked-bot-leave-store";
 
 /**
  * The bot settings dialog, on a host that supports the run-settings methods: a
@@ -183,6 +196,11 @@ interface Scenario {
   readonly refusedDeletes: ReadonlyArray<string>;
   /** Chats whose archive the host answers with a failure. */
   readonly failedArchives: ReadonlyArray<string>;
+  /**
+   * How the server answers a read of what services keep in a bot; null leaves
+   * it to the connectors' fake, which has no such read.
+   */
+  readonly inUseRead: (() => Promise<BotConnectorSettingsResult>) | null;
   /** What else the task's page draws beside the settings dialog. */
   readonly alongside: ReactNode;
   readonly usageBot: ConnectorUsageBot | null;
@@ -194,6 +212,8 @@ interface Scenario {
 }
 
 interface Mounted {
+  /** The connector server's requests, where the scenario answers `inUseRead`. */
+  readonly connectorRequests: BotConnectorSettingsRequest[];
   /** Every request the host received, by method, in order. */
   readonly requested: string[];
   readonly renames: string[];
@@ -374,9 +394,27 @@ function mountScenario(scenario: Scenario): Mounted {
   // The bot's chat platforms: none connected, so the Channels section adds
   // no field of its own to the ones these tests hold.
   const connectors = createServer({ channels: [NOT_CONNECTED_SLACK] });
+  const connectorRequests: BotConnectorSettingsRequest[] = [];
+  const { inUseRead } = scenario;
+  const client =
+    inUseRead === null
+      ? connectors.client
+      : new FakeClient((request) => {
+          connectorRequests.push(request);
+          if (request.op === "in-use.list") return inUseRead();
+          if (request.op === "in-use.remove")
+            return Promise.resolve({
+              kind: "ok",
+              answer: { op: request.op },
+            });
+          const origin = connectors.client.signIn();
+          return origin === null
+            ? Promise.resolve({ kind: "unauthorized" })
+            : connectors.client.send(request, origin);
+        });
   render(
     <QueryClientProvider client={queryClient}>
-      <BotConnectorSettingsClientContext value={connectors.client}>
+      <BotConnectorSettingsClientContext value={client}>
         <EpicSessionContext value={epic}>
           <EpicSessionHostClientContext
             value={spine.createRequester(mockLocalHostEntry)}
@@ -406,6 +444,7 @@ function mountScenario(scenario: Scenario): Mounted {
     }
   });
   return {
+    connectorRequests,
     requested,
     renames,
     descriptions,
@@ -466,6 +505,10 @@ afterEach(() => {
   act(() => useEpicCanvasStore.getState().closeTabsForEpics([TASK_ID]));
   __setAgentActivityStateForTests({}, "local", null);
   useBotLeavingStore.setState({ leaving: {} });
+  useUnaskedBotLeaveStore.setState({ leaves: [] });
+  useBotRulesListStore.setState({ skipped: {} });
+  window.localStorage.clear();
+  signOut();
   useSelectionAuthorityStore.getState().reset();
   useAuthStore.setState({ contextMetadata: viewerBefore });
 });
@@ -884,6 +927,7 @@ function scenarioOf(
     notInTree: [],
     refusedDeletes: [],
     failedArchives: [],
+    inUseRead: null,
     alongside: null,
     usageBot: null,
     usageChatList: null,
@@ -904,7 +948,8 @@ describe("a bot's Archive bot", () => {
 
     const confirm = await openArchiveConfirm();
 
-    expect(within(confirm).getByText("1 worker it started")).toBeTruthy();
+    expect(within(confirm).getByText("Archived with it")).toBeTruthy();
+    expect(within(confirm).getByText("1 thread, 1 worker")).toBeTruthy();
     fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
 
     await waitFor(() => {
@@ -981,11 +1026,8 @@ describe("a bot's Delete bot", () => {
 
     const confirm = await openDeleteConfirm();
 
-    expect(
-      within(confirm).getByText(
-        "It is deleted for good, with its 1 thread and 1 worker. This can't be undone.",
-      ),
-    ).toBeTruthy();
+    expect(within(confirm).getByText("Deleted with it")).toBeTruthy();
+    expect(within(confirm).getByText("1 thread, 1 worker")).toBeTruthy();
     fireEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
 
     await waitFor(() => {
@@ -1564,3 +1606,227 @@ vi.mock("sonner", () => ({
     getToasts: vi.fn(() => []),
   },
 }));
+
+describe("a press on Archive or Delete bot with no window", () => {
+  const ownFamily = botFamily({ bot: {}, thread: {} });
+  const THIRD_ID = "bot-settings-third";
+  const UNREAD = "Couldn't check its triggers.";
+  const listed: BotConnectorSettingsResult = {
+    kind: "ok",
+    answer: {
+      op: "in-use.list",
+      items: [
+        {
+          botChatId: BOT_ID,
+          provider: "webhook",
+          bindingId: "rule-1",
+          name: "Alerts",
+          kind: "trigger",
+        },
+      ],
+    },
+  };
+
+  const removalsOf = (mounted: Mounted) =>
+    mounted.connectorRequests.filter(
+      (request) => request.op === "in-use.remove",
+    );
+
+  /** As `openConfirm`, with nothing closed first: a press beside what is up. */
+  function press(view: BotLeaveWindow, botId: string): void {
+    act(() => {
+      openBotConfirm({
+        taskId: TASK_ID,
+        botChatId: botId,
+        view,
+        opener: null,
+        releaseAnchor: null,
+      });
+    });
+  }
+
+  async function mountClosed(rest: Partial<Scenario>): Promise<Mounted> {
+    const mounted = mountScenario(scenarioOf(ownFamily, rest));
+    act(() => closeBotSettings());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    return mounted;
+  }
+
+  it("archives each of two bots once, and lets another bot's settings open meanwhile", async () => {
+    signIn(OWNER_ID);
+    setBotConfirmSkipped(OWNER_ID, "archive", true);
+    const answer: { release: () => void } = { release: () => undefined };
+    const held = new Promise<void>((resolve) => {
+      answer.release = resolve;
+    });
+    const mounted = mountScenario(
+      scenarioOf(
+        [...ownFamily, botChat({ id: THIRD_ID, title: "Ops helper" })],
+        { inUseRead: () => held.then(() => listed) },
+      ),
+    );
+    act(() => closeBotSettings());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    press("archive", BOT_ID);
+    press("archive", BOT_ID);
+    press("archive", SIBLING_ID);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => openBotSettings(TASK_ID, THIRD_ID, null, null));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(mounted.archives).toEqual([]);
+
+    await act(() => {
+      answer.release();
+      return Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(useUnaskedBotLeaveStore.getState().leaves).toEqual([]);
+    });
+    expect([...mounted.archives].sort()).toEqual(
+      [BOT_ID, SIBLING_ID, THREAD_ID, WORKER_ID].sort(),
+    );
+    expect(removalsOf(mounted)).toHaveLength(2);
+    expect(useBotSettingsDialogStore.getState().target?.botChatId).toBe(
+      THIRD_ID,
+    );
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it.each([
+    {
+      name: "never answers",
+      signedIn: true,
+      reads: 1,
+    },
+    { name: "never starts", signedIn: false, reads: 0 },
+  ])(
+    "archives after ten seconds where the read $name, and removes nothing",
+    async ({ signedIn, reads }) => {
+      if (signedIn) signIn(OWNER_ID);
+      setBotConfirmSkipped(OWNER_ID, "archive", true);
+      const mounted = await mountClosed({
+        inUseRead: () => new Promise<never>(() => undefined),
+      });
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+
+      press("archive", BOT_ID);
+      await act(() => vi.advanceTimersByTimeAsync(9_900));
+      expect(mounted.archives).toEqual([]);
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      vi.useRealTimers();
+
+      await waitFor(() => {
+        expect(mounted.archives).toEqual([WORKER_ID, THREAD_ID, BOT_ID]);
+      });
+      await waitFor(() => {
+        expect(toast.error).toHaveBeenCalledWith(UNREAD);
+      });
+      expect(
+        mounted.connectorRequests.filter(({ op }) => op === "in-use.list"),
+      ).toHaveLength(reads);
+      expect(removalsOf(mounted)).toEqual([]);
+    },
+  );
+
+  it("keeps a press while its task still loads, and ends it once the bot isn't there", async () => {
+    signIn(OWNER_ID);
+    setBotConfirmSkipped(OWNER_ID, "archive", true);
+    const mounted = await mountClosed({
+      inUseRead: () => Promise.resolve(listed),
+    });
+    const { chats } = mounted.store.getState();
+    const leaves = () => useUnaskedBotLeaveStore.getState().leaves;
+    const load = (part: Partial<OpenEpicState>) => {
+      act(() => mounted.store.setState(part));
+    };
+    load({
+      chats: { ...chats, byId: {}, allIds: [] },
+      chatRecordListAuthoritative: false,
+      snapshotLoaded: false,
+      permissionRole: null,
+      confirmedPermissionRole: null,
+    });
+
+    press("archive", BOT_ID);
+    expect(leaves()).toHaveLength(1);
+    load({ chats, chatRecordListAuthoritative: true });
+    expect(leaves()).toHaveLength(1);
+    expect(mounted.archives).toEqual([]);
+    load({ permissionRole: "owner", snapshotLoaded: true });
+    await waitFor(() => {
+      expect(mounted.archives).toEqual([WORKER_ID, THREAD_ID, BOT_ID]);
+    });
+    await waitFor(() => expect(leaves()).toEqual([]));
+
+    load({ chats: { ...chats, byId: {}, allIds: [] } });
+    press("archive", SIBLING_ID);
+    expect(leaves()).toEqual([]);
+  });
+
+  it.each([
+    { skipped: "archive" as const, asked: "delete" as const, name: "Delete" },
+    { skipped: "delete" as const, asked: "archive" as const, name: "Archive" },
+  ])(
+    "still asks before $asked for a person who skips only the $skipped window",
+    async ({ skipped, asked, name }) => {
+      signIn(OWNER_ID);
+      setBotConfirmSkipped(OWNER_ID, skipped, true);
+      const mounted = await mountClosed({
+        inUseRead: () => Promise.resolve(listed),
+      });
+
+      press(asked, BOT_ID);
+      expect(
+        await screen.findByRole("dialog", { name: `${name} Release helper?` }),
+      ).toBeTruthy();
+      expect(mounted.archives).toEqual([]);
+      expect(mounted.deletes).toEqual([]);
+
+      act(() => closeBotSettings());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      press(skipped, BOT_ID);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await waitFor(() => {
+        expect(
+          skipped === "archive" ? mounted.archives : mounted.deletes,
+        ).toEqual([WORKER_ID, THREAD_ID, BOT_ID]);
+      });
+    },
+  );
+
+  it.each(["archive" as const, "delete" as const])(
+    "asks before %s again once the person's switch is back on",
+    async (view) => {
+      signIn(OWNER_ID);
+      setBotConfirmSkipped(OWNER_ID, view, true);
+      setBotConfirmSkipped(OWNER_ID, view, false);
+      const mounted = await mountClosed({});
+      press(view, BOT_ID);
+      expect(await screen.findByRole("dialog")).toBeTruthy();
+      expect(mounted.archives).toEqual([]);
+      expect(mounted.deletes).toEqual([]);
+    },
+  );
+
+  it.each(["archive" as const, "delete" as const])(
+    "asks before %s where only the old choice for both windows is stored",
+    async (view) => {
+      localStorage.setItem(
+        persistKey(STORE_KEYS.botRulesListHidden),
+        JSON.stringify({
+          state: { seen: { [`${OWNER_ID}\u0000archive-and-delete`]: 1 } },
+          version: CURRENT_PERSIST_VERSION,
+        }),
+      );
+      await useBotRulesListStore.persist.rehydrate();
+      await mountClosed({});
+      press(view, BOT_ID);
+      expect(await screen.findByRole("dialog")).toBeTruthy();
+      expect(useUnaskedBotLeaveStore.getState().leaves).toEqual([]);
+    },
+  );
+});

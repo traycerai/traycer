@@ -20,6 +20,8 @@ export function ScriptOsTabs<Key extends string>(props: {
   readonly ariaLabel: string;
   /** What follows the tabs on their strip. `null`: the tabs fill it. */
   readonly trailing: ReactNode;
+  /** Focus in the box colours its frame, as one editor's. */
+  readonly focusFrame: boolean;
   readonly children: ReactNode;
 }) {
   const { tabs, trailing } = props;
@@ -30,7 +32,10 @@ export function ScriptOsTabs<Key extends string>(props: {
         const tab = tabs.find(({ key }) => key === next);
         if (tab !== undefined) props.onValueChange(tab.key);
       }}
-      className="gap-0 overflow-hidden rounded-lg border border-foreground/15 bg-foreground/3 focus-within:border-ring"
+      className={cn(
+        "gap-0 overflow-hidden rounded-lg border border-foreground/15 bg-foreground/3",
+        props.focusFrame && "focus-within:border-ring",
+      )}
     >
       <div className="flex min-w-0 flex-wrap items-center border-b border-foreground/10 bg-foreground/5">
         <TabsList

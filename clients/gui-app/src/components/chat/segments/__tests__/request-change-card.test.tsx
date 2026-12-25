@@ -95,6 +95,7 @@ const SCOPE = {
   computerOutOfReach: false,
   hostVersion: null,
   client: null,
+  imageWaitsFor: null,
 };
 
 const REQUEST_ID = "change-1";

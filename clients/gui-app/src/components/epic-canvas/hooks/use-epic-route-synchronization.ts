@@ -26,6 +26,7 @@ import {
   pendingAgentTileIn,
 } from "@/components/chat/focus-loading-agent-tile";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useContinuedChatFirstId } from "@/hooks/chats/use-continued-chat";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import {
@@ -77,7 +78,15 @@ import {
   isCloudChatListSettled,
   useCloudChatHasCloudAuthorization,
   useCloudChatList,
+  useCloudChatViewerId,
 } from "@/hooks/chats/use-cloud-chat-queries";
+import { useNegotiatedStreamMethodVersion } from "@/hooks/host/use-host-supports-method";
+import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
+import {
+  forgetNotifiedRemovedArtifacts,
+  supportsRemovedArtifactAttribution,
+  sweepRemovedCanvasTabs,
+} from "@/components/epic-canvas/hooks/removed-artifact-tab-notice";
 import {
   replaceMovedChatTabsInEpic,
   resolveMovedChatOwnerHostId,
@@ -248,6 +257,42 @@ function restoredFocus<T extends string | null | undefined>(
   return id === `${epicId}-phase-conversation` ? cloudChatIdOf(id) : id;
 }
 
+// A link to a chat's second cloud id opens the chat under its first. The
+// request is still the one the route names: the lookup answering does not make
+// it a new one, so what the person did meanwhile still counts against it.
+function useRestoredRouteFocus(
+  handle: OpenEpicStoreHandle,
+  epicId: string,
+  routeFocus: string | undefined,
+): {
+  readonly namedFocus: string | undefined;
+  readonly focusArtifactId: string | undefined;
+  /** The first id of a chat named by its second one is still being asked. */
+  readonly firstIdWaiting: boolean;
+} {
+  const namedFocus = restoredFocus(epicId, routeFocus);
+  const { firstId, waiting } = useContinuedChatFirstId(
+    handle,
+    namedFocus ?? null,
+  );
+  return {
+    namedFocus,
+    focusArtifactId: firstId ?? namedFocus,
+    firstIdWaiting: waiting,
+  };
+}
+
+function focusRequestKeyOf(request: {
+  readonly epicId: string;
+  readonly namedFocus: string | undefined;
+  readonly requestKeyId: string | undefined;
+  readonly focusedAt: number | undefined;
+}): string | null {
+  const { epicId, namedFocus, requestKeyId, focusedAt } = request;
+  if (requestKeyId === undefined) return null;
+  return `${epicId}|${namedFocus ?? requestKeyId}|${focusedAt ?? ""}`;
+}
+
 /**
  * Keeps the route's focus intent, the live per-epic session store, and the
  * GUI-owned canvas/tab store synchronized after mount. These writes target
@@ -273,7 +318,11 @@ export function useEpicRouteSynchronization(
   const snapshotLoaded = useEpicSnapshotLoaded();
   // For back and forward, which need the canvas and no current records.
   const taskShown = useEpicShown();
-  const focusArtifactId = restoredFocus(epicId, routeFocus);
+  const { namedFocus, focusArtifactId, firstIdWaiting } = useRestoredRouteFocus(
+    handle,
+    epicId,
+    routeFocus,
+  );
   const persistedFocus = restoredFocus(epicId, useEpicLastFocusedArtifactId());
   const records = useEpicArtifactRecords();
   // A status answer can settle a bot without changing its record.
@@ -420,7 +469,8 @@ export function useEpicRouteSynchronization(
     poolChats: intent.poolChats,
   });
   const tellMissingLinkedChat = useMissingLinkedChatNotice({
-    chatListsAnswered,
+    // A chat named by its second id is missing only once that lookup is over.
+    chatListsAnswered: chatListsAnswered && !firstIdWaiting,
     cloudChats,
     poolServesTask,
   });
@@ -495,6 +545,18 @@ export function useEpicRouteSynchronization(
     handle.store,
     projectionHasArtifactRecords,
   );
+  const deletedArtifacts = useStore(
+    handle.store,
+    (state) => state.deletedArtifacts,
+  );
+  const stateStreamVersion = useNegotiatedStreamMethodVersion(
+    sessionHostId,
+    "epic.state.subscribe",
+  );
+  const removalNoticesSupported =
+    supportsRemovedArtifactAttribution(stateStreamVersion);
+  const viewerUserId = useCloudChatViewerId();
+  const resolvePerson = usePersonIdentityResolver();
   const artifactTabPins = useOpenArtifactTabPins(indexSession, canvas);
   const hasRestoredCanvas = canvas.root !== null;
   // Whether the canvas shows anything. A canvas whose only pane is the empty
@@ -551,10 +613,12 @@ export function useEpicRouteSynchronization(
   // A pending artifact-focus request and whether the person has since retired
   // it. See `markExplicitNestedFocusIntent` for why the signal is a stamp taken
   // at the navigation boundary rather than anything read off the canvas.
-  const focusRequestKey =
-    requestKeyId === undefined
-      ? null
-      : `${epicId}|${requestKeyId}|${focusedAt ?? ""}`;
+  const focusRequestKey = focusRequestKeyOf({
+    epicId,
+    namedFocus,
+    requestKeyId,
+    focusedAt,
+  });
   // Subscribed rather than read imperatively, because one gesture this has to
   // catch moves nothing else: re-selecting the already-focused tile leaves the
   // canvas byte-identical, so a consumer watching canvas state would never
@@ -567,7 +631,7 @@ export function useEpicRouteSynchronization(
     ),
   );
   const routeRequest = nestedFocusRequestIdentity({
-    focusArtifactId,
+    focusArtifactId: namedFocus,
     focusAgentPublicId,
     focusedAt,
   });
@@ -1092,7 +1156,8 @@ export function useEpicRouteSynchronization(
       //
       // The one request that says so is a link's, once every list has
       // answered without its chat. It stays pending like the others.
-      tellMissingLinkedChat(epicId, requestedArtifactId, focusedAt);
+      // Under the id the link named, which is how it is marked.
+      tellMissingLinkedChat(epicId, namedFocus, focusedAt);
       // A LANDING still spends its key on a null resolve, with the
       // exceptions `nullResolveSpendsKey` names.
       if (
@@ -1254,6 +1319,7 @@ export function useEpicRouteSynchronization(
     sessionHostId,
     directory,
     census,
+    namedFocus,
   ]);
 
   const lastSyncedFocus = useRef<string | null>(persistedFocus);
@@ -1320,6 +1386,9 @@ export function useEpicRouteSynchronization(
     if (!projectionDecides && indexSession === null) return;
     const liveIds = new Set(records.map((record) => record.id));
     const hasLiveRecord = (id: string) => liveIds.has(id);
+    if (projectionDecides && projectionHasArtifacts) {
+      forgetNotifiedRemovedArtifacts(epicId, liveIds);
+    }
     // Only rows that prove a same-host tile's chat, the predicate
     // `usePublishedChatFallbackRef` gates on too: `chatId` is host-minted and
     // the list carries collaborators' rows, so an id-only set could keep a
@@ -1390,14 +1459,27 @@ export function useEpicRouteSynchronization(
         !pendingClosedInstances.has(tile.instanceId) &&
         !keepsTile(tile),
     );
-    for (const pane of collectPanes(canvas.root)) {
-      for (const instanceId of pane.tabInstanceIds) {
-        const tab = canvas.tilesByInstanceId[instanceId];
-        if (tab === undefined) continue;
-        if (keepsTile(tab)) continue;
-        closeCanvasTab(tabId, pane.id, tab.instanceId);
-      }
-    }
+    const canvasState = useEpicCanvasStore.getState();
+    sweepRemovedCanvasTabs({
+      epicId,
+      tabId,
+      canvas,
+      indexSessionActive: indexSession !== null,
+      keepsTile,
+      hasLiveRecord,
+      liveArtifactsById: handle.store.getState().artifacts.byId,
+      deletedById: deletedArtifacts.byId,
+      selfDeletedIds: canvasState.selfDeletedArtifactIds,
+      removalNoticesSupported,
+      viewerUserId,
+      resolvePerson,
+      closeCanvasTab,
+      replaceArtifactTileInTab: canvasState.replaceArtifactTileInTab,
+      createInstanceId: uuidv4,
+      notify: (message) => {
+        toast(message);
+      },
+    });
   }, [
     snapshotLoaded,
     recordSweepRuns,
@@ -1414,6 +1496,11 @@ export function useEpicRouteSynchronization(
     indexSession,
     projectionHasArtifacts,
     artifactTabPins,
+    deletedArtifacts,
+    handle,
+    removalNoticesSupported,
+    viewerUserId,
+    resolvePerson,
   ]);
 
   useReconcileMovedChatTabs({

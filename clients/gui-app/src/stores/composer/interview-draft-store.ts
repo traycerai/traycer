@@ -44,12 +44,27 @@ import {
 } from "@/lib/drafts/interview-draft-legacy";
 import { interviewDraftBindingKey, mintDraftId } from "@/lib/drafts/draft-ids";
 import {
+  continuesDraftNumbering,
+  givesWayToDraft,
+  heldCloudRevision,
+  parseDraftNumbering,
+  parseSupersedesRevision,
+  renumberedDraftFields,
+  sameDraftNumbering,
+  unsavedDraftFields,
+  type DraftNumbering,
+  type DraftRenumbering,
+} from "@/lib/drafts/draft-numbering";
+import {
   chatDraftAddressFromKey,
   chatDraftKey,
   writableChatDraftKey,
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
-import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
+import {
+  notifyDraftLocalDelete,
+  notifyDraftLocalEdit,
+} from "@/lib/drafts/draft-local-edits";
 import type { LandingDraftDeleteTarget } from "@traycer-clients/shared/landing-send-operations";
 import {
   desktopLandingDraftAdmission,
@@ -81,6 +96,18 @@ export interface InterviewDraftPayload {
 export interface StoredInterviewDraft extends InterviewDraftPayload {
   readonly draftId: string;
   readonly hostRevision: number;
+  /**
+   * The revision whose content is installed here, kept when `hostRevision` is
+   * rebased onto an unseen cloud revision for a retry. Omitted when
+   * `hostRevision` itself was installed or confirmed.
+   */
+  readonly installedHostRevision?: number | undefined;
+  /** Who counts `hostRevision` ({@link DraftNumbering}). */
+  readonly numberedBy?: "cloud" | undefined;
+  /** The draft this one is a copy of, until its first save is acknowledged. */
+  readonly supersedes?: string | undefined;
+  /** The cloud's revision of `supersedes` that was copied, if known. */
+  readonly supersedesRevision?: number | undefined;
   readonly lastTouchedAt: number;
   readonly generation: number;
   readonly syncedGeneration: number;
@@ -167,6 +194,7 @@ function parseStoredDraft(value: unknown): ParsedStoredDraft | null {
     typeof value.draftId === "string" && value.draftId.length > 0
       ? value.draftId
       : null;
+  const hostRevision = nonNegative(value.hostRevision);
   return {
     mintedDraftId: storedId === null,
     draft: {
@@ -175,7 +203,18 @@ function parseStoredDraft(value: unknown): ParsedStoredDraft | null {
         (answer): answer is StoredInterviewDraftAnswer => answer !== null,
       ),
       draftId: storedId ?? mintDraftId(),
-      hostRevision: nonNegative(value.hostRevision),
+      hostRevision,
+      ...(typeof value.installedHostRevision === "number" &&
+      Number.isFinite(value.installedHostRevision) &&
+      value.installedHostRevision >= 0 &&
+      value.installedHostRevision < hostRevision
+        ? { installedHostRevision: value.installedHostRevision }
+        : {}),
+      ...parseDraftNumbering(value.numberedBy),
+      ...(typeof value.supersedes === "string" && value.supersedes.length > 0
+        ? { supersedes: value.supersedes }
+        : {}),
+      ...parseSupersedesRevision(value.supersedesRevision),
       lastTouchedAt: nonNegative(value.lastTouchedAt),
       // The mirror bookkeeping is PERSISTED (`writeStoredDraft` serializes
       // the whole row), so read it back. Resetting to 1/0 here made every
@@ -499,6 +538,12 @@ export const useInterviewDraftStore = create<InterviewDraftStore>()((set) => ({
         answers: draft.answers,
         draftId,
         hostRevision: current?.hostRevision ?? 0,
+        ...(current?.installedHostRevision !== undefined
+          ? { installedHostRevision: current.installedHostRevision }
+          : {}),
+        numberedBy: current?.numberedBy,
+        supersedes: current?.supersedes,
+        supersedesRevision: current?.supersedesRevision,
         lastTouchedAt: Date.now(),
         generation: (current?.generation ?? 0) + 1,
         syncedGeneration: current?.syncedGeneration ?? 0,
@@ -627,6 +672,17 @@ export function readInterviewDraftSnapshot(
   );
 }
 
+/** Drops answers that the person cleared, here and where they are saved. */
+export function discardInterviewDraft(
+  address: ChatDraftAddress,
+  blockId: string,
+): void {
+  const held = readInterviewDraftSnapshot(address, blockId);
+  // Before the draft goes: it is what leads to the computer it is for.
+  if (held !== null) notifyDraftLocalDelete(held.draftId, null);
+  useInterviewDraftStore.getState().clearDraft(address, blockId);
+}
+
 export function interviewDraftIsDirty(draftId: string): boolean {
   const found = findInterviewByDraftId(draftId);
   if (found === null) return false;
@@ -679,6 +735,79 @@ export function interviewDraftRememberSynced(
   draftId: string,
   hostRevision: number,
   collectedGeneration: number,
+  numberedBy: DraftNumbering["numberedBy"],
+): void {
+  updateInterviewDraft(draftId, (current) => {
+    const sameLine = continuesDraftNumbering(current, { numberedBy });
+    const { installedHostRevision: previousInstalled, ...base } = current;
+    const keepInstalled =
+      sameLine &&
+      hostRevision < current.hostRevision &&
+      previousInstalled !== undefined;
+    return {
+      ...base,
+      ...(keepInstalled
+        ? { installedHostRevision: Math.max(previousInstalled, hostRevision) }
+        : {}),
+      // Never backward within one numbering: a document older than this is refused.
+      hostRevision: sameLine
+        ? Math.max(current.hostRevision, hostRevision)
+        : hostRevision,
+      numberedBy,
+      supersedes: hostRevision > 0 ? undefined : current.supersedes,
+      syncedGeneration:
+        collectedGeneration >= current.generation
+          ? current.generation
+          : current.syncedGeneration,
+    };
+  });
+}
+
+/** Puts the draft into a place's numbering, with this device's answers kept. */
+export function renumberInterviewDraft(
+  draftId: string,
+  renumbering: DraftRenumbering,
+): void {
+  updateInterviewDraft(draftId, (current) => {
+    const installedHostRevision = sameDraftNumbering(current, renumbering)
+      ? (current.installedHostRevision ?? current.hostRevision)
+      : 0;
+    const { installedHostRevision: _previous, ...base } = current;
+    return {
+      ...base,
+      ...renumberedDraftFields(renumbering),
+      ...unsavedDraftFields(current, renumbering),
+      ...(renumbering.hostRevision > installedHostRevision
+        ? { installedHostRevision }
+        : {}),
+    };
+  });
+}
+
+/**
+ * Gives the answers a new id, for one that can take no more saves. The first
+ * save names the old draft, which it replaces. `null` when none is held.
+ */
+export function copyInterviewDraft(draftId: string): string | null {
+  if (findInterviewByDraftId(draftId) === null) return null;
+  const nextId = mintDraftId();
+  updateInterviewDraft(draftId, (current) => {
+    const { installedHostRevision: _cleared, ...base } = current;
+    return {
+      ...base,
+      draftId: nextId,
+      supersedes: draftId,
+      supersedesRevision: heldCloudRevision(current),
+      hostRevision: 0,
+      generation: current.generation + 1,
+    };
+  });
+  return nextId;
+}
+
+function updateInterviewDraft(
+  draftId: string,
+  update: (current: StoredInterviewDraft) => StoredInterviewDraft,
 ): void {
   const found = findInterviewByDraftId(draftId);
   if (found === null) return;
@@ -689,14 +818,7 @@ export function interviewDraftRememberSynced(
       found.blockId,
     );
     if (current === null) return state;
-    const next: StoredInterviewDraft = {
-      ...current,
-      hostRevision,
-      syncedGeneration:
-        collectedGeneration >= current.generation
-          ? current.generation
-          : current.syncedGeneration,
-    };
+    const next = update(current);
     writeStoredDraft(found.address, found.blockId, next);
     return {
       draftsByAddress: withStoredDraft(
@@ -721,7 +843,7 @@ export function applyInterviewHostDocumentForOwner(
 }
 
 function applyInterviewHostDocumentChecked(
-  document: DraftDocument,
+  document: DraftDocument & DraftNumbering,
   sessionOwner: string | null | undefined,
 ): boolean {
   if (document.kind !== "interview") return false;
@@ -737,6 +859,12 @@ function applyInterviewHostDocumentChecked(
   if (epicId === null || chatId === null || blockId === null) return false;
   const address = { epicId, chatId };
   if (writableChatDraftKey(address) === null) return false;
+  const held = selectInterviewDraft(
+    useInterviewDraftStore.getState().draftsByAddress,
+    address,
+    blockId,
+  );
+  if (held !== null && !interviewTakesDocument(held, document)) return false;
   useInterviewDraftStore.setState((state) => {
     const current = selectInterviewDraft(
       state.draftsByAddress,
@@ -744,10 +872,18 @@ function applyInterviewHostDocumentChecked(
       blockId,
     );
     if (current !== null && current.generation > current.syncedGeneration) {
+      const installedHostRevision = sameDraftNumbering(current, document)
+        ? (current.installedHostRevision ?? current.hostRevision)
+        : 0;
+      const { installedHostRevision: _previous, ...base } = current;
       const keep: StoredInterviewDraft = {
-        ...current,
+        ...base,
         draftId: document.draftId,
         hostRevision: document.revision,
+        numberedBy: document.numberedBy,
+        ...(document.revision > installedHostRevision
+          ? { installedHostRevision }
+          : {}),
       };
       writeStoredDraft(address, blockId, keep);
       return {
@@ -776,6 +912,7 @@ function applyInterviewHostDocumentChecked(
       })),
       draftId: document.draftId,
       hostRevision: document.revision,
+      numberedBy: document.numberedBy,
       lastTouchedAt: document.lastTouchedAt,
       generation: current?.generation ?? 0,
       syncedGeneration: current?.generation ?? 0,
@@ -793,6 +930,23 @@ function applyInterviewHostDocumentChecked(
   return true;
 }
 
+/**
+ * Two devices can each start a draft for one question, and each keeps its own
+ * answers. Of one draft, no revision below the held one is installed.
+ */
+function interviewTakesDocument(
+  held: StoredInterviewDraft,
+  document: DraftDocument & DraftNumbering,
+): boolean {
+  if (!givesWayToDraft(held, document)) return false;
+  return !(
+    held.draftId === document.draftId &&
+    sameDraftNumbering(held, document) &&
+    document.revision > 0 &&
+    held.hostRevision > document.revision
+  );
+}
+
 export function applyInterviewHostDelete(draftId: string): void {
   const found = findInterviewByDraftId(draftId);
   if (found === null) return;
@@ -805,7 +959,7 @@ interface FoundInterviewDraft {
   readonly draft: StoredInterviewDraft;
 }
 
-function storedInterviewDrafts(): ReadonlyArray<FoundInterviewDraft> {
+export function heldInterviewDrafts(): ReadonlyArray<FoundInterviewDraft> {
   const out: FoundInterviewDraft[] = [];
   const draftsByAddress = useInterviewDraftStore.getState().draftsByAddress;
   for (const [addressKey, chatDrafts] of Object.entries(draftsByAddress)) {
@@ -821,7 +975,7 @@ function storedInterviewDrafts(): ReadonlyArray<FoundInterviewDraft> {
 }
 
 export function collectInterviewDirtyWrites(): ReadonlyArray<FoundInterviewDraft> {
-  return storedInterviewDrafts().filter(
+  return heldInterviewDrafts().filter(
     (found) => found.draft.generation > found.draft.syncedGeneration,
   );
 }
@@ -831,7 +985,7 @@ export function dropInterviewAbsentFromList(
   listedIds: ReadonlySet<string>,
   boundHostByKey: ReadonlyMap<string, string>,
 ): void {
-  for (const { address, blockId, draft } of storedInterviewDrafts()) {
+  for (const { address, blockId, draft } of heldInterviewDrafts()) {
     const boundHostId = boundHostByKey.get(
       interviewDraftBindingKey(address, blockId),
     );
@@ -849,9 +1003,15 @@ export function dropInterviewAbsentFromList(
 function dropInterviewLocalMirror(draftId: string): void {
   const found = findInterviewByDraftId(draftId);
   if (found === null) return;
-  if (found.draft.hostRevision === 0) return;
+  if (
+    found.draft.hostRevision === 0 &&
+    found.draft.installedHostRevision === undefined
+  ) {
+    return;
+  }
+  const { installedHostRevision: _cleared, ...base } = found.draft;
   const next: StoredInterviewDraft = {
-    ...found.draft,
+    ...base,
     hostRevision: 0,
   };
   writeStoredDraft(found.address, found.blockId, next);

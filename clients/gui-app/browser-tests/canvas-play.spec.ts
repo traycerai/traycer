@@ -6,6 +6,7 @@ import {
   centreOf,
   fixture,
   nextFrames,
+  wheelsDelivered,
   type Point,
 } from "./support/fixtures.ts";
 
@@ -21,6 +22,8 @@ test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 
 interface PlayProbe {
   readonly ready: boolean;
+  readonly splitCanvasPane: () => string | null;
+  readonly closeCanvasPane: (paneId: string) => void;
   readonly addPointThread: () => void;
   readonly addItemThread: (noteId: string, threadId: string) => void;
   readonly draftAnchor: () => unknown;
@@ -115,8 +118,8 @@ async function serveBoardsFromPage(
   );
 }
 
-async function loadCanvas(page: Page): Promise<void> {
-  await page.goto(fixture("canvas-play"));
+async function loadCanvas(page: Page, query: string): Promise<void> {
+  await page.goto(`${fixture("canvas-play")}${query}`);
   await page.waitForFunction(
     () => (window as ProbeWindow).__playProbe?.ready === true,
   );
@@ -127,7 +130,7 @@ async function loadCanvas(page: Page): Promise<void> {
 
 async function open(page: Page): Promise<void> {
   await serveBoardsFromPage(page, "");
-  await loadCanvas(page);
+  await loadCanvas(page, "");
 }
 
 /** How long one click may take to focus the board before it is treated as
@@ -198,6 +201,53 @@ async function pointOnBoard(
     y: frameBox.y + inBoard.y * scale,
   };
 }
+
+test("a canvas keeps its zoom, its place and comment mode when its pane is split and when the new pane closes", async ({
+  page,
+}) => {
+  await serveBoardsFromPage(page, "");
+  await loadCanvas(page, "?inPane");
+
+  const zoomReadout = page.getByRole("button", { name: /, zoom$/ });
+  await zoomReadout.click();
+  await page.getByRole("menuitem", { name: "50%", exact: true }).click();
+  await expect(zoomReadout).toHaveAccessibleName("50%, zoom");
+  await waitForViewportSteady(page);
+  const boardA = page.locator('iframe[title="A"]');
+  const zoomed = await boxOf(boardA);
+  // Below both boards, so the wheel reaches the canvas and moves it.
+  await page.mouse.move(700, 700);
+  await wheelsDelivered(page, [{ deltaX: -80, deltaY: -60 }], 0);
+  // Otherwise a wheel that moved nothing would leave the move itself untested.
+  await expect
+    .poll(async () => (await boxOf(boardA)).x - zoomed.x)
+    .toBeGreaterThan(40);
+  await waitForViewportSteady(page);
+  await commentsToggle(page).click();
+
+  const placed = await boxOf(boardA);
+  async function expectViewKept(): Promise<void> {
+    await expect(zoomReadout).toHaveAccessibleName("50%, zoom");
+    await expect.poll(() => boxOf(boardA)).toEqual(placed);
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
+  }
+  await expectViewKept();
+
+  const addedPaneId = await page.evaluate(
+    () => (window as ProbeWindow).__playProbe?.splitCanvasPane() ?? null,
+  );
+  if (addedPaneId === null) throw new Error("the split added no pane");
+  const resizeHandle = page.getByRole("slider", { name: "Resize pane" });
+  await expect(resizeHandle).toBeVisible();
+  await expectViewKept();
+
+  await page.evaluate(
+    (paneId) => (window as ProbeWindow).__playProbe?.closeCanvasPane(paneId),
+    addedPaneId,
+  );
+  await expect(resizeHandle).toHaveCount(0);
+  await expectViewKept();
+});
 
 test("a canvas opens with the title over its first row below the tools bar", async ({
   page,
@@ -477,12 +527,40 @@ test.describe("the old page over an edited board's new one", () => {
     await serveBoardsFromPage(page, row.repeat(2500));
     const covered: number[] = [];
     for (let canvas = 0; canvas < 3; canvas += 1) {
-      await loadCanvas(page);
+      await loadCanvas(page, "");
       covered.push(await coverTimeOfRewrite(page));
     }
 
     expect(Math.max(...covered)).toBeLessThan(700);
   });
+});
+
+// Only a real browser lays a list out, so only here can it be scrolled, and the
+// replacement scroll it before it takes the screen.
+test("a list scrolled inside a board keeps its place when the board's file is rewritten", async ({
+  page,
+}) => {
+  await serveBoardsFromPage(
+    page,
+    `<ul style="flex:none;height:120px;margin:0;overflow:auto">${"<li>row</li>".repeat(60)}</ul>`,
+  );
+  await loadCanvas(page, "");
+  const list = board(page, "A").locator("ul");
+  await list.evaluate(
+    (element) =>
+      new Promise<void>((resolve) => {
+        element.addEventListener("scroll", () => resolve(), { once: true });
+        element.scrollTop = 200;
+      }),
+  );
+
+  await page.evaluate(() =>
+    (window as ProbeWindow).__playProbe?.rewriteBoardA(),
+  );
+
+  // The frame named "A" shows the new heading only once it has the screen.
+  await expect(board(page, "A").locator('[data-tid="name"]')).toHaveText("A2");
+  expect(await list.evaluate((element) => element.scrollTop)).toBe(200);
 });
 
 // A board's frame replaced while it holds the keyboard (its file rewritten
@@ -2042,6 +2120,81 @@ async function openUnmarkedBoardADraft(
   return dialog;
 }
 
+test.describe("the outline of the element a comment box is about", () => {
+  /** The picked element's outline; the one without a ring follows the mouse. */
+  function pickedOutline(page: Page): Locator {
+    return page.locator("[data-canvas-selection-outline].ring-1");
+  }
+
+  for (const way of ["Escape", "Cancel"] as const) {
+    test(`goes with the box discarded by ${way}, and Comments stays on`, async ({
+      page,
+    }) => {
+      const questions: string[] = [];
+      page.on("dialog", (dialog) => {
+        questions.push(dialog.message());
+        return dialog.accept();
+      });
+      await open(page);
+      const box = await openUnmarkedBoardADraft(page, "a few typed words");
+      await expect(pickedOutline(page)).toHaveCount(1);
+
+      if (way === "Escape") await page.keyboard.press("Escape");
+      else await box.getByRole("button", { name: "Cancel" }).click();
+
+      await expect(box).toHaveCount(0);
+      expect(questions).toEqual([
+        "Discard this comment draft? Unsaved text will be lost.",
+      ]);
+      await expect(pickedOutline(page)).toHaveCount(0);
+      await expect(commentsToggle(page)).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    });
+  }
+
+  test("stays with the element picked while an empty box is open", async ({
+    page,
+  }) => {
+    await open(page);
+    const box = await openUnmarkedBoardADraft(page, "");
+    await expect(box).toContainText("Unmarked");
+    const onB = await pointOnBoard(page, "B", '[data-tid="name"]');
+    await page.mouse.click(onB.x, onB.y);
+
+    // Once the box no longer names board A's element, the old one has closed.
+    await expect(box).not.toContainText("Unmarked");
+    await expect(box).toBeVisible();
+    await expect.poll(() => selectionDistanceFrom(page, onB)).toBeLessThan(2);
+  });
+
+  test("stays through Comments on and off for an element picked before", async ({
+    page,
+  }) => {
+    await open(page);
+    const onA = await pointOnBoard(page, "A", "#unmarked");
+    await page.mouse.click(onA.x, onA.y);
+    // The picked element's own toolbar, with Comments still off.
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    const box = page.getByRole("dialog", { name: "New comment" });
+    // The box takes the keyboard just after it shows. A key pressed on
+    // Comments before that can end up in the box.
+    await expect(box.locator('[contenteditable="true"]')).toBeFocused();
+
+    // By keyboard: a pointer's press on Comments is a press outside the box,
+    // which closes it before the mode is on.
+    await commentsToggle(page).press("Enter");
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
+    await expect(box).toBeVisible();
+    await commentsToggle(page).press("Enter");
+
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "false");
+    await expect(box).toHaveCount(0);
+    await expect.poll(() => selectionDistanceFrom(page, onA)).toBeLessThan(2);
+  });
+});
+
 test.describe("existing pins while a board's text reloads", () => {
   test("existing pins on a board stay visible throughout a first comment's in-place adoption and text reload", async ({
     page,
@@ -2524,6 +2677,12 @@ test.describe("the sidebar's draft across a fullscreen exit and reenter", () => 
       .locator('[contenteditable="true"]')
       .first();
     await expect(editDraft).toContainText("about boards/a.html");
+    // Once the closing menu has had its turn with the focus, typing goes on
+    // behind the text.
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(editDraft).toBeFocused();
+    await page.keyboard.type(", typed");
+    await expect(editDraft).toHaveText("about boards/a.html, typed");
     await editDraft.fill("about boards/a.html, edited in fullscreen");
     await expect(editDraft).toHaveText(
       "about boards/a.html, edited in fullscreen",

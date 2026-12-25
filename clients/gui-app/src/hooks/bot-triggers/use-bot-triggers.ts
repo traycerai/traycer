@@ -26,6 +26,7 @@ import {
 import {
   BotConnectorSettingsError,
   botConnectorReadsOf,
+  isBotConnectorDuplicate,
   isBotConnectorOutage,
   refreshBotConnectorReads,
   sendBotConnectorCall,
@@ -155,6 +156,8 @@ export type BotTriggersController = {
   readonly saveBlocked: boolean;
   readonly discardUnavailableEdits: (() => void) | null;
   readonly saveFailed: boolean;
+  /** Why it failed: the bot already has the trigger that was sent. */
+  readonly saveDuplicate: boolean;
   readonly loadFailed: boolean;
   readonly loadFetching: boolean;
   readonly retryLoad: () => void;
@@ -285,7 +288,7 @@ export function useBotTriggers(input: {
   const planned = servicesForWrites(read.visible, closed);
   const stamp = heldStamp(bot, viewer);
   const [held, setHeld] = useState<Held>(() => emptyHeld(stamp, viewer.client));
-  const [saveFailed, setSaveFailed] = useState(false);
+  const [saveFailure, setSaveFailure] = useState<SaveFailure | null>(null);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const saveOwnerRef = useRef({ stamp, client: viewer.client });
@@ -296,7 +299,7 @@ export function useBotTriggers(input: {
   if (saveEpoch.stamp !== stamp || saveEpoch.client !== viewer.client) {
     setSaveEpoch({ stamp, client: viewer.client });
     if (saving) setSaving(false);
-    if (saveFailed) setSaveFailed(false);
+    if (saveFailure !== null) setSaveFailure(null);
   }
   useLayoutEffect(() => {
     saveOwnerRef.current = { stamp, client: viewer.client };
@@ -340,6 +343,8 @@ export function useBotTriggers(input: {
     scopeUnavailable,
   });
   const update = (change: (current: Held) => Held): void => {
+    // What is in the form now is another trigger.
+    if (saveFailure === "duplicate") setSaveFailure(null);
     setHeld((current) => change(ownsHeld(current, stamp, viewer.client)));
   };
   const save = async (): Promise<BotTriggerSaveResult> => {
@@ -348,7 +353,7 @@ export function useBotTriggers(input: {
       saveOwnerRef,
       saveGenerationRef,
       setSaving,
-      setSaveFailed,
+      setSaveFailure,
       setHeld,
       stamp,
       client: viewer.client,
@@ -369,7 +374,7 @@ export function useBotTriggers(input: {
     return result;
   };
   const reopen = (change: (closed: Held) => Held): void => {
-    setSaveFailed(false);
+    setSaveFailure(null);
     setHeld((current) =>
       current.stamp === stamp && current.client === viewer.client
         ? change(withoutForms(current))
@@ -398,7 +403,8 @@ export function useBotTriggers(input: {
     canSave,
     saveBlocked,
     discardUnavailableEdits,
-    saveFailed,
+    saveFailed: saveFailure !== null,
+    saveDuplicate: saveFailure === "duplicate",
     loadFailed: read.loadFailed,
     loadFetching: read.loadFetching,
     retryLoad: () => {
@@ -513,12 +519,14 @@ type SaveOwner = {
   readonly client: BotConnectorSettingsClient;
 };
 
+type SaveFailure = "duplicate" | "other";
+
 type SaveRun = {
   readonly savingRef: { current: boolean };
   readonly saveOwnerRef: { current: SaveOwner };
   readonly saveGenerationRef: { current: number };
   readonly setSaving: Dispatch<SetStateAction<boolean>>;
-  readonly setSaveFailed: Dispatch<SetStateAction<boolean>>;
+  readonly setSaveFailure: Dispatch<SetStateAction<SaveFailure | null>>;
   readonly setHeld: Dispatch<SetStateAction<Held>>;
   readonly stamp: string;
   readonly client: BotConnectorSettingsClient;
@@ -1255,7 +1263,7 @@ async function runSave(input: SaveRun): Promise<BotTriggerSaveResult> {
   const gate = saveGate(input);
   if (!mine()) return "idle";
   if (gate.kind === "refused") {
-    input.setSaveFailed(true);
+    input.setSaveFailure("other");
     return "refused";
   }
   if (gate.kind !== "go") return "idle";
@@ -1278,7 +1286,11 @@ async function runSave(input: SaveRun): Promise<BotTriggerSaveResult> {
     return outcome;
   } catch (error) {
     const outcome = stopOf(error);
-    await settleStopped(input, target, outcome, mine);
+    await settleStopped(target, outcome, mine);
+    if (mine())
+      input.setSaveFailure(
+        isBotConnectorDuplicate(error) ? "duplicate" : "other",
+      );
     return outcome;
   } finally {
     if (mine()) {
@@ -1301,7 +1313,8 @@ async function settleWritten(
   mine: () => boolean,
 ): Promise<void> {
   const landed = outcome === "saved" || outcome === "partial";
-  if (mine() && outcome !== "idle") input.setSaveFailed(outcome !== "saved");
+  if (mine() && outcome !== "idle")
+    input.setSaveFailure(outcome === "saved" ? null : "other");
   if ((landed && mine()) || target.cacheBehind.current) {
     await refreshBindings(target);
   }
@@ -1309,7 +1322,6 @@ async function settleWritten(
 
 /** Settles a save a write stopped, rereading what the stop leaves unknown. */
 async function settleStopped(
-  input: SaveRun,
   target: WriteIO,
   outcome: "stale" | "refused" | "unavailable",
   mine: () => boolean,
@@ -1320,7 +1332,6 @@ async function settleStopped(
   } else if (target.cacheBehind.current) {
     await refreshBindings(target);
   }
-  if (mine()) input.setSaveFailed(true);
 }
 
 function markStaleConfirm(current: Held): Held {

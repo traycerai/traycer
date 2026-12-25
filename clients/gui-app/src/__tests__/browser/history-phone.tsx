@@ -401,6 +401,7 @@ const QUIET: HostNotificationsIndicatorState = {
   unreadFailure: false,
   unreadDone: false,
   unreadCount: 0,
+  unreadWorthReading: false,
 };
 /** One finished and not looked at, two waiting for the person, one failed. */
 const INDICATORS: Readonly<Record<string, HostNotificationsIndicatorState>> =

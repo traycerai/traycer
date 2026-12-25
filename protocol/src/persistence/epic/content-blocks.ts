@@ -453,7 +453,7 @@ export const textBlockSchemaPreOutsideConversations = lazySchema(() =>
 );
 export const textBlockSchema = lazySchema(() =>
   textBlockSchemaPreOutsideConversations.extend({
-    /** The outside message this text answers (`chat.subscribe@1.71`). */
+    /** The outside message this text answers (`chat.subscribe@1.72`). */
     answersEvent: answersEventSchema.optional().catch(undefined),
   }),
 );
@@ -1603,16 +1603,16 @@ export const toolCallBlockSchema = lazySchema(() =>
   toolCallBlockSchemaPreDeferredTriggerProposal
     .extend({
       deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
-      /** The message this call posted into a service (`chat.subscribe@1.71`). */
+      /** The message this call posted into a service (`chat.subscribe@1.72`). */
       connectorPost: connectorPostStampSchema.optional().catch(undefined),
-      /** The quiet line this call leaves (`chat.subscribe@1.71`). */
+      /** The quiet line this call leaves (`chat.subscribe@1.72`). */
       connectorLine: connectorLineSchema.optional().catch(undefined),
       /**
-       * The outside message this call answers (`chat.subscribe@1.71`). Absent
+       * The outside message this call answers (`chat.subscribe@1.72`). Absent
        * when the turn held several and the call named none.
        */
       answersEvent: answersEventSchema.optional().catch(undefined),
-      /** The webhook this host-written card is about (`chat.subscribe@1.71`). */
+      /** The webhook this host-written card is about (`chat.subscribe@1.72`). */
       webhook: webhookStampSchema.optional(),
     })
     .refine(
@@ -2012,7 +2012,7 @@ export const approvalBlockSchemaPreOutsideConversations = lazySchema(() =>
 
 export const approvalBlockSchema = lazySchema(() =>
   approvalBlockSchemaPreOutsideConversations.extend({
-    /** How the change this prompt asked about ended (`chat.subscribe@1.71`). */
+    /** How the change this prompt asked about ended (`chat.subscribe@1.72`). */
     connectorLine: connectorLineSchema.optional().catch(undefined),
   }),
 );
@@ -3513,7 +3513,7 @@ export const interviewBlockSchemaPreOutsideConversations = lazySchema(() =>
 );
 export const interviewBlockSchema = lazySchema(() =>
   interviewBlockSchemaPreOutsideConversations.extend({
-    /** The outside message this question is about (`chat.subscribe@1.71`). */
+    /** The outside message this question is about (`chat.subscribe@1.72`). */
     answersEvent: answersEventSchema.optional().catch(undefined),
   }),
 );

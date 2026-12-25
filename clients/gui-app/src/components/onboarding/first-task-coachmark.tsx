@@ -5,6 +5,7 @@ import {
   useFirstTaskGuideStore,
   type FirstTaskHint,
 } from "@/stores/onboarding/first-task-guide-store";
+import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 
 export type FirstTaskStep = FirstTaskHint;
 
@@ -45,6 +46,13 @@ const STEPS = {
     content: "Everything you start is in the menu.",
     action: "Open menu",
   },
+  // `tasks-menu` where the header draws no menu button.
+  "tasks-swipe": {
+    progress: { step: 1, total: 2 },
+    title: "Your tasks live here",
+    content: "Swipe in from the left edge to open the menu.",
+    action: "Open menu",
+  },
   "tasks-pick": {
     progress: { step: 2, total: 2 },
     // Not "Pick up where you left off", which is act 3's own title: the tour
@@ -69,7 +77,9 @@ const STEPS = {
  * outright (`mobile-nav-drawer.tsx`).
  */
 function derivedFromDrawer(step: FirstTaskStep): boolean {
-  return step === "tasks-menu" || step === "tasks-pick";
+  return (
+    step === "tasks-menu" || step === "tasks-swipe" || step === "tasks-pick"
+  );
 }
 
 export function FirstTaskCoachmark(props: {
@@ -160,6 +170,11 @@ export function FirstTaskCoachmark(props: {
       action={{
         label: step.action,
         onClick: () => {
+          // Its target is the header, which has no control that opens the menu.
+          if (props.step === "tasks-swipe") {
+            useMobileNavStore.getState().setOpen(true);
+            return;
+          }
           const target = props.rootRef.current?.querySelector<HTMLElement>(
             props.selector,
           );

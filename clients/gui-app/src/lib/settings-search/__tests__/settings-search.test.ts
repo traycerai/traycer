@@ -119,6 +119,17 @@ describe("settings search", () => {
     expect(searchSettings("   ", DESKTOP)).toEqual([]);
   });
 
+  it("finds both bot questions by the words of the box that switches them off", () => {
+    for (const query of ["don't ask again", "ask before"]) {
+      expect(labelsFor(query, DESKTOP), query).toEqual(
+        expect.arrayContaining([
+          "Ask before archiving a bot",
+          "Ask before deleting a bot",
+        ]),
+      );
+    }
+  });
+
   it("describes the Variables and shells page by what Personal shares", () => {
     const shell = searchSettings("Variables and shells", DESKTOP).find(
       (result) =>

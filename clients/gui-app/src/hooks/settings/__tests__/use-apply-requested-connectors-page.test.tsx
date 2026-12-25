@@ -91,8 +91,7 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
 
 vi.mock("sonner", () => ({ toast: vi.fn() }));
 
-const UNAVAILABLE =
-  "This environment is unavailable to you. Open an environment you can access and try again.";
+const UNAVAILABLE = "This environment is unavailable to you.";
 
 const SERVICES_KEY = connectorServicesScopeKey("env-me", "user-me");
 const USAGE_KEY = [...botConnectorQueryKeys.usagePrefix, "user-me", "env-me"];

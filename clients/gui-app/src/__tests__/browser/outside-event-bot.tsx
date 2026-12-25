@@ -20,6 +20,7 @@ import {
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { connectorRightAnswer, untilAnswered } from "./held-connector-reads";
 import { SAVED_CONVERSATION_VIEWER_ID } from "./saved-conversation-messages";
 
 const BOT: ConnectorBotKey = {
@@ -101,10 +102,11 @@ class PageConnectorClient implements BotConnectorSettingsClient {
     return () => undefined;
   }
 
-  send(
+  async send(
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
-    return Promise.resolve(this.#answer(request));
+    await untilAnswered(request.op);
+    return this.#answer(request);
   }
 
   #answer(request: BotConnectorSettingsRequest): BotConnectorSettingsResult {
@@ -151,6 +153,8 @@ class PageConnectorClient implements BotConnectorSettingsClient {
           kind: "ok",
           answer: { op: request.op, descriptors: SENTRY_DESCRIPTORS },
         };
+      case "mentions.list":
+        return connectorRightAnswer();
       case "standing.list":
         return { kind: "ok", answer: { op: request.op, standing: [] } };
       case "standing.allow":

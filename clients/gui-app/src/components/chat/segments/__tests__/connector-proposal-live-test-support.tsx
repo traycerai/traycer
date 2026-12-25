@@ -310,6 +310,8 @@ export function renderLive(props: {
   readonly binding?: HostRuntimeBinding<HostRpcRegistry>;
   readonly catalogueId?: string;
   readonly canEdit?: boolean;
+  /** Whether the chat takes messages; what the person may edit unless given. */
+  readonly canWrite?: boolean;
   readonly viewer?: boolean;
   readonly hasSession?: boolean;
   readonly focusedSegment?: ToolSegment;
@@ -400,6 +402,7 @@ export function renderLive(props: {
             bot={null}
             hostId={HOST_ID}
             canEdit={shown.canEdit}
+            canWrite={props.canWrite ?? shown.canEdit}
           >
             <ChatViewerContext value={shown.viewer}>
               <ChatTileSessionContext value={chatSession}>

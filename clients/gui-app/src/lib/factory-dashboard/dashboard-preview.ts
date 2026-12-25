@@ -1,3 +1,4 @@
+import type { DashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import type {
   FactoryDashboardEdit,
   FactoryDashboardPreview,
@@ -383,4 +384,27 @@ export function previewTabTitles(
     preview.removedTabIds.includes(tab.tabId),
   );
   return listed([...preview.tabs, ...removed].map((tab) => tab.title));
+}
+
+/**
+ * The waiting preview a chat's call made: `null` once it no longer waits,
+ * `undefined` when this dashboard cannot tell. Agents choose their operation
+ * ids, so two of them can use the same one.
+ */
+export function previewOfCall(
+  dashboard: Pick<FactoryDashboardV2, "previews" | "previewCalls">,
+  call: DashboardPreviewCall,
+  agentId: string | null,
+): FactoryDashboardPreview | null | undefined {
+  const { previewCalls, previews } = dashboard;
+  const withId = (requestId: string) =>
+    previews.find((preview) => preview.requestId === requestId);
+  if (call.by === "request") return withId(call.requestId) ?? null;
+  if (previewCalls === null || agentId === null) return undefined;
+  const made = previewCalls
+    .filter((entry) => entry.operationId === call.operationId)
+    .map((entry) => withId(entry.requestId));
+  if (made.includes(undefined)) return undefined;
+  const own = made.filter((preview) => preview?.agentId === agentId);
+  return own.length > 1 ? undefined : (own.at(0) ?? null);
 }

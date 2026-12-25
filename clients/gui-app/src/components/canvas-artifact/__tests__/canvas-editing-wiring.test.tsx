@@ -1043,6 +1043,11 @@ describe("the editing stack over a real canvas document", () => {
       const { field } = await opened();
       await sends(field, "Hello there", "click elsewhere");
       await settleSave(0, { ok: false, reason: "stale", detail: REFUSAL });
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      fireEvent.keyDown(field, { code: "Escape" });
+      expect(texts()).toEqual(["Hello there"]);
+
+      confirm.mockReturnValue(true);
       fireEvent.keyDown(field, { code: "Escape" });
       expect(texts()).toEqual([]);
 
@@ -1136,6 +1141,11 @@ describe("the editing stack over a real canvas document", () => {
 
       it("goes on Escape, and without a save when the text is back as it was", async () => {
         const { field } = await typedAndReplaced(headline());
+        const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+        fireEvent.keyDown(field, { code: "Escape" });
+        expect(texts()).toEqual(["Typed text"]);
+
+        confirm.mockReturnValue(true);
         fireEvent.keyDown(field, { code: "Escape" });
         expect(texts()).toEqual([]);
         cleanup();

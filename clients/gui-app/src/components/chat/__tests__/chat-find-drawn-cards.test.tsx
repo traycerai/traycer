@@ -144,6 +144,7 @@ function draw(body: ReactNode, isBotConversation: boolean): void {
                 hostId: "host-a",
                 servingHostId: "host-a",
                 computerOutOfReach: false,
+                imageWaitsFor: null,
                 hostVersion: null,
                 client: null,
               }}
@@ -499,7 +500,7 @@ describe("a proposal card's counted words and its drawn ones", () => {
   const unitId = proposalFindUnitId("tool-1");
 
   const triggerWords = (scope: string) =>
-    `Sentry\n${scope}\nSentry issue created\nLevel · error, fatal`;
+    `Sentry\n${scope}\nSentry issue created\nLevel: error, fatal`;
 
   it.each([
     [
@@ -585,7 +586,7 @@ describe("a proposal card's counted words and its drawn ones", () => {
 
       expectUnits(
         units,
-        { [unitId]: "Sentry\nAcme web\nLevel · error, fatal" },
+        { [unitId]: "Sentry\nAcme web\nLevel: error, fatal" },
         ["Sentry issue created"],
       );
     },

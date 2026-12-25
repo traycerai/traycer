@@ -1,10 +1,17 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { boxOf, centreOf, nextFrames, type Point } from "./support/fixtures.ts";
+import {
+  boxOf,
+  centreOf,
+  chromeLaunchOptions,
+  nextFrames,
+  type Point,
+} from "./support/fixtures.ts";
 import {
   KEYBOARD_PX,
   PHONE,
   SIDEWAYS,
+  SIDEWAYS_KEYBOARD_PX,
   addNote,
   atRest,
   boxOnScreen,
@@ -24,6 +31,12 @@ test.use({
   hasTouch: true,
   isMobile: true,
   actionTimeout: 10_000,
+  // Headless Chrome hides scroll bars, and one test needs theirs to take width.
+  // Mobile pages draw them over the content either way.
+  launchOptions: {
+    ...chromeLaunchOptions([]),
+    ignoreDefaultArgs: ["--hide-scrollbars"],
+  },
 });
 
 const UPDATE_BOARD = "1 · Update is ready (today)";
@@ -290,16 +303,56 @@ test("in full view the board keeps its size while the box and the keyboard take 
   expect(await boxOf(board)).toMatchObject({ width, height });
 });
 
-/** The top of the scroller around the board in full view. */
-function fullViewTop(page: Page): Promise<number> {
-  return page.locator(`iframe[title="${PHONE_BOARD}"]`).evaluate((frame) => {
-    let around = frame.parentElement;
-    while (around !== null && getComputedStyle(around).overflowY !== "auto")
-      around = around.parentElement;
-    if (around === null) throw new Error("no scroller around the board");
-    return around.getBoundingClientRect().top;
-  });
+/** The scroller around the board in full view. */
+function fullViewStage(page: Page) {
+  return page
+    .locator(`iframe[title="${PHONE_BOARD}"]`)
+    .evaluateHandle((frame) => {
+      let around = frame.parentElement;
+      while (around !== null && getComputedStyle(around).overflowY !== "auto")
+        around = around.parentElement;
+      if (around === null) throw new Error("no scroller around the board");
+      return around;
+    });
 }
+
+// An Android scroll bar takes width from what it scrolls, which one in a mobile
+// page in Chrome does not.
+test.describe("with a scroll bar that takes width", () => {
+  test.use({ isMobile: false });
+
+  test("in full view a scroll bar does not shrink the board", async ({
+    page,
+  }) => {
+    await page.setViewportSize(SIDEWAYS);
+    await openFullView(page);
+    // Only the stage's bar is to take width: a phone's page has none that does.
+    await page.addStyleTag({ content: "html { overflow: hidden }" });
+    const board = page.locator(`iframe[title="${PHONE_BOARD}"]`);
+    await atRest(board);
+    const before = await boxOf(board);
+
+    await tapInFullView(page);
+    await expect(newComment(page)).toBeVisible();
+    await raiseKeyboard(page, SIDEWAYS_KEYBOARD_PX);
+    await expect
+      .poll(async () => (await boxOf(newComment(page))).y)
+      .toBeLessThan(before.y + before.height);
+    await atRest(board);
+
+    const after = await boxOf(board);
+    expect(after.width).toBeCloseTo(before.width, 0);
+    expect(after.height).toBeCloseTo(before.height, 0);
+    // The stage scrolls, and its bar has taken width.
+    const stage = await fullViewStage(page);
+    const { scrolls, barWidth } = await stage.evaluate((element) => ({
+      scrolls: element.scrollHeight > element.clientHeight,
+      barWidth: element.offsetWidth - element.clientWidth,
+    }));
+    expect(scrolls).toBe(true);
+    expect(barWidth).toBeGreaterThan(0);
+  });
+});
 
 test("in full view, what is commented on stays in view when the board takes another size", async ({
   page,
@@ -322,8 +375,11 @@ test("in full view, what is commented on stays in view when the board takes anot
     .toBeGreaterThan(width * 2);
 
   const commented = () => boxOnScreen(page, PHONE_BOARD, '[data-tid="button"]');
+  const stage = await fullViewStage(page);
+  const top = () =>
+    stage.evaluate((element) => element.getBoundingClientRect().top);
   await expect
-    .poll(async () => (await commented()).y - (await fullViewTop(page)))
+    .poll(async () => (await commented()).y - (await top()))
     .toBeGreaterThanOrEqual(0);
   await expect
     .poll(async () => {

@@ -21,6 +21,7 @@ import {
   saveButton,
   single,
   startTriggersTest,
+  type OptionsPage,
   type Server,
   type ServerState,
 } from "./bot-triggers-test-support";
@@ -49,6 +50,22 @@ function laterPageReads(server: Server) {
   return only(server, "options.list").filter(
     (request) => request.query.cursor !== undefined,
   );
+}
+
+/** Projects numbered from 1, listed in pages of `size`. */
+function projectPages(count: number, size: number) {
+  const pages: Record<string, OptionsPage> = {};
+  for (let start = 0; start < count; start += size) {
+    const end = Math.min(start + size, count);
+    pages[start === 0 ? "root" : String(start)] = {
+      options: Array.from({ length: end - start }, (_, index) => ({
+        key: `project:${start + index + 1}`,
+        label: `Team project ${start + index + 1}`,
+      })),
+      nextCursor: end < count ? String(end) : null,
+    };
+  }
+  return pages;
 }
 
 const failLaterPages: NonNullable<ServerState["intercept"]> = (request) =>
@@ -121,6 +138,20 @@ describe("the places of a project list", () => {
 
     await waitFor(() => {
       expect(placeControl("sentry").textContent).toBe("Billing");
+    });
+  });
+
+  it("names a saved place that is many pages into a long list", async () => {
+    const server = createServer({
+      bindings: [row("project:70")],
+      optionsPages: projectPages(70, 10),
+    });
+    const user = userEvent.setup();
+    mount(server, SENTRY_ONLY);
+    await openEdit(user, "1 project");
+
+    await waitFor(() => {
+      expect(placeControl("sentry").textContent).toBe("Team project 70");
     });
   });
 

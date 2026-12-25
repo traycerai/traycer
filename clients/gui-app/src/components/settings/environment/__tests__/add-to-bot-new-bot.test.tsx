@@ -213,6 +213,7 @@ describe("making a new bot from Add to a bot", () => {
               usedBy={usedBy(environmentId, [])}
               catalogueId="sentry"
               canEdit
+              held={false}
             />
           }
           expanded={false}
@@ -268,6 +269,7 @@ describe("making a new bot from Add to a bot", () => {
           triggersOn={null}
           variant="default"
           size="default"
+          held={false}
         />
       </NewBotWindowHost>
     ));
@@ -300,6 +302,7 @@ describe("making a new bot from Add to a bot", () => {
               usedBy={usedBy("env-empty", [])}
               catalogueId="sentry"
               canEdit
+              held={false}
             />
           }
           expanded={false}
@@ -322,6 +325,26 @@ describe("making a new bot from Add to a bot", () => {
     );
 
     expect(firstMessage().value).toBe("Look into every new Sentry issue");
+  });
+
+  it("stays shown and focusable while its row is held, and opens nothing", async () => {
+    await draw([EDITABLE_BOT], () => (
+      <AddToFirstBotButton
+        usedBy={usedBy("env-held", [])}
+        catalogueId="sentry"
+        canEdit
+        held
+      />
+    ));
+    const button = addButton();
+    button.focus();
+
+    await userEvent.click(button);
+
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.hasAttribute("disabled")).toBe(false);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(button);
   });
 
   it("returns focus to the pressed Add to a bot button when Escape closes NewBotWindow", async () => {
@@ -413,6 +436,7 @@ describe("making a new bot from Add to a bot", () => {
                 usedBy={usedBy("env-redraw", row.bots)}
                 catalogueId="sentry"
                 canEdit
+                held={false}
               />
             }
             expanded={false}

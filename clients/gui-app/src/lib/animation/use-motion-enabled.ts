@@ -27,10 +27,18 @@ import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
  * still reads `usePanelAnimationDuration`.
  */
 export function useMotionEnabled(): boolean {
+  const paneVisible = usePaneVisible();
+  return useMotionPreference() && paneVisible;
+}
+
+/**
+ * The first two of {@link useMotionEnabled}'s three, for a caller that asks
+ * for its pane's visibility itself, and only while it has something to move.
+ */
+export function useMotionPreference(): boolean {
   const reducedMotion = useReducedMotion();
   const panelAnimations = useThemeLibraryStore(
     (state) => state.panelAnimations,
   );
-  const paneVisible = usePaneVisible();
-  return !reducedMotion && panelAnimations && paneVisible;
+  return !reducedMotion && panelAnimations;
 }

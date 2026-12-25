@@ -88,6 +88,7 @@ import {
 import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { RestoredRendererEdit } from "@/stores/epics/open-epic/runtime/worker/named-body-obligations";
 import { OpenEpicSessionRegistry } from "@/stores/epics/open-epic/session-registry";
+import { HELD_BODY_RESTORE_HOLD_MS } from "@/stores/epics/open-epic/held-body-restore-hold";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
@@ -119,6 +120,7 @@ import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-ty
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { appLogger } from "@/lib/logger";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
+import { CLOUD_LINK_GRACE_MS } from "../../panels/use-cloud-link-grace";
 import { CollabTileBody } from "../collab-tile-body";
 import type { EditorHandoff } from "../use-collab-tile-editor";
 
@@ -3827,6 +3829,114 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(rig.outboundWrites).toHaveLength(1);
   });
 
+  describe("words typed while the connection is away", () => {
+    const RECONNECTING = "Reconnecting to this document…";
+    const UNSAVED = "Your latest changes aren't saved yet.";
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    async function mountThenLoseTheConnection() {
+      const rig = rigUnderTest();
+      await rig.announceEpoch("editor");
+      await mountTile(rig.handle, NODE_A);
+      await rig.seedDoc(NODE_A.id, "guid-1", false);
+      const editor = latestBodyEditor();
+      if (editor === undefined) throw new Error("Expected the mounted editor");
+      // The in-process worker's frames move on timers of their own.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      await rig.disconnect(NODE_A.id);
+      expect(screen.getByRole("status").textContent).toBe(RECONNECTING);
+      return { rig, editor };
+    }
+
+    async function type(rig: BodyRig, editor: Editor, text: string) {
+      act(() => {
+        editor.commands.insertContentAt(1, text);
+      });
+      await settleLeaseAttach(rig.handle);
+    }
+
+    async function wait(ms: number) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    }
+
+    async function reconnect(rig: BodyRig) {
+      await rig.recoverRecords();
+      await rig.recoverBodyTransport(NODE_A.id);
+      await rig.seedDoc(NODE_A.id, "guid-1", false);
+    }
+
+    function expectOpenForTyping(editor: Editor) {
+      expect(latestBodyEditor()).toBe(editor);
+      expect(editor.isEditable).toBe(true);
+      expect(editor.view.dom.getAttribute("contenteditable")).toBe("true");
+    }
+
+    it("says they aren't saved once the connection is away for long, until the server has them", async () => {
+      const { rig, editor } = await mountThenLoseTheConnection();
+      await type(rig, editor, "still here, ");
+      await wait(CLOUD_LINK_GRACE_MS - 5_000);
+      expect(screen.getByRole("status").textContent).toBe(RECONNECTING);
+      expectOpenForTyping(editor);
+
+      await wait(5_000);
+      expect(screen.getByRole("status").textContent).toBe(UNSAVED);
+      // A person reads this one: it is no label for assistive tech only.
+      expect(screen.getByText(UNSAVED).closest(".sr-only")).toBeNull();
+      expectOpenForTyping(editor);
+      await type(rig, editor, "and ");
+
+      // The connection is back, and the server has not confirmed the words.
+      await reconnect(rig);
+      await wait(1_000);
+      expect(rig.outboundWrites).toHaveLength(1);
+      expect(screen.getByRole("status").textContent).toBe(UNSAVED);
+      expectOpenForTyping(editor);
+
+      await rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
+      expect(screen.queryByRole("status")).toBeNull();
+      expectOpenForTyping(editor);
+      expect(editor.getText()).toBe("and still here, hello");
+    });
+
+    it("says nothing about a shorter drop, however late the server confirms them", async () => {
+      const { rig, editor } = await mountThenLoseTheConnection();
+      await type(rig, editor, "still here, ");
+      await wait(CLOUD_LINK_GRACE_MS - 5_000);
+      await reconnect(rig);
+      await wait(CLOUD_LINK_GRACE_MS);
+      expect(rig.outboundWrites).toHaveLength(1);
+      expect(screen.queryByRole("status")).toBeNull();
+      expectOpenForTyping(editor);
+    });
+
+    it("says nothing about saving when nothing was typed, however long the drop", async () => {
+      const { rig, editor } = await mountThenLoseTheConnection();
+      await wait(CLOUD_LINK_GRACE_MS);
+      expect(screen.getByRole("status").textContent).toBe(RECONNECTING);
+      await reconnect(rig);
+      expect(screen.queryByRole("status")).toBeNull();
+      await wait(CLOUD_LINK_GRACE_MS);
+      expect(screen.queryByRole("status")).toBeNull();
+      expectOpenForTyping(editor);
+    });
+
+    it("says nothing about saving in a long drop until something is typed", async () => {
+      const { rig, editor } = await mountThenLoseTheConnection();
+      await wait(CLOUD_LINK_GRACE_MS);
+      expect(screen.getByRole("status").textContent).toBe(RECONNECTING);
+      expect(screen.queryByText(UNSAVED)).toBeNull();
+      expectOpenForTyping(editor);
+
+      await type(rig, editor, "still here, ");
+      expect(screen.getByRole("status").textContent).toBe(UNSAVED);
+    });
+  });
+
   it("takes the editor off the page after a fresh snapshot is asked for", async () => {
     const rig = rigUnderTest();
     await rig.announceEpoch("editor");
@@ -4447,7 +4557,11 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     // The window opens: the worker's answer to the reinstall is not delivered.
     const kept = keptEdit(rig, "kept word");
     const answer = holdReinstall(rig);
-    const restored = rig.handle.restoreHeldBodyEdits?.(NODE_A.id, [kept]);
+    const restored = rig.handle.restoreHeldBodyEdits?.(
+      NODE_A.id,
+      [kept],
+      HELD_BODY_RESTORE_HOLD_MS,
+    );
     if (restored === undefined) throw new Error("expected the restore");
     expect(latestBodyEditor()?.isEditable).toBe(false);
 
@@ -4482,7 +4596,11 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
     // The window opens with no tile mounted: the answer to the reinstall waits.
     const answer = holdReinstall(rig);
-    const restored = rig.handle.restoreHeldBodyEdits?.(NODE_A.id, [kept]);
+    const restored = rig.handle.restoreHeldBodyEdits?.(
+      NODE_A.id,
+      [kept],
+      HELD_BODY_RESTORE_HOLD_MS,
+    );
     if (restored === undefined) throw new Error("expected the restore");
     render(tileElement(rig.handle, NODE_A, null));
     expect(latestBodyEditor()?.isEditable).toBe(false);

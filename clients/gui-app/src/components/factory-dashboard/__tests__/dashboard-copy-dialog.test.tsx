@@ -96,6 +96,8 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
     hasNextPage: mocks.hasNextPage,
     fetchNextPage: mocks.fetchNextPage,
     refetch: () => Promise.resolve(),
+    pageIdentity: "copy-page",
+    refetchOnScreen: () => Promise.resolve(undefined),
   }),
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
