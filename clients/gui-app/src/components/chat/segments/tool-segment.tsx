@@ -68,7 +68,6 @@ import { ElapsedTime } from "./segment-elapsed";
 import { ImageGenerationCard } from "./image-generation-card";
 import { ManagedCommandRestartSegment } from "./managed-command-restart-segment";
 import { ManagedCommandStartSegment } from "./managed-command-start-segment";
-import { isSkillSettlingToolName } from "@/lib/chat/skill-change-tools";
 import { SkillChangeCard } from "./skill-change-card";
 import { isTraycerBrowserReplToolName } from "@traycer/protocol/host/agent/gui/browser-tools";
 import { McpAppRow } from "./mcp-app-row";
@@ -397,10 +396,7 @@ export function ToolSegment(props: ToolSegmentProps) {
   if (props.skillChange !== null) {
     return (
       <SkillChangeCard
-        change={{
-          ...props.skillChange,
-          settles: isSkillSettlingToolName(props.toolName),
-        }}
+        change={props.skillChange}
         findUnitId={props.headerFindUnitId}
       />
     );
