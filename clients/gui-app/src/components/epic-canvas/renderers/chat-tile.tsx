@@ -3717,7 +3717,6 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     view.transcriptWindow,
     useStore(transcriptSession, (s) => s.transcriptBaselineEpoch),
   );
-  const inFocusedIndex = focusedLocate !== null;
   const backgroundScrollRequestIdRef = useRef(0);
   const nextScrollRequestId = useCallback((): number => {
     backgroundScrollRequestIdRef.current += 1;
@@ -3794,12 +3793,15 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     element: lowerSurfacesElement,
     height: lowerSurfacesHeight,
   } = dock;
-  // Every bubble holds the jump, so it reads the messages when it runs instead
-  // of being remade with each of them. Written before the effects that jump.
+  // Every bubble holds the jump, so it reads the messages and their window when
+  // it runs instead of being remade with each of them. Written before the
+  // effects that jump.
   const messagesRef = useRef(view.messages);
+  const transcriptWindowRef = useRef(view.transcriptWindow);
   useLayoutEffect(() => {
     messagesRef.current = view.messages;
-  }, [view.messages]);
+    transcriptWindowRef.current = view.transcriptWindow;
+  }, [view.messages, view.transcriptWindow]);
   // Shared transcript jump: resolve the owning message, expand the card via its
   // open-store, and bump the scroll request the messages surface watches. Both
   // the Background panel rows and the autonomous-resume marker route through
@@ -3814,6 +3816,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       locatedRowId: string | null,
     ): void => {
       const messages = messagesRef.current;
+      const transcriptWindow = transcriptWindowRef.current;
       if (
         pendingComposerInterviewBlockId === blockId ||
         isStreamingInterviewBlock(messages, blockId)
@@ -3824,13 +3827,13 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       }
       clearComposerHighlight();
       const messageId =
-        heldRowOfBlock(messages, blockId, inFocusedIndex) ?? locatedRowId;
+        heldRowOfBlock(messages, blockId, transcriptWindow) ?? locatedRowId;
       if (messageId === null) {
-        // A reduced turn leaves out the blocks Focused does not draw, so a miss
-        // among Focused rows is not yet "no loaded row has it": the host says
-        // which row held it. Parked, so that it loads that row if it has to and
+        // On a window of the chat, a block the held rows cannot place may sit
+        // in an unloaded row, or in one Focused left out: park the press so
+        // the host locates its first row, loads it when the view shows it, and
         // goes with the person to the other view.
-        if (inFocusedIndex) {
+        if (transcriptWindow !== null) {
           requestPressedBlock(hostId, props.node.id, props.node.instanceId, {
             blockId,
             card,
@@ -3852,7 +3855,6 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       dropPressedBlock,
       highlightComposerBlock,
       hostId,
-      inFocusedIndex,
       issueScrollRequest,
       nextScrollRequestId,
       pendingComposerInterviewBlockId,

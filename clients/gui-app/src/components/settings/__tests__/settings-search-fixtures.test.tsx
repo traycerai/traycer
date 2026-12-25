@@ -315,7 +315,10 @@ function mountInShell(
   setPhoneLayoutOnly(context.phoneLayout);
   setWindowBridges(context);
   if (context.soundtrackOffered) vi.stubEnv("MODE", "development");
-  useSettingsStore.setState({ soundtrackEnabled: context.soundtrackOn });
+  useSettingsStore.setState({
+    soundtrackEnabled: context.soundtrackOn,
+    tracyEnabled: context.tracyOn,
+  });
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false, gcTime: 0 },

@@ -1,8 +1,11 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { requireSignedIn } from "@/lib/router-auth";
 import { isHomeTabEnabled } from "@/stores/layout/layout-store";
-import { HomeRoute } from "./home-route-components";
 
+/**
+ * No component: `TopLevelTabHost` mounts Home for the whole session, outside
+ * the retention cap.
+ */
 export const Route = createFileRoute("/home")({
   beforeLoad: ({ context }) => {
     requireSignedIn(context);
@@ -13,5 +16,4 @@ export const Route = createFileRoute("/home")({
       redirect({ to: "/", replace: true, throw: true });
     }
   },
-  component: HomeRoute,
 });

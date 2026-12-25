@@ -50,6 +50,7 @@ import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId, type StripItem } from "@/stores/tabs/layout";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
 import "@/lib/theme-applier";
@@ -208,6 +209,8 @@ if (search.get("account") === "1") {
     [],
   );
 }
+
+useSettingsStore.getState().setTracyEnabled(true);
 
 if (search.get("home") === "1") {
   useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });

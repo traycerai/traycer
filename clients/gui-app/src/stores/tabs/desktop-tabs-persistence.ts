@@ -284,6 +284,10 @@ export function desktopRestoredRouteWaiting(): boolean {
 export function desktopLandingRoutePending(): boolean {
   return landingRouteState === "waiting";
 }
+/** The window's tabs belong to an account, and none of its saves is shown. */
+export function desktopSavedTabsPending(): boolean {
+  return accountScopedLanding && appliedLandingAdmission === null;
+}
 export function desktopPendingLandingStartAdmission(): number | null {
   const admission = desktopWriteAdmission();
   if (

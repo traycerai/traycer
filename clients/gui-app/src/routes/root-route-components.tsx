@@ -1,6 +1,6 @@
 import { SampleSceneProvider } from "@/components/sample-workspace/sample-scene-provider";
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { Outlet, useRouterState } from "@tanstack/react-router";
 import { HostTrayCommandListener } from "@/components/layout/bridges/host-tray-command-listener";
 import { HostUnresponsivePrompt } from "@/components/layout/bridges/host-unresponsive-prompt";
@@ -36,6 +36,7 @@ import { NotificationsMobileSheet } from "@/components/notifications/notificatio
 import { WindowHostModalHost } from "@/components/layout/dialogs/window-host-modal-host";
 import { LocalStoreRepairDialogHost } from "@/components/local-store/local-store-repair-dialog-host";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
+import { TracyTabCloser } from "@/components/layout/bridges/tracy-tab-closer";
 import { StartupKeysBridge } from "@/components/layout/bridges/startup-keys-bridge";
 import { TrayOpenEpicBridge } from "@/components/layout/bridges/tray-open-epic-bridge";
 import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-bridge";
@@ -57,6 +58,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingDue } from "@/stores/onboarding/onboarding-store";
 import { VisibleScreenPublisher } from "@/components/layout/bridges/visible-screen-publisher";
 import { standaloneScreenOf } from "@/lib/visible-screen";
+import { releaseTaskPageWarmUp } from "@/lib/warm-route-chunks";
 
 export function RootComponent() {
   const authStatus = useAuthStore((state) => state.status);
@@ -203,6 +205,7 @@ export function RootComponent() {
             />
             {isStandalone ? null : (
               <>
+                <TracyTabCloser />
                 <SystemTabModalHost />
                 <ChatSearchDialogHost />
                 <SweepReviewDialogHost />
@@ -260,6 +263,9 @@ export function RootSurface(props: {
    */
   readonly admissionRefusal: ShellAdmissionRefusal | null;
 }) {
+  // Here and not in the root, which is also drawn while `HostReadyGate` still
+  // holds the tabs back.
+  useEffect(releaseTaskPageWarmUp, []);
   // One quit bridge for every shell, mounted above the split: sign-in and the
   // tour render without `AppShell`, and keeping a single bridge mounted across
   // shell transitions preserves its lifecycle readiness and snapshot state
