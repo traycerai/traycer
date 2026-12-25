@@ -5,6 +5,7 @@ import {
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import type { TiptapEditorHTMLElement } from "@tiptap/core";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -1001,9 +1002,9 @@ test("an empty parked draft is replaced without a question", async ({
 
 interface FieldFocusWindow extends Window {
   __fieldFocus?: {
-    /** The requests for the keyboard made of a comment field so far. */
-    asked: number;
-    /** Lets every request after the first one land. */
+    /** The field has been asked for the keyboard since its editor opened. */
+    askedSinceOpen: boolean;
+    /** Lands the held requests and holds none from then on. */
     readonly letThrough: () => void;
   };
 }
@@ -1018,14 +1019,17 @@ async function holdLaterFieldRequests(page: Page): Promise<void> {
     const focus: unknown = Reflect.get(HTMLElement.prototype, "focus");
     if (typeof focus !== "function") throw new Error("no focus to hold");
     const held: (() => void)[] = [];
+    let asked = false;
+    let released = false;
     const state = {
-      asked: 0,
+      askedSinceOpen: false,
       letThrough: (): void => {
+        released = true;
         for (const request of held.splice(0)) request();
       },
     };
     HTMLElement.prototype.focus = function (
-      this: HTMLElement,
+      this: TiptapEditorHTMLElement,
       options: FocusOptions | undefined,
     ) {
       const request = (): void => {
@@ -1035,26 +1039,13 @@ async function holdLaterFieldRequests(page: Page): Promise<void> {
         request();
         return;
       }
-      state.asked += 1;
-      if (state.asked === 1) request();
+      if (this.editor?.isInitialized === true) state.askedSinceOpen = true;
+      if (!asked || released) request();
       else held.push(request);
+      asked = true;
     };
     (window as FieldFocusWindow).__fieldFocus = state;
   });
-}
-
-/**
- * Resolves once a field that is on screen has made its own request for the
- * keyboard. The editor library makes it a timer and then a frame after the
- * field mounts, so a timer and then a frame asked for now run after those.
- */
-async function ownRequestMade(page: Page): Promise<void> {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        setTimeout(() => requestAnimationFrame(() => resolve()));
-      }),
-  );
 }
 
 test("Close keeps the keyboard it is given once a new comment's field has had it", async ({
@@ -1066,11 +1057,17 @@ test("Close keeps the keyboard it is given once a new comment's field has had it
   await holdLaterFieldRequests(page);
   await pickElement(page, CARD_A, "#known");
   await expect(draftText(page)).toBeFocused();
-  await ownRequestMade(page);
-  // Without this the case would pass with nothing watched.
-  expect(
-    await page.evaluate(() => (window as FieldFocusWindow).__fieldFocus?.asked),
-  ).toBeGreaterThan(0);
+  // Wait for the field's own request. The editor library queues it for the
+  // next frame and marks the editor initialized in the same step, so that flag
+  // alone is a frame early. A request made of an initialized editor is that
+  // one, or one landing in the same frame.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as FieldFocusWindow).__fieldFocus?.askedSinceOpen,
+      ),
+    )
+    .toBe(true);
 
   await closeButton(page, CARD_A).focus();
   await page.evaluate(() =>
