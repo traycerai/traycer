@@ -113,6 +113,7 @@ async function openModalWindow(served: UndeliveredSendsTestMain) {
                   parentId={null}
                   hostId={null}
                   dismissPickerRef={dismissPickerRef}
+                  inTile={false}
                   onSubmitted={() => undefined}
                 />
               </NewConversationTransientContext.Provider>

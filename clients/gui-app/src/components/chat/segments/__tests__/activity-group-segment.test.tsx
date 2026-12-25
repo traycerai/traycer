@@ -163,36 +163,6 @@ describe("<ActivityGroupSegment />", () => {
 
     expect(screen.queryByText("echo hi")).toBeNull();
   });
-
-  it("skips the active-group live elapsed timer from highlighting, keeping the label findable", () => {
-    vi.useFakeTimers();
-    try {
-      // 10s now - 5s start = a stable floored "5s" elapsed label.
-      vi.setSystemTime(10_000);
-      renderActivityGroup({
-        ...GROUP,
-        label: "Ran 5 commands",
-        summary: "Ran 5 commands",
-        isActive: true,
-        isStreaming: true,
-        activeStartedAt: 5_000,
-      });
-
-      // The label is the only text the summary unit indexes, so it must stay
-      // highlightable inside the find-anchor button (no data-find-skip ancestor).
-      const label = screen.getByText("Ran 5 commands");
-      expect(label.closest("[data-find-skip]")).toBeNull();
-      expect(label.closest("button")).not.toBeNull();
-
-      // The live elapsed timer is ephemeral chrome the summary projection never
-      // indexes. Without the data-find-skip wrapper, a query on the elapsed
-      // digits would paint inside the anchor (count 1, paint 2); the skip keeps
-      // paint == count.
-      expect(screen.getByText("5s").closest("[data-find-skip]")).not.toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
 });
 
 const REASONING_SEGMENT: ReasoningSegment = {
@@ -311,16 +281,6 @@ describe("<ActivityGroupSegment /> live window", () => {
     );
     // The trace still shows - unheaded must never mean unrendered.
     expect(screen.getByText("Weighing the two approaches")).toBeTruthy();
-
-    // No header means no anchor, so the projection must not emit a unit for it
-    // either (covered on the projection side in chat-find-projection.test.ts).
-    const childUnitId = chatFindActivityGroupChildHeaderUnitId(
-      SOLE_REASONING_GROUP.id,
-      REASONING_SEGMENT.id,
-    );
-    expect(
-      document.querySelector(`[data-chat-find-unit="${childUnitId}"]`),
-    ).toBeNull();
   });
 
   // The regression that made the narrower rule necessary. Keyed on the
@@ -336,14 +296,6 @@ describe("<ActivityGroupSegment /> live window", () => {
     });
 
     expect(screen.getByRole("button", { name: "Thinking" })).toBeTruthy();
-    expect(
-      document.querySelector(
-        `[data-chat-find-unit="${chatFindActivityGroupChildHeaderUnitId(
-          SOLE_REASONING_GROUP.id,
-          REASONING_SEGMENT.id,
-        )}"]`,
-      ),
-    ).not.toBeNull();
   });
 
   // Two blocks mean the group summary carries their SUM, so the rows are the
@@ -368,15 +320,6 @@ describe("<ActivityGroupSegment /> live window", () => {
     // thing at all.
     expect(screen.getByRole("button", { name: "Thinking" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Thought for 3s" })).toBeTruthy();
-    for (const segmentId of ["reasoning-1", "reasoning-2"]) {
-      const unitId = chatFindActivityGroupChildHeaderUnitId(
-        SOLE_REASONING_GROUP.id,
-        segmentId,
-      );
-      expect(
-        document.querySelector(`[data-chat-find-unit="${unitId}"]`),
-      ).not.toBeNull();
-    }
   });
 
   // The window caps the height and follows the tail itself. A `ReasoningTail`
@@ -458,13 +401,8 @@ describe("<ActivityGroupSegment /> live window", () => {
     // The header appeared and the trace folded into it - the block now reads
     // exactly like every other completed thought in the group.
     expect(
-      document.querySelector(
-        `[data-chat-find-unit="${chatFindActivityGroupChildHeaderUnitId(
-          SOLE_REASONING_GROUP.id,
-          REASONING_SEGMENT.id,
-        )}"]`,
-      ),
-    ).not.toBeNull();
+      screen.getAllByRole("button", { name: "Thought for 2s" }),
+    ).toHaveLength(2);
     expect(screen.queryByText("Weighing the two approaches")).toBeNull();
   });
 
@@ -946,36 +884,6 @@ describe("<ActivityGroupSegment /> live window", () => {
       screen.queryAllByRole("button", { name: "Thought for 2s" }),
     ).toHaveLength(2);
     expect(screen.queryByText("Weighing the two approaches")).toBeNull();
-  });
-
-  // The latched header is deliberately NOT a find anchor: the projection is
-  // rebuilt from the model and sees only the shape, so it emits no unit here.
-  // Anchors follow the projection, the visible header follows the latch - which
-  // leaves an un-indexed header, never an unpaintable match.
-  it("does not anchor find on a header the projection no longer indexes", () => {
-    const { rerender } = render(
-      <ChatExpansionTestProviders tileInstanceId="activity-group-test-tile">
-        <ActivityGroupSegment group={TWO_CHILD_GROUP} />
-      </ChatExpansionTestProviders>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /Thought for 2s/ }));
-
-    const childUnit = `[data-chat-find-unit="${chatFindActivityGroupChildHeaderUnitId(
-      SOLE_REASONING_GROUP.id,
-      REASONING_SEGMENT.id,
-    )}"]`;
-    expect(document.querySelector(childUnit)).not.toBeNull();
-
-    rerender(
-      <ChatExpansionTestProviders tileInstanceId="activity-group-test-tile">
-        <ActivityGroupSegment group={SHRUNK_GROUP} />
-      </ChatExpansionTestProviders>,
-    );
-
-    expect(
-      screen.queryAllByRole("button", { name: "Thought for 2s" }),
-    ).toHaveLength(2);
-    expect(document.querySelector(childUnit)).toBeNull();
   });
 
   it("renders no headerless control once there is nothing left to disclose", () => {

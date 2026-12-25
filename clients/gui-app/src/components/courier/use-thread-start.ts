@@ -22,8 +22,11 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
 import { useWindowAttended } from "@/hooks/ui/use-window-attended";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
-import { isPersonalSandboxOwner } from "@/lib/chats/team-sandbox-owner-identity";
+import {
+  isStartedHostEntry,
+  useChatOwnerPoolState,
+} from "@/lib/chats/chat-owner-pool-state";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useChatHasOpenTile } from "@/lib/registries/chat-session-registry";
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
@@ -179,10 +182,9 @@ function useThreadHostClient(
 
 /**
  * Whether the host that holds the thread can be asked now: it has an endpoint
- * and the viewer's sign-in, its lease is ready (or it has none, or is a
- * person's own sandbox that is awake), and the task has not lost the viewer's
- * access. `hostId` is `null` when there is nothing
- * to ask, which subscribes to nothing.
+ * and the viewer's sign-in, its lease is ready (or it has none, or is awake by
+ * the server's word), and the task has not lost the viewer's access. `hostId`
+ * is `null` when there is nothing to ask, which subscribes to nothing.
  */
 function useThreadHostAskable(
   client: HostClient<HostRpcRegistry> | null,
@@ -190,6 +192,7 @@ function useThreadHostAskable(
 ): { readonly askable: boolean; readonly viewerUserId: string | null } {
   const readiness = useReactiveHostReadiness(client);
   const ownerPool = useChatOwnerPoolState(hostId);
+  const entry = useHostDirectoryEntry(hostId);
   const accessLost = useEpicStore((s) => s.accessLost);
   return {
     askable:
@@ -198,7 +201,7 @@ function useThreadHostAskable(
       readiness.canExecute &&
       (ownerPool === "legacy" ||
         ownerPool === "ready" ||
-        (ownerPool !== "offline" && isPersonalSandboxOwner(hostId))),
+        (ownerPool !== "offline" && isStartedHostEntry(entry))),
     viewerUserId: readiness.requestContextUserId,
   };
 }
