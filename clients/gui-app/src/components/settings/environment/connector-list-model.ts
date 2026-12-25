@@ -531,7 +531,11 @@ export function connectorListings(input: {
   const { listed, rows, environmentId, combinedUnavailable } = input;
   const ended = new Set(rows.map(endedToolsServerId));
   const servers = input.servers.flatMap((server) =>
-    ended.has(server.serverId) ? [] : [withoutEndedSignIn(server, rows)],
+    ended.has(server.serverId) &&
+    server.authType === "OAUTH" &&
+    !server.ownCredential
+      ? []
+      : [withoutEndedSignIn(server, rows)],
   );
   const folded = new Map<string, ConfigurationConnectorServer>();
   const own: ConnectorListing[] = [];
