@@ -146,6 +146,10 @@ import {
   fileEditReasonSchema,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
+  chatRequestChangeSchema,
+  chatRequestListeningSchema,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
+import {
   chatQueueSteerModeSchema,
   runtimeApprovalDecisionSchema,
   runtimeApprovalDisplayFactSchema,
@@ -2268,6 +2272,10 @@ export const chatRequestSchema = lazySchema(() =>
         ]),
         allowScopes: z.array(z.enum(["once", "chat", "always"])),
         linkedRequestId: z.string().nullable(),
+        /** A change in a service. The card draws its words, not the approval's. */
+        change: chatRequestChangeSchema.optional().catch(undefined),
+        /** More to hear in a place. The card draws it, not the approval. */
+        listening: chatRequestListeningSchema.optional().catch(undefined),
       }),
     }),
     z.object({

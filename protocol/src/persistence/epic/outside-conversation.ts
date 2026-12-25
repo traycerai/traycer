@@ -1,0 +1,244 @@
+import { z } from "zod";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+
+/**
+ * What a chat records about a conversation outside Traycer: where a message
+ * was written, what a post became, and the quiet lines of a bot's tools
+ * (`chat.subscribe@1.71`). Every key that carries one of these is optional,
+ * and one a reader cannot decode reads as absent, so a later kind of place,
+ * note or line costs the row nothing but that line.
+ */
+
+/**
+ * A channel, group, chat, direct message, team or issue in a service. `name`
+ * is what a person sees, sign included ("#eng"); a direct message's is the
+ * other person's name.
+ */
+export const outsidePlaceSchema = lazySchema(() =>
+  z.object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    kind: z.enum(["public", "private", "group", "direct", "team", "issue"]),
+  }),
+);
+export type OutsidePlace = z.infer<typeof outsidePlaceSchema>;
+
+/** What a bot hears in a place or a thread. `replies` is for threads only. */
+export const listeningLevelSchema = lazySchema(() =>
+  z.enum(["mentions", "replies", "everything"]),
+);
+export type ListeningLevel = z.infer<typeof listeningLevelSchema>;
+
+/** Where one outside message was written, on the message itself. */
+export const externalMessagePlaceSchema = lazySchema(() =>
+  outsidePlaceSchema.extend({
+    /** The place is shared with another company. */
+    shared: z.boolean(),
+    thread: z.string().min(1).nullable(),
+    /** The thread's first message, cut to one line. */
+    threadTitle: z.string().nullable(),
+    /** The service's own id of the message. */
+    message: z.string().min(1),
+    /** It mentions the bot, or is a direct message. */
+    asked: z.boolean(),
+    /** Opens the message in the service. */
+    url: z.string().nullable(),
+  }),
+);
+export type ExternalMessagePlace = z.infer<typeof externalMessagePlaceSchema>;
+
+/**
+ * Something that happened in a place, where the row is not a message somebody
+ * wrote. The message's `content` says the same in words, for a reader that
+ * does not know the note. A level that is `null` is the default.
+ */
+export const externalMessageNoteSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    /** `content` is the message as it reads now. */
+    z.object({ kind: z.literal("edited") }),
+    z.object({ kind: z.literal("deleted") }),
+    z.object({
+      kind: z.literal("reaction"),
+      emoji: z.string().min(1),
+      removed: z.boolean(),
+    }),
+    z.object({ kind: z.literal("press"), label: z.string() }),
+    /** The bot was added to the place, or removed from it. */
+    z.object({ kind: z.literal("added") }),
+    z.object({ kind: z.literal("removed") }),
+    z.object({ kind: z.literal("stopped") }),
+    z.object({
+      kind: z.literal("level"),
+      level: listeningLevelSchema.nullable(),
+    }),
+    /** The place came back to the bot: the worker or thread it was given to is gone. */
+    z.object({
+      kind: z.literal("given_back"),
+      level: listeningLevelSchema.nullable(),
+    }),
+    /** The service sent nothing for a while. Epoch milliseconds. */
+    z.object({
+      kind: z.literal("paused"),
+      from: z.number(),
+      to: z.number(),
+    }),
+    /** Someone new wrote. The text is not shown before the team says yes. */
+    z.object({ kind: z.literal("held") }),
+  ]),
+);
+export type ExternalMessageNote = z.infer<typeof externalMessageNoteSchema>;
+
+/**
+ * An event a trigger brought: an issue, an alert. Title and facts are plain
+ * text, never Markdown: whoever can raise an error in the customer's product
+ * writes them. `batch` counts the events of one message that stands for
+ * several; its times are epoch milliseconds.
+ */
+export const externalMessageEventSchema = lazySchema(() =>
+  z.object({
+    title: z.string(),
+    url: z.string().nullable(),
+    /** What people call it, "CHECKOUT-42". */
+    reference: z.string().nullable(),
+    facts: z.array(z.string()),
+    triggers: z.array(
+      z.object({ bindingId: z.string().min(1), line: z.string() }),
+    ),
+    batch: z
+      .object({
+        count: z.number().int().positive(),
+        firstAt: z.number(),
+        lastAt: z.number(),
+      })
+      .nullable(),
+  }),
+);
+export type ExternalMessageEvent = z.infer<typeof externalMessageEventSchema>;
+
+/** The outside message a block answers: the id of its own row in this chat. */
+export const answersEventSchema = lazySchema(() =>
+  z.object({ messageId: z.string().min(1) }),
+);
+export type AnswersEvent = z.infer<typeof answersEventSchema>;
+
+/**
+ * Why a post did not go out. `refused` is the service's own refusal, with its
+ * few words in `reason`. Trying again can help with `no_answer` and
+ * `not_in_place` only.
+ */
+export const connectorPostCauseSchema = lazySchema(() =>
+  z.enum(["no_answer", "not_in_place", "place_archived", "refused"]),
+);
+export type ConnectorPostCause = z.infer<typeof connectorPostCauseSchema>;
+
+/**
+ * A message a bot posted into a service, on the `traycer_post` call that sent
+ * it: what the line under the post says. A reaction, and a change to an
+ * earlier post, carry none. `text` and `files` show what was to be posted.
+ */
+export const connectorPostStampSchema = lazySchema(() =>
+  z.object({
+    sendId: z.string().min(1),
+    provider: z.string().min(1),
+    place: outsidePlaceSchema,
+    thread: z.string().min(1).nullable(),
+    /** `checking`: the service has not confirmed it yet. */
+    status: z.enum(["posted", "checking", "failed"]),
+    /** Set exactly when `status` is `failed`. */
+    cause: connectorPostCauseSchema.nullable(),
+    reason: z.string().nullable(),
+    text: z.string().nullable(),
+    files: z.array(z.string()),
+    /** Opens the posted message in the service. */
+    url: z.string().nullable(),
+    /** A person closed the line of a failed post. */
+    dismissed: z.boolean(),
+  }),
+);
+export type ConnectorPostStamp = z.infer<typeof connectorPostStampSchema>;
+
+/** Who hears a place or gets a trigger's events: a worker or a thread. `null` elsewhere means the bot. */
+export const connectorReceiverSchema = lazySchema(() =>
+  z.object({ chatId: z.string().min(1), name: z.string() }),
+);
+export type ConnectorReceiver = z.infer<typeof connectorReceiverSchema>;
+
+/** The one quiet line a bot's tool call leaves in the conversation. */
+export const connectorLineSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    /** A trigger the bot set. `line` is the server's words for it. */
+    z.object({
+      kind: z.literal("watching"),
+      provider: z.string().min(1),
+      bindingId: z.string().min(1),
+      line: z.string(),
+    }),
+    /** All triggers of a service got another receiver. */
+    z.object({
+      kind: z.literal("receiver"),
+      provider: z.string().min(1),
+      receiver: connectorReceiverSchema.nullable(),
+    }),
+    /** What became of a change the bot asked a person about. */
+    z.object({
+      kind: z.literal("changed"),
+      provider: z.string().min(1),
+      outcome: z.enum(["done", "declined", "failed", "unknown"]),
+      line: z.string(),
+      url: z.string().nullable(),
+      /** The action the person allowed for good with this answer. */
+      always: z.string().min(1).nullable(),
+    }),
+    /** What the bot hears in a place now, "#sentry-alerts → Sentry triage". */
+    z.object({
+      kind: z.literal("place"),
+      provider: z.string().min(1),
+      place: outsidePlaceSchema,
+      thread: z.string().min(1).nullable(),
+      threadTitle: z.string().nullable(),
+      level: listeningLevelSchema.nullable(),
+      receiver: connectorReceiverSchema.nullable(),
+    }),
+  ]),
+);
+export type ConnectorLine = z.infer<typeof connectorLineSchema>;
+
+/**
+ * A change in a service that waits for a person's yes. Every word is the
+ * server's. `always`: the action a person can allow for good, and its button.
+ */
+export const chatRequestChangeSchema = lazySchema(() =>
+  z.object({
+    provider: z.string().min(1),
+    question: z.string(),
+    subject: z.string(),
+    url: z.string().nullable(),
+    always: z
+      .object({ action: z.string().min(1), label: z.string().min(1) })
+      .nullable(),
+  }),
+);
+export type ChatRequestChange = z.infer<typeof chatRequestChangeSchema>;
+
+/** A number of posts; `more` when the service holds more than were counted ("200+"). */
+export const outsidePostCountSchema = lazySchema(() =>
+  z.object({ count: z.number().int().nonnegative(), more: z.boolean() }),
+);
+export type OutsidePostCount = z.infer<typeof outsidePostCountSchema>;
+
+/**
+ * A bot asks to hear more in a place where a person turned it down. `posts`
+ * is what the place carried in the last 24 hours, `null` when not known.
+ */
+export const chatRequestListeningSchema = lazySchema(() =>
+  z.object({
+    provider: z.string().min(1),
+    place: outsidePlaceSchema,
+    thread: z.string().min(1).nullable(),
+    threadTitle: z.string().nullable(),
+    level: listeningLevelSchema,
+    posts: outsidePostCountSchema.nullable(),
+    receiver: connectorReceiverSchema.nullable(),
+  }),
+);
+export type ChatRequestListening = z.infer<typeof chatRequestListeningSchema>;

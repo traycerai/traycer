@@ -30,6 +30,13 @@ import {
   canCarryDeferredTrigger,
   deferredTriggerProposalStampSchema,
 } from "./connector-proposal";
+import {
+  answersEventSchema,
+  chatRequestChangeSchema,
+  chatRequestListeningSchema,
+  connectorLineSchema,
+  connectorPostStampSchema,
+} from "./outside-conversation";
 
 /**
  * Discriminated union of content blocks rendered inside an assistant
@@ -1361,6 +1368,8 @@ export const chatRequestSettlementSchema = lazySchema(() =>
       }),
     ),
     note: z.string().nullable(),
+    /** The name of who answered, as the card shows it. Never an account id. */
+    byName: z.string().min(1).optional(),
   }),
 );
 export type ChatRequestSettlement = z.infer<typeof chatRequestSettlementSchema>;
@@ -1430,6 +1439,11 @@ export const chatRequestStampSchema = lazySchema(() =>
     input: chatRequestInputSchema.nullable(),
     secret: chatRequestSecretSchema.nullable().default(null),
     settlement: chatRequestSettlementSchema.nullable(),
+    /** A permission request's own card, kept for when the request is gone. */
+    change: chatRequestChangeSchema.optional().catch(undefined),
+    listening: chatRequestListeningSchema.optional().catch(undefined),
+    /** The outside message the asking block answers. */
+    answersEvent: answersEventSchema.optional(),
   }),
 );
 export type ChatRequestStamp = z.infer<typeof chatRequestStampSchema>;
@@ -1557,10 +1571,35 @@ export const toolCallBlockSchemaPreDeferredTriggerProposal = lazySchema(() =>
   }),
 );
 
+/** The tool block `chat.subscribe@1.68` through `@1.70` ship: nothing of a conversation outside Traycer beyond the reply stamp. */
+export const toolCallBlockSchemaPreOutsideConversations = lazySchema(() =>
+  toolCallBlockSchemaPreDeferredTriggerProposal
+    .extend({
+      deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
+    })
+    .refine(
+      (value) =>
+        value.deferredTriggerProposal === undefined ||
+        (value.status === "completed" &&
+          value.error === null &&
+          canCarryDeferredTrigger(value)),
+      "Expected a standalone deferred trigger proposal",
+    ),
+);
+
 export const toolCallBlockSchema = lazySchema(() =>
   toolCallBlockSchemaPreDeferredTriggerProposal
     .extend({
       deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
+      /** The message this call posted into a service (`chat.subscribe@1.71`). */
+      connectorPost: connectorPostStampSchema.optional().catch(undefined),
+      /** The quiet line this call leaves (`chat.subscribe@1.71`). */
+      connectorLine: connectorLineSchema.optional().catch(undefined),
+      /**
+       * The outside message this call answers (`chat.subscribe@1.71`). Absent
+       * when the turn held several and the call named none.
+       */
+      answersEvent: answersEventSchema.optional(),
     })
     .refine(
       (value) =>
