@@ -7,6 +7,7 @@ import {
   messageSchema,
   type Message,
 } from "@traycer/protocol/persistence/epic/messages";
+import type { ChatEvent } from "@traycer/protocol/persistence/epic/schemas";
 import { withWorkerSkillChanges } from "@/components/chat/worker-skill-changes";
 import { workerChange } from "@/components/chat/__tests__/worker-skill-change-fixture";
 import {
@@ -84,10 +85,33 @@ function steered(id: string, minute: number): Record<string, unknown> {
   };
 }
 
-/** The rows the chat builds from `messages`. */
-function rowsOf(messages: readonly Message[]): readonly ChatMessage[] {
-  return renderHook(() => useRenderedMessages(renderedInput(messages), DISPLAY))
-    .result.current;
+/** The person stops the turn `turnId`. */
+function stopped(turnId: string, minute: number): ChatEvent {
+  return {
+    eventId: `stopped-${turnId}`,
+    type: "turn.stopped",
+    timestamp: at(minute),
+    clientActionId: null,
+    actor: null,
+    message: null,
+    turnId,
+    messageId: null,
+    queueItemId: null,
+    approvalId: null,
+    blockId: null,
+    severity: "info",
+    metadata: { reason: "user_requested", turnHadOutput: true },
+  };
+}
+
+/** The rows the chat builds from its records. */
+function rowsOf(
+  messages: readonly Message[],
+  events: readonly ChatEvent[],
+): readonly ChatMessage[] {
+  return renderHook(() =>
+    useRenderedMessages({ ...renderedInput(messages), events }, DISPLAY),
+  ).result.current;
 }
 
 function wordOf(segment: MessageSegment): string {
@@ -107,12 +131,15 @@ function standing(
 }
 
 describe("where a worker's skill change stands in the bot's chat", () => {
-  const conversation = rowsOf([
-    asked("first", 1),
-    assistantRecord("one", at(2), [worked("read", 3), said("Done.", 6)]),
-    asked("second", 20),
-    assistantRecord("two", at(21), [said("Next.", 22)]),
-  ]);
+  const conversation = rowsOf(
+    [
+      asked("first", 1),
+      assistantRecord("one", at(2), [worked("read", 3), said("Done.", 6)]),
+      asked("second", 20),
+      assistantRecord("two", at(21), [said("Next.", 22)]),
+    ],
+    [],
+  );
 
   it.each([
     [
@@ -187,17 +214,20 @@ describe("where a worker's skill change stands in the bot's chat", () => {
   ])(
     "stands in the piece of a cut turn it was made in: %s",
     (_when, minute, expected) => {
-      const cut = rowsOf([
-        asked("first", 1),
-        assistantRecord("one", at(2), [
-          worked("read", 3),
-          steered("steer-1", 5),
-          worked("grep", 7),
-          steered("steer-2", 9),
-        ]),
-        asked("steer-1", 5),
-        asked("steer-2", 9),
-      ]);
+      const cut = rowsOf(
+        [
+          asked("first", 1),
+          assistantRecord("one", at(2), [
+            worked("read", 3),
+            steered("steer-1", 5),
+            worked("grep", 7),
+            steered("steer-2", 9),
+          ]),
+          asked("steer-1", 5),
+          asked("steer-2", 9),
+        ],
+        [stopped("turn-one", 10)],
+      );
 
       expect(
         standing(
@@ -213,11 +243,14 @@ describe("where a worker's skill change stands in the bot's chat", () => {
 });
 
 describe("a chat of which only a part is loaded", () => {
-  const rows = rowsOf([
-    assistantRecord("one", at(2), [said("One.", 3)]),
-    assistantRecord("two", at(10), [said("Two.", 11)]),
-    assistantRecord("three", at(20), [said("Three.", 21)]),
-  ]);
+  const rows = rowsOf(
+    [
+      assistantRecord("one", at(2), [said("One.", 3)]),
+      assistantRecord("two", at(10), [said("Two.", 11)]),
+      assistantRecord("three", at(20), [said("Three.", 21)]),
+    ],
+    [],
+  );
   /** The whole chat's index, with a notification's row after the second turn. */
   const index: readonly RowSkeletonEntry[] = [
     ...rows.map((row) => ({
