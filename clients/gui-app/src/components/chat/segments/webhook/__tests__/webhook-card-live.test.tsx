@@ -10,6 +10,7 @@ import {
   PAUSED,
   RESUME,
   TOLD,
+  WORKER_ID,
   button,
   card,
   chatStore,
@@ -56,6 +57,37 @@ describe("WebhookCardLive, asking", () => {
       op: "webhooks.create",
       write: { ...ADD_WRITE, keyKind: "key", always: true },
     });
+  });
+
+  it("sends the worker the card names as who gets the requests", async () => {
+    const user = userEvent.setup();
+    mount({ stamp: stamp({ receiverChatId: WORKER_ID }) });
+
+    await user.click(button("Allow"));
+
+    await card("Webhook added", "Alerts");
+    expect(writes()[0]).toEqual({
+      op: "webhooks.create",
+      write: { ...ADD_WRITE, keyKind: "key", receiverChatId: WORKER_ID },
+    });
+  });
+
+  it("still asks for always on Try again after Always allow", async () => {
+    const user = userEvent.setup();
+    server.failures["webhooks.create"] = { kind: "not_found" };
+    mount({});
+
+    await user.click(button("Always allow"));
+    await screen.findByRole("status");
+    delete server.failures["webhooks.create"];
+    await user.click(button("Try again"));
+
+    await card("Webhook added", "Alerts");
+    const create = {
+      op: "webhooks.create",
+      write: { ...ADD_WRITE, keyKind: "key", always: true },
+    };
+    expect(writes().slice(0, 2)).toEqual([create, create]);
   });
 
   it("asks every time for a webhook without a key", async () => {
@@ -141,6 +173,14 @@ describe("WebhookCardLive, asking", () => {
     expect(await screen.findByText("Dismissed")).toBeTruthy();
     expect(maybeButton("Allow")).toBeNull();
     expect(writes()).toEqual([{ ...TOLD, action: "dismiss" }]);
+  });
+
+  it("offers no Not now where the computer cannot take it", () => {
+    state.settles = false;
+    mount({});
+
+    expect(button("Allow")).toBeTruthy();
+    expect(maybeButton("Not now")).toBeNull();
   });
 
   it("keeps the answers when Not now does not get through", async () => {

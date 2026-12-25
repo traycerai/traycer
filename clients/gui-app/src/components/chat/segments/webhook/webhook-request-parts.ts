@@ -4,6 +4,9 @@ import type { WebhookRequestDrawing } from "@traycer/protocol/environment/connec
 /** What a request without a title of its own is called. */
 const UNTITLED_REQUEST = "Request";
 
+/** What a request says in place of the sender's own words, having none. */
+export const WEBHOOK_REQUEST_NO_TEXT = "No text in this request";
+
 /** Marks that turn the direction of the text after them. */
 const DIRECTION_MARKS = /[\u202a-\u202e\u2066-\u2069]/g;
 
@@ -24,6 +27,11 @@ export interface WebhookRequestParts {
   readonly text: string | null;
   /** The body behind Show all, where it says more than what is shown. */
   readonly whole: string | null;
+  /**
+   * Whether the box shows none of the sender's own words: no fields, and a
+   * body that is empty or is not text, which a request does not tell apart.
+   */
+  readonly noText: boolean;
 }
 
 /** How much of a body without fields is shown before Show all. */
@@ -47,6 +55,7 @@ export function webhookRequestParts(
     fields,
     text: start,
     whole: (alone ? start !== body : saysMore(request)) ? body : null,
+    noText: alone && body === null,
   };
 }
 
@@ -100,6 +109,7 @@ export function webhookRequestFindText(parts: WebhookRequestParts): string {
   return [
     parts.title,
     ...parts.fields.flatMap((field) => [field.label, field.value]),
+    ...(parts.noText ? [WEBHOOK_REQUEST_NO_TEXT] : []),
     ...(parts.text === null ? [] : [parts.text]),
   ].join("\n");
 }
@@ -109,6 +119,7 @@ export function webhookRequestCopyText(parts: WebhookRequestParts): string {
   return [
     parts.title,
     ...parts.fields.map((field) => `${field.label}: ${field.value}`),
+    ...(parts.noText ? [WEBHOOK_REQUEST_NO_TEXT] : []),
     ...[parts.whole ?? parts.text].filter((text) => text !== null),
   ].join("\n");
 }

@@ -45,12 +45,14 @@ type Told = (request: ChatTriggerProposalRequest) => Promise<unknown>;
 const hoisted = vi.hoisted(() => ({
   computer: null as Told | null,
   openedChats: [] as string[],
+  /** Whether the card's computer has `chat.triggerProposal`. */
+  settles: true,
 }));
 export const state = hoisted;
 
 export const chatStore = create<
-  Pick<ChatSessionState, "runStatus" | "activeTurn" | "events">
->()(() => ({ runStatus: "idle", activeTurn: null, events: [] }));
+  Pick<ChatSessionState, "runStatus" | "activeTurn">
+>()(() => ({ runStatus: "idle", activeTurn: null }));
 
 vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => ({
   ...(await importOriginal<
@@ -60,6 +62,9 @@ vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => ({
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
+}));
+vi.mock("@/hooks/host/use-host-supports-method", () => ({
+  useHostSupportsMethod: () => state.settles,
 }));
 vi.mock("@/hooks/host/use-host-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/host/use-host-query")>()),
@@ -239,10 +244,11 @@ beforeEach(() => {
   server = webhookServer([]);
   calls = [];
   state.openedChats = [];
+  state.settles = true;
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  chatStore.setState({ runStatus: "idle", activeTurn: null, events: [] });
+  chatStore.setState({ runStatus: "idle", activeTurn: null });
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: "user-1", username: "user-1" },
@@ -262,6 +268,7 @@ export const ADD_WRITE = {
   bindingId: ALERTS_ID,
   name: ALERTS.name,
   instruction: ALERTS.instruction,
+  receiverChatId: null,
 };
 export const TOLD = {
   epicId: BOT.taskId,

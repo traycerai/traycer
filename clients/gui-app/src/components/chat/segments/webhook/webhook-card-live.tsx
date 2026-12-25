@@ -35,12 +35,16 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { computerNameFromLabel } from "@/lib/host/host-name";
 import { useSampledNow } from "@/lib/relative-time";
+import {
+  holdTranscriptRow,
+  transcriptRowKeyOf,
+} from "@/lib/sandbox/overlay-owner";
 import { useKnownWebhook } from "./use-known-webhook";
 import {
   useWebhookCardAnswer,
   type WebhookCardAnswer,
 } from "./use-webhook-card-answer";
-import { useWebhookCardChat } from "./use-webhook-card-chat";
+import { useWebhookCardRunning } from "./use-webhook-card-chat";
 import { useWebhookSettledAgain } from "./use-webhook-settled-again";
 import {
   WebhookAdding,
@@ -69,8 +73,8 @@ interface CardProps {
  */
 export function WebhookCardLive(props: CardProps): ReactNode {
   const session = use(TriggerProposalContext);
-  const { running, copied } = useWebhookCardChat(props.startedAt);
-  if (session === null || copied) {
+  const running = useWebhookCardRunning();
+  if (session === null || props.stamp.forkedWithoutAnswer === true) {
     return (
       <PlainCard
         blockId={props.blockId}
@@ -129,6 +133,7 @@ function BotWebhookCard(
     tell: answer.tellSettled,
     owed:
       canEdit &&
+      answer.settles &&
       !answer.settling &&
       (view.body.kind === "live" || view.body.kind === "resumed") &&
       (props.stamp.state === "waiting" || props.stamp.state === "failed"),
@@ -268,7 +273,7 @@ function Answers(props: {
     return (
       <Outcome
         body={body}
-        action={button("Try again", "outline", allow(false))}
+        action={button("Try again", "outline", allow(answer.askedAlways))}
       />
     );
   }
@@ -286,10 +291,12 @@ function Answers(props: {
         />
       )}
       <WebhookCardAnswers>
-        {button("Not now", "ghost", {
-          sends: "dismiss",
-          press: answer.dismiss,
-        })}
+        {answer.settles
+          ? button("Not now", "ghost", {
+              sends: "dismiss",
+              press: answer.dismiss,
+            })
+          : null}
         {body.kind === "ask" && body.always
           ? button("Always allow", "outline", allow(true))
           : null}
@@ -331,6 +338,15 @@ function EditedCard(
     (dialog: WebhookDialog) =>
     (opener: HTMLElement): void =>
       setShown({ dialog, opener });
+  // The window asks the person something about this row's webhook, so the row
+  // stays mounted while it is open: a list that virtualized it away, as the
+  // list does when a request arrives below, would take the window with it.
+  const asking = shown.dialog !== null;
+  useLayoutEffect(() => {
+    if (!asking) return;
+    const row = transcriptRowKeyOf(section?.current ?? null);
+    return row === null ? undefined : holdTranscriptRow(row);
+  }, [asking, section]);
   return (
     <>
       <WebhookCard

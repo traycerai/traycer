@@ -11,6 +11,7 @@ import {
   calls,
   hold,
   mount,
+  server,
   stamp,
   state,
 } from "./webhook-card-live-test-support";
@@ -53,6 +54,33 @@ describe("WebhookCardLive, a computer that never took the answer", () => {
       await vi.waitFor(() => expect(allowed()).toEqual([toldOf(block)]));
     },
   );
+
+  it("keeps a resume card Resumed when its webhook is paused again", async () => {
+    const view = mount({
+      block: "paused-again",
+      stamp: RESUME,
+      webhooks: [ALERTS],
+    });
+    await vi.waitFor(() => expect(allowed()).toEqual([toldOf("paused-again")]));
+
+    // The new name shows when the list that says paused has been drawn.
+    server.webhooks = [{ ...ALERTS, name: "Renamed", state: "paused" }];
+    view.redraw([{ stamp: { ...RESUME, state: "done" } }]);
+    await screen.findByRole("region", { name: "Resume webhook: Renamed" });
+
+    expect(screen.getByRole("status").textContent).toBe("Resumed");
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(allowed()).toEqual([toldOf("paused-again")]);
+  });
+
+  it("tells nothing to a computer that cannot take it", async () => {
+    state.settles = false;
+    mount({ block: "old-computer", stamp: stamp({}), webhooks: [ALERTS] });
+
+    await liveCard();
+
+    expect(allowed()).toEqual([]);
+  });
 
   it("does not tell it again when the card is drawn anew", async () => {
     const view = mount({
