@@ -23,6 +23,7 @@ import { readOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { retireStaleTerminalTiles } from "@/lib/canvas/tile-open/retire-stale-terminal-tiles";
 import { observeOpenedAgentTile } from "@/components/chat/focus-loading-agent-tile";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useContinuedChatFirstId } from "@/hooks/chats/use-continued-chat";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   useActiveEpicArtifactId,
@@ -237,6 +238,16 @@ function restoredFocus<T extends string | null | undefined>(
   return id === `${epicId}-phase-conversation` ? cloudChatIdOf(id) : id;
 }
 
+// A link to a chat's second cloud id opens the chat under its first.
+function useRestoredRouteFocus(
+  handle: OpenEpicStoreHandle,
+  epicId: string,
+  routeFocus: string | undefined,
+): string | undefined {
+  const namedFocus = restoredFocus(epicId, routeFocus);
+  return useContinuedChatFirstId(handle, namedFocus ?? null) ?? namedFocus;
+}
+
 /**
  * Keeps the route's focus intent, the live per-epic session store, and the
  * GUI-owned canvas/tab store synchronized after mount. These writes target
@@ -262,7 +273,7 @@ export function useEpicRouteSynchronization(
   const snapshotLoaded = useEpicSnapshotLoaded();
   // For back and forward, which need the canvas and no current records.
   const taskShown = useEpicShown();
-  const focusArtifactId = restoredFocus(epicId, routeFocus);
+  const focusArtifactId = useRestoredRouteFocus(handle, epicId, routeFocus);
   const persistedFocus = restoredFocus(epicId, useEpicLastFocusedArtifactId());
   const records = useEpicArtifactRecords();
   // A status answer can settle a bot without changing its record.
