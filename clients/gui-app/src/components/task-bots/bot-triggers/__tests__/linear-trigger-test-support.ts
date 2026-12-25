@@ -39,7 +39,7 @@ export const LINEAR_EVENTS: ConnectorBindingSchema = {
   triggers: [
     linearEvent("issue_created", "Issue created", []),
     linearEvent(
-      "issue_status_changed",
+      "issue.status_changed",
       "Issue status changed",
       STATUS_PARAMETERS,
     ),
@@ -65,7 +65,7 @@ export function linearRow(
     provider: "linear",
     installKey: "L1",
     scopeKey,
-    triggers: [{ kind: "issue_status_changed", parameters }],
+    triggers: [{ kind: "issue.status_changed", parameters }],
   });
 }
 

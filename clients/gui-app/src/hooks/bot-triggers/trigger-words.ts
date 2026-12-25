@@ -123,9 +123,14 @@ export function proposedFilterWords(
   const offered = Object.entries(triggerServiceForm(provider).choices).flatMap(
     ([key, { events }]) => (events.includes(kind) ? [key] : []),
   );
+  const stored = Object.keys(parameters);
+  // A rule may filter by something the form no longer offers. To say "Any"
+  // of what it does offer would then be wrong.
+  const filtersByOther =
+    stored.length > 0 && !offered.some((key) => stored.includes(key));
   return filterLines({
     provider,
-    keys: [...new Set([...offered, ...Object.keys(parameters)])],
+    keys: filtersByOther ? stored : [...new Set([...offered, ...stored])],
     parameters,
     listedName: () => null,
   });

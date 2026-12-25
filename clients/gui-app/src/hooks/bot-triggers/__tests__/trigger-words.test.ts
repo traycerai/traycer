@@ -119,7 +119,7 @@ const CASES: readonly LineCase[] = [
     place: "All teams",
     triggers: [
       {
-        kind: "issue_status_changed",
+        kind: "issue.status_changed",
         parameters: {
           statusNames: ["In Review", "Done"],
           stateIds: ["s-1", "s-2"],
@@ -135,7 +135,7 @@ const CASES: readonly LineCase[] = [
     provider: "linear",
     descriptor: LINEAR_EVENTS,
     place: "All teams",
-    triggers: [{ kind: "issue_status_changed", parameters: {} }],
+    triggers: [{ kind: "issue.status_changed", parameters: {} }],
     listed: {},
     expected: ["All teams · Issue status changed", "Any status"],
   },
@@ -146,7 +146,7 @@ const CASES: readonly LineCase[] = [
     place: "All teams",
     triggers: [
       {
-        kind: "issue_status_changed",
+        kind: "issue.status_changed",
         parameters: { stateTypes: ["completed"] },
       },
     ],
@@ -270,6 +270,10 @@ describe("proposedFilterWords", () => {
   }>([
     { parameters: {}, expected: ["Any status"] },
     { parameters: { statusNames: ["In Review"] }, expected: ["In Review"] },
+    {
+      parameters: { stateTypes: ["completed"] },
+      expected: ["State type: completed"],
+    },
   ])(
     "says a Linear status rule with $parameters",
     ({ parameters, expected }) => {

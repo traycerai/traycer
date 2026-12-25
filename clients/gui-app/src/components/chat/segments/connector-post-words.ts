@@ -5,9 +5,8 @@ import { placeName } from "@/components/task-bots/bot-channels/listening/listeni
 
 /** Where a post went, as its line names it: the service, for a place it gave no name. */
 export function postPlaceName({ place, provider }: ConnectorPostStamp): string {
-  return place.name.length === 0
-    ? connectorProviderLabel(provider)
-    : place.name;
+  const name = place.threadKey ?? place.name;
+  return name.length === 0 ? connectorProviderLabel(provider) : name;
 }
 
 /** Nobody adds a bot to a team in Linear. A place with no name can have its id there. */

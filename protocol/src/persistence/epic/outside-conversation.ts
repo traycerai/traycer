@@ -42,6 +42,11 @@ export const outsidePlaceSchema = lazySchema(() =>
       "issue",
       "project",
     ]),
+    /**
+     * The short name of the thread meant in it, shown instead of `name`: an
+     * issue's key, "ENG-42". Absent where people know the place itself.
+     */
+    threadKey: outsideTextSchema.optional().catch(undefined),
   }),
 );
 export type OutsidePlace = z.infer<typeof outsidePlaceSchema>;
