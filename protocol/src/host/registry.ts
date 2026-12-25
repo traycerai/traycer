@@ -13,6 +13,7 @@ import {
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
+import { epicOpenAssistantV10 } from "./epic/open-assistant";
 import { epicSetTaskKindV10 } from "./epic/task-kind";
 import { epicCreateIntentSubscribeV10 } from "./epic/create-intent-subscribe";
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
@@ -822,6 +823,7 @@ import {
   draftsListDowngradeV22ToV10,
   draftsMutateWholeV10,
   draftsFindFilesV10,
+  draftsReadFileV10,
   draftsPutBlobUpgradeV10ToV11,
   draftsPutBlobUpgradeV11ToV12,
   draftsPutBlobV10,
@@ -9659,6 +9661,16 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "epic.openAssistant": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicOpenAssistantV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "epic.setTaskKind": {
     degrade: { kind: "unsupported" },
     1: {
@@ -14913,6 +14925,19 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
       versions: {
         0: {
           contract: draftsFindFilesV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "drafts.readFile": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: draftsReadFileV10,
           upgradeFromPreviousVersion: null,
         },
       },

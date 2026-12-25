@@ -6,6 +6,7 @@ import {
   useEffectEvent,
   useMemo,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { ActiveTabBody } from "@/components/epic-canvas/canvas/tab-group-view";
@@ -21,6 +22,7 @@ import {
   MobileSecondaryTileClose,
   MobileTileSplitButton,
 } from "@/components/epic-canvas/mobile/mobile-tile-header-actions";
+import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
 import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
 import {
   tileChatId,
@@ -46,13 +48,16 @@ import {
   KEYBOARD_FOCUS_OWNER_PROPS,
   useShortKeyboardViewport,
 } from "@/hooks/ui/use-keyboard-focus-layout";
+import { useShortLandscape } from "@/hooks/ui/use-short-landscape";
 import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
 import { isMobileApp } from "@/lib/mobile-app";
+import { TakesSystemBackContext } from "@/lib/system-back-claims";
 import { cn } from "@/lib/utils";
 import { useEpicCanvas } from "@/stores/epics/canvas/store";
 import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { useFillScreen } from "@/stores/layout/screen-filling-tile-store";
 import { firstPaneId } from "@/stores/epics/canvas/tile-tree";
 import type { TileLayoutNode } from "@/stores/epics/canvas/types";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
@@ -438,8 +443,19 @@ function MobileTilePane(props: {
     () => useMobileTaskPanelStore.getState().openFrom(tabId, slot),
     [slot, tabId],
   );
+  const { tileRef, takesSystemBack } = useTakesSystemBack(engaged);
+  // State, not a ref: what is portalled into it is published during render.
+  const [dock, setDock] = useState<HTMLElement | null>(null);
+  const dockFilled = useHasChildren(dock);
+  const coveredPx = coveredByBrowserKeyboard(
+    isTerminalTile || dockFilled,
+    keyboardInset,
+  );
+  const fillsScreen = useDockFillsScreen(dockFilled);
   return (
     <div
+      ref={tileRef}
+      data-mobile-tile=""
       className={cn(
         "flex h-full min-h-0 min-w-0 flex-1 flex-col",
         slot === "secondary" && "border-l border-canvas-border/70",
@@ -449,21 +465,10 @@ function MobileTilePane(props: {
       }
       onPointerDownCapture={() => onEngage(slot)}
       onFocusCapture={() => onEngage(slot)}
-      // iOS Safari overlays the soft keyboard instead of resizing the page,
-      // which would hide the key bar behind it. The measured inset pads the
-      // covered strip, lifting the bar to the visible bottom and shrinking
-      // the terminal through the normal resize sync. Browser-only: the
-      // installed app also overlays (iOS `resize: none`), but there the
-      // shell's safe-height tokens already subtract `--keyboard-inset`, so
-      // padding here again would double it.
-      style={
-        !isMobileApp() && isTerminalTile && keyboardInset > 0
-          ? { paddingBottom: keyboardInset }
-          : undefined
-      }
+      style={coveredPx > 0 ? { paddingBottom: coveredPx } : undefined}
     >
       <div inert={readOnly}>{children}</div>
-      <div inert={readOnly}>
+      <div inert={readOnly} hidden={fillsScreen}>
         <MobileCurrentTileBar
           epicId={epicId}
           tabId={tabId}
@@ -486,29 +491,40 @@ function MobileTilePane(props: {
         />
       ) : null}
       <div
-        className="relative min-h-0 flex-1"
+        // A tile keeps its own padding however little height it is left, and
+        // clipped, that padding cannot reach over the dock below.
+        className="relative min-h-0 flex-1 overflow-clip"
         inert={readOnly ? !holdsItselfReadOnly(selection.ref.type) : undefined}
         {...(isTerminalTile ? KEYBOARD_FOCUS_OWNER_PROPS : null)}
       >
-        <TabBodySelectedContext.Provider value>
-          <MobileTileOpenTargetContext value={openTarget}>
-            <ActiveTabBody
-              activeTab={selection.ref}
-              epicId={epicId}
-              groupId={selection.paneId}
-              tabId={tabId}
-              selected
-              // The tile the person is in IS the epic's active surface, so it is
-              // globally active (drives focused-composer registration). Unlike
-              // desktop it is not gated on `activePaneId`, which can lag the
-              // shown tile in the fallback-pane case. This is a pure render prop
-              // - no store write - so flipping back to desktop re-derives
-              // activation from the real `activePaneId`.
-              globallyActive={engaged}
-            />
-          </MobileTileOpenTargetContext>
-        </TabBodySelectedContext.Provider>
+        <TakesSystemBackContext value={takesSystemBack}>
+          <TabBodySelectedContext.Provider value>
+            <MobileTileOpenTargetContext value={openTarget}>
+              <TileDockContext value={dock}>
+                <ActiveTabBody
+                  activeTab={selection.ref}
+                  epicId={epicId}
+                  groupId={selection.paneId}
+                  tabId={tabId}
+                  selected
+                  // The tile the person is in IS the epic's active surface, so it is
+                  // globally active (drives focused-composer registration). Unlike
+                  // desktop it is not gated on `activePaneId`, which can lag the
+                  // shown tile in the fallback-pane case. This is a pure render prop
+                  // - no store write - so flipping back to desktop re-derives
+                  // activation from the real `activePaneId`.
+                  globallyActive={engaged}
+                />
+              </TileDockContext>
+            </MobileTileOpenTargetContext>
+          </TabBodySelectedContext.Provider>
+        </TakesSystemBackContext>
       </div>
+      <div
+        ref={setDock}
+        data-mobile-shell-touch-scope=""
+        className="shrink-0 bg-popover text-popover-foreground not-empty:border-t not-empty:pb-[calc(max(0px,var(--safe-area-inset-bottom)-var(--keyboard-inset))+0.5rem)]"
+      />
       {/* Terminal TUIs are driven by keys phone keyboards don't have; the key
         bar injects them. Rendered as a shrink-0 sibling so its height comes
         out of the terminal box above, which drives the existing
@@ -524,6 +540,70 @@ function MobileTilePane(props: {
       ) : null}
     </div>
   );
+}
+
+/**
+ * On a phone held sideways the keyboard can leave as little as 110 px: room
+ * for what the dock holds and a few lines of what it is about, and no row more.
+ */
+function useDockFillsScreen(dockFilled: boolean): boolean {
+  const shortLandscape = useShortLandscape();
+  const shortKeyboardViewport = useShortKeyboardViewport();
+  const paneVisible = usePaneVisible();
+  const fillsScreen = dockFilled && shortLandscape && shortKeyboardViewport;
+  useFillScreen(fillsScreen && paneVisible);
+  return fillsScreen;
+}
+
+/**
+ * Whether the phone's Back is for this tile. A tap that goes from one tile's
+ * page straight into the other's is heard by neither tile, since both pages
+ * are documents of their own. Which of them has the focus is known all the
+ * same, so that is asked first.
+ */
+function useTakesSystemBack(engaged: boolean) {
+  const [tile, tileRef] = useState<HTMLElement | null>(null);
+  const takesSystemBack = useCallback((): boolean => {
+    const focused = document.activeElement;
+    const tileOfPage =
+      focused instanceof HTMLIFrameElement
+        ? focused.closest("[data-mobile-tile]")
+        : null;
+    return tileOfPage === null ? engaged : tileOfPage === tile;
+  }, [engaged, tile]);
+  return { tileRef, takesSystemBack };
+}
+
+function useHasChildren(element: HTMLElement | null): boolean {
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const observer = new MutationObserver(onChange);
+      if (element !== null) observer.observe(element, { childList: true });
+      return () => observer.disconnect();
+    },
+    [element],
+  );
+  return useSyncExternalStore(
+    subscribe,
+    () => element !== null && element.childElementCount > 0,
+    () => false,
+  );
+}
+
+/**
+ * How much of a tile the keyboard covers, for a tile with something at its
+ * foot: a terminal's key bar, or what its dock holds. iOS Safari overlays the
+ * soft keyboard instead of resizing the page, so the covered strip is padded,
+ * which lifts them to the visible bottom and shrinks the terminal through the
+ * normal resize sync. Browser-only: the installed app also overlays (iOS
+ * `resize: none`), but there the shell's safe-height tokens already subtract
+ * `--keyboard-inset`, so padding here again would double it.
+ */
+function coveredByBrowserKeyboard(
+  hasFoot: boolean,
+  keyboardInset: number,
+): number {
+  return hasFoot && !isMobileApp() ? keyboardInset : 0;
 }
 
 interface MobileEmptyEpicPaneProps {

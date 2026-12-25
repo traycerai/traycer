@@ -10,7 +10,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import {
-  HomeTabContextMenu,
+  FixedTabContextMenu,
   TabContextMenuContent,
   type TaskListPinOverride,
 } from "@/components/layout/tabs/tab-strip-context-menu";
@@ -863,11 +863,11 @@ describe("the Tabs placement radio group", () => {
             onSetTaskPinned={() => undefined}
           />
         </ContextMenu>
-        <HomeTabContextMenu>
+        <FixedTabContextMenu regionId="homeTab">
           <button type="button" data-layout-region="homeTab">
             Home
           </button>
-        </HomeTabContextMenu>
+        </FixedTabContextMenu>
       </div>,
     );
     const uninstall = installEditFirewall({
@@ -900,9 +900,9 @@ describe("the Tabs placement radio group", () => {
   it("is on Home's menu between its layout verbs and Customize layout", async () => {
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     renderWithQueryClient(
-      <HomeTabContextMenu>
+      <FixedTabContextMenu regionId="homeTab">
         <button type="button">Home</button>
-      </HomeTabContextMenu>,
+      </FixedTabContextMenu>,
     );
 
     fireEvent.contextMenu(screen.getByRole("button", { name: "Home" }));

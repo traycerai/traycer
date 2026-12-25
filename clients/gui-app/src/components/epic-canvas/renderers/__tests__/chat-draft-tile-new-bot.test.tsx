@@ -13,6 +13,7 @@ import {
   type MountedTileRig,
 } from "@/components/epic-canvas/renderers/__tests__/chat-draft-tile-test-support";
 import type { ComponentProps } from "react";
+import { File as NodeFile } from "node:buffer";
 import { defaultScheduler, notifyManager } from "@tanstack/react-query";
 import { act, fireEvent, screen } from "@testing-library/react";
 import {
@@ -57,6 +58,10 @@ import {
   stoppedSandboxEntry,
 } from "@/lib/host/test-support/listed-computer-entries";
 import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  deviceFile,
+  docOfDeviceFiles,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
 import { commitSelection } from "@/stores/composer/commit-selection";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
@@ -689,6 +694,66 @@ describe("ChatDraftTile New bot draft", () => {
     );
     expect(requests[1].chatId).toBe(requests[0].chatId);
     expect(requests[1].initialMessage).toEqual(requests[0].initialMessage);
+  });
+
+  it("keeps a task pin set for a later bot when Retry creates the earlier bot on its first host", async () => {
+    const pinKey = newBotSurfaceKey(EPIC);
+    const requests: CreateChatRequestV18[] = [];
+    const rig = await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [remoteHost(HOST_B)],
+      rows: [],
+      prepareDraft: async (created) => {
+        await editChatDraft(created, { content: doc("build it") });
+        await changeChatDraft(created, (current) => ({
+          ...current,
+          hostChosenBy: "rule",
+        }));
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+      },
+      handlers: {
+        ...claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
+        "epic.createChat": (request) => {
+          requests.push(request);
+          if (requests.length === 1) {
+            return Promise.reject(new Error("the connection was lost"));
+          }
+          return { chatId: request.chatId, resolution: "created" };
+        },
+      },
+    });
+    await untilClockless(
+      () => runSettings().model === "model-a" && composerBody().canSubmit,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await untilClockless(
+      () =>
+        screen.queryByRole("button", { name: "Retry" }) !== null &&
+        (locks?.heldNames().length ?? 0) === 0,
+    );
+
+    act(() => {
+      useSurfaceHostSelectionStore.getState().setSelection(pinKey, HOST_B);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await untilClockless(
+      () =>
+        tiles(rig).some((tile) => tile?.type === "chat") &&
+        (locks?.heldNames().length ?? 0) === 0,
+    );
+
+    expect(requests).toHaveLength(2);
+    expect(
+      rig.messenger.calls
+        .filter((call) => call.method === "epic.createChat")
+        .map((call) => call.authority.endpoint.hostId),
+    ).toEqual([HOST, HOST]);
+    expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
+      HOST_B,
+    );
   });
 
   it("turns Retry off while a file is being added to a message that came back", async () => {
@@ -1423,6 +1488,63 @@ describe("ChatDraftTile New bot draft", () => {
       worktreeIntent: { entries: [{ workspacePath: "/a/repo" }] },
     });
     await untilClockless(() => locks?.heldNames().length === 0);
+  });
+
+  it("refuses a New bot send with a file and no model chosen without asking or uploading to the computer", async () => {
+    vi.stubGlobal("File", NodeFile);
+    const file = await deviceFile("a.csv");
+    const { messenger } = await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [],
+      rows: [],
+      prepareDraft: async (created) => {
+        await changeChatDraft(created, (current) => ({
+          ...current,
+          files: [
+            {
+              hash: file.hash,
+              fileName: file.fileName,
+              mediaType: "text/plain",
+              file: new File([file.bytes], file.fileName, {
+                type: "text/plain",
+              }),
+            },
+          ],
+          content: docOfDeviceFiles([file]),
+        }));
+      },
+      handlers: {
+        ...claudeCatalog([], []),
+        "epic.createChat": (request) => ({
+          chatId: request.chatId,
+          resolution: "created",
+        }),
+      },
+    });
+    await untilClockless(
+      () =>
+        messenger.phases.some(
+          (phase) =>
+            phase.kind === "response" &&
+            phase.method === "agent.gui.listModels",
+        ) && composerBody().canSubmit,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(
+      await screen.findByText(
+        "Check the model and task folders before sending.",
+      ),
+    ).toBeTruthy();
+    expect(
+      messenger.calls.filter(
+        (call) =>
+          call.method === "drafts.findFiles" ||
+          call.method === "drafts.putBlob" ||
+          call.method === "epic.createChat",
+      ),
+    ).toEqual([]);
   });
 
   it("keeps showing the carried model while the send it went out with is unconfirmed", async () => {

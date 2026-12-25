@@ -62,6 +62,16 @@ import {
   deliveryLines,
   expectDeliveredLine,
 } from "./pending-sandbox-send-fixture";
+import {
+  deviceFile,
+  docOfDeviceFiles,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 // After the fixture, whose `sonner` mock this reads.
 import { toast, type ExternalToast } from "sonner";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
@@ -275,6 +285,8 @@ import {
   BASE_COMPUTER_METHODS,
   manifestOf,
 } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 describe("the empty task canvas while its first sandbox send waits", () => {
   beforeEach(() => {
@@ -1696,6 +1708,7 @@ describe("a sandbox setup Fix file", () => {
         expect(mocks.filePuts).toEqual([expectedPut]);
         expect(mocks.wire).toEqual([
           `drafts.putBlob:${hash}`,
+          "drafts.findFiles",
           "epic.createChat",
         ]);
       }
@@ -1890,7 +1903,7 @@ describe("a send that survives a reload", () => {
         initialMessage: {
           messageId: "saved-message-id",
           clientActionId: "saved-action-id",
-          content: MESSAGE_CONTENT,
+          content: sendable(MESSAGE_CONTENT),
           sender: { type: "user", userId: "user-1" },
           settings: PICKED_SETTINGS,
           accountContext: { type: "PERSONAL" },
@@ -2529,6 +2542,15 @@ describe("a send whose sandbox cannot take it", () => {
       });
       expect(createChatCalls()).toEqual([]);
 
+      // The New bot box is already open, and empty.
+      useNewConversationModalOpenStore.getState().open({
+        epicId: "epic-1",
+        tabId: "tab-1",
+        placement: null,
+        parentId: null,
+        hostId: null,
+        box: "already-open",
+      });
       fireEvent.click(
         within(screen.getByTestId("sandbox-refusal-line")).getByRole("button", {
           name: "Use Task host",
@@ -2546,6 +2568,10 @@ describe("a send whose sandbox cannot take it", () => {
       expect(useNewConversationModalOpenStore.getState().request).toMatchObject(
         { epicId: "epic-1", tabId: "tab-1", placement: PANE },
       );
+      // An open box reads its draft only as it mounts: a new `box` mounts it.
+      const box = useNewConversationModalOpenStore.getState().request?.box;
+      expect(box).toEqual(expect.any(String));
+      expect(box).not.toBe("already-open");
     } finally {
       restoreLocks();
     }
@@ -4001,6 +4027,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     answerHost(SANDBOX_HOST, CODEX_READY);
 
     const message: ChatComposerSubmitInput = {
+      files: NO_FILES,
       content: MESSAGE_CONTENT,
       contentText: "continue the review",
       attachments: [],
@@ -4039,6 +4066,43 @@ describe("a message for an existing chat whose sandbox rests", () => {
     expect(createChatCalls()).toEqual([]);
   });
 
+  it("does not ask about a held message's files before its computer is there", async () => {
+    const file = await deviceFile("a.csv");
+    const content = docOfDeviceFiles([file]);
+    const target: RestingChatSandbox = {
+      kind: "resting",
+      sandbox: { ...rowIn("suspended"), guestConfigured: true },
+      configuration: { kind: "personal" },
+    };
+    mocks.sandboxCatalogue = { providers: [] };
+    answerSandboxRows([rowIn("suspended")], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const message: ChatComposerSubmitInput = {
+      files: NO_FILES,
+      content,
+      contentText: "",
+      attachments: [],
+      settings: PICKED_SETTINGS,
+      deliveryPolicy: "auto",
+      restartConfirmed: false,
+      restore: { content, browserAnnotations: [] },
+    };
+    const { result } = renderHook(() =>
+      useBoundSandboxSend({
+        epicId: "epic-1",
+        chatId: "existing-chat",
+        target,
+      }),
+    );
+    expect(result.current(message)).toBe(true);
+
+    mountInChat();
+    await waitFor(() => expect(mocks.wake).toHaveBeenCalledTimes(1));
+    await settleAsyncWork();
+
+    expect(mocks.wire).not.toContain("drafts.findFiles");
+  });
+
   it("holds an unclaimed message on 'Wake cancelled' when its capacity wait is cancelled, keeps it in the thread, and wakes again only on Retry", async () => {
     const target: RestingChatSandbox = {
       kind: "resting",
@@ -4053,6 +4117,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       detail: "capacity-wait-cancelled",
     });
     const message: ChatComposerSubmitInput = {
+      files: NO_FILES,
       content: MESSAGE_CONTENT,
       contentText: "continue the review",
       attachments: [],
@@ -4240,6 +4305,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     );
     expect(
       result.current({
+        files: NO_FILES,
         content: submittedContent,
         contentText: "fix the login bug",
         attachments: [],
@@ -5690,11 +5756,52 @@ describe("a message for an existing chat whose sandbox rests", () => {
       ).toBeDefined();
     });
 
+    it("keeps a message whose file a team's computer cannot be given unsent, and asks again on Retry", async () => {
+      installHostDirectoryRows([
+        {
+          ...sandboxHostEntry(SANDBOX_HOST, { id: "team-1", name: "Team" }),
+          version: MINIMUM_HOST_VERSION,
+        },
+      ]);
+      onTestFinished(() => resetHostDirectoryRows());
+      const file = await deviceFile("a.csv");
+      const content = docOfDeviceFiles([file]);
+      mocks.lackedFiles = [file.hash];
+      seed({
+        ...SEEDED,
+        target: RESUME_TARGET,
+        send: { id: SEND_ID, request: MESSAGE_REQUEST, content },
+        phase: "handoff",
+        created: true,
+      });
+      mocks.wake.mockResolvedValue({ kind: "awake" });
+      answerSandboxRows([rowIn("awake")], FRESH);
+      mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      session.openAsOwner();
+      mountInChat();
+
+      const retry = await screen.findByTestId("sandbox-refusal-send-again");
+      expect(readStagedSandbox(SURFACE)?.failure).toEqual({ kind: "not-sent" });
+      const kept = usePendingSandboxSendStore.getState().sends[SEND_ID];
+      expect(kept.id).toBe(SEND_ID);
+      expect(kept.dispatch ?? null).toBeNull();
+      expect(sendFrames()).toEqual([]);
+      const asked = ["drafts.findFiles", `drafts.readFile:${file.hash}`];
+      expect(mocks.wire).toEqual(asked);
+
+      mocks.lackedFiles = [];
+      fireEvent.click(retry);
+
+      await waitFor(() => expect(sendFrames()).toHaveLength(1));
+      expect(mocks.wire).toEqual([...asked, "drafts.findFiles"]);
+    });
+
     it("keeps its own rejection when an ordinary send already holds the restoration slot: one Not sent, no retry, the first send's restoration untouched, no duplicate recovery copy", async () => {
       seedAwakeMessage(SEND_ID);
       session.openAsOwner();
       const ordinary = session.handle.store.getState().sendMessage({
-        content: MESSAGE_CONTENT,
+        content: sendable(MESSAGE_CONTENT),
         sender: { type: "user", userId: "user-1" },
         settings: PICKED_SETTINGS,
         attachments: [],
@@ -6173,7 +6280,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
             initialMessage: {
               messageId: "message-1",
               clientActionId: "action-1",
-              content: imageContent,
+              content: sendable(imageContent),
               sender: { type: "user", userId: "user-1" },
               settings: PICKED_SETTINGS,
               accountContext: { type: "PERSONAL" },
