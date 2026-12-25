@@ -706,6 +706,34 @@ describe("chat activity grouping", () => {
     expect(timeline[0].group.label).toBe("Read 1 file, ran 1 command");
   });
 
+  it("keeps the work a bot is running marked as running when a worker's skill change stands behind it", () => {
+    const timeline = buildActiveTimeline([
+      toolSegment("tool-1", "read_file", { path: "/repo/a.ts" }),
+      {
+        ...toolSegment("worker-skill", "", {}),
+        skillChange: {
+          operation: "update",
+          environmentId: "env-1",
+          skillId: "notes",
+          version: "notes-v2",
+          name: "notes",
+          waiting: false,
+        },
+        skillChangeBy: {
+          chatId: "worker-1",
+          name: "Reword steps",
+          deleted: false,
+        },
+      },
+    ]);
+
+    expect(timeline).toHaveLength(2);
+    expect(timeline[0]).toMatchObject({
+      kind: "activity_group",
+      group: { isActive: true },
+    });
+  });
+
   it("exposes the active child's start for the group elapsed heartbeat", () => {
     const streaming = buildCompleteTimeline([
       commandSegment("command-1", "bun test", true, null),
