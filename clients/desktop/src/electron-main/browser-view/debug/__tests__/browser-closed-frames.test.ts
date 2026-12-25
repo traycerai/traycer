@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import {
   findAt,
   layOutFrame,
+  zoomPage,
 } from "../../../../ipc-contracts/__tests__/guest-frame-layout";
 import { registerClosedFrames } from "../browser-closed-frames";
 
@@ -127,6 +128,9 @@ async function pageWorld() {
     `(${declaration})`,
     {
       ShadowRoot,
+      PointerEvent,
+      crypto,
+      document,
       addEventListener: (type: string, listener: EventListener): void => {
         window.addEventListener(type, listener, { signal: page.signal });
       },
@@ -298,6 +302,17 @@ describe("the script registered on an element that holds an embedded page", () =
     change(hidden);
 
     expect(isCancelledAt(QUESTION, x, 150)).toBe(false);
+  });
+
+  it("answers for a point of a frame's content on a page the desktop has zoomed", async () => {
+    const { register } = await pageWorld();
+    const { frame, root } = frameWithin(["closed"]);
+    register(frame, QUESTION);
+    zoomPage(1.25);
+    // Just inside its content's first corner.
+    findAt(root, frame, 120, 70);
+
+    expect(isCancelledAt(QUESTION, 120, 70)).toBe(true);
   });
 
   it("keeps the frame once when it is registered twice", async () => {

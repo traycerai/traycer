@@ -76,7 +76,7 @@ describe("where a request stands", () => {
     {
       when: "the agent stayed idle for the grace time",
       run: { ...idle, now: SENT_AT + REQUEST_ANSWER_GRACE_MS },
-      phase: "answered",
+      phase: "noPreview",
     },
     {
       when: "its message waits in a queue the idle agent does not begin",

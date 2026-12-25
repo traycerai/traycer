@@ -279,6 +279,8 @@ class FakeWebContents extends EventEmitter {
 
   reloadIgnoringCache(): void {}
 
+  sendInputEvent(): void {}
+
   getZoomFactor(): number {
     return 1;
   }

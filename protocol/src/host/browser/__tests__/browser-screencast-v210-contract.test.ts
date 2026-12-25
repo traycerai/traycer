@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR,
+  BROWSER_SCREENCAST_RENEWED_SERVERS_MINOR,
   browserScreencastV28,
   browserScreencastV29,
   browserScreencastV210,
@@ -45,7 +45,7 @@ const touchMove = {
 describe("browser.screencast@2.10 pinch contract", () => {
   it("registers 2.10 on the 2.x line, below the latest minor", () => {
     const line = hostStreamRpcRegistry["browser.screencast"][2];
-    expect(line.latestMinor).toBe(BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR);
+    expect(line.latestMinor).toBe(BROWSER_SCREENCAST_RENEWED_SERVERS_MINOR);
     expect(line.versions[11]?.contract).toBe(browserScreencastV211);
     expect(line.versions[10]?.contract).toBe(browserScreencastV210);
     expect(browserScreencastV210.schemaVersion).toEqual({

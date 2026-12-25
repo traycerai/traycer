@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
@@ -1115,6 +1116,27 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
       useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
     ).toMatchObject({ draftId: "draft-2" });
     expect(onCreated).not.toHaveBeenCalled();
+  });
+});
+
+describe("<FloatingDraftPopover /> naming what the comment is on", () => {
+  it("quotes the chosen words above the field, and nothing for a draft without words", async () => {
+    await renderPopover(true);
+    const box = screen.getByRole("dialog", { name: "New comment" });
+    expect(within(box).getByText('"commentable"')).toBeTruthy();
+
+    const draft = openDraft();
+    if (draft === null) throw new Error("expected the comment draft");
+    // As on a picture.
+    act(() => {
+      useCommentThreadsStore.getState().setDraft(EPIC_ID, {
+        ...draft,
+        draftId: "draft-picture",
+        quotedText: "",
+      });
+    });
+    const next = screen.getByRole("dialog", { name: "New comment" });
+    expect(within(next).queryByText(/^".*"$/)).toBeNull();
   });
 });
 

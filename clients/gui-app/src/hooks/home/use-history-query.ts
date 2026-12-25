@@ -27,7 +27,10 @@ import {
 } from "@/components/home/data/home-page.data";
 import { useTaskListEnvironmentsRead } from "@/components/layout/tabs/side-strip/use-task-list-environments";
 import type { TaskListEnvironmentOption } from "@/components/layout/tabs/side-strip/task-list-grouping";
-import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
+import {
+  useCloudEpicTasksQuery,
+  type CloudEpicTasksFirstPageQuery,
+} from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
@@ -97,6 +100,8 @@ export interface UseHistoryQueryResult {
   data: HistoryFetchResult | undefined;
   isPending: boolean;
   isFetching: boolean;
+  /** A typed query is being answered; see {@link isSearchRunning}. */
+  readonly isSearching: boolean;
   /** The current search's count is provisional, unlike a same-query refresh. */
   readonly isCountPending: boolean;
   error: Error | null;
@@ -212,6 +217,28 @@ function resolveHistoryQueryError(input: {
     input.firstPageError ??
     (input.isPullRequestNumberQuery ? input.activityError : null) ??
     input.contextsError
+  );
+}
+
+/**
+ * Whether the search the person typed is still being answered. A re-read of a
+ * page this query already answered, or of the list with no query, is not one.
+ */
+function isSearchRunning(input: {
+  readonly query: string;
+  readonly isQueryDebouncing: boolean;
+  readonly isHydratingSearchMatches: boolean;
+  readonly tasksQuery: Pick<
+    CloudEpicTasksFirstPageQuery,
+    "data" | "isFetching" | "isPlaceholderData"
+  >;
+}): boolean {
+  const { data, isFetching, isPlaceholderData } = input.tasksQuery;
+  if (input.query.length === 0) return false;
+  return (
+    input.isQueryDebouncing ||
+    input.isHydratingSearchMatches ||
+    (isFetching && (data === undefined || isPlaceholderData))
   );
 }
 
@@ -698,6 +725,12 @@ export function useHistoryQuery(
       ].some(Boolean),
     isFetching:
       tasksQuery.isFetching || isQueryDebouncing || isHydratingSearchMatches,
+    isSearching: isSearchRunning({
+      query: trimmedQuery,
+      isQueryDebouncing,
+      isHydratingSearchMatches,
+      tasksQuery,
+    }),
     error: resolveHistoryQueryError({
       filterUnsupported,
       firstPageError,

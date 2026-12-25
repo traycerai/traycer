@@ -1,19 +1,18 @@
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { EnvironmentSecretRemoval } from "@traycer/protocol/host/environment-schemas";
 import type { SecretsList } from "@traycer-clients/shared/environment/configuration-secrets";
 import { SECRETS_NO_ANSWER_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
 import type { DetailsItemRetry } from "@/components/settings/details/details-drawer";
 import {
-  ENVIRONMENT_CLOUD_QUERY_SCOPE,
   invalidateEnvironmentReads,
   useHandOverAwaitingBoth,
 } from "@/hooks/environment/use-environment-cloud";
 import { useSecretsOperationMutation } from "@/hooks/environment/use-environment-secrets-calls";
 import { useSecretsMayWriteNow } from "@/hooks/environment/team/use-environment-secret-access";
+import { useSecretsListNow } from "@/hooks/environment/team/use-secrets-query";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
 import { failedWriteLine } from "@/lib/environment/environment-cloud-calls";
-import { hostQueryKeys } from "@/lib/query-keys";
 import {
   settingsDetailsMutationKeys,
   settingsDetailsQueryKeys,
@@ -42,34 +41,20 @@ function waitingHosts(
   return hosts;
 }
 
-/** The versions contract omits failures; keep the same environment list's evidence. */
+/** The versions contract omits failures; the page's list carries them. */
 function hasKnownCleanupFailure(
-  queryClient: QueryClient,
-  subject: DetailsSubject,
+  list: SecretsList | null,
+  secretId: string,
   removal: EnvironmentSecretRemoval,
 ): boolean {
-  const lists = queryClient.getQueriesData<SecretsList>({
-    queryKey: hostQueryKeys.method(
-      ENVIRONMENT_CLOUD_QUERY_SCOPE,
-      "environment.secrets.list",
-      { environmentId: subject.environmentId },
-    ),
-  });
-  for (const [, list] of lists) {
-    const listed =
-      list?.removed.find((secret) => secret.id === subject.key)?.removal ??
-      null;
-    if (
-      removalWithFailures(removal, listed).targets.some(
-        (target) =>
-          target.target === "host" &&
-          target.state === "requested" &&
-          target.failedAt !== null,
-      )
-    )
-      return true;
-  }
-  return false;
+  const listed =
+    list?.removed.find((secret) => secret.id === secretId)?.removal ?? null;
+  return removalWithFailures(removal, listed).targets.some(
+    (target) =>
+      target.target === "host" &&
+      target.state === "requested" &&
+      target.failedAt !== null,
+  );
 }
 
 /**
@@ -80,6 +65,7 @@ function hasKnownCleanupFailure(
  */
 export function useSecretRemovalRetry(): DetailsItemRetry {
   const queryClient = useQueryClient();
+  const listNow = useSecretsListNow();
   const mayWriteNow = useSecretsMayWriteNow();
   const handOver = useHandOverAwaitingBoth();
   // One mutation keeps the reads and destroy in sequence, with a shared
@@ -138,8 +124,8 @@ export function useSecretRemovalRetry(): DetailsItemRetry {
         after.removal.outcome === "destroyed"
       )
         return null;
-      if (hasKnownCleanupFailure(queryClient, subject, after.removal))
-        return null;
+      const list = listNow.lastRead(subject.environmentId);
+      if (hasKnownCleanupFailure(list, subject.key, after.removal)) return null;
       const waiting = waitingHosts(after.removal);
       if (
         waiting.size === 0 ||

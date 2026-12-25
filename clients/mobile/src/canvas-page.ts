@@ -82,6 +82,10 @@ export function openCanvasPage(): CanvasPage | null {
   let settling: number | null = null;
   layOut();
   window.addEventListener("resize", layOut);
+  // An iPhone unfolded with the keyboard up says it was resized before it has
+  // its new width, so the measured size is followed too.
+  const appSize = new ResizeObserver(layOut);
+  appSize.observe(document.documentElement);
   // A page goes on naming the frame it last focused after another page takes
   // the focus. Here that is a board, and a later press into the same board
   // would move no focus in this page, so nothing would announce the press
@@ -112,6 +116,7 @@ export function openCanvasPage(): CanvasPage | null {
     close: () => {
       if (settling !== null) window.clearTimeout(settling);
       window.removeEventListener("resize", layOut);
+      appSize.disconnect();
       window.removeEventListener("focus", letGoOfBoards);
       stopMirroring();
       view.close();

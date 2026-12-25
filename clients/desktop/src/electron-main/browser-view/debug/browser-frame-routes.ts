@@ -862,6 +862,9 @@ export class BrowserFrameRoutes {
         continue;
       }
       this.childSessionByTargetId.delete(targetId);
+      childSession.rejectReadiness(
+        new Error("Child debugger session ended while enabling"),
+      );
       if (matchesKnownSession) {
         this.detachedChildSessionIds.delete(sessionId);
       }

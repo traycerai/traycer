@@ -398,11 +398,31 @@ describe("History filter sections", () => {
     expect(
       within(section("Environments")).getByRole("status").textContent,
     ).toBe("Up to 50 can be selected.");
-    const disabled = rows("Environments").filter((row) =>
-      row.matches(":disabled"),
-    );
-    expect(disabled).toHaveLength(1);
-    expect(disabled[0].getAttribute("aria-pressed")).toBe("false");
+    const menu = browse("Environments");
+    fireEvent.change(within(menu).getByRole("combobox"), {
+      target: { value: "env-51" },
+    });
+    const left = within(menu).getByRole("option", { name: "env-51" });
+    expect(left.getAttribute("aria-disabled")).toBe("true");
+    expect(left.getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("lists three environments, and the rest in Browse all", () => {
+    const values = numbered("env-", 11);
+    historyFilterSources.environments = values.map((value) => ({
+      directoryId: value,
+      label: value,
+      bucket: "team",
+    }));
+    renderSections(NO_FACETS, BESIDE);
+    expect(rowNames("Environments")).toEqual(values.slice(0, 3));
+
+    const menu = browse("Environments");
+    expect(within(menu).getAllByRole("option")).toHaveLength(11);
+    fireEvent.click(within(menu).getByRole("option", { name: "env-9" }));
+
+    expect(search().environmentIds).toEqual(["env-9"]);
+    expect(rowNames("Environments")).toEqual([...values.slice(0, 3), "env-9"]);
   });
 });
 

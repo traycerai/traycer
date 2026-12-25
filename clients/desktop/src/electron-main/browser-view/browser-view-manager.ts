@@ -1382,7 +1382,7 @@ export class BrowserViewManager {
       command.kind === "cdpDispatchTouchEvent" &&
       input.target.kind === "root"
     ) {
-      debugSession.touchArrived(command);
+      debugSession.touchArrived(command, input.sendsFingerPairs);
     }
     if (
       command.kind === "cdpApplyTextEdit" &&
