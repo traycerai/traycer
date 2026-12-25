@@ -7,12 +7,16 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import type { ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -20,6 +24,7 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { IDBObjectStore as FakeIDBObjectStore } from "fake-indexeddb";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import type { ImageAttachmentAttrs } from "@/components/chat/composer/editor/extensions/image-attachment-extension";
@@ -27,13 +32,17 @@ import {
   composerAttachmentsHoldSend,
   isAttachmentIngestPending,
   useComposerFileAttachArgs,
+  useComposerFileRoute,
   useComposerHashPasteAdapter,
+  useComposerPasteEvents,
   type ComposerFileRoute,
+  type ComposerImageIngest,
   type ComposerFilePathIngestArgs,
   type ComposerPasteEditorHandle,
 } from "@/hooks/composer/use-composer-paste";
 import {
   readFileAttachmentUploadStatus,
+  type FileAttachmentUploadClient,
   type PutFileBlob,
 } from "@/lib/composer/file-attachment-upload";
 import {
@@ -49,16 +58,23 @@ import {
 import { resetLandingImageBudgetReservationsForTesting } from "@/lib/composer/landing-image-budget";
 import {
   getImageBytes,
+  holdDraftFiles,
   sha256Hex,
   startDraftFileWrite,
 } from "@/lib/composer/landing-image-store";
-import { plainHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import {
+  installHostDirectoryRows,
+  plainHostEntry,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { useDraftsPutFileBlob } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
 import {
   docOfFileNodes,
   fileNodeAttrs,
   freshHostId,
   okPut,
   oversizedFile,
+  putOnlyRequester,
   targetFor,
   uniqueFile,
   UNUSED_REQUESTER,
@@ -239,6 +255,7 @@ function makeRig(input: {
     settleDraft,
     route: {
       target: targetFor(hostId),
+      awaitsUpload: true,
       put,
       settleDraft,
     },
@@ -1377,5 +1394,305 @@ describe("the device's copy of a file that did not reach the draft", () => {
     await later.put("e".repeat(64), new Uint8Array([1]));
     later.end();
     expect(await getImageBytes(hash)).toBeUndefined();
+  });
+});
+
+describe("a file attached to a draft, by who owns the draft's computer", () => {
+  afterEach(() => {
+    resetHostConnectionRegistryForTest();
+  });
+
+  type Owner = "a person" | "a team" | "not known";
+  const TEAM = { id: "team-1", name: "Team" };
+
+  function ownedBy(rig: Rig, owner: Owner): void {
+    installHostDirectoryRows(
+      owner === "not known"
+        ? []
+        : [sandboxHostEntry(rig.hostId, owner === "a team" ? TEAM : null)],
+    );
+  }
+
+  interface SurfaceProps {
+    readonly picked: boolean;
+  }
+
+  const noImages: ComposerImageIngest = {
+    convert: () => Promise.reject(new Error("no image is attached here")),
+    onSettled: () => undefined,
+    onRejected: () => undefined,
+  };
+
+  /** A composer surface whose draft is on the rig's computer. */
+  function renderSurface(input: {
+    readonly rig: Rig;
+    readonly client: FileAttachmentUploadClient | null;
+    readonly picked: boolean;
+    readonly hostStarting: boolean;
+  }) {
+    const { rig, client, hostStarting } = input;
+    const queries = new QueryClient();
+    return renderHook(
+      ({ picked }: SurfaceProps) => {
+        const putFileBlob = useDraftsPutFileBlob();
+        const route = useComposerFileRoute({
+          hostId: rig.hostId,
+          client,
+          runsElsewhere: picked,
+          putFileBlob,
+          settleDraft: rig.settleDraft,
+        });
+        const fileAttach = useComposerFileAttachArgs(rig.editorRef, route);
+        return useComposerPasteEvents({
+          imageIngest: noImages,
+          insertAttrs: (attrs) => attrs.length,
+          filePaths: filePaths(rig, true),
+          captureImageInsertion: undefined,
+          fileAttach,
+          hostStarting,
+        });
+      },
+      {
+        initialProps: { picked: input.picked },
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={queries}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+  }
+
+  function refuseDeviceStore(): void {
+    const spy = vi
+      .spyOn(FakeIDBObjectStore.prototype, "put")
+      .mockImplementation(() => {
+        throw new DOMException("no room", "QuotaExceededError");
+      });
+    onTestFinished(() => spy.mockRestore());
+  }
+
+  /** A computer that answers each put when `answer` is resolved. */
+  function heldComputer() {
+    const answer = Promise.withResolvers<
+      { ok: true } | { ok: false; reason: "digest-mismatch" }
+    >();
+    const request = vi
+      .fn<FileAttachmentUploadClient["requestWithOptions"]>()
+      .mockImplementation(() => answer.promise);
+    return { request, client: putOnlyRequester(request), answer };
+  }
+
+  async function attachOne(
+    result: {
+      readonly current: {
+        readonly attachFiles: (files: ReadonlyArray<File>) => void;
+        readonly isAttachingFiles: boolean;
+      };
+    },
+    file: File,
+  ): Promise<void> {
+    act(() => {
+      result.current.attachFiles([file]);
+    });
+    await vi.waitFor(() => expect(result.current.isAttachingFiles).toBe(false));
+  }
+
+  function uploadStates(rig: Rig): ReadonlyArray<string | null> {
+    return rig.editor.nodes().map((node) => node.uploadState);
+  }
+
+  async function hashOf(file: File): Promise<string> {
+    return sha256Hex(new Uint8Array(await file.arrayBuffer()));
+  }
+
+  it.each<{
+    readonly owner: Owner;
+    readonly picked: boolean;
+    readonly uploads: boolean;
+  }>([
+    { owner: "a person", picked: false, uploads: true },
+    { owner: "a person", picked: true, uploads: false },
+    { owner: "a team", picked: false, uploads: false },
+    { owner: "a team", picked: true, uploads: false },
+    { owner: "not known", picked: false, uploads: false },
+    { owner: "not known", picked: true, uploads: false },
+  ])(
+    "uploads on attach: $uploads, for a computer whose owner is $owner, with a sandbox picked: $picked",
+    async ({ owner, picked, uploads }) => {
+      const rig = makeRig({ seed: [] });
+      ownedBy(rig, owner);
+      const { request, client, answer } = heldComputer();
+      const { result } = renderSurface({
+        rig,
+        client,
+        picked,
+        hostStarting: false,
+      });
+      const file = uniqueFile("report.txt");
+      const hash = await hashOf(file);
+      // No draft names the file here, so a sweep an earlier test asked for could take it.
+      onTestFinished(holdDraftFiles([hash]));
+
+      await attachOne(result, file);
+
+      expect(uploadStates(rig)).toEqual([uploads ? "pending" : null]);
+      await vi.waitFor(async () =>
+        expect(await getImageBytes(hash)).toBeDefined(),
+      );
+      if (!uploads) {
+        expect(request).not.toHaveBeenCalled();
+        return;
+      }
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+      expect(request.mock.calls[0][0]).toBe("drafts.putBlob");
+      // The upload queue is shared, so this one ends before the next test.
+      await act(async () => {
+        answer.resolve({ ok: true });
+        await answer.promise;
+      });
+      await vi.waitFor(() => expect(uploadStates(rig)).toEqual([null]));
+    },
+  );
+
+  it.each(
+    (["a person", "a team", "not known"] as const).flatMap((owner) =>
+      (["no connection", "starting", "too old for files"] as const).map(
+        (computer) => ({ owner, computer }),
+      ),
+    ),
+  )(
+    "on a computer that is $computer and owned by $owner, refuses only a person's",
+    async ({ owner, computer }) => {
+      const rig = makeRig({ seed: [] });
+      ownedBy(rig, owner);
+      if (computer === "too old for files") {
+        recordNegotiatedHostManifest(rig.hostId, {
+          "drafts.putBlob": { major: 1, minor: 1 },
+        });
+      }
+      const { request, client } = heldComputer();
+      const { result } = renderSurface({
+        rig,
+        client: computer === "no connection" ? null : client,
+        picked: false,
+        hostStarting: computer === "starting",
+      });
+      const refused = owner === "a person";
+
+      await attachOne(result, uniqueFile("report.txt"));
+
+      expect(uploadStates(rig)).toEqual(refused ? [] : [null]);
+      // The Start page's own waiting line is not reported as an error.
+      const reported = refused && computer !== "starting";
+      expect(toasts.error).toHaveBeenCalledTimes(reported ? 1 : 0);
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
+
+  it("still sends a person's computer a file the device's store refuses", async () => {
+    const rig = makeRig({ seed: [] });
+    ownedBy(rig, "a person");
+    refuseDeviceStore();
+    const { request, client, answer } = heldComputer();
+    answer.resolve({ ok: true });
+    const { result } = renderSurface({
+      rig,
+      client,
+      picked: false,
+      hostStarting: false,
+    });
+
+    await attachOne(result, uniqueFile("report.txt"));
+
+    await vi.waitFor(() => expect(uploadStates(rig)).toEqual([null]));
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails an attach the device's store refuses for a team's computer", async () => {
+    const rig = makeRig({ seed: [] });
+    ownedBy(rig, "a team");
+    refuseDeviceStore();
+    const { request, client } = heldComputer();
+    const { result } = renderSurface({
+      rig,
+      client,
+      picked: false,
+      hostStarting: false,
+    });
+
+    await attachOne(result, uniqueFile("report.txt"));
+
+    expect(uploadStates(rig)).toEqual([]);
+    expect(toasts.error).toHaveBeenCalledTimes(1);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("clears a chip left pending where nothing awaits the upload, if this device holds the file", async () => {
+    const file = uniqueFile("held.txt");
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const held = fileNodeAttrs({
+      hash: await sha256Hex(bytes),
+      uploadState: "pending",
+    });
+    const lacked = fileNodeAttrs({
+      hash: "f".repeat(64),
+      uploadState: "pending",
+    });
+    const rig = makeRig({ seed: [lacked, held] });
+    ownedBy(rig, "a team");
+    const write = startDraftFileWrite();
+    await write.put(held.hash, bytes);
+    write.end();
+    const { request, client } = heldComputer();
+    const { result } = renderSurface({
+      rig,
+      client,
+      picked: false,
+      hostStarting: false,
+    });
+    const resume = result.current.resumeFileUpload;
+    if (resume === null) throw new Error("expected a way to resume");
+
+    act(() => {
+      resume(lacked);
+      resume(held);
+    });
+
+    await vi.waitFor(() =>
+      expect(uploadStates(rig)).toEqual(["pending", null]),
+    );
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("stops holding the chip when a sandbox is picked, and ignores the upload's later failure", async () => {
+    const rig = makeRig({ seed: [] });
+    ownedBy(rig, "a person");
+    const { request, client, answer } = heldComputer();
+    const { result, rerender } = renderSurface({
+      rig,
+      client,
+      picked: false,
+      hostStarting: false,
+    });
+    await attachOne(result, uniqueFile("report.txt"));
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    const node = rig.editor.nodes()[0];
+
+    rerender({ picked: true });
+    act(() => {
+      result.current.resumeFileUpload?.(node);
+    });
+    await vi.waitFor(() => expect(uploadStates(rig)).toEqual([null]));
+
+    await act(async () => {
+      answer.resolve({ ok: false, reason: "digest-mismatch" });
+      await answer.promise;
+    });
+    // The queue is serial: a later upload ends only after the failed one has.
+    request.mockResolvedValue({ ok: true });
+    rerender({ picked: false });
+    await attachOne(result, uniqueFile("next.txt"));
+    await vi.waitFor(() => expect(uploadStates(rig)).toEqual([null, null]));
+
+    expect(toasts.error).not.toHaveBeenCalled();
   });
 });

@@ -100,6 +100,7 @@ import {
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * The plain text send these suites exercise: content in, no browser context,
@@ -115,7 +116,7 @@ function sendTestMessage(
   },
 ): SentChatMessageAction | null {
   return store.getState().sendMessage({
-    content,
+    content: sendable(content),
     sender,
     settings: delivery.settings,
     attachments: buildAttachmentsFromJSONContent(content),
@@ -3132,7 +3133,7 @@ describe("createChatSessionStore", () => {
 
     const result = harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -3213,7 +3214,7 @@ describe("createChatSessionStore", () => {
 
     const result = harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -3304,7 +3305,7 @@ describe("createChatSessionStore", () => {
     expect(
       harness.handle.store.getState().editUserMessage({
         targetMessageId: "msg-original",
-        content: CONTENT,
+        content: sendable(CONTENT),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         revertFileChanges: false,
@@ -3429,7 +3430,7 @@ describe("createChatSessionStore", () => {
     expect(
       harness.handle.store.getState().editUserMessage({
         targetMessageId: "msg-original",
-        content: CONTENT,
+        content: sendable(CONTENT),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         revertFileChanges: false,
@@ -5236,7 +5237,7 @@ describe("createChatSessionStore", () => {
     expect(
       harness.handle.store.getState().editUserMessage({
         targetMessageId: "msg-original",
-        content: SECOND_CONTENT,
+        content: sendable(SECOND_CONTENT),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         revertFileChanges: false,
@@ -5688,7 +5689,7 @@ describe("createChatSessionStore", () => {
       .setIntent(key, worktreeIntentFor("feat/edit"));
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -5751,7 +5752,7 @@ describe("createChatSessionStore", () => {
     useWorktreeIntentStagingStore.getState().setIntent(key, editIntent);
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -5818,7 +5819,7 @@ describe("createChatSessionStore", () => {
       .setIntent(key, worktreeIntentFor("feat/edit"));
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -5973,7 +5974,7 @@ describe("createChatSessionStore", () => {
       .setIntent(key, worktreeIntentFor("feat/edit"));
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -6510,7 +6511,7 @@ describe("createChatSessionStore", () => {
     harness.handle.store.getState().sendSeededUserMessage({
       messageId: "seeded-1",
       clientActionId: "seeded-action-1",
-      content: SECOND_CONTENT,
+      content: sendable(SECOND_CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       worktreeIntent: null,
@@ -8121,7 +8122,7 @@ describe("createChatSessionStore", () => {
     harness.handle.store.getState().sendSeededUserMessage({
       clientActionId: "retry-steered",
       messageId: "message-steered",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       worktreeIntent: null,
@@ -8587,7 +8588,7 @@ describe("createChatSessionStore", () => {
 
     const sent = harness.handle.store.getState().editUserMessage({
       targetMessageId: "message-1",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -8658,7 +8659,7 @@ describe("createChatSessionStore", () => {
 
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "message-1",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -8713,7 +8714,7 @@ describe("createChatSessionStore", () => {
 
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "message-1",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -8796,7 +8797,7 @@ describe("createChatSessionStore", () => {
 
     const result = harness.handle.store.getState().editUserMessage({
       targetMessageId: "message-1",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -13573,7 +13574,7 @@ describe("non-message pendings across a missed-ack reconnect", () => {
     expect(
       store.getState().editUserMessage({
         targetMessageId: "msg-1",
-        content: { type: "doc", content: [] },
+        content: sendable({ type: "doc", content: [] }),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         revertFileChanges: false,

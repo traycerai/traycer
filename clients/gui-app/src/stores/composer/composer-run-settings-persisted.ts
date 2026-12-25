@@ -1,7 +1,7 @@
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import type { PersistMigration } from "@/lib/persist/migrate-on-read";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import { chatRunSettingsSchema } from "@traycer/protocol/host/agent/gui/subscribe";
+import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
 import { cappedByUpdatedAt } from "@/lib/bounded-record";
 
 export const COMPOSER_RUN_SETTINGS_EPIC_CAP = 200;

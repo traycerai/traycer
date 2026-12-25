@@ -7,10 +7,7 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
-import type {
-  CreateEpicRequestV14,
-  CreateEpicResponseV12,
-} from "@traycer/protocol/host/epic/unary-schemas";
+import type { CreateEpicResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useEpicCreateForClient } from "@/hooks/epic/use-epic-create-mutation";
@@ -23,6 +20,8 @@ import {
   createRealSignInBinding,
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import type { SendableEpicCreate } from "@/lib/composer/message-files";
 
 const bound = vi.hoisted(
   (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
@@ -59,7 +58,7 @@ const SETTINGS = {
   profileId: null,
 };
 
-function createVariables(hash: string): CreateEpicRequestV14 {
+function createVariables(hash: string): SendableEpicCreate {
   const content: JsonContent = {
     type: "doc",
     content: [
@@ -104,7 +103,7 @@ function createVariables(hash: string): CreateEpicRequestV14 {
       initialMessage: {
         messageId: "msg-ended",
         clientActionId: "action-ended",
-        content,
+        content: sendable(content),
         sender: { type: "user", userId: USER_ID },
         settings: SETTINGS,
         accountContext: { type: "PERSONAL" },

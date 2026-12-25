@@ -81,6 +81,7 @@ import {
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useChatTileLiveSurface } from "@/lib/chats/chat-tile-surface-owner";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import {
   MANUAL_TILE_OPEN,
   commitWithoutNavigation,
@@ -2314,7 +2315,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
   function sendTypedMessage(handle: ChatSessionStoreHandle | null): string {
     act(() => {
       handle?.store.getState().sendMessage({
-        content: CONTENT,
+        content: sendable(CONTENT),
         sender: { type: "user", userId: CHAT_PROFILE_USER_ID },
         settings: SETTINGS,
         attachments: [],
@@ -2419,7 +2420,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
     act(() => {
       left?.store.getState().editUserMessage({
         targetMessageId: "sent-message",
-        content: CONTENT,
+        content: sendable(CONTENT),
         sender: { type: "user", userId: CHAT_PROFILE_USER_ID },
         settings: SETTINGS,
         revertFileChanges: false,

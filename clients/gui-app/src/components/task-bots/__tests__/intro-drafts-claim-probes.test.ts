@@ -33,6 +33,8 @@ vi.mock("@/lib/mobile-app", async (importOriginal) => ({
 }));
 vi.mock("@/lib/composer/composer-host-snapshot", () => ({
   readComposerHostIdSnapshot: () => "host-a",
+  readComposerPickSnapshot: () => "host-a",
+  readComposerPlacementSnapshot: () => ({ hostId: "host-a", byRule: false }),
 }));
 vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
   ...(await importOriginal<object>()),

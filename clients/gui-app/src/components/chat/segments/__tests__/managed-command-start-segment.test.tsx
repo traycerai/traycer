@@ -29,6 +29,7 @@ import { findOpenTileInTab } from "@/stores/epics/canvas/canvas-selectors";
 import { makeManagedCommandOutputTileRef } from "@/stores/epics/canvas/tile-schema/managed-command-output-tile";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { ToolSegment } from "../tool-segment";
+import { cardTitle } from "./managed-command-card-title";
 
 /**
  * The `traycer_run_shell` call as a shell rather than a wrench row.
@@ -196,7 +197,9 @@ describe("the run_shell start card", () => {
       session.setCommands([shell({})]);
     });
 
-    expect(screen.getByText("Monitor · deploy watcher")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Monitor · deploy watcher")),
+    ).toBeTruthy();
     expect(screen.getByText("Running")).toBeTruthy();
 
     act(() => {
@@ -215,7 +218,9 @@ describe("the run_shell start card", () => {
     // One card, later. Not a second entry in the feed.
     expect(screen.getByText("Exited · code 1")).toBeTruthy();
     expect(screen.queryByText("Running")).toBeNull();
-    expect(screen.getAllByText("Monitor · deploy watcher")).toHaveLength(1);
+    expect(
+      screen.getAllByText(cardTitle("Monitor · deploy watcher")),
+    ).toHaveLength(1);
   });
 
   it("follows a rename and a monitor flip, because the record is the source", () => {
@@ -226,7 +231,7 @@ describe("the run_shell start card", () => {
       ]);
     });
 
-    expect(screen.getByText("Shell · db migration")).toBeTruthy();
+    expect(screen.getByText(cardTitle("Shell · db migration"))).toBeTruthy();
   });
 
   it("keeps the command the CALL asked for, not the shell's current spec", () => {
@@ -243,7 +248,7 @@ describe("the run_shell start card", () => {
     // Expand the body and read what actually rendered, rather than merely
     // asserting the live re-spec's absence: the persisted call command has to
     // be the thing shown, not just "nothing else is".
-    fireEvent.click(screen.getByText("Monitor · deploy watcher"));
+    fireEvent.click(screen.getByText(cardTitle("Monitor · deploy watcher")));
 
     expect(screen.getByText(COMMAND_LINE)).toBeTruthy();
     expect(screen.queryByText(/--since 1h/)).toBeNull();
@@ -262,7 +267,9 @@ describe("the run_shell start card", () => {
     });
 
     // Persisted identity survives the record...
-    expect(screen.getByText("Monitor · deploy watcher")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Monitor · deploy watcher")),
+    ).toBeTruthy();
     // ...and the status segment goes entirely: a frozen "Running" would be the
     // card claiming to know something it does not.
     expect(screen.queryByText("Running")).toBeNull();
@@ -480,7 +487,9 @@ describe("the run_shell start card", () => {
       session.setCommands([shell({})]);
     });
 
-    expect(screen.queryByText("Monitor · deploy watcher")).toBeNull();
+    expect(
+      screen.queryByText(cardTitle("Monitor · deploy watcher")),
+    ).toBeNull();
     expect(
       screen.queryByTestId(`managed-command-start-door-${COMMAND_ID}`),
     ).toBeNull();
@@ -527,7 +536,9 @@ describe("the run_shell start card", () => {
       </TooltipProvider>,
     );
 
-    expect(screen.getByText("Monitor · deploy watcher")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Monitor · deploy watcher")),
+    ).toBeTruthy();
     const door = screen.queryByTestId(
       `managed-command-start-door-${COMMAND_ID}`,
     );
@@ -541,7 +552,9 @@ describe("the run_shell start card", () => {
       session.setCommands([shell({})]);
     });
 
-    expect(screen.getByText("Monitor · deploy watcher")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Monitor · deploy watcher")),
+    ).toBeTruthy();
     expect(screen.getByText("Running")).toBeTruthy();
   });
 
@@ -555,7 +568,7 @@ describe("the run_shell start card", () => {
       session.setCommands([shell({})]);
     });
 
-    fireEvent.focus(screen.getByText("Monitor · deploy watcher"));
+    fireEvent.focus(screen.getByText(cardTitle("Monitor · deploy watcher")));
     expect(screen.queryByRole("tooltip")).toBeNull();
     expect(screen.queryByText(/\/work\/repo/)).toBeNull();
   });
@@ -613,7 +626,9 @@ describe("the start card on a stream that carries open shells only", () => {
       lastStatus: { state: "running", pid: 4410, startedAtMs: 10 },
     });
 
-    expect(screen.getByText("Monitor · deploy watcher")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Monitor · deploy watcher")),
+    ).toBeTruthy();
     expect(screen.queryByText("Running")).toBeNull();
     expect(screen.queryByLabelText("Shell running")).toBeNull();
   });

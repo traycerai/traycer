@@ -15,6 +15,7 @@ import {
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { isTailHydrated } from "@/stores/chats/transcript-window";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * `messageDelivery`'s deferred-windowed-snapshot supersession, on the exact
@@ -357,7 +358,7 @@ describe("chat-session-store messageDelivery: deferred-windowed-snapshot superse
         access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
       });
       const sent = harness.handle.store.getState().sendMessage({
-        content: CONTENT,
+        content: sendable(CONTENT),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         attachments: [],
