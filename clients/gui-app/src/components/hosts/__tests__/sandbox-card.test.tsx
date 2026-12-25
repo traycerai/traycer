@@ -785,6 +785,10 @@ describe("per state", () => {
       "This sandbox's disk is full. Agents can't start here until you free up space.",
     ],
     [
+      "outside-service",
+      "The host runs outside its service. Restart it with `traycer host restart`.",
+    ],
+    [
       "<b>broker</b> unreachable",
       "Settings did not apply. Agents can't start here until they do.",
     ],

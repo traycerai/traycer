@@ -5,6 +5,7 @@ import {
   resolveForegroundStartMode,
 } from "../host/foreground-console";
 import { findHostStartAdoptionNonce } from "../host/host-start-adoption";
+import { startsOutsideSandboxService } from "../host/sandbox-service-cgroup";
 import { addRunnerFlags, extractRunnerFlags } from "../runner/commander-flags";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import { createOutput } from "../runner/output";
@@ -136,6 +137,22 @@ export function registerHostStartCommand(
       typeof opts.transitionId === "string" ? opts.transitionId : null;
     const probeNonce =
       typeof opts.probeNonce === "string" ? opts.probeNonce : null;
+    if (
+      serviceLabel === null &&
+      transitionId === null &&
+      probeNonce === null &&
+      startsOutsideSandboxService()
+    ) {
+      // Late: only a start by hand on a sandbox comes here, and the supervisor
+      // would otherwise hold this program text for the host's whole life.
+      const { buildServiceStartCommand } = await import("./service-start");
+      const { runCommand } = await import("../runner/runner");
+      await runCommand(
+        buildServiceStartCommand({ lifecycleOrigin: "terminal" }),
+        extractRunnerFlags(opts),
+      );
+      return;
+    }
     const adoptionNonce =
       typeof opts.adoptionNonce === "string"
         ? opts.adoptionNonce
