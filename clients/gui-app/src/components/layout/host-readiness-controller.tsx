@@ -13,7 +13,7 @@ import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/s
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { AppHeader } from "@/components/layout/header/app-header";
-import { CallEndWithoutHost } from "@/components/layout/voice/call-end-without-host";
+import { EndRunningCall } from "@/components/layout/voice/end-running-call";
 import { HostBootCard } from "@/components/centered-card";
 import { HostBootSurface } from "@/components/host/host-boot-surface";
 import { HostEnsureFailureMessage } from "@/components/host/host-ensure-failure-message";
@@ -916,7 +916,7 @@ export function DefaultHostReadyGate(props: {
       <>
         {props.children}
         {cover === null ? null : <EarlyAppTerminalCover readiness={cover} />}
-        {openWithoutHost ? <CallEndWithoutHost /> : null}
+        {openWithoutHost ? <EndRunningCall reason="unreachable" /> : null}
       </>
     );
   }
@@ -935,7 +935,7 @@ export function DefaultHostReadyGate(props: {
       data-testid="host-ready-gate"
       data-readiness={readiness.kind}
     >
-      <CallEndWithoutHost />
+      <EndRunningCall reason="unreachable" />
       <AppHeader variant="host-loading" />
       {cardReadiness === null ? (
         <LaunchMark testId="host-gate-launch-mark" />
