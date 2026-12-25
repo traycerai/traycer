@@ -3699,7 +3699,9 @@ export class LandingSendStore {
     try {
       this.changes.add(
         line,
-        line.texts !== null || !UNAWAITED_WRITES.has(what),
+        line.texts === null && UNAWAITED_WRITES.has(what)
+          ? (error) => this.makeUpForLostLine(error)
+          : null,
       );
     } catch (error) {
       this.noteWriteFailure("change-line", error);
@@ -3710,6 +3712,17 @@ export class LandingSendStore {
         what: "change-line",
       });
     return true;
+  }
+
+  /**
+   * The drive has refused a line whose save was answered already. The list
+   * takes its place: now, or when a held one is next read. Quitting has
+   * written it.
+   */
+  private makeUpForLostLine(error: Error): void {
+    this.noteWriteFailure("change-line", error);
+    this.wholeListOwed = true;
+    if (!this.disposed) this.writeOwedList();
   }
 
   /**

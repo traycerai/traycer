@@ -81,7 +81,10 @@ export type WriteAtEnd =
   /** Cut off behind them, and forced before the call returns. */
   | { readonly kind: "force" }
   /** Cut off behind them; the force is started and nobody waits for it. */
-  | { readonly kind: "start-force"; readonly failed: () => void }
+  | {
+      readonly kind: "start-force";
+      readonly failed: (error: Error) => void;
+    }
   /** The rest stays as it is, and nothing is forced. */
   | { readonly kind: "keep" };
 
@@ -137,7 +140,7 @@ export const nodeUndeliveredSendsFs: UndeliveredSendsFs = {
       if (end.kind === "start-force") {
         forcing = true;
         fsync(fd, (error) => {
-          if (error !== null) end.failed();
+          if (error !== null) end.failed(error);
           close(fd, () => undefined);
         });
       }

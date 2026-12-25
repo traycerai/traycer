@@ -820,6 +820,67 @@ describe("a line that can't be saved", () => {
     },
   );
 
+  describe("because the drive refuses it after the answer", () => {
+    /** "a" is confirmed as deleted, and its line has not reached the drive. */
+    function confirmed(): App & { readonly refuseLine: () => void } {
+      const app = started();
+      retire(app, "a");
+      const refusals: ((error: Error) => void)[] = [];
+      const { writeAt } = app.drive;
+      app.drive.writeAt = (path, at, data, end) => {
+        writeAt.call(app.drive, path, at, data, end);
+        if (end.kind === "start-force") refusals.push(end.failed);
+      };
+      expect(deleted(app, "a")).toBe("delete-confirmed");
+      expect(refusals).toHaveLength(1);
+      return {
+        ...app,
+        refuseLine: () => refusals.forEach((refuse) => refuse(errno("EIO"))),
+      };
+    }
+
+    const isConfirmed = ({ drive, ledger }: App): boolean =>
+      JSON.stringify(nextStart(drive.after("power lost"), ledger)).includes(
+        `"hostDeleteConfirmedAt":${NOW}`,
+      );
+
+    it("is made up for by a whole list at once", () => {
+      const app = confirmed();
+      expect(isConfirmed(app)).toBe(false);
+      app.refuseLine();
+      expect(isConfirmed(app)).toBe(true);
+      expect(app.logger.messages).toContain("[landing-sends] could not save");
+    });
+
+    it("is made up for once a held list is read again, and never by an empty one", () => {
+      const app = confirmed();
+      const { syncDirectory } = app.drive;
+      app.drive.syncDirectory = () => {
+        throw errno("EIO");
+      };
+      app.ledger.clear();
+      expect(app.store.view()).toBeNull();
+      const held = app.drive.text(LIST);
+      app.refuseLine();
+      expect(app.drive.text(LIST)).toBe(held);
+
+      app.drive.syncDirectory = syncDirectory;
+      app.drive.forget();
+      app.store.load();
+      expect(app.drive.text(LIST)).not.toBe(held);
+      expect(isConfirmed(app)).toBe(true);
+    });
+
+    it("is in the list already once the app has quit", () => {
+      const app = confirmed();
+      app.store.dispose();
+      const { steps } = app.drive;
+      app.refuseLine();
+      expect(app.drive.steps).toBe(steps);
+      expect(isConfirmed(app)).toBe(true);
+    });
+  });
+
   it("still serves the list while every write is refused", () => {
     const app = started();
     app.drive.refuses = (_path, access) => access === "write";

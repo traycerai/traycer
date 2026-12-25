@@ -117,8 +117,15 @@ export class ChangeLines {
     this.end = null;
   }
 
-  /** Throws when the line is not saved; `takeBack` must follow unless the list is written whole. */
-  add({ change, texts }: ChangeLine, waits: boolean): void {
+  /**
+   * Throws when the line is not saved; `takeBack` must follow unless the list
+   * is written whole. With `lost` nobody waits for the drive: it is told when
+   * the drive refuses the line later, and the list must be written whole.
+   */
+  add(
+    { change, texts }: ChangeLine,
+    lost: ((error: Error) => void) | null,
+  ): void {
     if (this.end === null) throw new Error("no line may be added");
     const at = this.end;
     const head = `${JSON.stringify(change)}\t`;
@@ -129,9 +136,15 @@ export class ChangeLines {
       this.path,
       at,
       `${head}${tail}\n`,
-      waits
+      lost === null
         ? { kind: "force" }
-        : { kind: "start-force", failed: () => this.close() },
+        : {
+            kind: "start-force",
+            failed: (error) => {
+              this.close();
+              lost(error);
+            },
+          },
     );
     this.torn = false;
     const textAt = at + Buffer.byteLength(head);
