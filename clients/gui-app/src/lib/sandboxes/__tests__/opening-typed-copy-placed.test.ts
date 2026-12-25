@@ -13,6 +13,8 @@ import {
 } from "vitest";
 import { toast } from "sonner";
 import { forkLandingDraftInPlace } from "@/lib/drafts/landing-draft-fork";
+import { appLogger } from "@/lib/logger";
+import { landingDraftKey } from "@/lib/persist/keys";
 import {
   loseStartPageAnswer,
   startPageCreateGoesOut,
@@ -48,6 +50,7 @@ import {
   START_PAGE,
   START_TASK,
   SURFACE,
+  USER_ID,
   closeWindow,
   copyWaitOver,
   doc,
@@ -179,6 +182,25 @@ describe.each(KINDS)("the draft of text typed for $name", (kind) => {
     expect(kind.isOpen()).toBe(false);
     expect(otherTexts()).toEqual([TYPED]);
   });
+
+  it("delivers without throwing when storage refuses removing the typed-text draft", async () => {
+    kind.send();
+    kind.type(TYPED);
+    await copyWaitOver();
+    const warn = vi.spyOn(appLogger, "warn");
+    refuseWrites((key) => key.startsWith(landingDraftKey(USER_ID)));
+
+    expect(() => kind.deliver()).not.toThrow();
+
+    expect(kind.chatDraft()).toEqual(TYPED);
+    expect(kind.isOpen()).toBe(false);
+    expect(
+      warn.mock.calls.some(
+        ([message]) =>
+          message === "[opening-send] could not remove typed-text draft",
+      ),
+    ).toBe(true);
+  });
 });
 
 describe("a Start page's message that comes back", () => {
@@ -229,6 +251,23 @@ describe("a Start page's message that comes back", () => {
     await copyWaitOver();
 
     expect(otherDrafts()).toMatchObject([{ id, content: TYPED }]);
+    expect(startPageText()).toEqual(MESSAGE);
+  });
+
+  it("writes a fresh draft for the typed text when its saved copy was deleted and the message's draft takes no edit", async () => {
+    START_PAGE.send();
+    START_PAGE.type(TYPED);
+    await copyWaitOver();
+    const deletedId = onlyCopy().id;
+    useLandingDraftStore.getState().deleteDraft(deletedId);
+    expect(otherDrafts()).toEqual([]);
+    vi.spyOn(draftRuntimeRegistry, "getOrHydrate").mockReturnValue(null);
+
+    useStagedSandboxStore.getState().cancel(SURFACE);
+
+    expect(onlyCopy().id).not.toBe(deletedId);
+    expect(otherTexts()).toEqual([TYPED]);
+    expect(isOpenLandingDraft(onlyCopy())).toBe(false);
     expect(startPageText()).toEqual(MESSAGE);
   });
 
@@ -317,4 +356,36 @@ it("text typed above a New bot box keeps its own draft while storage refuses the
   expect(otherTexts()).toEqual([]);
   expect(box()).toEqual(BOTH);
   expect(savedWith("and then the tests")).toHaveLength(1);
+});
+
+it("finishes placing typed text in the New bot box without throwing when storage refuses removing the typed-text draft", async () => {
+  onTestFinished(() => useNewConversationModalStore.getState().resetForTests());
+  SEND_IN_TASK.send();
+  SEND_IN_TASK.type(TYPED);
+  await copyWaitOver();
+  restorePhoneNewChat("epic-1", {
+    draftId: returnedNewChatDraftId(SEND_ID),
+    content: MESSAGE,
+    settings: PICKED_SETTINGS,
+    picked: undefined,
+    captures: undefined,
+    destination: null,
+  });
+  const warn = vi.spyOn(appLogger, "warn");
+  refuseWrites((key) => key.startsWith(landingDraftKey(USER_ID)));
+
+  usePendingSandboxSendStore.setState({ sends: {} });
+  await expect(vi.advanceTimersByTimeAsync(0)).resolves.toBe(vi);
+
+  expect(readOpeningSend(SEND_CHAT_ID)).toBeNull();
+  expect(
+    useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+      ?.content,
+  ).toEqual(BOTH);
+  expect(
+    warn.mock.calls.some(
+      ([message]) =>
+        message === "[opening-send] could not remove typed-text draft",
+    ),
+  ).toBe(true);
 });

@@ -168,4 +168,28 @@ describe("a message given back while the typed text has its own draft", () => {
     });
     expect(o.w.startPageIds()).toHaveLength(2);
   });
+
+  it("writes a fresh draft when the saved copy was deleted and the message's Start-page draft is being sent again", async () => {
+    const o = await typing({ epicConfirmed: false });
+    await pass(o.m, COPY_WAIT_MS + 10);
+    expect(o.w.startPageIds()).toEqual([TYPED_DRAFT]);
+    o.landing.useLandingDraftStore.getState().deleteDraft(TYPED_DRAFT);
+    await o.m.main.flush();
+    expect(o.w.startPageIds()).toEqual([]);
+
+    await giveMessageBack(o.m, o.w);
+    o.w.beginWorkInStartPage();
+    const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
+    useEpicCanvasStore.setState({ tabsById: {} });
+
+    o.endSend();
+    await within(o.m, ROUND_MS + 1_000, () => o.record() === null);
+
+    expect(o.startPageDraft(DRAFT)?.content).toEqual(composerDoc(FIRST));
+    const fresh = o.w.startPageDrafts().filter((draft) => draft.id !== DRAFT);
+    expect(fresh).toMatchObject([
+      { content: composerDoc(TYPED), closed: true },
+    ]);
+    expect(fresh[0]?.id).not.toBe(TYPED_DRAFT);
+  });
 });

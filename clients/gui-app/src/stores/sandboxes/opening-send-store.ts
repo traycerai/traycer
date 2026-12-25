@@ -38,6 +38,8 @@ export interface TypedCopy {
   readonly typed: JsonContent;
   /** It would outlive this window. */
   readonly saved: boolean;
+  /** The person opened, edited or deleted it, so it is theirs from then on. */
+  readonly userOwned?: true;
 }
 
 /** What either kind of opening has typed in it, and its copy. */
@@ -186,7 +188,7 @@ export function openingsWithTypedText(): ReadonlyArray<{
   ].flatMap(({ id, opening: { content, typed, copy } }) =>
     typed !== null &&
     contentHasInput(typed) &&
-    !(copy?.saved === true && copy.typed === typed)
+    !(copy?.saved === true && copy.userOwned !== true && copy.typed === typed)
       ? [{ id, content }]
       : [],
   );
