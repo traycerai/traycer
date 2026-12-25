@@ -1555,9 +1555,13 @@ function makeTranscriptWithOrdinaryFallbackNeedle(): ReadonlyArray<ChatMessageMo
 }
 
 class TestHighlight {
-  readonly ranges: ReadonlyArray<Range>;
+  readonly ranges: Range[];
   constructor(...ranges: ReadonlyArray<Range>) {
-    this.ranges = ranges;
+    this.ranges = [...ranges];
+  }
+
+  add(range: Range): void {
+    this.ranges.push(range);
   }
 }
 

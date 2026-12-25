@@ -8,29 +8,24 @@ export interface TileFindContextValue {
 
 export const TileFindContext = createContext<TileFindContextValue | null>(null);
 
-export function useRegisterTileFindAdapter(adapter: TileFindAdapter): void {
+/** `null` leaves the tile without a search of its own. */
+export function useRegisterTileFindAdapter(
+  adapter: TileFindAdapter | null,
+): void {
   const context = use(TileFindContext);
   useEffect(() => {
-    if (context === null) return undefined;
+    if (context === null || adapter === null) return undefined;
     return context.registerAdapter(adapter);
   }, [adapter, context]);
 }
 
-/**
- * Has `open` answer Find on this tile in place of the app's bar. It gets the
- * words typed into the bar if that was up first, else "". An `open` that does
- * nothing keeps Find silent; `null` leaves the tile to the bar.
- */
-export function useRegisterTileFindOpener(
-  open: ((typedWords: string) => void) | null,
-): void {
+/** While `silent`, Find does nothing on this tile and an open bar is closed. */
+export function useSilenceTileFind(silent: boolean): void {
   const tileInstanceId = use(TileFindContext)?.tileInstanceId;
-  const registerFindOpener = useTileFindStore(
-    (state) => state.registerFindOpener,
-  );
+  const setFindSilent = useTileFindStore((state) => state.setFindSilent);
   useEffect(() => {
-    if (tileInstanceId === undefined || open === null) return undefined;
-    registerFindOpener(tileInstanceId, open);
-    return () => registerFindOpener(tileInstanceId, null);
-  }, [open, registerFindOpener, tileInstanceId]);
+    if (tileInstanceId === undefined || !silent) return undefined;
+    setFindSilent(tileInstanceId, true);
+    return () => setFindSilent(tileInstanceId, false);
+  }, [setFindSilent, silent, tileInstanceId]);
 }
