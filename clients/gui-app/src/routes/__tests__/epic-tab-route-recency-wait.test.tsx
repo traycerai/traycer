@@ -107,6 +107,8 @@ vi.mock("@/lib/registries/epic-session-controller", () => ({
   getEpicSessionController: () => ({
     readTabSnapshot: () => sessionSnapshotStore.read(),
     subscribe: sessionSnapshotStore.subscribe,
+    // Called as the settings route's bot window loads.
+    syncOpenTabs: () => undefined,
   }),
 }));
 

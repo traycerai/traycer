@@ -57,13 +57,14 @@ describe("a bot opened over the Connectors page, while the page is redrawn", () 
     const user = userEvent.setup();
     await mountBotPage(DEFAULT_PAGE_STATE);
     const { edit } = await editSlackBot(user);
-    expect(edit).toHaveProperty("disabled", true);
+    expect(edit.getAttribute("aria-disabled")).toBe("true");
+    expect(edit).toHaveProperty("disabled", false);
 
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     await waitFor(() => {
-      expect(edit).toHaveProperty("disabled", false);
+      expect(edit.getAttribute("aria-disabled")).toBeNull();
       expect(document.activeElement).toBe(edit);
     });
   });
@@ -87,7 +88,8 @@ describe("a bot opened over the Connectors page, while the page is redrawn", () 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     const { edit } = await editSlackBot(user);
-    expect(edit).toHaveProperty("disabled", true);
+    expect(edit.getAttribute("aria-disabled")).toBe("true");
+    expect(edit).toHaveProperty("disabled", false);
     expect(screen.getByRole("dialog")).toBeDefined();
   });
 });

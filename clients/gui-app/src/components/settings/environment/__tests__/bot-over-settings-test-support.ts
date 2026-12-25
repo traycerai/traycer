@@ -61,6 +61,20 @@ export function taskHandle(): OpenedStoreForTest {
   return built.handle;
 }
 
+/**
+ * Gives the task's next build a new session, as the app does: a released one
+ * is disposed with what it had read.
+ */
+export function buildTaskHandle(): void {
+  built.handle = openStoreForTest({
+    epicId: EPIC_ID,
+    userId: "user-1",
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  });
+  handleHostIds.set(built.handle, HOST_ID);
+}
+
 /** The task's chat list arrives, with the bot in it or without. */
 export function readList(withBot: boolean): void {
   const chats = withBot
@@ -108,13 +122,7 @@ export function setupHeldTask(): void {
       ...defaultTestEpicSessionEnvironment(),
       artifactIndexLane: null,
     });
-    built.handle = openStoreForTest({
-      epicId: EPIC_ID,
-      userId: "user-1",
-      factories: silentLaneFactories(),
-      writeCommand: null,
-    });
-    handleHostIds.set(built.handle, HOST_ID);
+    buildTaskHandle();
     closeSettings.mockClear();
     setSystemTabModalApi({
       active: {
