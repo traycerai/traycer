@@ -112,6 +112,18 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  /** That the bindings were read again for a trigger the list lacked. */
+  bindingsReadFor: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    originRef: string | null,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "bindings-read-for",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    originRef,
+  ],
   options: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,

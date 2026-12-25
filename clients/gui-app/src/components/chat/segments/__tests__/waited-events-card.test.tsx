@@ -7,15 +7,22 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { waitedIncidents } from "@/components/chat/__tests__/incident-fixtures";
+import {
+  INCIDENT,
+  incidentMessage,
+  waitedIncidents,
+} from "@/components/chat/__tests__/incident-fixtures";
+import { IncidentNewsContext } from "@/components/chat/segments/incident-news";
 import {
   waitedEventLines,
   type WaitedEvents,
 } from "@/components/chat/segments/past-events";
 import { WaitedEventsCard } from "@/components/chat/segments/waited-events-card";
+import { newestIncidentNews } from "@/components/courier/courier-incidents";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { OpenLink } from "@/lib/links/open-link";
+import type { ChatMessage } from "@/stores/composer/chat-store";
 
 const openLink = vi.hoisted(() => vi.fn<OpenLink>(() => Promise.resolve()));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => openLink }));
@@ -27,9 +34,19 @@ const [GATEWAY, SEARCH, PAYMENTS] = WAITED.events;
 const clock = courierClockLabel;
 
 function draw(waited: WaitedEvents): HTMLElement {
+  return drawIn(waited, []);
+}
+
+/** The list as it was read at `NOW`, in a chat of `messages`. */
+function drawIn(
+  waited: WaitedEvents,
+  messages: ReadonlyArray<ChatMessage>,
+): HTMLElement {
   render(
     <TooltipProvider>
-      <WaitedEventsCard blockId="waited-1" waited={waited} />
+      <IncidentNewsContext value={newestIncidentNews(messages)}>
+        <WaitedEventsCard blockId="waited-1" waited={waited} readAt={NOW} />
+      </IncidentNewsContext>
     </TooltipProvider>,
   );
   return screen.getByRole("group", { name: "PagerDuty incidents that waited" });
@@ -52,6 +69,31 @@ describe("WaitedEventsCard", () => {
         `Mobile gateway timeouts${clock(GATEWAY.at)} · Resolved at ${clock(GATEWAY.resolvedAt ?? 0)} · mobile-gateway`,
         `Search latency above 2 s${clock(SEARCH.at)} · Resolved at ${clock(SEARCH.resolvedAt ?? 0)} · search`,
         `Payments webhook retries${clock(PAYMENTS.at)} · Still open · payments`,
+      ].join(""),
+    );
+  });
+
+  it("says how an incident stands by what the chat was told since", () => {
+    const told = (
+      index: number,
+      url: string | null,
+      word: string,
+      at: number,
+    ) => incidentMessage(index, at, { ...INCIDENT, url, facts: [word] });
+    const [resolvedAt, reopenedAt] = [NOW + 60_000, NOW + 120_000];
+
+    const card = drawIn(WAITED, [
+      // What the list itself already knew.
+      told(0, SEARCH.url, "Incident triggered", SEARCH.at),
+      told(1, PAYMENTS.url, "Incident resolved", resolvedAt),
+      told(2, GATEWAY.url, "Incident reopened", reopenedAt),
+    ]);
+
+    expect(card.textContent).toBe(
+      [
+        `Mobile gateway timeouts${clock(GATEWAY.at)} · Still open · mobile-gateway`,
+        `Search latency above 2 s${clock(SEARCH.at)} · Resolved at ${clock(SEARCH.resolvedAt ?? 0)} · search`,
+        `Payments webhook retries${clock(PAYMENTS.at)} · Resolved at ${clock(resolvedAt)} · payments`,
       ].join(""),
     );
   });

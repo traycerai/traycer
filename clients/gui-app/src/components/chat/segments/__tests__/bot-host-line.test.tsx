@@ -41,7 +41,8 @@ vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 const SENTENCE =
   "I only answer while Old Mac is on. Incidents wait until it’s back.";
 const OWN_BOT = { ...BOT, botOwnerKey: "user-1" };
-const WAITED = waitedIncidents(Date.now());
+const READ_AT = Date.now();
+const WAITED = waitedIncidents(READ_AT);
 
 let epic: OpenedStoreForTest;
 
@@ -62,7 +63,7 @@ function Waited(props: {
   return (
     <TooltipProvider>
       <TriggerProposalContext value={props.session}>
-        <WaitedEventsCard blockId="waited-1" waited={WAITED} />
+        <WaitedEventsCard blockId="waited-1" waited={WAITED} readAt={READ_AT} />
       </TriggerProposalContext>
     </TooltipProvider>
   );
