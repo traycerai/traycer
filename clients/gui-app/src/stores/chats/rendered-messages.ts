@@ -25,7 +25,10 @@ import type {
   ExternalReplyStamp,
   ToolCallPersonReaction,
 } from "@traycer/protocol/persistence/epic/content-blocks";
-import type { AnswersEvent } from "@traycer/protocol/persistence/epic/outside-conversation";
+import type {
+  AnswersEvent,
+  ConnectorLine,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import type {
   ChatActiveTurn,
   ChatApprovalState,
@@ -101,6 +104,7 @@ import {
   isTransientLiveAssistantMessageId,
   transientLiveAssistantMessageId,
 } from "@/lib/chat/transient-live-assistant-message-id";
+import { externalSenderName } from "@/components/chat/external-sender-label";
 import type {
   AssistantTurnMeta,
   AssistantMarkdownImageResolution,
@@ -430,6 +434,10 @@ function blockContentVersion(block: OpenContentBlock): number {
         block.externalReply,
       );
     case "approval":
+      return connectorLineVersion(
+        requestStampVersion(block),
+        block.connectorLine,
+      );
     case "file_change":
       return requestStampVersion(block);
     default:
@@ -452,6 +460,16 @@ function answersEventVersion(
   return stamp === undefined
     ? previous
     : hashStringField(previous, stamp.messageId);
+}
+
+/** A connector's line lands on a block that has already ended. */
+function connectorLineVersion(
+  previous: number,
+  line: ConnectorLine | undefined,
+): number {
+  return line === undefined
+    ? previous
+    : hashStringField(previous, JSON.stringify(line));
 }
 
 /** A request stamp lands, and settles, without a status change. */
@@ -4386,9 +4404,7 @@ function renderUserMessage(
     completedAt: null,
     stopped: null,
     persistentMessageId: message.messageId,
-    senderLabel: ctx.resolveUserSenderLabel(message.sender),
-    ...senderAvatarField(ctx.resolveUserSenderAvatarUrl(message.sender)),
-    ...senderUserIdField(ctx.resolveUserSenderId?.(message.sender) ?? null),
+    ...userRowSenderFields(message, ctx),
     assistantMeta: null,
     statusLabel: null,
     agentSenderInfo: agentSenderInfoFromSender(message.sender),
@@ -4418,6 +4434,34 @@ function renderUserMessage(
           externalMessage: message.message,
         }
       : {}),
+  };
+}
+
+/**
+ * Who a user row names. The host stores a message from outside under the
+ * chat's owner, who did not write it, so its writer is read from the message:
+ * their name, no picture, and a key of their own where a member has their id.
+ */
+function userRowSenderFields(
+  message: OpenUserMessage,
+  ctx: RenderedMessagesDisplayContext,
+): Pick<ChatMessageModel, "senderLabel" | "senderAvatarUrl" | "senderUserId"> {
+  if (message.message.kind !== "external") {
+    return {
+      senderLabel: ctx.resolveUserSenderLabel(message.sender),
+      ...senderAvatarField(ctx.resolveUserSenderAvatarUrl(message.sender)),
+      ...senderUserIdField(ctx.resolveUserSenderId?.(message.sender) ?? null),
+    };
+  }
+  const { sender } = message.message;
+  const name = externalSenderName(sender);
+  return {
+    senderLabel: name,
+    ...senderUserIdField(
+      ctx.resolveUserSenderId === undefined
+        ? null
+        : `outside:${sender.accountId ?? name}`,
+    ),
   };
 }
 
@@ -6293,6 +6337,9 @@ const BLOCK_HANDLERS: {
     inputDetail: block.inputDetail,
     decision: block.decision,
     ...approvalRequestField(block),
+    ...(block.connectorLine === undefined
+      ? {}
+      : { connectorLine: block.connectorLine }),
   }),
   steer: () => null,
   todo: (block) => ({

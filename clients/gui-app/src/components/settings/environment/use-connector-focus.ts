@@ -20,6 +20,33 @@ function heldFocus(element: HTMLElement): HeldFocus | null {
   return connectors.length === 0 ? null : { element, connectors };
 }
 
+/** The first of the connectors that is in `root`, at its first usable control. */
+function connectorControl(
+  root: ParentNode,
+  connectors: readonly string[],
+): HTMLElement | null {
+  for (const connector of connectors) {
+    const row = root.querySelector<HTMLElement>(
+      `[data-connector="${cssEscape(connector)}"]`,
+    );
+    if (row !== null) return row.querySelector<HTMLElement>(CONTROL) ?? row;
+  }
+  return null;
+}
+
+/**
+ * For a window over the list, once it has given focus back to `opener`: when
+ * the list was drawn anew meanwhile, moves focus on to the same connector.
+ */
+export function returnToConnector(opener: HTMLElement): () => void {
+  const row = opener.closest("[data-connector]");
+  const connectors = heldFocus(opener)?.connectors ?? [];
+  return () => {
+    if (row?.isConnected !== true)
+      connectorControl(document, connectors)?.focus();
+  };
+}
+
 /**
  * Keeps focus with the connector it was on while the connector moves between
  * its tile and its row and its buttons change. A control that is only disabled
@@ -53,12 +80,8 @@ export function useConnectorFocus(
         if (!held.element.matches(":disabled")) held.element.focus();
         return;
       }
-      for (const connector of held.connectors) {
-        const row = root.querySelector<HTMLElement>(
-          `[data-connector="${cssEscape(connector)}"]`,
-        );
-        if (row === null) continue;
-        const next = row.querySelector<HTMLElement>(CONTROL) ?? row;
+      const next = connectorControl(root, held.connectors);
+      if (next !== null) {
         if (next !== active) next.focus();
         return;
       }

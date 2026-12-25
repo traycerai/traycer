@@ -1,3 +1,4 @@
+import { readSentryRule } from "@traycer/protocol/environment/connector-bot-settings";
 import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
 import type {
   DeferredTriggerProposalStamp,
@@ -5,11 +6,54 @@ import type {
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { triggerParameterLabel } from "@/hooks/bot-triggers/bot-trigger-model";
 import type { ToolSegment } from "@/stores/composer/chat-store";
-import { proposedEventLabel } from "./trigger-proposal-policy";
+import { proposedEventLabel, resumesTrigger } from "./trigger-proposal-policy";
 
 /** Find's unit in the card of a connector or a trigger a bot proposed. */
 export function proposalFindUnitId(blockId: string): string {
   return `proposal:${blockId}`;
+}
+
+/** What a Sentry trigger with no filter listens to, as its row says it. */
+const UNFILTERED: ReadonlyMap<string, string> = new Map([
+  ["issue.created", "All levels"],
+  ["issue.regressed", "All levels"],
+  ["alert.triggered", "Any rule"],
+]);
+
+/** A filter as a chip, or in the words the trigger's row has for it. */
+function filterText(
+  key: string,
+  values: ReadonlyArray<string>,
+  inRow: boolean,
+): string {
+  if (inRow && key === "levels") {
+    return values
+      .map((level) => level.charAt(0).toUpperCase() + level.slice(1))
+      .join(", ");
+  }
+  const label = triggerParameterLabel(key);
+  if (key !== "rules") return `${label} · ${values.join(", ")}`;
+  const rules = values.map((value) => {
+    const { id, name } = readSentryRule(value);
+    return name ?? (inRow ? `${label} ${id}` : id);
+  });
+  return inRow ? rules.join(", ") : `${label} · ${rules.join(", ")}`;
+}
+
+function filterTexts(
+  proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
+): ReadonlyArray<string> {
+  const inRow = resumesTrigger(proposal);
+  const texts = Object.entries(proposal.filters).flatMap(([key, value]) => {
+    const values = Array.isArray(value) ? value : [String(value)];
+    // An empty list filters nothing out.
+    return values.length === 0 ? [] : [filterText(key, values, inRow)];
+  });
+  if (!inRow || texts.length > 0 || proposal.catalogueId !== "sentry") {
+    return texts;
+  }
+  const all = UNFILTERED.get(proposal.eventKind);
+  return all === undefined ? [] : [all];
 }
 
 /** What a proposed trigger's card names besides its event. */
@@ -23,12 +67,7 @@ export function triggerProposalText(
   return {
     name: connectorCatalogueName(proposal.catalogueId) ?? proposal.catalogueId,
     scope: "state" in proposal ? proposal.scopeKey : proposal.scopeLabel,
-    filters: Object.entries(proposal.filters).map(
-      ([key, value]) =>
-        `${triggerParameterLabel(key)} · ${
-          Array.isArray(value) ? value.join(", ") : String(value)
-        }`,
-    ),
+    filters: filterTexts(proposal),
   };
 }
 
@@ -65,8 +104,12 @@ export function proposalFindText(
     "state" in trigger ? trigger.state === "dismissed" : trigger.dismissed;
   if (dismissed && !isBotConversation) return null;
   const { filters, name, scope } = triggerProposalText(trigger);
-  const event = isEventFound(trigger)
-    ? [proposedEventLabel(trigger, undefined)]
-    : [];
-  return [name, scope, ...event, ...filters].join("\n");
+  const place = isEventFound(trigger)
+    ? [scope, proposedEventLabel(trigger, undefined)]
+    : [scope];
+  return [
+    name,
+    place.join(resumesTrigger(trigger) ? " · " : "\n"),
+    ...filters,
+  ].join("\n");
 }

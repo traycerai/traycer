@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
+import type { TriggersOpening } from "@/components/task-bots/bot-settings-dialog-store";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useEditableBots } from "@/hooks/bot-connectors/use-editable-bots-query";
 import { AddToBotPicker, type PickableBots } from "./add-to-bot-picker";
@@ -11,11 +13,15 @@ export function AddToBotButton(props: {
   /** The picker's, from `addToBotTitle`. */
   readonly title: string;
   readonly environmentId: string;
+  /** The new-trigger form to open on, or null for the Triggers tab. */
+  readonly triggersOn: TriggersOpening | null;
   readonly variant: "default" | "outline";
   readonly size: "default" | "sm";
 }): ReactNode {
-  const { editing, edit } = useUsageBotLinks();
+  const { editing, opened, edit } = useUsageBotLinks();
   const [open, setOpen] = useState(false);
+  /** This button, once a pick from it opened a bot. */
+  const [pickedFrom, setPickedFrom] = useState<HTMLElement | null>(null);
   const bots = pickable(useEditableBots(props.environmentId, open));
   return (
     <AddToBotPicker
@@ -23,7 +29,10 @@ export function AddToBotButton(props: {
       open={open}
       onOpenChange={setOpen}
       bots={bots}
-      onPick={(bot, button) => edit(bot, "triggers", button)}
+      onPick={(bot, button) => {
+        setPickedFrom(button);
+        edit(bot, "triggers", button, props.triggersOn);
+      }}
       onNewBot={null}
     >
       <Button
@@ -33,6 +42,13 @@ export function AddToBotButton(props: {
         disabled={editing}
       >
         Add to a bot
+        {pickedFrom !== null && opened?.opener === pickedFrom ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId="add-to-bot-opening"
+            variant={undefined}
+          />
+        ) : null}
       </Button>
     </AddToBotPicker>
   );

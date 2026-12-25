@@ -25,8 +25,9 @@ interface PersonFace {
 
 /**
  * Who another person's row shows: a Slack author as their card names them;
- * a member by the name their row carries or, for an answer the host
- * delivered, by `memberId`; "Teammate" for one the chat cannot name.
+ * a member, or a writer from another service, by the name their row carries
+ * or, for an answer the host delivered, by `memberId`; "Teammate" for one the
+ * chat cannot name.
  */
 function usePersonFace(
   message: ChatMessage,
@@ -96,8 +97,12 @@ export function CourierRowAuthor(props: {
   const other = marks.group && marks.otherPersonRows.has(rowKey);
   const opensRun = marks.authorStart.has(rowKey);
   const memberId = marks.otherPersonRows.get(rowKey) ?? null;
-  // A Slack message's card names its author itself.
-  const named = other && opensRun && message.slackMessage === undefined;
+  // The card of a message from Slack or another service names its author itself.
+  const named =
+    other &&
+    opensRun &&
+    message.slackMessage === undefined &&
+    message.externalMessage === undefined;
   return (
     <div
       className="flex w-full min-w-0 gap-2"

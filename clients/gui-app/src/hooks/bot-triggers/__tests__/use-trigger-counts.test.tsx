@@ -17,7 +17,7 @@ import {
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
-  sumCounts,
+  sumLevels,
   useWeekCounts,
   type TriggerCountSource,
 } from "@/hooks/bot-triggers/use-trigger-counts";
@@ -126,16 +126,53 @@ describe("the counts of several places", () => {
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect([...view.result.current]).toEqual([["project:4", "0"]]);
   });
+
+  it("says a number the service didn't count to the end is a least", async () => {
+    const { read } = world((scopeKey) =>
+      Promise.resolve(
+        counted([
+          {
+            ...week(scopeKey, 12),
+            orMore: [scopeKey === "s:1" ? "week" : "open"],
+          },
+        ]),
+      ),
+    );
+
+    const view = read(["s:1", "s:2"]);
+
+    await waitFor(() =>
+      expect([...view.result.current]).toEqual([
+        ["s:1", "12 or more"],
+        ["s:2", "12"],
+      ]),
+    );
+  });
 });
 
-describe("sumCounts", () => {
+describe("sumLevels", () => {
   it.each([
-    { counts: [60, 7], shown: "67" },
-    { counts: [1_000, 3], shown: "1,003+" },
-    { counts: [1_000], shown: "1,000+" },
-    { counts: [5, null], shown: null },
-    { counts: [5, undefined], shown: null },
-  ])("shows $counts as $shown", ({ counts, shown }) => {
-    expect(sumCounts(counts)).toBe(shown);
+    { counts: [60, 7], orMore: undefined, shown: "67" },
+    { counts: [1_000, 3], orMore: undefined, shown: "1,003+" },
+    { counts: [1_000], orMore: undefined, shown: "1,000+" },
+    { counts: [5, null], orMore: undefined, shown: null },
+    { counts: [5, undefined], orMore: undefined, shown: null },
+    { counts: [60, 7], orMore: ["byLevel" as const], shown: "67 or more" },
+    { counts: [1_000], orMore: ["byLevel" as const], shown: "1,000 or more" },
+    { counts: [60, 7], orMore: ["week" as const], shown: "67" },
+    { counts: [5, null], orMore: ["byLevel" as const], shown: null },
+  ])("shows $counts, more: $orMore, as $shown", ({ counts, orMore, shown }) => {
+    const levels = counts.map((_, index) => `level-${index}`);
+    const byLevel = Object.fromEntries(
+      counts.flatMap((count, index) =>
+        count === undefined ? [] : [[levels[index], count]],
+      ),
+    );
+    expect(
+      sumLevels(
+        { scopeKey: "all", week: null, byLevel, open: null, orMore },
+        levels,
+      ),
+    ).toBe(shown);
   });
 });

@@ -32,8 +32,8 @@ import {
   disconnectRemovesServer,
   listedBots,
   serverActionOffered,
-  takesBots,
   slackStanding,
+  takesBots,
   type ConnectorListing,
   type RenderedConnectorRows,
   type SlackStanding,
@@ -104,8 +104,23 @@ interface SettledRowProps {
   readonly page: ConnectorListPage;
 }
 
-/** The address of somebody's own server; the catalogue's services show none. */
-function shownAddress({ server, managed }: ConnectorListing): string | null {
+interface StandingLine {
+  readonly tone: ConnectorTone;
+  readonly line: string;
+}
+
+/** A Slack that waits for its admins, or that somebody has to connect again. */
+function slackLine(
+  { service }: ConnectorListing,
+  { request }: SlackStanding,
+): StandingLine | null {
+  if (request !== null) return { tone: "asked", line: "Waiting for approval" };
+  const account = connectorShownAccount(service);
+  return account === null ? null : { tone: "plain", line: account };
+}
+
+/** Where a server of the person's own is; one Traycer manages shows none. */
+function ownAddress({ server, managed }: ConnectorListing): string | null {
   return server === undefined || managed ? null : connectorAddress(server);
 }
 
@@ -116,24 +131,13 @@ function stoppedLine(listing: ConnectorListing): string {
     : COPY.webhookOff(name);
 }
 
-interface StandingLine {
-  readonly tone: ConnectorTone;
-  readonly line: string;
-}
-
-function plainLine(line: string | null): StandingLine | null {
-  return line === null ? null : { tone: "plain", line };
-}
-
 function standingLine(
   listing: ConnectorListing,
   slack: SlackStanding,
 ): StandingLine | null {
-  if (slack.request !== null)
-    return { tone: "asked", line: "Waiting for approval" };
-  if (slack.connectAgain)
-    return plainLine(connectorShownAccount(listing.service));
-  const address = shownAddress(listing);
+  if (slack.request !== null || slack.connectAgain)
+    return slackLine(listing, slack);
+  const address = ownAddress(listing);
   switch (listing.standing) {
     case "connected":
       return {
@@ -152,7 +156,7 @@ function standingLine(
       return { tone: "plain", line: COPY.off(address) };
     case "plain":
     case "unsure":
-      return plainLine(address);
+      return address === null ? null : { tone: "plain", line: address };
     // It has a row of its own.
     case "approval":
     case "absent":
@@ -616,10 +620,12 @@ function TurnOnButton(props: {
   );
 }
 
-/** Whether a press can connect it, or sign in to it. */
+/** Whether a press can finish the connection, repair it, or sign in to it. */
 function offersConnect(listing: ConnectorListing): boolean {
   const { standing } = listing;
   return (
+    standing === "unfinished" ||
+    standing === "lost" ||
     standing === "absent" ||
     (standing === "signed-out" && serverActionOffered(listing))
   );
@@ -660,10 +666,12 @@ function ConnectButton(
         </Button>
       </>
     );
-  const live = service !== undefined && connectorApprovalEnded(service);
+  const live =
+    service !== undefined &&
+    standing !== "unsure" &&
+    connectorApprovalEnded(service);
+  if (!live && !offersConnect(listing)) return null;
   const reconnects = standing === "unfinished" || standing === "lost" || live;
-  if (standing === "unsure" || !(reconnects || offersConnect(listing)))
-    return null;
   return (
     <Button
       type="button"

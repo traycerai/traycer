@@ -20,6 +20,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { connectorAnchor } from "@/stores/settings/connectors-page-store";
 import { ConnectorListMark } from "./connector-mark";
 
 /**
@@ -43,6 +44,7 @@ export function ConnectorRow(props: {
   return (
     <li
       data-connector={props.connector}
+      data-settings-anchor={connectorAnchor(props.connector)}
       tabIndex={-1}
       className={cn("min-w-0 outline-none", fresh && "connector-row-connected")}
     >
@@ -265,7 +267,11 @@ export function ConnectorTile(props: {
   const { name, onPress, held } = props;
   const parts = connectorNameParts(name);
   return (
-    <li data-connector={props.connector} className="min-w-0">
+    <li
+      data-connector={props.connector}
+      data-settings-anchor={connectorAnchor(props.connector)}
+      className="min-w-0"
+    >
       <button
         type="button"
         className="group/tile flex size-full min-h-14 min-w-0 items-center gap-3 rounded-lg border border-border/60 px-2.5 py-2 text-left outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 enabled:hover:border-muted-foreground enabled:hover:bg-foreground/5 enabled:active:press-scrim disabled:border-transparent disabled:pl-0 disabled:text-muted-foreground @max-[560px]:gap-2 @max-[560px]:px-2"
