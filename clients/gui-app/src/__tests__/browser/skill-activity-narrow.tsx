@@ -32,7 +32,7 @@ import { createPageQueryClient } from "./page-query-client";
  * `?width=<px>` is the tab's width, `?seen=all` has nothing new to the person,
  * `?extra=<n>` adds n changes on each side of the seen moment, and
  * `?height=<px>` puts the tab in a pane of that height, which scrolls as the
- * Settings window's does.
+ * Settings window's does, and `?window` puts it on that window's surface.
  *
  * SIGN-IN IS FAKED, because this page is about layout: the window's real
  * `AuthService` is signed in with a token the fixture's runner host accepts,
@@ -55,6 +55,7 @@ const PARAMS = new URLSearchParams(window.location.search);
 const WIDTH_PX = Number(PARAMS.get("width"));
 const HEIGHT_PX = Number(PARAMS.get("height"));
 const EXTRA = Number(PARAMS.get("extra"));
+const IN_WINDOW = PARAMS.has("window");
 const SEEN_UP_TO = NOW - (PARAMS.has("seen") ? 0 : 30 * MINUTE);
 
 const BOT = {
@@ -303,18 +304,21 @@ function SignedInActivity(): ReactNode {
       signedOutCause: null,
     });
   }, [auth]);
-  const tab = <ActivityTab environment={ENVIRONMENT} rows={[]} onOpen={noop} />;
-  return HEIGHT_PX > 0 ? (
+  const scrolls = HEIGHT_PX > 0;
+  return (
     <div
-      data-settings-panel-pane
-      style={{ width: WIDTH_PX, height: HEIGHT_PX, overflow: "auto" }}
+      // As the Settings window's frame: the app's stylesheet paints it with the
+      // surface every dialog has, over its own `bg-background`.
+      data-slot={IN_WINDOW ? "dialog-content" : undefined}
+      data-settings-panel-pane={scrolls ? "" : undefined}
+      style={{
+        width: WIDTH_PX,
+        height: scrolls ? HEIGHT_PX : undefined,
+        overflow: scrolls ? "auto" : undefined,
+      }}
       className="bg-background text-foreground"
     >
-      {tab}
-    </div>
-  ) : (
-    <div style={{ width: WIDTH_PX }} className="bg-background text-foreground">
-      {tab}
+      <ActivityTab environment={ENVIRONMENT} rows={[]} onOpen={noop} />
     </div>
   );
 }

@@ -163,6 +163,36 @@ test("draws both headings alike, and keeps each over its own rows as they scroll
   await expect(newer).not.toBeInViewport();
 });
 
+function backgroundOf(element: Locator): Promise<string> {
+  return element.evaluate((node) => getComputedStyle(node).backgroundColor);
+}
+
+// A dark theme's Settings window is lighter than the page's background. A
+// heading covers the rows under it, so its own fill has to be the window's.
+test("tints a heading over the window's own surface in a dark Settings window", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  const table = await openActivity(page, "width=900&window");
+  const label = table.getByText(EARLIER_HEADING, { exact: true });
+  const heading = table
+    .getByRole("row")
+    .filter({ has: page.getByText(EARLIER_HEADING, { exact: true }) });
+  const row = partsOf(table, "Removal declined").nth(0).locator("..");
+
+  const surface = await backgroundOf(
+    page.locator('[data-slot="dialog-content"]'),
+  );
+  // Else the page's background would do as well, and this would show nothing.
+  expect(surface).not.toBe(await backgroundOf(page.locator("body")));
+
+  expect(await backgroundOf(heading)).toBe(surface);
+  // The tint on it, which no row has.
+  expect(await backgroundOf(label.locator(".."))).not.toBe(
+    await backgroundOf(row),
+  );
+});
+
 test("never leaves the row Shift+Tab goes up to under a heading", async ({
   page,
 }) => {
