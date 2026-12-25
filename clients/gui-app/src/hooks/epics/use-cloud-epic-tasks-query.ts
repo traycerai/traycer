@@ -84,7 +84,10 @@ import { subscribeDocumentVisibility } from "@/lib/dom/document-visibility";
 import { historyReadCrossedDelete } from "@/lib/cloud-epic-tasks-query/history-read-fence";
 import { queryKeys, uiQueryKeys } from "@/lib/query-keys";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
-import { useHistoryReplicaPage } from "@/lib/view-replica/history-replica";
+import {
+  readHistoryReplicaPage,
+  useHistoryReplicaPage,
+} from "@/lib/view-replica/history-replica";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   filteredHistoryContributionQueryOptions,
@@ -407,14 +410,6 @@ export function useCloudEpicTasksQueryForClient(
     );
   }, [hostId]);
 
-  // What History paints while nothing fresher is in hand, including before
-  // the host's request context exists.
-  const replicaPage = useHistoryReplicaPage(
-    authIdentity,
-    hostId,
-    effectiveRequest,
-  );
-
   const query = useQuery<ListTasksResponse>(
     // The null re-checks are redundant with `dispatchable` and kept anyway:
     // they are what narrows both ids to `string` for the enabled arm below.
@@ -456,6 +451,13 @@ export function useCloudEpicTasksQueryForClient(
   const queryData = query.data;
   const queryRefetch = query.refetch;
   const isPlaceholderData = query.isPlaceholderData;
+  // What History paints while nothing fresher is in hand, including before
+  // the host's request context exists.
+  const replicaPage = useHistoryReplicaPage(
+    authIdentity,
+    replicaReadHostId(options.enabled, hostId, queryData),
+    effectiveRequest,
+  );
   // The first page this hook presents: the query's, or - while the query has
   // nothing for this request, whether it is still waiting or the serving tier
   // failed - the replica's, which states itself as cached
@@ -1002,7 +1004,9 @@ export function useCloudEpicTasksQueryForClient(
           request: effectiveRequest,
           ...local,
           userId,
-          replicaPage,
+          replicaPage:
+            readHistoryReplicaPage(userId, hostId, effectiveRequest) ??
+            undefined,
           cursorPage: false,
         }),
         ...(
@@ -1030,7 +1034,6 @@ export function useCloudEpicTasksQueryForClient(
       mutateNextPageAsync,
       queryClient,
       queryData,
-      replicaPage,
       userId,
     ],
   );
@@ -1359,6 +1362,23 @@ function useFetchingPendingLocalFirstPage(
     );
   };
   return useSyncExternalStore(subscribe, read, read);
+}
+
+/**
+ * The host whose saved copy this draw may show rows from. Every fetch rewrites
+ * the copy, so an enabled reader follows it only while it has no answer, or
+ * once the answer says its cloud half is unavailable.
+ */
+function replicaReadHostId(
+  enabled: boolean,
+  hostId: string | null,
+  answered: ListTasksResponse | undefined,
+): string | null {
+  if (!enabled) return null;
+  const mayShowRows =
+    answered === undefined ||
+    answered.completeness?.cloudPage === "unavailable";
+  return mayShowRows ? hostId : null;
 }
 
 function presentFirstPage(

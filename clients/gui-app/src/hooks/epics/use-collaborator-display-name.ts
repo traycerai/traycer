@@ -5,6 +5,8 @@ import {
   useEpicCollaboratorsQuery,
   type EpicCollaboratorView,
 } from "@/hooks/epics/use-epic-collaborators-query";
+import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
+import { resolvePersonIdentity } from "@/lib/identity/person-identity";
 import { displayPersonName } from "@/lib/identity/person-name";
 import {
   authorizesCloudCapability,
@@ -29,10 +31,14 @@ export function collaboratorDisplayName(
 }
 
 /**
- * {@link collaboratorDisplayName} over the task's `epic.listCollaborators`,
- * asked of the Epic session's host behind the cloud verdict exactly as the
- * Agents tree asks it, so every surface shares that one cache entry. Under a
- * surface that holds this task's collaborators, they are read from it.
+ * What to call a person of this task, or `null` where nothing names them but
+ * an email address or their id. On a team's computer the task's collaborators
+ * name the team and none of its members, so the signed-in person and the
+ * members a surface above offers are asked too ({@link resolvePersonIdentity}).
+ *
+ * The collaborators are the Epic session's host's, behind the cloud verdict
+ * exactly as the Agents tree asks for them, so every surface shares that one
+ * cache entry. Under a surface that holds them, they are read from it.
  */
 export function useCollaboratorDisplayName(
   epicId: string,
@@ -52,11 +58,14 @@ export function useCollaboratorDisplayName(
     staleTime: undefined,
   });
   const data = held === null ? own.data : held.collaborators;
-  return useMemo(
-    () =>
-      data === undefined
-        ? null
-        : collaboratorDisplayName(data.flatRows, userId),
-    [data, userId],
-  );
+  const viewer = useAuthStore((state) => state.profile);
+  const resolveMember = use(PersonMembersContext);
+  return useMemo(() => {
+    if (userId === null || epicId.length === 0) return null;
+    const collaborators = data?.flatRows ?? [];
+    return displayPersonName(
+      resolvePersonIdentity({ viewer, collaborators, resolveMember }, userId)
+        ?.displayName,
+    );
+  }, [data, epicId, resolveMember, userId, viewer]);
 }

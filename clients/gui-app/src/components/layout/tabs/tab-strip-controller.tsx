@@ -25,7 +25,6 @@ import {
 import {
   getHeaderTabs,
   useHeaderStripItemIds,
-  useHeaderTabs,
 } from "@/stores/tabs/use-header-tabs";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useHostClient } from "@/lib/host";
@@ -47,6 +46,7 @@ import {
   type HeaderTabIndicators,
 } from "./header-tab-presentation";
 import { useHomeTabDrawn } from "./use-home-tab-drawn";
+import { useTracyStrip, type TracyEntry } from "./use-tracy-entry";
 import {
   executeTabSplitCommand,
   preparePairTabsCommand,
@@ -83,11 +83,16 @@ export type TaskPinDispatch = (
 export interface TabStripController {
   readonly headerItemIds: ReadonlyArray<string>;
   readonly layoutItems: ReadonlyArray<StripItem>;
+  /** The open tabs the strip's rows draw: every one but Tracy's own. */
   readonly tabs: ReadonlyArray<HeaderTab>;
   readonly activeItemId: string | null;
+  /** Tracy's fixed row, or `null` while it is not drawn. */
+  readonly tracy: TracyEntry | null;
+  /** The strip items Tracy's row draws, which the strip's rows leave out. */
+  readonly tracyItemIds: ReadonlySet<string>;
   readonly homeTabDrawn: boolean;
   readonly homeIsActive: boolean;
-  /** Home off, no tabs, on the landing route: the strip has nothing to draw. */
+  /** No fixed row, no tabs, on the landing route: the strip has nothing to draw. */
   readonly isEmptyLanding: boolean;
   readonly dropIndicatorIndex: number | null;
   /** The strip item being dragged, which the drop's line is placed around. */
@@ -115,10 +120,10 @@ export function useTabStripController(): TabStripController {
   const navigate = useNavigate();
   const headerItemIds = useHeaderStripItemIds();
   const layoutItems = useTabsStore((state) => state.items);
-  const allTabs = useHeaderTabs();
+  const { entry: tracy, itemIds: tracyItemIds, tabs } = useTracyStrip();
+  const activeItemId = useTabsStore((state) => state.activeItemId);
   const openInNewWindowFlow = useTabOpenInNewWindowFlow();
   const closeTabFlow = useCloseTabFlow();
-  const activeItemId = useTabsStore((state) => state.activeItemId);
   const homeTabDrawn = useHomeTabDrawn();
   // `activeItemId === null` over a populated strip means Home holds the
   // selection; over an empty one it means the same thing, since Home is the
@@ -135,7 +140,7 @@ export function useTabStripController(): TabStripController {
   // mechanism the tile strip uses. No provisional CSS `order`, no layout
   // projection, so no projection can be stranded mid-flight.
   const offsets = useHeaderStripOffsets();
-  const indicators = useHeaderTabIndicators(allTabs);
+  const indicators = useHeaderTabIndicators(tabs);
   const taskPinnedStates = useEpicTaskPinnedStates(indicators.epicIds);
   const onTaskPinMenuOpen = useRetryUnansweredTaskPinReading(
     indicators.epicIds,
@@ -193,15 +198,20 @@ export function useTabStripController(): TabStripController {
   return {
     headerItemIds,
     layoutItems,
-    tabs: allTabs,
+    tabs,
     activeItemId,
+    tracy,
+    tracyItemIds,
     homeTabDrawn,
     homeIsActive,
-    // Home is a fixed tab, so with it drawn there is always something to
-    // render: the one control that gets the user back to Home must not
-    // disappear exactly when it is the only surface open.
+    // Home and Tracy are fixed tabs, so with either drawn there is always
+    // something to render: the one control that opens it must not disappear
+    // exactly when no tab is open.
     isEmptyLanding:
-      !homeTabDrawn && allTabs.length === 0 && activePathname === "/",
+      !homeTabDrawn &&
+      tracy === null &&
+      tabs.length === 0 &&
+      activePathname === "/",
     dropIndicatorIndex,
     dragSourceItemId,
     offsets,

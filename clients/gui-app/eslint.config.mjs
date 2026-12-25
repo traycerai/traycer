@@ -1296,7 +1296,10 @@ const restyleExemptions = [
     // its glyph stays legible over the wrapped text underneath; and
     // `@max-[30rem]:px-0` folds a row's stop control to an icon when its
     // CONTAINER narrows, which no size can be conditional on.
-    files: ["src/components/layout/shell/mobile-nav-drawer.tsx"],
+    files: [
+      "src/components/layout/shell/mobile-nav-drawer.tsx",
+      "src/components/layout/shell/sidebar-task-history.tsx",
+    ],
     contracts: [{ pattern: "^Button$", allow: ["spacing"] }],
   },
   {
@@ -2727,6 +2730,9 @@ export default tseslint.config(
       // The notification feed holds an on-screen row that just left so its
       // exit can play. Same committed-ref derivation as the chat tree.
       "src/hooks/notifications/use-notification-feed-presence.ts",
+      // An answered issue the reader has on the screen stays open when it
+      // would fold. Same committed-ref derivation as the chat tree.
+      "src/components/courier/use-folded-outside-rows.ts",
     ],
     rules: {
       "react-hooks/refs": "off",

@@ -1513,7 +1513,7 @@ describe("PublishedChatTile - footer ownership", () => {
     }
   });
 
-  it("falls back to the email when the profile has no display name", async () => {
+  it("never shows the email address of a profile with no display name", async () => {
     await renderCollaboratorTile(
       [
         collaboratorRow("user-1", {
@@ -1524,11 +1524,18 @@ describe("PublishedChatTile - footer ownership", () => {
       "replica",
     );
 
+    // The list has answered: the cache holds the row the name would come from.
     await waitFor(() => {
-      expect(footerText()).toBe(
-        "This agent belongs to ada@example.com — showing this device's synced copy.",
-      );
+      expect(fixtureState.queryClient.isFetching()).toBe(0);
     });
+    expect(
+      runtime.messenger?.calls.some(
+        (call) => call.method === "epic.listCollaborators",
+      ),
+    ).toBe(true);
+    expect(footerText()).toBe(
+      "This agent belongs to another collaborator — showing this device's synced copy.",
+    );
   });
 
   it("reads a list row that names nobody but the user id as no name", async () => {

@@ -19,13 +19,25 @@ import type { HistorySortOption } from "@/components/home/data/home-page.data";
 interface EpicsSortMenuProps extends HistorySortAvailability {
   value: HistorySortOption;
   onChange: (next: HistorySortOption) => void;
+  /** The trigger as an icon alone, where a row has no room for the sort's name. */
+  readonly compact: boolean;
 }
 
 export function EpicsSortMenu(props: EpicsSortMenuProps) {
   const { value, onChange } = props;
   const options = historySortChoices(props);
 
-  const trigger = (
+  const trigger = props.compact ? (
+    <Button
+      type="button"
+      variant="muted"
+      size="icon-sm"
+      aria-label={`Sort: ${HISTORY_SORT_LABELS[value]}`}
+      data-testid="epics-sort-trigger"
+    >
+      <ArrowDownUp className="size-4" />
+    </Button>
+  ) : (
     <Button type="button" variant="muted" size="sm">
       <ArrowDownUp className="size-4" />
       {HISTORY_SORT_LABELS[value]}

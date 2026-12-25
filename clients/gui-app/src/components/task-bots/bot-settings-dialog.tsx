@@ -1,6 +1,7 @@
 import {
   lazy,
   Suspense,
+  use,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -23,7 +24,10 @@ import {
   useBotVisibility,
   type BotVisibility,
 } from "@/components/task-bots/use-bot-privacy-control";
-import { LeaveBotSettingsContext } from "@/components/task-bots/bot-settings-leave";
+import {
+  LeaveBotSettingsContext,
+  ShowBotTaskContext,
+} from "@/components/task-bots/bot-settings-leave";
 import { useChatSharingValue } from "@/components/epic-canvas/sidebar/chat-row-actions";
 import { isProjectOff } from "./bot-channels/mention-model";
 import {
@@ -40,16 +44,14 @@ import {
   type BotSettingsFieldWrite as FieldWrite,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
+import { HostTeamPeopleProvider } from "@/hooks/identity/use-host-team-people";
 import {
   useBotTriggers,
   type BotTriggersController,
 } from "@/hooks/bot-triggers/use-bot-triggers";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
-import {
-  closeSystemOverlay,
-  connectorSettingsIntent,
-} from "@/lib/settings-navigation";
+import { connectorSettingsIntent } from "@/lib/settings-navigation";
 import type { ConnectorSettingsIntent } from "@/stores/tabs/settings-open-intent-store";
 import { useTriggersOpening } from "@/hooks/bot-triggers/use-triggers-opening";
 import { useWriteSlot } from "@/hooks/use-write-slot";
@@ -619,29 +621,34 @@ function ConnectorSections(props: {
         forceMount
         className="min-w-0 data-[state=inactive]:hidden"
       >
-        <BotTriggersSection
-          {...(props.onAsk === undefined ? {} : { onAsk: props.onAsk })}
-          controller={{
-            ...triggers,
-            saving: props.busy,
-            canEdit: triggers.canEdit && !props.busy,
-          }}
-          hostId={props.hostId}
-          bot={channels.bot}
-          sandboxRemoved={sandboxRemoved}
-          projectOff={(binding) =>
-            props.connectors.mentions.services.some(
-              (service) =>
-                service.provider === binding.provider &&
-                isProjectOff(service, binding),
-            )
-          }
-          onConnectors={(provider) =>
-            connect(provider, () =>
-              triggers.setAdding({ provider, installKey: null }),
-            )
-          }
-        />
+        {/* A trigger names who made it, on a team's task one of its members. */}
+        <HostTeamPeopleProvider hostId={props.hostId}>
+          <BotTriggersSection
+            {...(props.onAsk === undefined ? {} : { onAsk: props.onAsk })}
+            controller={{
+              ...triggers,
+              saving: props.busy,
+              canEdit: triggers.canEdit && !props.busy,
+            }}
+            hostId={props.hostId}
+            bot={channels.bot}
+            sandboxRemoved={sandboxRemoved}
+            shown={props.tab === "triggers"}
+            projectOff={(binding) =>
+              props.connectors.mentions.services.some(
+                (service) =>
+                  service.provider === binding.provider &&
+                  isProjectOff(service, binding),
+              )
+            }
+            onConnectors={(provider) =>
+              connect(provider, () =>
+                triggers.setAdding({ provider, installKey: null }),
+              )
+            }
+            onReconnect={(provider) => connect(provider, () => undefined)}
+          />
+        </HostTeamPeopleProvider>
       </TabsContent>
       {visit !== null && visitAllowed ? (
         <Suspense
@@ -844,6 +851,7 @@ function useAskInChat(
   const canAsk =
     canWriteOwn && settled && !chat.pendingMove && handle !== null && supported;
   const mayAsk = useLiveFlag(canAsk);
+  const showTask = use(ShowBotTaskContext);
   function askInChat() {
     if (
       !mayAsk() ||
@@ -869,7 +877,7 @@ function useAskInChat(
       return;
     if (take("ask") === null) return;
     closeSettingsOf(epicId, chat.id, props.opening);
-    closeSystemOverlay();
+    showTask();
     openBotWithDraft(
       epicId,
       taskChatRowOf(current, state.chatRecordStarters),
@@ -1277,18 +1285,13 @@ function useWindowTab(
 
 /**
  * Gives the keyboard back to a pressed control that turned off, once nothing
- * is being written. A browser drops the focus of a disabled control. `opener`
- * is behind the window, and closing the window sees to that one.
+ * is being written. A browser drops the focus of a disabled control.
  */
-function useFocusKept(writing: boolean, opener: HTMLElement | null): void {
+function useFocusKept(writing: boolean): void {
   const dropped = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const focused = document.activeElement;
-    if (
-      focused instanceof HTMLElement &&
-      focused !== opener &&
-      focused.matches(":disabled")
-    ) {
+    if (focused instanceof HTMLElement && focused.matches(":disabled")) {
       dropped.current = focused;
     }
     if (writing || dropped.current === null) return;
@@ -1587,7 +1590,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       ),
   });
   const nameTaken = useNameTakenByOtherBot(chat, profile.values.name);
-  useFocusKept(busy, props.opener);
+  useFocusKept(busy);
   const saveDisabled = busy || nameTaken || profile.nameMissing;
   const settled = !busy && !dirty && visit === null;
   const onAsk = useAskInChat(
@@ -1604,6 +1607,12 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     if (connectors?.mentions.active) connectors.mentions.leave(() => {});
     else closing.request(null);
   };
+  const showTask = use(ShowBotTaskContext);
+  const leaveForTask = (then: () => void): void =>
+    closing.request(() => {
+      showTask();
+      then();
+    });
   const saveAndClose = (): void => {
     // An unfinished trigger cannot be sent: its form says what it needs.
     if (triggers.held && !triggers.sendable) {
@@ -1707,7 +1716,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       opener={props.opener}
       anchor={props.anchor}
       form={
-        <LeaveBotSettingsContext value={closing.request}>
+        <LeaveBotSettingsContext value={leaveForTask}>
           {form}
         </LeaveBotSettingsContext>
       }

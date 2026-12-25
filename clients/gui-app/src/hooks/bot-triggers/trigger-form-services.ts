@@ -269,6 +269,14 @@ export function scopeLabels(kind: string) {
   }
 }
 
+/** What a trigger on every place of a service says. */
+export function allPlacesLabel(descriptor: ConnectorBindingSchema): string {
+  return (
+    descriptor.mentionScope?.label ??
+    `All ${scopeLabels(placeKind(descriptor)).plural}`
+  );
+}
+
 export function triggerServiceForm(
   provider: ConnectorProviderId,
 ): TriggerServiceForm {

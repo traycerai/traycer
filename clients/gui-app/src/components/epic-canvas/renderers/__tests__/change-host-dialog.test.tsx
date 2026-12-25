@@ -26,6 +26,7 @@ import {
 import type { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { ChatContinueHereResponse } from "@traycer/protocol/host/chat-serving/index";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import type {
   EnvironmentHostBinding,
   EnvironmentListResponse,
@@ -34,6 +35,7 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import { ChangeHostDialog } from "@/components/epic-canvas/renderers/change-host-dialog";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   getChatLiveMove,
   resetChatLiveMovesForTests,
@@ -230,12 +232,15 @@ function threadRow(id: string): ChatProjection {
 }
 
 /** Holds the dialog open until it closes itself, as its callers do. */
-function Opener(props: { readonly pickedHostId: string | null }): ReactNode {
+function Opener(props: {
+  readonly chat: typeof CHAT;
+  readonly pickedHostId: string | null;
+}): ReactNode {
   const [open, setOpen] = useState(true);
   if (!open) return null;
   return (
     <ChangeHostDialog
-      chat={CHAT}
+      chat={props.chat}
       name="Agent"
       pickedHostId={props.pickedHostId}
       onClose={() => {
@@ -246,11 +251,28 @@ function Opener(props: { readonly pickedHostId: string | null }): ReactNode {
   );
 }
 
-function openDialog(pickedHostId: string | null) {
+function openDialogOn(chat: typeof CHAT, pickedHostId: string | null) {
   return render(
     <QueryClientProvider client={queryClient}>
-      <Opener pickedHostId={pickedHostId} />
+      <Opener chat={chat} pickedHostId={pickedHostId} />
     </QueryClientProvider>,
+  );
+}
+
+function openDialog(pickedHostId: string | null) {
+  return openDialogOn(CHAT, pickedHostId);
+}
+
+/** {@link openDialog} on a chat of the viewer's assistant task, signed in. */
+function openAssistantTaskDialog(pickedHostId: string | null): void {
+  const { contextMetadata } = useAuthStore.getState();
+  onTestFinished(() => useAuthStore.setState({ contextMetadata }));
+  useAuthStore.setState({
+    contextMetadata: { userId: VIEWER_ID, username: "Viewer" },
+  });
+  openDialogOn(
+    { ...CHAT, epicId: assistantTaskIdFor(VIEWER_ID) },
+    pickedHostId,
   );
 }
 
@@ -395,7 +417,7 @@ describe("choosing a computer", () => {
     render(
       <EpicSessionContext.Provider value={task}>
         <QueryClientProvider client={queryClient}>
-          <Opener pickedHostId={null} />
+          <Opener chat={CHAT} pickedHostId={null} />
         </QueryClientProvider>
       </EpicSessionContext.Provider>,
     );
@@ -417,6 +439,14 @@ describe("choosing a computer", () => {
 
     act(() => harness.finishClone?.());
     expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers no Clone in the assistant task when no host of the environment qualifies", () => {
+    harness.directory = [computer(SOURCE_HOST_ID, "Old Mac")];
+    openAssistantTaskDialog(null);
+
+    expect(screen.getByRole("dialog").textContent).toContain(ELSEWHERE);
+    expect(noButton("Clone")).toBe(true);
   });
 
   it("names the team for a team's chat with nowhere to go", () => {
@@ -537,7 +567,7 @@ describe("who can receive the chat", () => {
     harness.owner = TEAM_ENVIRONMENT_ID;
     view.rerender(
       <QueryClientProvider client={queryClient}>
-        <Opener pickedHostId={null} />
+        <Opener chat={CHAT} pickedHostId={null} />
       </QueryClientProvider>,
     );
 
@@ -660,6 +690,18 @@ describe("a refused move", () => {
       expect(harness.toastFromHostError).not.toHaveBeenCalled();
     },
   );
+
+  it("says only that the host did not take it in the assistant task, with no Clone", async () => {
+    request.mockResolvedValue(refused("other-environment"));
+    openAssistantTaskDialog(TARGET_HOST_ID);
+    fireEvent.click(button("Move"));
+
+    expect(
+      await screen.findByText("This agent can’t move to This Mac."),
+    ).toBeTruthy();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(noButton("Clone")).toBe(true);
+  });
 
   const HELD = [
     ["source-live", () => request.mockResolvedValue(refused("source-live"))],

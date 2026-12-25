@@ -55,6 +55,7 @@ export function ConnectorBotsButton(props: {
       <AddToBotButton
         title={title}
         environmentId={usedBy.environmentId}
+        catalogueId={catalogueId}
         triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
         using={usedBy.bots}
         adding={props.adding}
@@ -142,6 +143,7 @@ export function ConnectorBotList(props: {
             <AddToBotButton
               title={title}
               environmentId={usedBy.environmentId}
+              catalogueId={catalogueId}
               triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
               using={usedBy.bots}
               adding={props.adding}
@@ -278,7 +280,9 @@ function EditBotButton(props: {
       size="sm"
       variant="outline"
       aria-label={`Edit ${bot.title}`}
-      disabled={editing}
+      // Not `disabled`, which would drop the focus until the bot is drawn.
+      aria-disabled={editing || undefined}
+      className="aria-disabled:opacity-50"
       onClick={(event) =>
         edit(
           bot,

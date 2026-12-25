@@ -164,10 +164,16 @@ describe("a connector's bots", () => {
     expect(target?.opener).toBe(edit);
     expect(pendingUsage).toBeNull();
     expect(screen.getByRole("list")).toBeDefined();
-    expect(edit).toHaveProperty("disabled", true);
-    expect(other).toHaveProperty("disabled", true);
+    expect(edit.getAttribute("aria-disabled")).toBe("true");
+    expect(edit).toHaveProperty("disabled", false);
+    expect(other.getAttribute("aria-disabled")).toBe("true");
+    expect(other).toHaveProperty("disabled", false);
     expect(edit.querySelector('[aria-hidden="true"]')).not.toBeNull();
     expect(other.querySelector('[aria-hidden="true"]')).toBeNull();
+
+    await userEvent.click(other);
+    expect(useBotSettingsDialogStore.getState().target).toBe(target);
+    expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
   });
 
   it("opens a non-channel connector's bot on the Triggers tab", async () => {
@@ -186,7 +192,8 @@ describe("a connector's bots", () => {
     openBotSettings("protected-task", "protected-chat", null, null);
     const [edit] = await openBots("slack", [BOT]);
 
-    expect(edit.hasAttribute("disabled")).toBe(true);
+    expect(edit.getAttribute("aria-disabled")).toBe("true");
+    expect(edit).toHaveProperty("disabled", false);
     expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
     expect(useBotSettingsDialogStore.getState().target).toMatchObject({
       taskId: "protected-task",

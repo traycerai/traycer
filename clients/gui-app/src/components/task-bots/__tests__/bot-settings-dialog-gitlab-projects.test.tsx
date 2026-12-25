@@ -285,7 +285,7 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     ).toBe("false");
   });
 
-  it("reads a stored trigger's unlisted project as its number", async () => {
+  it("reads a stored trigger's unlisted, unnamed project as one project", async () => {
     const server = createServer({
       channels: [],
       descriptors: [GITLAB_DESCRIPTOR],
@@ -307,10 +307,12 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     openDialog(server, OWNER_ID, false);
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("tab", { name: "Triggers" }));
-    const card = within(await screen.findByRole("group", { name: "GitLab" }));
+    const list = within(
+      await screen.findByRole("list", { name: "Event triggers" }),
+    );
 
-    expect(await card.findByText("Project 42")).toBeTruthy();
-    expect(card.queryByText("project:42")).toBeNull();
+    expect(await list.findByText("1 project · Issue opened")).toBeTruthy();
+    expect(list.queryByText(/42/)).toBeNull();
   });
 
   it("reads a new trigger's nameless project as its number, one that left the list included", async () => {
@@ -649,14 +651,15 @@ describe("a stored trigger on a GitLab project that is off the list", () => {
       const user = userEvent.setup();
       openDialog(server, OWNER_ID, false);
       const dialog = await triggersTab(user);
-      await within(dialog).findByRole("group", { name: "GitLab" });
-      await within(dialog).findByRole("group", { name: "Sentry" });
+      await within(dialog).findByTestId("bot-trigger-remove-b4");
       await waitFor(() => expect(dialogState.queryClient.isFetching()).toBe(0));
 
       const shown = within(dialog).queryAllByText("Not connected");
       expect(shown).toHaveLength(notes);
       for (const note of shown)
-        expect(note.parentElement?.textContent).toContain("Project 42");
+        expect(note.closest("li")).toBe(
+          within(dialog).getByTestId("bot-trigger-remove-b1").closest("li"),
+        );
     },
   );
 
@@ -765,10 +768,11 @@ describe("saving a changed GitLab trigger", () => {
       const user = userEvent.setup();
       openDialog(server, OWNER_ID, false);
       const dialog = await triggersTab(user);
-      const card = within(
-        await within(dialog).findByRole("group", { name: service }),
+      await user.click(
+        await within(dialog).findByRole("button", {
+          name: new RegExp(`^Edit ${service}, `),
+        }),
       );
-      await user.click(card.getByRole("button", { name: /^Edit / }));
       await user.click(within(dialog).getByRole("checkbox", { name: event }));
       expect(dialogState.queryClient.getQueryState(count)?.isInvalidated).toBe(
         false,

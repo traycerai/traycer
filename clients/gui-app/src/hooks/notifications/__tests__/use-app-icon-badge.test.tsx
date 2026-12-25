@@ -67,9 +67,16 @@ import {
 } from "@/stores/notifications/merged-notifications";
 import { collabInviteRow } from "@/stores/notifications/__tests__/collab-invite-row-fixture";
 
-// The notifications row is not exported. The drawer's task list asks a host
-// runtime this file does not mount, so those reads are stubbed. The row's mark
-// still comes from the notification stores the publisher reads.
+// The notifications row is not exported. The drawer's task list and Tracy row
+// ask a host runtime this file does not mount, so those reads are stubbed. The
+// row's mark still comes from the notification stores the publisher reads.
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostClient: () => null,
+}));
+vi.mock("@/hooks/epic/use-epic-open-assistant-mutation", () => ({
+  useEpicOpenAssistant: () => ({ mutateAsync: vi.fn(), isPending: false }),
+}));
 vi.mock("@/hooks/home/use-history-query", () => ({
   useHistoryQuery: () => ({
     data: {

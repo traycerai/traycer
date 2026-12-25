@@ -49,8 +49,8 @@ import {
   mount,
   renderTriggers,
   signOut,
-  githubCards,
   choosePlace,
+  editName,
   openEdit,
   openPlaces,
   placeControl,
@@ -136,17 +136,20 @@ describe("Triggers section while closed", () => {
 });
 
 describe("trigger row origin and pause state", () => {
-  it("pauses before an edited trigger and spends the returned version", async () => {
+  it("pauses at once, never offers Mention, and a following edit spends the returned version", async () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
     const user = userEvent.setup();
     mount(server, {
       ...BASE,
       services: [{ ...LINEAR, descriptor: PUSH_WITH_MENTION_DESCRIPTOR }],
     });
-    const service = await screen.findByTestId("bot-trigger-service-linear");
+    const list = await screen.findByRole("list", { name: "Event triggers" });
     await user.click(
-      await within(service).findByRole("switch", { name: "Pause Repo One" }),
+      await within(list).findByRole("switch", {
+        name: "Linear, Repo One · Push, Branch: main",
+      }),
     );
+    await waitFor(() => expect(only(server, "bindings.state")).toHaveLength(1));
     await openEdit(user, "Repo One");
     fireEvent.change(branchInput(), { target: { value: "release" } });
     expect(screen.queryByRole("checkbox", { name: "Mention" })).toBeNull();
@@ -175,112 +178,7 @@ describe("trigger row origin and pause state", () => {
     });
   });
 
-  it("edits before resuming and never offers Mention from a paused row", async () => {
-    const paused = { ...MAIN_ONLY, paused: true };
-    const server = createServer({ bindings: [paused] });
-    const user = userEvent.setup();
-    mount(server, {
-      ...BASE,
-      services: [{ ...LINEAR, descriptor: PUSH_WITH_MENTION_DESCRIPTOR }],
-    });
-    const service = await screen.findByTestId("bot-trigger-service-linear");
-    await user.click(
-      await within(service).findByRole("switch", { name: "Resume Repo One" }),
-    );
-    expect(
-      within(service).queryByRole("checkbox", { name: "Mention" }),
-    ).toBeNull();
-    await openEdit(user, "Repo One");
-    expect(screen.queryByRole("checkbox", { name: "Mention" })).toBeNull();
-    fireEvent.change(branchInput(), { target: { value: "release" } });
-    await user.click(saveButton());
-
-    await waitFor(() => expect(only(server, "bindings.state")).toHaveLength(1));
-    expect(
-      server.requests
-        .filter(
-          (request) =>
-            request.op === "bindings.state" || request.op === "bindings.update",
-        )
-        .map((request) => request.op),
-    ).toEqual(["bindings.update", "bindings.state"]);
-    expect(single(only(server, "bindings.update")).binding).toMatchObject({
-      id: MAIN_ONLY.id,
-      updatedAt: STAMP,
-      triggers: [{ kind: "push", parameters: { branch: "release" } }],
-    });
-    expect(single(only(server, "bindings.state")).write).toMatchObject({
-      bindingId: MAIN_ONLY.id,
-      paused: false,
-      updatedAt: LATER,
-    });
-  });
-
-  it("retries a failed edit after pausing without spending the pause version twice", async () => {
-    const server = createServer({
-      bindings: [MAIN_ONLY],
-      bindingUpdateFailure: { kind: "unavailable" },
-    });
-    const user = userEvent.setup();
-    mount(server, {
-      ...BASE,
-      services: [{ ...LINEAR, descriptor: PUSH_WITH_MENTION_DESCRIPTOR }],
-    });
-    const service = await screen.findByTestId("bot-trigger-service-linear");
-    await user.click(
-      await within(service).findByRole("switch", { name: "Pause Repo One" }),
-    );
-    await openEdit(user, "Repo One");
-    fireEvent.change(branchInput(), { target: { value: "release" } });
-    await user.click(saveButton());
-    await screen.findByText("Couldn't save");
-    expect(only(server, "bindings.state")).toHaveLength(1);
-    expect(only(server, "bindings.update")).toHaveLength(1);
-
-    server.state.bindingUpdateFailure = null;
-    await user.click(saveButton());
-    await waitFor(() =>
-      expect(only(server, "bindings.update")).toHaveLength(2),
-    );
-    expect(only(server, "bindings.state")).toHaveLength(1);
-    expect(
-      only(server, "bindings.update").map(
-        (request) => request.binding.updatedAt,
-      ),
-    ).toEqual([LATER, LATER]);
-  });
-
-  it("retries resume state after an edit without repeating saved content", async () => {
-    const server = createServer({
-      bindings: [{ ...MAIN_ONLY, paused: true }],
-      bindingStateFailure: { kind: "unavailable" },
-    });
-    const user = userEvent.setup();
-    mount(server, {
-      ...BASE,
-      services: [{ ...LINEAR, descriptor: PUSH_WITH_MENTION_DESCRIPTOR }],
-    });
-    const service = await screen.findByTestId("bot-trigger-service-linear");
-    await user.click(
-      await within(service).findByRole("switch", { name: "Resume Repo One" }),
-    );
-    await openEdit(user, "Repo One");
-    fireEvent.change(branchInput(), { target: { value: "release" } });
-    await user.click(saveButton());
-    await screen.findByText("Couldn't save");
-    expect(only(server, "bindings.update")).toHaveLength(1);
-    expect(only(server, "bindings.state")).toHaveLength(1);
-
-    server.state.bindingStateFailure = null;
-    await user.click(saveButton());
-    await waitFor(() => expect(only(server, "bindings.state")).toHaveLength(2));
-    expect(only(server, "bindings.update")).toHaveLength(1);
-    expect(
-      only(server, "bindings.state").map((request) => request.write.updatedAt),
-    ).toEqual([LATER, LATER]);
-  });
-
-  it("keeps Add by hand collapsed until asked and saves pause through the state route", async () => {
+  it("keeps Add by hand closed until asked and pauses or resumes at once through the state route", async () => {
     const chatRule: ConnectorBindingDetails = {
       ...stored({
         id: "chat-rule",
@@ -302,22 +200,21 @@ describe("trigger row origin and pause state", () => {
     const user = userEvent.setup();
     mount(server, BASE);
 
-    const service = await screen.findByTestId("bot-trigger-service-linear");
+    const list = await screen.findByRole("list", { name: "Event triggers" });
     expect(screen.queryByTestId("bot-trigger-scope-linear")).toBeNull();
-    expect(within(service).getByText("By hand · Priya Shah")).not.toBeNull();
-    expect(within(service).getByText("From chat · Priya Shah")).not.toBeNull();
+    expect(within(list).getByText("By hand · Priya Shah")).not.toBeNull();
+    expect(within(list).getByText("From chat · Priya Shah")).not.toBeNull();
     expect(screen.queryByRole("list", { name: "Services" })).toBeNull();
-    const pause = await within(service).findByRole("switch", {
-      name: "Pause Repo Two",
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    const toggle = await within(list).findByRole("switch", {
+      name: "Linear, Repo Two · Push, Branch: main",
     });
-    await user.click(pause);
-    expect(
-      within(service).getByRole("switch", { name: "Resume Repo Two" }),
-    ).not.toBeNull();
-    await user.click(saveButton());
+    expect(isChecked(toggle)).toBe(true);
+    await user.click(toggle);
 
     await waitFor(() => {
       expect(only(server, "bindings.state")).toHaveLength(1);
+      expect(isChecked(toggle)).toBe(false);
     });
     expect(single(only(server, "bindings.state")).write).toEqual({
       ...BOT,
@@ -326,7 +223,20 @@ describe("trigger row origin and pause state", () => {
       updatedAt: STAMP,
     });
     expect(only(server, "bindings.update")).toEqual([]);
-    expect(within(service).getByText("Paused")).not.toBeNull();
+    expect(within(list).getByText("Paused")).not.toBeNull();
+
+    await user.click(toggle);
+    await waitFor(() => {
+      expect(only(server, "bindings.state")).toHaveLength(2);
+      expect(isChecked(toggle)).toBe(true);
+    });
+    expect(only(server, "bindings.state")[1]?.write).toEqual({
+      ...BOT,
+      bindingId: "chat-rule",
+      paused: false,
+      updatedAt: LATER,
+    });
+    expect(within(list).getByText("From chat · Priya Shah")).not.toBeNull();
   });
 
   it("hides pause controls when the server says it does not store pause", async () => {
@@ -340,9 +250,9 @@ describe("trigger row origin and pause state", () => {
     const server = createServer({ bindings: [rule], supportsPause: false });
     mount(server, BASE);
 
-    const service = await screen.findByTestId("bot-trigger-service-linear");
-    expect(within(service).getByText("By hand · Priya Shah")).not.toBeNull();
-    expect(within(service).queryByRole("switch")).toBeNull();
+    const list = await screen.findByRole("list", { name: "Event triggers" });
+    expect(within(list).getByText("By hand · Priya Shah")).not.toBeNull();
+    expect(within(list).queryByRole("switch")).toBeNull();
   });
 });
 
@@ -369,7 +279,7 @@ describe("Triggers reads", () => {
     const server = createServer({ bindings: [MULTI, SLACK_ROW] });
     const queryClient = mount(server, BASE);
 
-    await screen.findByRole("button", { name: "Edit Repo One" });
+    await screen.findByRole("button", { name: editName("Repo One") });
 
     expect(queryClient.getQueryData(bindingsKey(server))).toStrictEqual({
       op: "bindings.list",
@@ -495,13 +405,18 @@ describe("Triggers reads", () => {
       services: [GITHUB, GITHUB_G2],
     });
 
-    const [cardG1, cardG2] = await githubCards();
-    expect(within(cardG1).getByText("acme-org")).toBeTruthy();
-    await within(cardG1).findByRole("button", { name: "Edit Repo One" });
-    expect(within(cardG1).queryByText("Repo Two")).toBeNull();
-    expect(within(cardG2).getByText("octo-org")).toBeTruthy();
-    await within(cardG2).findByRole("button", { name: "Edit Repo Two" });
-    expect(within(cardG2).queryByText("Repo One")).toBeNull();
+    const list = await screen.findByRole("list", { name: "Event triggers" });
+    await within(list).findByRole("button", {
+      name: "Edit GitHub (acme-org), Repo One · Push, Branch: g1-branch",
+    });
+    await within(list).findByRole("button", {
+      name: "Edit GitHub (octo-org), Repo Two · Push, Branch: g2-branch",
+    });
+    const [rowG1, rowG2] = within(list).getAllByRole("listitem");
+    expect(within(rowG1).getByText("acme-org")).toBeTruthy();
+    expect(within(rowG1).queryByText("Repo Two")).toBeNull();
+    expect(within(rowG2).getByText("octo-org")).toBeTruthy();
+    expect(within(rowG2).queryByText("Repo One")).toBeNull();
 
     await openEdit(user, "Repo One");
     expect(branchInput().value).toBe("g1-branch");
@@ -510,14 +425,12 @@ describe("Triggers reads", () => {
     await act(async () => {
       await invalidateOptions(queryClient, server);
     });
-    await screen.findByRole("button", { name: "Connect GitHub (acme-org)" });
+    await screen.findByText("GitHub (acme-org) access ended");
     expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
     expect(
-      controlDisabled(
-        await screen.findByRole("button", { name: "Edit repo:1" }),
-      ),
-    ).toBe(true);
-    expect(saveButton().disabled).toBe(true);
+      screen.queryByRole("button", { name: /^Edit GitHub \(acme-org\)/ }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
 
     await openEdit(user, "Repo Two");
     expect(branchInput().value).toBe("g2-branch");
@@ -534,20 +447,21 @@ describe("Triggers reads", () => {
     });
   });
 
-  it("draws a stored GitHub binding and a stored Sentry binding under their cards with their triggers checked", async () => {
+  it("draws a stored GitHub binding and a stored Sentry binding in the list with their triggers checked", async () => {
     const server = createServer({ bindings: [GITHUB_ROW, SENTRY_ROW] });
     const user = userEvent.setup();
     mount(server, { ...BASE, services: [GITHUB, SENTRY, LINEAR] });
 
-    for (const [provider, place, id, branch] of [
-      ["github", "Repo One", "g1", "main"],
-      ["sentry", "Repo Two", "sn1", "prod"],
+    const list = await screen.findByRole("list", { name: "Event triggers" });
+    for (const [serviceName, place, id, branch] of [
+      ["GitHub (acme-org)", "Repo One", "g1", "main"],
+      ["Sentry", "Repo Two", "sn1", "prod"],
     ]) {
-      const card = await screen.findByTestId(`bot-trigger-service-${provider}`);
       expect(
-        await within(card).findByRole("button", { name: `Edit ${place}` }),
+        await within(list).findByRole("button", {
+          name: `Edit ${serviceName}, ${place} · Push, Branch: ${branch}`,
+        }),
       ).toBeTruthy();
-      expect(within(card).getByText("Push")).toBeTruthy();
       await openEdit(user, place);
       expect(isChecked(screen.getByTestId(`bot-trigger-kind-${id}-push`))).toBe(
         true,
@@ -635,13 +549,13 @@ describe("Triggers reads", () => {
     const user = userEvent.setup();
     mount(server, { ...BASE, services: [GITHUB] });
 
-    await openEdit(user, "repo:1");
+    await openEdit(user, "1 repository");
     await waitFor(() => {
       expect(placeControl("github").textContent).toBe("repo:1");
     });
     expect(
       only(server, "options.list").map((request) => request.query.cursor),
-    ).toEqual([undefined, "page-2"]);
+    ).toEqual([undefined, "page-2", "page-2"]);
     fireEvent.change(branchInput(), { target: { value: "hotfix" } });
     await user.click(saveButton());
     await waitFor(() => {
@@ -703,6 +617,8 @@ describe("Triggers services", () => {
     const user = userEvent.setup();
     mount(server, { ...BASE, onConnectors });
 
+    const list = await showServices();
+    await user.click(within(list).getByRole("button", { name: "Linear" }));
     await user.click(
       await screen.findByRole("button", {
         name: "Connect Linear",
@@ -967,15 +883,15 @@ describe("Add by hand", () => {
     });
     mount(server, { ...BASE, services: [LINEAR_ALL] });
 
-    const card = await screen.findByTestId("bot-trigger-service-linear");
+    const list = await screen.findByRole("list", { name: "Event triggers" });
 
-    expect(within(card).getByText("All teams")).toBeTruthy();
-    expect(within(card).queryByText("all")).toBeNull();
+    expect(within(list).getByText("All teams · push")).toBeTruthy();
+    expect(within(list).queryByText("all")).toBeNull();
   });
 });
 
 describe("Triggers reconnect", () => {
-  it("keeps a disconnected service's triggers inactive and restores them without creating", async () => {
+  it("keeps a disconnected service's triggers removal-only and restores them without creating", async () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
     const user = userEvent.setup();
     const { rerender } = renderTriggers(server, {
@@ -983,14 +899,14 @@ describe("Triggers reconnect", () => {
       services: [LINEAR_DISCONNECTED],
     });
 
-    const service = await screen.findByTestId("bot-trigger-service-linear");
-    expect(within(service).getByText("Push")).not.toBeNull();
+    await screen.findByText("Linear access ended");
+    const list = screen.getByRole("list", { name: "Event triggers" });
+    expect(within(list).getByText("1 repository · Push")).not.toBeNull();
+    expect(within(list).queryByRole("button", { name: /^Edit / })).toBeNull();
+    expect(within(list).queryByRole("switch")).toBeNull();
     expect(
-      controlDisabled(
-        within(service).getByRole("button", { name: "Edit repo:1" }),
-      ),
-    ).toBe(true);
-    expect(screen.getByRole("button", { name: "Connect Linear" })).toBeTruthy();
+      controlDisabled(within(list).getByTestId("bot-trigger-remove-b1")),
+    ).toBe(false);
     expect(screen.queryByTestId("bot-trigger-scope-linear")).toBeNull();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(only(server, "options.list")).toHaveLength(0);
@@ -998,14 +914,15 @@ describe("Triggers reconnect", () => {
 
     rerender(BASE);
 
+    expect(screen.queryByText("Linear access ended")).toBeNull();
     await openEdit(user, "Repo One");
     const retained = await screen.findByTestId("bot-trigger-kind-b1-push");
     expect(isChecked(retained)).toBe(true);
     expect(controlDisabled(retained)).toBe(false);
     expect(branchInput().value).toBe("main");
-    expect(controlDisabled(screen.getByTestId("bot-trigger-remove-b1"))).toBe(
-      false,
-    );
+    expect(
+      controlDisabled(screen.getByRole("button", { name: "Remove" })),
+    ).toBe(false);
     expect(only(server, "bindings.create")).toHaveLength(0);
     expect(only(server, "bindings.remove")).toHaveLength(0);
   });
@@ -1016,11 +933,10 @@ describe("Triggers reconnect", () => {
       ...BASE,
       services: [LINEAR_DISCONNECTED],
     });
-    const service = await screen.findByTestId("bot-trigger-service-linear");
-    expect(within(service).getByText("Push")).not.toBeNull();
-    expect(
-      controlDisabled(within(service).getByRole("button", { name: /^Edit / })),
-    ).toBe(true);
+    await screen.findByText("Linear access ended");
+    const list = screen.getByRole("list", { name: "Event triggers" });
+    expect(within(list).getByText("1 repository · Push")).not.toBeNull();
+    expect(within(list).queryByRole("button", { name: /^Edit / })).toBeNull();
     server.state.bindings = [];
     await act(async () => {
       await queryClient.invalidateQueries({
@@ -1029,16 +945,14 @@ describe("Triggers reconnect", () => {
     });
 
     await waitFor(() => {
-      expect(screen.queryByTestId("bot-trigger-service-linear")).toBeNull();
+      expect(screen.queryByRole("list", { name: "Event triggers" })).toBeNull();
     });
+    expect(screen.queryByText("Linear access ended")).toBeNull();
     expect(screen.queryByTestId("bot-trigger-kind-b1-push")).toBeNull();
-    const list = await showServices();
+    const services = await showServices();
     expect(
-      within(list).getByRole("button", { name: "Connect Linear" }),
+      within(services).getByRole("button", { name: "Connect Linear" }),
     ).toBeTruthy();
-    expect(
-      screen.queryByText("Couldn't save Triggers. Save again to retry."),
-    ).toBeNull();
     expect(only(server, "bindings.remove")).toHaveLength(0);
     expect(only(server, "bindings.create")).toHaveLength(0);
   });
@@ -1056,13 +970,13 @@ describe("Triggers reconnect", () => {
       visible: false,
     },
     {
-      name: "a server-returned Sentry row stays disabled on its disconnected card",
+      name: "a server-returned Sentry row stays removal-only when disconnected",
       service: { ...SENTRY, installKey: null, connected: false },
       binding: SENTRY_ROW,
       visible: true,
     },
     {
-      name: "an old GitHub row stays hidden on its disconnected card",
+      name: "an old GitHub row stays hidden when disconnected",
       service: {
         ...GITHUB,
         installKey: null,
@@ -1076,20 +990,18 @@ describe("Triggers reconnect", () => {
     const server = createServer({ bindings: [binding] });
     mount(server, { ...BASE, services: [service] });
 
-    await showServices();
-    const card = screen.queryByTestId(
-      `bot-trigger-service-${service.provider}`,
-    );
+    await screen.findByRole("button", { name: "Add by hand" });
+    const list = screen.queryByRole("list", { name: "Event triggers" });
     if (!visible) {
-      expect(card).toBeNull();
+      expect(list).toBeNull();
+      expect(screen.queryByText(/access ended/)).toBeNull();
       expect(screen.queryByRole("button", { name: /^Edit / })).toBeNull();
       return;
     }
-    if (card === null) throw new Error("expected the stored row's card");
-    expect(within(card).getByText("Push")).not.toBeNull();
-    expect(
-      controlDisabled(within(card).getByRole("button", { name: /^Edit / })),
-    ).toBe(true);
+    if (list === null) throw new Error("expected the stored row in the list");
+    expect(within(list).getByText("1 repository · Push")).not.toBeNull();
+    expect(within(list).queryByRole("button", { name: /^Edit / })).toBeNull();
+    expect(screen.getByText("Sentry access ended")).toBeTruthy();
   });
 
   it("keeps the opened service on screen with Connect when it loses its install", async () => {
@@ -1129,12 +1041,10 @@ describe("Triggers reconnect", () => {
     await waitFor(() => {
       expect(only(server, "bindings.list")).toHaveLength(2);
     });
-    expect(
-      controlDisabled(screen.getByRole("button", { name: /^Edit / })),
-    ).toBe(true);
+    expect(screen.queryByRole("button", { name: /^Edit / })).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
     expect(queryClient.getQueryState(channelsKey)?.isInvalidated).toBe(true);
-    expect(screen.getByRole("button", { name: "Connect Linear" })).toBeTruthy();
+    expect(screen.getByText("Linear access ended")).toBeTruthy();
     expect(only(server, "bindings.create")).toHaveLength(0);
     expect(only(server, "bindings.remove")).toHaveLength(0);
 
@@ -1161,11 +1071,9 @@ describe("Triggers reconnect", () => {
     await waitFor(() => {
       expect(only(server, "bindings.list")).toHaveLength(2);
     });
-    expect(nothingCanBeSent()).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(only(server, "bindings.update")).toHaveLength(0);
-    expect(
-      controlDisabled(screen.getByRole("button", { name: /^Edit / })),
-    ).toBe(true);
+    expect(screen.queryByRole("button", { name: /^Edit / })).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
 
     rerender({
@@ -1232,7 +1140,7 @@ describe("Triggers reconnect", () => {
       BOT,
     );
     queryClient.setQueryData(channelsKey, []);
-    await screen.findByRole("button", { name: "Edit Repo One" });
+    await screen.findByRole("button", { name: editName("Repo One") });
     server.state.listHold = hold;
 
     rerender({ ...BASE, services: [LINEAR_DISCONNECTED] });
@@ -1329,7 +1237,7 @@ describe("Triggers parameter labels", () => {
     const user = userEvent.setup();
     mount(server, { ...BASE, services });
 
-    await openEdit(user, "project:ENG");
+    await openEdit(user, "1 project");
     expect(
       screen.getByRole("textbox", { name: "Assignee account IDs" }),
     ).toHaveProperty("value", "acc-1");

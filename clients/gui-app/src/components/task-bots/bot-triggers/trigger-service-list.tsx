@@ -1,10 +1,8 @@
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
-import { connectorCatalogueIdForProvider } from "@traycer/protocol/environment/connector-catalogue";
-import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
 import { ServiceTitle } from "@/components/task-bots/bot-triggers/bot-trigger-service";
-import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
+import { TriggerServiceMark } from "@/components/task-bots/bot-triggers/trigger-service-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -51,13 +49,7 @@ function ServiceRow(props: {
   const labels = serviceLabels(service);
   const title = (
     <>
-      <span aria-hidden className="contents">
-        <ConnectorMarkImage
-          id={connectorCatalogueIdForProvider(provider) ?? provider}
-          className="size-4 shrink-0"
-          fallback={<ExternalProviderMark provider={provider} />}
-        />
-      </span>
+      <TriggerServiceMark provider={provider} />
       <ServiceTitle provider={labels.provider} account={labels.account} />
     </>
   );

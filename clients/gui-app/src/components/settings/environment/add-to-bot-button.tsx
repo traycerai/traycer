@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
@@ -7,7 +7,10 @@ import {
   usageBotKey,
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
-import type { TriggersOpening } from "@/components/task-bots/bot-settings-dialog-store";
+import {
+  useBotSettingsDialogStore,
+  type TriggersOpening,
+} from "@/components/task-bots/bot-settings-dialog-store";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useEditableBots } from "@/hooks/bot-connectors/use-editable-bots-query";
@@ -15,12 +18,15 @@ import {
   useAddTrigger,
   type NewTrigger,
 } from "@/hooks/bot-triggers/use-add-trigger";
+import { subscribeBotChoice } from "@/stores/settings/connectors-page-store";
 import {
   AddToBotPicker,
   type PickableBot,
   type PickableBots,
 } from "./add-to-bot-picker";
 import { triggersAtOnce, type AddingBots } from "./connector-added-bot";
+import { newBotMessage } from "./connector-list-model";
+import { useNewBotWindow } from "./new-bot-context";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
 /**
@@ -31,6 +37,7 @@ export function AddToBotButton(props: {
   /** The picker's, from `addToBotTitle`. */
   readonly title: string;
   readonly environmentId: string;
+  readonly catalogueId: string | null;
   /** The new-trigger form to open on, or null for the Triggers tab. */
   readonly triggersOn: TriggersOpening | null;
   /** The bots that use the connector already. */
@@ -40,12 +47,13 @@ export function AddToBotButton(props: {
   readonly variant: "default" | "outline";
   readonly size: "default" | "sm";
 }): ReactNode {
-  const { triggersOn, using, adding } = props;
+  const { environmentId, catalogueId, triggersOn, using, adding } = props;
   const { editing, opened, edit } = useUsageBotLinks();
+  const newBot = useNewBotWindow();
   const [open, setOpen] = useState(false);
   /** This button, once a pick from it opened a bot. */
   const [pickedFrom, setPickedFrom] = useState<HTMLElement | null>(null);
-  const bots = pickable(useEditableBots(props.environmentId, open));
+  const bots = pickable(useEditableBots(environmentId, open));
   const add = useAddTrigger();
   const addAtOnce = async (
     bot: PickableBot,
@@ -70,21 +78,46 @@ export function AddToBotButton(props: {
     setPickedFrom(button);
     edit(bot, "triggers", button, triggersOn);
   };
+  const busy = editing || add.isPending;
   const opening = pickedFrom !== null && opened?.opener === pickedFrom;
+  const openChoice = useEffectEvent((): void => {
+    // A pick does nothing while a bot is open, as the button is off then, and
+    // the New bot window would be under the choice.
+    if (
+      useBotSettingsDialogStore.getState().target === null &&
+      newBot?.opened !== true
+    )
+      setOpen(true);
+  });
+  useEffect(
+    () => subscribeBotChoice(environmentId, catalogueId, () => openChoice()),
+    [environmentId, catalogueId],
+  );
   return (
     <AddToBotPicker
       title={props.title}
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(next) => setOpen(next && !busy)}
       bots={bots}
       onPick={pick}
-      onNewBot={null}
+      onNewBot={
+        newBot === null
+          ? null
+          : (button) =>
+              newBot.open({
+                environmentId,
+                message: newBotMessage(catalogueId),
+                opener: button,
+              })
+      }
     >
       <Button
         type="button"
         size={props.size}
         variant={props.variant}
-        disabled={editing || add.isPending}
+        // Not `disabled`, which would drop the focus until the bot is drawn.
+        aria-disabled={busy || undefined}
+        className="aria-disabled:opacity-50"
       >
         Add to a bot
         {opening || add.isPending ? (

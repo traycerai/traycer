@@ -2,6 +2,7 @@ import {
   connectorHeaderLabel,
   connectorProviderLabel,
 } from "@traycer/protocol/environment/connector-provider-labels";
+import { traycerToolName } from "@traycer/protocol/host/agent/gui/traycer-tool-name";
 import { rowProvider } from "@/components/chat/segments/trigger-row-words";
 import type { ConnectorLine } from "@traycer/protocol/persistence/epic/outside-conversation";
 
@@ -24,6 +25,25 @@ export function drawnConnectorLine(
     case undefined:
       return null;
   }
+}
+
+/**
+ * Whether a call is the block the computer writes for a trigger's quiet line
+ * (`traycer_propose_trigger` with no proposal of its own), which draws only
+ * that line even in the Detailed view.
+ */
+export function isTriggerConnectorLineOnly(segment: {
+  readonly toolName: string;
+  readonly triggerProposal?: unknown;
+  readonly deferredTriggerProposal?: unknown;
+  readonly connectorLine?: ConnectorLine;
+}): boolean {
+  return (
+    drawnConnectorLine(segment.connectorLine) !== null &&
+    segment.triggerProposal === undefined &&
+    segment.deferredTriggerProposal === undefined &&
+    traycerToolName(segment.toolName) === "traycer_propose_trigger"
+  );
 }
 
 /** A line's own words, as it draws them and find reads them. */

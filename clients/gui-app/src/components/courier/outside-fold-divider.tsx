@@ -6,8 +6,8 @@ import type { OutsideFoldHead } from "@/stores/chats/transcript-list-rows";
 import { outsideFoldOpenId } from "@/components/courier/outside-fold-open";
 
 /**
- * The divider a finished outside exchange folds into, drawn like the
- * transcript's other markers: who wrote and where, between two rules, and how
+ * The divider an outside exchange folds into, drawn like the transcript's
+ * other markers: who wrote and where, or the issue, between two rules, and how
  * many messages it stands for when it is more than one. Opened, the messages
  * and what the bot did with them follow it.
  */

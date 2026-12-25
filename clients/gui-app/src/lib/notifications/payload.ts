@@ -188,6 +188,8 @@ export interface ConnectorsNotificationPayload {
   readonly kind: "connectors";
   readonly environmentId: string;
   readonly catalogueId: string;
+  /** With the choice of a bot for it open. Only a link asks for that. */
+  readonly addToBot?: true;
 }
 
 export interface TerminalNotificationPayload {
@@ -864,6 +866,7 @@ function routeSettingsPageNotification(
     requestConnectorsPage({
       environmentId: payload.environmentId,
       catalogueId: payload.catalogueId,
+      addToBot: payload.addToBot,
     });
   } else {
     requestSandboxesPageConfiguration({

@@ -30,6 +30,9 @@ export const CHAT_EDITOR_CLASS = cn(
 
 export const CHAT_PLACEHOLDER =
   "Ask anything, @tag files/folder, or use / to show available commands";
+/** The same prompt in a task that has no folders to tag from. */
+export const FOLDERLESS_CHAT_PLACEHOLDER =
+  "Ask anything, or use / to show available commands";
 export const NARROW_CHAT_PLACEHOLDER = "Ask anything…";
 
 const COMPOSER_TOP_PADDING: Readonly<

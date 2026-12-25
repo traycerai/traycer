@@ -460,7 +460,9 @@ for (const size of [WIDE, PHONE]) {
 
     test("a stored trigger to edit", async ({ page }, info) => {
       const dialog = await openTriggers(page, size, "stored");
-      const edit = dialog.getByRole("button", { name: "Edit All projects" });
+      const edit = dialog.getByRole("button", {
+        name: /^Edit Sentry, All projects/,
+      });
       await expect(edit).toBeVisible();
       await shoot(page, info, `${prefix}-list`);
       await edit.click();

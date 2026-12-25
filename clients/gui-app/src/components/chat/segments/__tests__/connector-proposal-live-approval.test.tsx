@@ -7,6 +7,7 @@ import {
   githubServices,
   harness,
   installLiveHarness,
+  observedServicesQuery,
 } from "./connector-proposal-live-test-support";
 import {
   APPROVAL_LINK,
@@ -42,6 +43,18 @@ function buttonNames(): string[] {
 
 async function cardShows(line: string): Promise<void> {
   expect(await screen.findByText(line)).toBeTruthy();
+}
+
+/** The person leaves the window and comes back, which reads at once. */
+function leaveAndReturn(): void {
+  act(() => {
+    focused = false;
+    window.dispatchEvent(new Event("blur"));
+  });
+  act(() => {
+    focused = true;
+    window.dispatchEvent(new Event("focus"));
+  });
 }
 
 /** The admin's wait as a person finds it, by who is looking. */
@@ -194,7 +207,8 @@ describe("ConnectorProposalLive while a Sentry admin has to approve", () => {
     expect(card.cancels()).toBe(1);
   });
 
-  it("says Cancel failed and brings the buttons back", async () => {
+  it("says Cancel failed and keeps the focus on Cancel to press it again", async () => {
+    const answers: Array<(answer: Response) => void> = [];
     const card = mountTeamCard({
       catalogueId: "sentry",
       role: "editor",
@@ -204,21 +218,40 @@ describe("ConnectorProposalLive while a Sentry admin has to approve", () => {
           approvalFor("sentry_admin_requested", true),
         ),
       ),
-      cancel: () => jsonResponse(500, { code: "server_error" }),
+      cancel: () =>
+        new Promise<Response>((resolve) => {
+          answers.push(resolve);
+        }),
     });
     await cardShows("Waiting for a Sentry admin · Acme");
 
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    cancel.focus();
+    fireEvent.click(cancel);
+
+    await waitFor(() => expect(answers).toHaveLength(1));
+    expect(cancel.getAttribute("aria-disabled")).toBe("true");
+    expect(cancel.getAttribute("aria-busy")).toBe("true");
+    expect(document.activeElement).toBe(cancel);
+
+    await act(async () => {
+      answers[0](jsonResponse(500, { code: "server_error" }));
+      await Promise.resolve();
+    });
 
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Couldn't cancel. Try again.",
     );
     expect(buttonNames()).toEqual(["Copy message", "Cancel"]);
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "Cancel" })
-        .disabled,
-    ).toBe(false);
+    await waitFor(() =>
+      expect(cancel.getAttribute("aria-disabled")).toBe("false"),
+    );
+    expect(cancel.getAttribute("aria-busy")).toBe("false");
+    expect(document.activeElement).toBe(cancel);
     expect(card.cancels()).toBe(1);
+
+    fireEvent.click(cancel);
+    await waitFor(() => expect(card.cancels()).toBe(2));
   });
 
   it("offers Reconnect once its approval ended on a connected Sentry", async () => {
@@ -234,6 +267,56 @@ describe("ConnectorProposalLive while a Sentry admin has to approve", () => {
     ).toBeTruthy();
     expect(buttonNames()).toEqual(["Not now", "Reconnect"]);
   });
+});
+
+describe("ConnectorProposalLive when a later read of the connectors fails", () => {
+  it.each([
+    {
+      state: "waiting for a Sentry admin",
+      first: sentryWaiting(
+        "sentry_admin_requested",
+        approvalFor("sentry_admin_requested", true),
+      ),
+      status: "Waiting for a Sentry admin · Acme",
+      buttons: ["Copy message", "Cancel"],
+    },
+    {
+      state: "not connected",
+      first: SENTRY_UNCONNECTED,
+      status: markedLine(`Connect Sentry to ${TEAM_LABEL}`),
+      buttons: ["Not now", "Connect"],
+    },
+  ])(
+    "keeps the card $state, and the next good read updates it",
+    async ({ first, status, buttons }) => {
+      const card = mountTeamCard({
+        catalogueId: "sentry",
+        role: "editor",
+        first: sentryRead(first),
+        cancel: CANCELLED,
+      });
+      await waitFor(() => expect(buttonNames()).toEqual(buttons));
+      await waitFor(() => expect(card.live.queryClient.isFetching()).toBe(0));
+
+      card.show(() => jsonResponse(503, { code: "server_error" }));
+      leaveAndReturn();
+      await waitFor(() =>
+        expect(observedServicesQuery(card.live.queryClient).state.status).toBe(
+          "error",
+        ),
+      );
+      await waitFor(() => expect(card.live.queryClient.isFetching()).toBe(0));
+
+      expect(buttonNames()).toEqual(buttons);
+      expect(screen.getByText(status)).toBeTruthy();
+
+      card.show(sentryRead(SENTRY_CONNECTED));
+      leaveAndReturn();
+
+      expect(await screen.findByText("Connected · Acme")).toBeTruthy();
+      expect(buttonNames()).toEqual([]);
+    },
+  );
 });
 
 describe("ConnectorProposalLive for a person who may not change connectors", () => {
@@ -299,29 +382,14 @@ describe("ConnectorProposalLive when a teammate connects the service", () => {
     await waitFor(() => expect(card.live.queryClient.isFetching()).toBe(0));
 
     card.show(sentryRead(SENTRY_CONNECTED));
-    // The person leaves the window and comes back, which reads at once.
-    act(() => {
-      focused = false;
-      window.dispatchEvent(new Event("blur"));
-    });
-    act(() => {
-      focused = true;
-      window.dispatchEvent(new Event("focus"));
-    });
+    leaveAndReturn();
 
     expect(await screen.findByText("Connected · Acme")).toBeTruthy();
     expect(buttonNames()).toEqual([]);
     await waitFor(() => expect(card.live.queryClient.isFetching()).toBe(0));
     const settledReads = harness.servicesCalls.length;
 
-    act(() => {
-      focused = false;
-      window.dispatchEvent(new Event("blur"));
-    });
-    act(() => {
-      focused = true;
-      window.dispatchEvent(new Event("focus"));
-    });
+    leaveAndReturn();
     expect(harness.servicesCalls).toHaveLength(settledReads);
   });
 });

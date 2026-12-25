@@ -79,7 +79,7 @@ function CancelAttempt(props: {
   readonly view: ReturnView;
   readonly look: AttemptLook;
 }): ReactNode {
-  const { view } = props;
+  const { view, look } = props;
   const phase = attemptPhase(view);
   if (
     phase === "failed" ||
@@ -94,7 +94,7 @@ function CancelAttempt(props: {
     <Button
       type="button"
       variant="ghost"
-      {...ATTEMPT_LOOKS[props.look]}
+      {...ATTEMPT_LOOKS[look]}
       disabled={cancelling || (phase === "checking" && !canCancelReturn(view))}
       onClick={returnActions(view).cancel}
     >

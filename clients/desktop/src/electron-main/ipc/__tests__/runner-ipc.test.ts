@@ -41,6 +41,7 @@ import type {
 } from "../../../ipc-contracts/host-types";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
+import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
 import type { UnsyncedEditsSnapshotEntry } from "../../../ipc-contracts/app-lifecycle-types";
 import type {
   IpcHostLifecycle,
@@ -8857,6 +8858,7 @@ exit 1
       const windowB = buildWindow();
       registry.add("window-a", 101, windowA);
       registry.add("window-b", 202, windowB);
+      const ownership = new EpicWindowOwnership(null);
       const bridge = new mod.RunnerIpcBridge({
         host: new FakeHost(),
         hostController: new FakeHostController(),
@@ -8866,13 +8868,13 @@ exit 1
         zoomController: undefined,
         authTokenStore: undefined,
         windowRegistry: registry,
-        ownership: new EpicWindowOwnership(null),
+        ownership,
         perWindowState,
         authSession: new DesktopAuthSession(),
         quitState: undefined,
       });
       bridge.install();
-      return { bridge, registry, windowA, windowB };
+      return { bridge, registry, ownership, windowA, windowB };
     }
 
     async function reportListening(
@@ -8900,7 +8902,7 @@ exit 1
         new PerWindowState(null),
       );
 
-      bridge.deliverChatLink(chatLink("chat-1"));
+      bridge.deliverAppLink(chatLink("chat-1"));
       // Another window listening does not take it.
       await reportListening(101, true);
       expect(clicksOf(windowA)).toEqual([]);
@@ -8922,7 +8924,7 @@ exit 1
       );
       await reportListening(202, true);
 
-      bridge.deliverChatLink(chatLink("chat-1"));
+      bridge.deliverAppLink(chatLink("chat-1"));
 
       expect(clicksOf(windowB)).toEqual([chatLink("chat-1")]);
       bridge.dispose();
@@ -8947,7 +8949,7 @@ exit 1
       await reportListening(101, true);
       await reportListening(202, true);
 
-      bridge.deliverChatLink(chatLink("chat-1"));
+      bridge.deliverAppLink(chatLink("chat-1"));
 
       expect(clicksOf(windowA)).toEqual([chatLink("chat-1")]);
       expect(clicksOf(windowB)).toEqual([]);
@@ -8960,8 +8962,8 @@ exit 1
         new PerWindowState(null),
       );
 
-      bridge.deliverChatLink(chatLink("chat-1"));
-      bridge.deliverChatLink(chatLink("chat-2"));
+      bridge.deliverAppLink(chatLink("chat-1"));
+      bridge.deliverAppLink(chatLink("chat-2"));
       await reportListening(202, true);
 
       expect(clicksOf(windowB)).toEqual([chatLink("chat-2")]);
@@ -8974,7 +8976,7 @@ exit 1
       const bridge = createMultiWindowBridge(mod.RunnerIpcBridge, registry);
       bridge.install();
 
-      bridge.deliverChatLink(chatLink("chat-1"));
+      bridge.deliverAppLink(chatLink("chat-1"));
       const window = buildWindow();
       registry.add("window-new", 303, window);
       expect(clicksOf(window)).toEqual([]);
@@ -9006,7 +9008,7 @@ exit 1
         await reportListening(202, true);
         await silence(bridge);
 
-        bridge.deliverChatLink(chatLink("chat-1"));
+        bridge.deliverAppLink(chatLink("chat-1"));
         expect(clicksOf(windowB)).toEqual([]);
 
         await reportListening(202, true);
@@ -9014,6 +9016,64 @@ exit 1
         bridge.dispose();
       },
     );
+
+    const connectorLink = (catalogueId: string): ConnectorLink => ({
+      kind: "connectorLink",
+      environmentId: "env_01M58F897MYSJ077J7VCBWSRW2",
+      catalogueId,
+    });
+
+    it("sends a connector link to the window used last, once it listens", async () => {
+      const { bridge, registry, windowA, windowB } =
+        await installChatLinkBridge(new PerWindowState(null));
+      registry.focusById("window-a");
+
+      bridge.deliverAppLink(connectorLink("sentry"));
+      await reportListening(202, true);
+      expect(clicksOf(windowA)).toEqual([]);
+      expect(clicksOf(windowB)).toEqual([]);
+
+      await reportListening(101, true);
+      await reportListening(101, true);
+
+      expect(clicksOf(windowA)).toEqual([connectorLink("sentry")]);
+      expect(clicksOf(windowB)).toEqual([]);
+      expect(windowA.isFocused()).toBe(true);
+      bridge.dispose();
+    });
+
+    it.each([
+      ["connector link", connectorLink("slack")],
+      ["chat link", chatLink("chat-1")],
+    ])(
+      "sends a waiting connector link in place of an older %s",
+      async (_label, older) => {
+        const { bridge, windowB } = await installChatLinkBridge(
+          new PerWindowState(null),
+        );
+
+        bridge.deliverAppLink(older);
+        bridge.deliverAppLink(connectorLink("sentry"));
+        await reportListening(202, true);
+
+        expect(clicksOf(windowB)).toEqual([connectorLink("sentry")]);
+        bridge.dispose();
+      },
+    );
+
+    it("does not send a connector link to the window that owns a task", async () => {
+      const { bridge, ownership, windowA, windowB } =
+        await installChatLinkBridge(new PerWindowState(null));
+      ownership.claim("tab-owned", "epic-1", "window-a");
+      await reportListening(101, true);
+      await reportListening(202, true);
+
+      bridge.deliverAppLink(connectorLink("sentry"));
+
+      expect(clicksOf(windowA)).toEqual([]);
+      expect(clicksOf(windowB)).toEqual([connectorLink("sentry")]);
+      bridge.dispose();
+    });
   });
 
   it("falls back to owned-or-MRU when no open chat matches the notification", async () => {

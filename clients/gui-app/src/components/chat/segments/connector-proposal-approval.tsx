@@ -18,6 +18,7 @@ import {
 } from "@/hooks/environment/use-cancel-connector-approval";
 import { RENEW_APPROVAL_FAILED } from "@/hooks/environment/use-renew-connector-approval";
 import { useWriteSlot } from "@/hooks/use-write-slot";
+import { cn } from "@/lib/utils";
 import { SERVICE_CARD_TARGET, ServiceCardActions } from "./service-card";
 
 /**
@@ -88,8 +89,13 @@ export function ConnectorProposalApproval(props: {
             type="button"
             size="sm"
             variant="ghost"
-            className={SERVICE_CARD_TARGET}
-            disabled={cancelling}
+            // Held, it keeps the focus: a cancel that fails is tried again here.
+            className={cn(
+              SERVICE_CARD_TARGET,
+              "aria-disabled:pointer-events-none aria-disabled:opacity-50",
+            )}
+            aria-disabled={cancelling}
+            aria-busy={cancelling}
             onClick={cancel}
           >
             {COPY.cancel}

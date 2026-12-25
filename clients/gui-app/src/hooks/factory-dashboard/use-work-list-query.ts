@@ -23,6 +23,9 @@ import { getViewerTimeZone } from "@/lib/usage-analytics/viewer-timezone";
 
 const METHOD = "host.work.items.list";
 
+/** In the key of the list's pages, beside the reads of one page. */
+export const WORK_LIST_PAGES = "pages";
+
 type WorkListRequest = RequestOfMethod<HostRpcRegistry, typeof METHOD>;
 
 export type WorkListQuery = UseInfiniteQueryResult<
@@ -89,7 +92,7 @@ export function useWorkListQuery(input: {
     typeof METHOD,
     HostWorkItemsListResponseV20
   >({
-    cacheKeyIdentity: [viewerId, "pages"],
+    cacheKeyIdentity: [viewerId, WORK_LIST_PAGES],
     client: input.client,
     method: METHOD,
     params,

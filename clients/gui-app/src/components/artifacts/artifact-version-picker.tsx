@@ -14,6 +14,10 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
@@ -37,21 +41,8 @@ export function ArtifactVersionPicker<
   readonly kind: ArtifactVersionKind<Selection>;
 }) {
   const coarsePointer = useCoarsePointer();
-  const {
-    selectedVersion,
-    selectedVersionNumber,
-    currentVersionNumber,
-    history,
-  } = version;
-  if (!version.selectionAvailable) return null;
-  if (version.availability === "hidden" && selectedVersion === null) {
-    return null;
-  }
-  // On Traycer cloud the history cannot be read, so the control is shown but
-  // not pressable. A pinned earlier version keeps the menu, the reader's one
-  // way back to Latest.
-  const disabled =
-    version.availability === "disabled" && selectedVersion === null;
+  const { selectedVersion, history } = version;
+  if (versionChoice(version) === "none") return null;
   // Read while the menu is closed: a query result re-renders its owner only
   // for the fields read, and the menu's items mount only when it opens, so a
   // list that fails first would otherwise stay "Loading versions…".
@@ -60,31 +51,15 @@ export function ArtifactVersionPicker<
     failed: history.isError,
     paging: history.isPlaceholderData,
   };
-  // The button stays short: the menu names every version with its number and
-  // time. An older version is tinted, since reading a stale version without
-  // noticing is what the label is there to prevent.
-  let label = "Latest";
-  if (selectedVersion !== null) {
-    if (selectedVersionNumber === null) label = "Saved version";
-    else if (currentVersionNumber === null) label = `v${selectedVersionNumber}`;
-    else label = `v${selectedVersionNumber} of ${currentVersionNumber}`;
-  }
+  const label = shownVersionLabel(version);
   return (
-    <DropdownMenu
-      onOpenChange={(open) => {
-        // The list is read again on every open, over the rows already shown:
-        // a version lands on the history after the file or page it records
-        // changes, so the answer cached for that content can be missing it.
-        if (open && history.isEnabled)
-          void history.refetch({ cancelRefetch: false });
-      }}
-    >
+    <DropdownMenu onOpenChange={(open) => readListAgain(version, open)}>
       <DropdownMenuTrigger asChild>
         <Button
           variant={selectedVersion === null ? "ghost" : "warning-ghost"}
           size={coarsePointer ? "touch" : "sm"}
           aria-label={`${kind.historyName}: ${label}`}
-          disabled={disabled}
+          disabled={versionChoice(version) === "disabled"}
         >
           <History />
           <span>{label}</span>
@@ -98,6 +73,96 @@ export function ArtifactVersionPicker<
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+/** The same list as a row of a menu, opening beside it. */
+export function ArtifactVersionMenuItem<
+  Selection,
+  Page extends ArtifactVersionPage<Selection & ListedArtifactVersion>,
+>({
+  version,
+  kind,
+}: {
+  readonly version: ArtifactVersionState<Selection, Page>;
+  readonly kind: ArtifactVersionKind<Selection>;
+}) {
+  const { history } = version;
+  if (versionChoice(version) === "none") return null;
+  const status: HistoryStatus = {
+    pending: history.isPending,
+    failed: history.isError,
+    paging: history.isPlaceholderData,
+  };
+  return (
+    <DropdownMenuSub onOpenChange={(open) => readListAgain(version, open)}>
+      <DropdownMenuSubTrigger disabled={versionChoice(version) === "disabled"}>
+        <History />
+        Version
+        <DropdownMenuShortcut>
+          {shownVersionLabel(version)}
+        </DropdownMenuShortcut>
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent>
+        <ArtifactVersionChoices version={version} kind={kind} />
+        <ArtifactHistoryPages version={version} status={status} />
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
+  );
+}
+
+type AnyVersionState = Pick<
+  ArtifactVersionState<unknown, ArtifactVersionPage<ListedArtifactVersion>>,
+  | "selectionAvailable"
+  | "availability"
+  | "selectedVersion"
+  | "selectedVersionNumber"
+  | "currentVersionNumber"
+>;
+
+/**
+ * On Traycer cloud the history cannot be read, so the control is shown but
+ * not pressable. A pinned earlier version keeps the menu, the reader's one
+ * way back to Latest.
+ */
+function versionChoice(
+  version: AnyVersionState,
+): "none" | "disabled" | "available" {
+  if (!version.selectionAvailable) return "none";
+  if (version.selectedVersion !== null || version.availability === "available")
+    return "available";
+  return version.availability === "hidden" ? "none" : "disabled";
+}
+
+/**
+ * Kept short: the list names every version with its number and time. An older
+ * version is tinted in the bar, since reading a stale version without
+ * noticing is what the label is there to prevent.
+ */
+function shownVersionLabel(version: AnyVersionState): string {
+  const { selectedVersionNumber, currentVersionNumber } = version;
+  if (version.selectedVersion === null) return "Latest";
+  if (selectedVersionNumber === null) return "Saved version";
+  return currentVersionNumber === null
+    ? `v${selectedVersionNumber}`
+    : `v${selectedVersionNumber} of ${currentVersionNumber}`;
+}
+
+/**
+ * The list is read again on every open, over the rows already shown: a version
+ * lands on the history after the file or page it records changes, so the
+ * answer cached for that content can be missing it.
+ */
+function readListAgain(
+  version: {
+    readonly history: {
+      readonly isEnabled: boolean;
+      readonly refetch: (options: { cancelRefetch: boolean }) => unknown;
+    };
+  },
+  open: boolean,
+): void {
+  if (open && version.history.isEnabled)
+    void version.history.refetch({ cancelRefetch: false });
 }
 
 function ArtifactVersionChoices<

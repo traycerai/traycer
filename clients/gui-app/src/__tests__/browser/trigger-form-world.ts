@@ -17,12 +17,19 @@ import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/c
  * `counting` (only All projects and the first project ever get a number),
  * `save-failed`, `stored` and `many-projects`. `&settings-triggers-long` gives
  * a project and a rule 120-character names.
+ *
+ * The list's own scenes hold what a press changes: `listed` (one by hand on
+ * every project, one from chat), `listed-worker` (both for the bot's worker),
+ * `listed-rule-gone`, `listed-lost` (the service has no account any more),
+ * `listed-services` (Sentry beside GitHub and Linear) and `listed-refused`
+ * (no press is saved).
  */
 
 const INSTALL_KEY = "55555555-5555-4555-8555-555555555555";
 const ENVIRONMENT_ID = "77777777-7777-4777-8777-777777777777";
 const STAMP = "2026-12-12T08:30:00.000Z";
 const PAGE_SIZE = 20;
+const GITHUB_KEY = "12345678";
 const LONG_NAME = "payments-reconciliation-and-settlement-".repeat(4);
 const BY_LEVEL = { fatal: 9, error: 58, warning: 48, info: 70, debug: 27 };
 const WEEKS: Readonly<Record<string, number>> = {
@@ -60,6 +67,34 @@ const DESCRIPTOR: ConnectorTriggerDescriptor = {
   },
   installs: [{ installKey: INSTALL_KEY, accountDisplayName: null }],
 };
+
+const GITHUB: ConnectorTriggerDescriptor = {
+  provider: "github",
+  bindingSchema: {
+    triggers: [
+      event("pull_request.opened", "Pull request opened", "branches"),
+      event("push", "Push", "branches"),
+    ],
+    scopeKinds: ["repo"],
+  },
+  installs: [{ installKey: GITHUB_KEY, accountDisplayName: "acme" }],
+};
+
+const LINEAR: ConnectorTriggerDescriptor = {
+  provider: "linear",
+  bindingSchema: {
+    triggers: [event("issue.created", "Issue created", "labels")],
+    scopeKinds: ["team", "all"],
+  },
+  installs: [],
+};
+
+function descriptorsOf(scene: string): readonly ConnectorTriggerDescriptor[] {
+  if (scene === "listed-lost") return [{ ...DESCRIPTOR, installs: [] }];
+  return scene === "listed-services"
+    ? [DESCRIPTOR, GITHUB, LINEAR]
+    : [DESCRIPTOR];
+}
 
 /** The environment's connector list, where the form reads the account's name. */
 const CONNECTOR_SERVICES = {
@@ -201,6 +236,9 @@ export function triggerFormWorld(input: {
     readonly botChatId: string;
   };
   readonly viewerId: string;
+  /** Who made the list's triggers, and the worker of the bot that gets them. */
+  readonly authorId: string;
+  readonly workerId: string;
 }) {
   const { scene, long, botKey } = input;
   const countRequests: Array<{ want: string; scopeKeys: readonly string[] }> =
@@ -222,11 +260,95 @@ export function triggerFormWorld(input: {
     paused: false,
     origin: "manual",
   };
+  const byAuthor = {
+    ...stored,
+    createdByUserId: input.authorId,
+    receiverChatId: scene === "listed-worker" ? input.workerId : null,
+  };
+  const all: ConnectorBindingDetails =
+    scene === "listed-rule-gone"
+      ? {
+          ...byAuthor,
+          triggers: [
+            { kind: "alert.triggered", parameters: { rules: ["Old rule"] } },
+          ],
+        }
+      : byAuthor;
+  const fromChat: ConnectorBindingDetails = {
+    ...byAuthor,
+    id: "99999999-9999-4999-8999-999999999999",
+    scopeKey: "project:2",
+    triggers: [{ kind: "issue.created", parameters: { levels: ["fatal"] } }],
+    origin: "chat",
+  };
+  const repository: ConnectorBindingDetails = {
+    ...byAuthor,
+    id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    provider: "github",
+    installKey: GITHUB_KEY,
+    scopeKey: "repo:1",
+    triggers: [
+      { kind: "pull_request.opened", parameters: {} },
+      { kind: "push", parameters: { branches: ["main"] } },
+    ],
+  };
+  const removed = new Map<string, ConnectorBindingDetails>();
+  let rows: readonly ConnectorBindingDetails[] = !scene.startsWith("listed")
+    ? []
+    : [all, fromChat, ...(scene === "listed-services" ? [repository] : [])];
+  if (scene === "stored") rows = [stored];
+
+  const rowsAnswer = (
+    request: BotConnectorSettingsRequest,
+  ): BotConnectorSettingsResult | null => {
+    if (request.op === "bindings.list")
+      return {
+        kind: "ok",
+        answer: { op: request.op, bindings: [...rows], supportsPause: true },
+      };
+    if (
+      request.op !== "bindings.state" &&
+      request.op !== "bindings.remove" &&
+      request.op !== "bindings.restore"
+    )
+      return null;
+    if (scene === "listed-refused") return { kind: "unavailable" };
+    if (request.op === "bindings.remove") {
+      const { bindingId } = request.query;
+      const row = rows.find(({ id }) => id === bindingId);
+      if (row !== undefined) removed.set(bindingId, row);
+      rows = rows.filter(({ id }) => id !== bindingId);
+      return { kind: "ok", answer: { op: request.op, restorable: true } };
+    }
+    const { bindingId } = request.write;
+    const row =
+      rows.find(({ id }) => id === bindingId) ?? removed.get(bindingId);
+    if (row === undefined) return { kind: "not_found" };
+    const binding =
+      request.op === "bindings.state"
+        ? { ...row, paused: request.write.paused }
+        : row;
+    rows = rows.some(({ id }) => id === bindingId)
+      ? rows.map((entry) => (entry.id === bindingId ? binding : entry))
+      : [binding, ...rows];
+    return { kind: "ok", answer: { op: request.op, binding } };
+  };
 
   const options = (
     scopeKind: string,
     cursor: string | undefined,
   ): Promise<BotConnectorSettingsResult> => {
+    if (scopeKind === "repo")
+      return Promise.resolve({
+        kind: "ok",
+        answer: {
+          op: "options.list",
+          page: {
+            options: [{ key: "repo:1", label: "acme/checkout-web" }],
+            nextCursor: null,
+          },
+        },
+      });
     if (scopeKind === "alert") {
       ruleReads += 1;
       if (ruleReads > 1 && scene === "rules-loading")
@@ -252,7 +374,7 @@ export function triggerFormWorld(input: {
       );
     if (scene === "projects-failed" || projectsOutcome === "failed")
       return Promise.resolve({ kind: "unavailable" });
-    const all = projects(scene, long);
+    const listed = projects(scene, long);
     const start = cursor === undefined ? 0 : Number(cursor);
     const end = start + PAGE_SIZE;
     return Promise.resolve({
@@ -260,8 +382,8 @@ export function triggerFormWorld(input: {
       answer: {
         op: "options.list",
         page: {
-          options: all.slice(start, end),
-          nextCursor: end < all.length ? String(end) : null,
+          options: listed.slice(start, end),
+          nextCursor: end < listed.length ? String(end) : null,
         },
       },
     });
@@ -281,22 +403,15 @@ export function triggerFormWorld(input: {
     answer(
       request: BotConnectorSettingsRequest,
     ): Promise<BotConnectorSettingsResult> | null {
+      const listed = rowsAnswer(request);
+      if (listed !== null) return Promise.resolve(listed);
       switch (request.op) {
         case "descriptors.list":
           return Promise.resolve({
             kind: "ok",
             answer: {
               op: request.op,
-              descriptors: { providers: [DESCRIPTOR] },
-            },
-          });
-        case "bindings.list":
-          return Promise.resolve({
-            kind: "ok",
-            answer: {
-              op: request.op,
-              bindings: scene === "stored" ? [stored] : [],
-              supportsPause: true,
+              descriptors: { providers: [...descriptorsOf(scene)] },
             },
           });
         case "options.list":

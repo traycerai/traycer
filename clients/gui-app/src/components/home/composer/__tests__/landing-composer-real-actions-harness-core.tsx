@@ -8,6 +8,7 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { create } from "zustand";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import type { ReactElement } from "react";
@@ -146,6 +147,8 @@ const host = vi.hoisted(() => ({
     }
   >(),
   createDispatchHostIds: [] as Array<string | null>,
+  /** Draws the real composer, editor and all, in place of the stub. */
+  realBody: false,
 }));
 
 export function updateProvidersQuery(update: {
@@ -399,8 +402,12 @@ vi.mock("@/hooks/providers/use-resolved-seeded-profile-id", () => ({
   useResolvedSeededProfileId: (_harnessId: string, profileId: string | null) =>
     profileId,
 }));
-vi.mock("@/components/home/composer/composer-body", async () => {
+vi.mock("@/components/home/composer/composer-body", async (importOriginal) => {
   const React = await import("react");
+  const actual =
+    await importOriginal<
+      typeof import("@/components/home/composer/composer-body")
+    >();
   const { ComposerSendButton } =
     await import("@/components/home/composer/composer-send-button");
   return {
@@ -413,6 +420,7 @@ vi.mock("@/components/home/composer/composer-body", async () => {
       host.installEditor = () => {
         props.editorRef.current = editorHandle();
       };
+      if (host.realBody) return React.createElement(actual.ComposerBody, props);
       const send = host.useRealSend
         ? React.createElement(ComposerSendButton, {
             canSubmit: props.canSubmit,
@@ -626,9 +634,14 @@ vi.mock("@/components/chat/composer/use-profile-eligibility-gate", () => ({
 vi.mock("@/components/chat/composer/provider-reauth-banner", () => ({
   ProviderReauthBanner: () => null,
 }));
+/** Whether the person is speaking into the composer. */
+export const useDictationSession = create<{ readonly open: boolean }>(() => ({
+  open: false,
+}));
 vi.mock("@/hooks/composer/use-composer-dictation", () => ({
   useComposerDictation: () => ({
     dictationControl: null,
+    dictationSessionOpen: useDictationSession((state) => state.open),
     dictationPreparing: null,
   }),
 }));
@@ -1222,6 +1235,8 @@ export function setupComposerHarness(): void {
   host.poolGetTeamEnvironment.mockReset();
   host.poolOpenTransport.mockReset();
   host.createDispatchHostIds = [];
+  host.realBody = false;
+  useDictationSession.setState({ open: false });
   releaseCreate = () => undefined;
   createEpic.mockReset();
   createEpic.mockImplementation(
