@@ -50,6 +50,7 @@ import {
   isManagedGithubSecret,
 } from "@/components/settings/secrets/listed-secrets";
 import { useSecretsListNow } from "@/hooks/environment/team/use-secrets-query";
+import type { AddressedEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useSecretsEnvironment } from "@/hooks/environment/use-environment-secrets-calls";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
@@ -168,7 +169,7 @@ async function readAccessFields(
   return covered;
 }
 
-interface SecretsCloudRead<T> {
+export interface SecretsCloudRead<T> {
   readonly query: UseQueryResult<T, HostRpcError>;
   /** The environment the read names, `null` until one is named. */
   readonly environmentId: string | null;
@@ -190,7 +191,8 @@ function secretsCloudQueryKey(
 }
 
 function useSecretsCloudQuery<T>(input: {
-  readonly client: HostClient<HostRpcRegistry>;
+  /** The environment asked about; `resolved` is false while it is not known. */
+  readonly environment: AddressedEnvironment;
   readonly keyOf: (
     environmentId: string,
     viewerId: string,
@@ -204,9 +206,7 @@ function useSecretsCloudQuery<T>(input: {
   readonly enabled: boolean;
 }): SecretsCloudRead<T> {
   const queryClient = useQueryClient();
-  const { environmentId, resolved } = useSecretsEnvironment(
-    usePoolTierHostClient(input.client),
-  );
+  const { environmentId, resolved } = input.environment;
   const auth = useHostBinding()?.auth ?? null;
   const viewerId = useCloudChatViewerId();
   const authorized = useAuthStore((state) =>
@@ -275,7 +275,7 @@ export interface EnvironmentSecretsWriter {
   readonly bulkRemoveMax: number | null;
 }
 
-interface SecretsCapabilities {
+export interface SecretsCapabilities {
   /** This read's answer; `null` from a server with no capabilities read. */
   readonly answer: SecretsCapabilitiesAnswer | null;
   /**
@@ -307,15 +307,24 @@ async function readCapabilities(
   return { answer, refused: previous?.refused === true };
 }
 
-function useSecretsCapabilitiesRead(
-  client: HostClient<HostRpcRegistry>,
+/** What this person may save in the environment, by its own answer. */
+export function useSecretsCapabilitiesOf(
+  environment: AddressedEnvironment,
 ): SecretsCloudRead<SecretsCapabilities> {
   return useSecretsCloudQuery({
-    client,
+    environment,
     keyOf: settingsDetailsQueryKeys.secretCapabilities,
     read: readCapabilities,
     enabled: true,
   });
+}
+
+function useSecretsCapabilitiesRead(
+  client: HostClient<HostRpcRegistry>,
+): SecretsCloudRead<SecretsCapabilities> {
+  return useSecretsCapabilitiesOf(
+    useSecretsEnvironment(usePoolTierHostClient(client)),
+  );
 }
 
 function bulkRemoveMaxOf(
@@ -463,13 +472,12 @@ interface EnvironmentSecretsAccess {
 export function useEnvironmentSecretsAccess(
   client: HostClient<HostRpcRegistry>,
 ): EnvironmentSecretsAccess {
-  const { environmentId } = useSecretsEnvironment(
-    usePoolTierHostClient(client),
-  );
+  const environment = useSecretsEnvironment(usePoolTierHostClient(client));
+  const { environmentId } = environment;
   const [wantedIn, setWantedIn] = useState<string | null>(null);
   const wanted = wantedIn !== null && wantedIn === environmentId;
   const { query } = useSecretsCloudQuery({
-    client,
+    environment,
     keyOf: settingsDetailsQueryKeys.secretAccessList,
     read: readAccessFields,
     enabled: wanted,

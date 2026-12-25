@@ -1,14 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { drawnMarkdownTree } from "@/markdown/drawn-markdown";
 import {
-  DrawnMarkdownTexts,
+  drawnMarkdownTree,
+  type ReferenceChipLabels,
+} from "@/markdown/drawn-markdown";
+import {
   drawnMarkdownText,
-} from "@/markdown/drawn-markdown-text";
+  NO_CHIP_LABELS,
+} from "@/components/chat/__tests__/chat-find-rendering-fixture";
+import { DrawnMarkdownTexts } from "@/markdown/drawn-markdown-text";
 
 // The real parser, counted: parsing is what `DrawnMarkdownTexts` saves.
 vi.mock("../drawn-markdown", async (importActual) => {
   const actual = await importActual<typeof import("../drawn-markdown")>();
   return {
+    ...actual,
     drawnMarkdownBlocks: vi.fn(actual.drawnMarkdownBlocks),
     drawnMarkdownTree: vi.fn(actual.drawnMarkdownTree),
   };
@@ -152,12 +157,12 @@ describe("drawnMarkdownText", () => {
     ).toBe("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight");
   });
 
-  it("leaves out the words inside a chat reference, whose chip draws the chat's title", () => {
+  it("keeps a chat reference in its line, reading the text inside an untitled one", () => {
     expect(
       drawnMarkdownText(
         'Ask <traycer-chat epicId="e1" chatId="c1">old name</traycer-chat> today',
       ),
-    ).toBe("Ask\ntoday");
+    ).toBe("Ask old name today");
   });
 });
 
@@ -171,7 +176,7 @@ describe("DrawnMarkdownTexts", () => {
   });
 
   it("parses only the blocks that can hold the query's words", () => {
-    const read = new DrawnMarkdownTexts().forSearch("beta");
+    const read = new DrawnMarkdownTexts().forSearch("beta", NO_CHIP_LABELS);
 
     expect(read("alpha text\n\nbeta text")).toBe("beta text");
     expect(parsedBlocks()).toEqual(["beta text"]);
@@ -180,9 +185,11 @@ describe("DrawnMarkdownTexts", () => {
   it("parses a block once over several searches", () => {
     const texts = new DrawnMarkdownTexts();
 
-    texts.forSearch("al")("alpha text");
-    texts.forSearch("alp")("alpha text");
-    expect(texts.forSearch("alpha")("alpha text")).toBe("alpha text");
+    texts.forSearch("al", NO_CHIP_LABELS)("alpha text");
+    texts.forSearch("alp", NO_CHIP_LABELS)("alpha text");
+    expect(texts.forSearch("alpha", NO_CHIP_LABELS)("alpha text")).toBe(
+      "alpha text",
+    );
 
     expect(parsedBlocks()).toEqual(["alpha text"]);
   });
@@ -190,11 +197,11 @@ describe("DrawnMarkdownTexts", () => {
   it("parses only the block that changed while a message grows", () => {
     const texts = new DrawnMarkdownTexts();
 
-    texts.forSearch("s")("settled words\n\nstill");
+    texts.forSearch("s", NO_CHIP_LABELS)("settled words\n\nstill");
     parse.mockClear();
-    expect(texts.forSearch("s")("settled words\n\nstill streaming")).toBe(
-      "settled words\nstill streaming",
-    );
+    expect(
+      texts.forSearch("s", NO_CHIP_LABELS)("settled words\n\nstill streaming"),
+    ).toBe("settled words\nstill streaming");
 
     expect(parsedBlocks()).toEqual(["still streaming"]);
   });
@@ -226,6 +233,82 @@ describe("DrawnMarkdownTexts", () => {
       "JavaScript",
     ],
   ])("finds a word that %s", (_name, markdown, query, drawn) => {
-    expect(new DrawnMarkdownTexts().forSearch(query)(markdown)).toBe(drawn);
+    const read = new DrawnMarkdownTexts().forSearch(query, NO_CHIP_LABELS);
+    expect(read(markdown)).toBe(drawn);
   });
+});
+
+describe("the chips of a reply, as find reads them", () => {
+  const AGENT_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+  const CHAT_TAG =
+    '<traycer-chat epicId="e1" chatId="c1">written name</traycer-chat>';
+  const parse = vi.mocked(drawnMarkdownTree);
+
+  const titled = (title: string): ReferenceChipLabels => ({
+    ofReference: (referenceId) => (referenceId === AGENT_ID ? title : null),
+    ofChat: (taskId, chatId) =>
+      taskId === "e1" && chatId === "c1" ? title : null,
+  });
+  const read = (markdown: string, labels: ReferenceChipLabels): string =>
+    new DrawnMarkdownTexts().forSearch("", labels)(markdown);
+
+  it.each([
+    ["in prose", `Ask ${AGENT_ID} today`],
+    ["in inline code", `Ask \`${AGENT_ID}\` today`],
+  ])(
+    "reads an id %s as its chip's label, inside its line",
+    (_name, markdown) => {
+      expect(read(markdown, titled("Release helper"))).toBe(
+        "Ask Release helper today",
+      );
+      expect(read(markdown, NO_CHIP_LABELS)).toBe(`Ask ${AGENT_ID} today`);
+    },
+  );
+
+  it("reads a chat reference as the chat's title, or the text inside the tag", () => {
+    const markdown = `Ask ${CHAT_TAG} today`;
+
+    expect(read(markdown, titled("Release helper"))).toBe(
+      "Ask Release helper today",
+    );
+    expect(read(markdown, NO_CHIP_LABELS)).toBe("Ask written name today");
+  });
+
+  it("reads an artifact link as written, and a bare artifact path as its folder", () => {
+    const path = `/epics/${AGENT_ID}/artifacts/rollout-plan/index.md`;
+
+    expect(read(`See [the plan](${path}) now`, NO_CHIP_LABELS)).toBe(
+      "See the plan now",
+    );
+    expect(read(`See ${path} now`, NO_CHIP_LABELS)).toBe(
+      "See rollout-plan now",
+    );
+  });
+
+  it("reads a changed title at the next search without parsing again", () => {
+    const texts = new DrawnMarkdownTexts();
+    const markdown = `Ask ${AGENT_ID} and ${CHAT_TAG}`;
+    texts.forSearch("ask", titled("Old title"))(markdown);
+    parse.mockClear();
+
+    expect(texts.forSearch("ask", titled("New title"))(markdown)).toBe(
+      "Ask New title and New title",
+    );
+    expect(parse).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["an id", `Ask ${AGENT_ID}`],
+    ["a chat reference", `Ask ${CHAT_TAG}`],
+  ])(
+    "reads a block with %s for a title its source does not hold",
+    (_n, markdown) => {
+      const reader = new DrawnMarkdownTexts().forSearch(
+        "release",
+        titled("Release helper"),
+      );
+
+      expect(reader(markdown)).toBe("Ask Release helper");
+    },
+  );
 });

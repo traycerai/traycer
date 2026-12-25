@@ -1,4 +1,7 @@
-import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
+import {
+  drawnMarkdownText,
+  PLAIN_FIND_RENDERING,
+} from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { answerRow } from "@/components/chat/__tests__/request-answer-fixtures";
 import {
   questionInput,
@@ -23,7 +26,6 @@ import {
   chatFindSubagentResultUnitId,
   type ChatFindRow,
 } from "@/components/chat/chat-find";
-import { drawnMarkdownText } from "@/markdown/drawn-markdown-text";
 import {
   deriveA2ASendCollapsibleKey,
   deriveActivityGroupRenderId,
@@ -507,7 +509,7 @@ describe("chat find projection", () => {
     ).toBe(true);
   });
 
-  it("indexes user structured text, assistant prose, and excludes next-step controls", () => {
+  it("indexes user structured text, assistant prose and next-step options, not controls", () => {
     const structuredContent: JsonContent = {
       type: "doc",
       content: [
@@ -537,7 +539,7 @@ describe("chat find projection", () => {
             "<TRAYCER_NEXT_STEPS>",
             "Choose one of these next steps.",
             "",
-            "- [] : Hidden button prompt",
+            "- [] : Next button prompt",
             "</TRAYCER_NEXT_STEPS>",
           ].join("\n"),
           isStreaming: false,
@@ -556,7 +558,7 @@ describe("chat find projection", () => {
     expect(joined).toContain("/fix search bar alignment");
     expect(joined).toContain("Visible assistant answer.");
     expect(joined).toContain("Choose one of these next steps.");
-    expect(joined).not.toContain("Hidden button prompt");
+    expect(joined).toContain("Next button prompt");
     expect(joined).not.toContain("Show more");
     expect(joined).not.toContain("Copy reply");
   });
