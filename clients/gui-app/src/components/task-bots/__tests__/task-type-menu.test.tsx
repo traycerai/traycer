@@ -43,6 +43,11 @@ vi.mock("@/hooks/epic/use-epic-set-task-kind-mutation", () => ({
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => fixture.mobile,
 }));
+// The task menu's avatar sheet entry reads a computer of its own; these
+// cases are about Type.
+vi.mock("@/components/task-bots/task-avatar-sheet-menu", () => ({
+  TaskAvatarSheetMenu: () => null,
+}));
 
 function taskListed(overrides: Partial<ListedTask> | undefined): ListedTask {
   return {

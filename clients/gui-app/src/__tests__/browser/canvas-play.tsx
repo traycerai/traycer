@@ -35,6 +35,10 @@ import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layou
 import { openProofCanvas } from "@/components/canvas-artifact/canvas-proof-fixture";
 import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canvas-surface-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import {
+  SplitContainer,
+  type SplitPaneComponentProps,
+} from "@/components/epic-canvas/canvas/split-container";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { answerTextEdit } from "@/components/canvas-artifact/__tests__/canvas-host-edit-test-support";
@@ -53,6 +57,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { DEFAULT_UI_FONT_SIZE } from "@/stores/settings/settings-store";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -145,6 +150,9 @@ interface ServedFile {
 interface PlayProbe {
   readonly ready: boolean;
   readonly serve: (url: string) => Promise<ServedFile>;
+  /** With `?inPane`, puts an empty pane beside the canvas's; returns its id. */
+  readonly splitCanvasPane: () => string | null;
+  readonly closeCanvasPane: (paneId: string) => void;
   /** Adds the canvas-point thread (`THREAD_POINT`) to the epic's threads. */
   readonly addPointThread: () => void;
   /**
@@ -249,10 +257,11 @@ const artifact: ArtifactProjection = {
   head: { files, capturedAt: 0 },
 };
 
+const query = new URLSearchParams(window.location.search);
 // `?rowTitle` puts a title over the row of boards where an agent puts one, 150
 // canvas pixels above them, and sizes text as the app does: the tools bar it
 // has to open clear of is sized in rem.
-const rowTitle = new URLSearchParams(window.location.search).has("rowTitle");
+const rowTitle = query.has("rowTitle");
 if (rowTitle)
   document.documentElement.style.fontSize = `${String(DEFAULT_UI_FONT_SIZE)}px`;
 
@@ -664,8 +673,27 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     },
   });
 
+// `?inPane` draws the canvas in the only pane of the task's split view, read
+// from the real canvas store, so a spec can split that pane and close the new
+// one.
+if (query.has("inPane")) {
+  const store = useEpicCanvasStore.getState();
+  store.seedEpic(EPIC_ID, { tabId: VIEW_TAB_ID, name: "Play" }, []);
+  store.ensureEmptyPaneInTab(VIEW_TAB_ID);
+}
+const canvasPaneId =
+  useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]?.root?.id ?? null;
+
 probeWindow.__playProbe = {
   ready: true,
+  splitCanvasPane: () =>
+    canvasPaneId === null
+      ? null
+      : useEpicCanvasStore
+          .getState()
+          .splitPaneEmptyInTab(VIEW_TAB_ID, canvasPaneId, "horizontal"),
+  closeCanvasPane: (paneId) =>
+    useEpicCanvasStore.getState().closeCanvasPane(VIEW_TAB_ID, paneId),
   serve: (url) => artifactBridge.serve(url),
   addItemThread: (noteId, threadId) =>
     epicHandle.store.setState((state) => {
@@ -956,39 +984,70 @@ function RailCommentsSidebar(): ReactNode {
   );
 }
 
-// `?twoPanes` shows the canvas twice, side by side, as a split task does.
-const PANE_TILES = new URLSearchParams(window.location.search).has("twoPanes")
-  ? ["play-tile", "play-tile-second"]
-  : ["play-tile"];
-
-export function CanvasPlayFixture(): ReactNode {
+function CanvasTile({
+  draftOwner,
+}: {
+  readonly draftOwner: string;
+}): ReactNode {
   // The surface shows the store's artifact, so a rewritten file reaches it.
   const shown = useStore(
     epicHandle.store,
     (state) => state.artifacts.byId[ARTIFACT_ID] ?? artifact,
   );
   return (
+    <CanvasSelectionProvider
+      draftOwner={draftOwner}
+      epicId={EPIC_ID}
+      artifactId={ARTIFACT_ID}
+      artifactTitle={artifact.title}
+      artifactType="canvas"
+      hostId={HOST_ID}
+      viewTabId={VIEW_TAB_ID}
+    >
+      <CanvasArtifactSurface
+        epicId={EPIC_ID}
+        artifactId={ARTIFACT_ID}
+        artifact={shown}
+      />
+    </CanvasSelectionProvider>
+  );
+}
+
+function CanvasOrEmptyPane(props: SplitPaneComponentProps): ReactNode {
+  return props.pane.id === canvasPaneId ? (
+    <CanvasTile draftOwner="play-tile" />
+  ) : null;
+}
+
+/** The canvas tile, in the task's split view when `?inPane` seeded one. */
+function CanvasStage(): ReactNode {
+  const canvas = useEpicCanvasStore(
+    (state) => state.canvasByTabId[VIEW_TAB_ID],
+  );
+  if (canvas === undefined) return <CanvasTile draftOwner="play-tile" />;
+  return (
+    <SplitContainer
+      root={canvas.root}
+      sizesByGroupId={canvas.sizesByGroupId}
+      PaneComponent={CanvasOrEmptyPane}
+      onResizeGroup={() => undefined}
+    />
+  );
+}
+
+export function CanvasPlayFixture(): ReactNode {
+  return (
     <div style={{ width: "100vw", height: "100vh", display: "flex" }}>
       <RailCommentsSidebar />
-      {PANE_TILES.map((tile) => (
-        <div key={tile} data-fixture-pane style={{ flex: 1, minWidth: 0 }}>
-          <CanvasSelectionProvider
-            draftOwner={tile}
-            epicId={EPIC_ID}
-            artifactId={ARTIFACT_ID}
-            artifactTitle={artifact.title}
-            artifactType="canvas"
-            hostId={HOST_ID}
-            viewTabId={VIEW_TAB_ID}
-          >
-            <CanvasArtifactSurface
-              epicId={EPIC_ID}
-              artifactId={ARTIFACT_ID}
-              artifact={shown}
-            />
-          </CanvasSelectionProvider>
+      <div data-fixture-pane style={{ flex: 1, minWidth: 0 }}>
+        <CanvasStage />
+      </div>
+      {/* `?twoPanes` shows the canvas twice, side by side, as a split task does. */}
+      {query.has("twoPanes") ? (
+        <div data-fixture-pane style={{ flex: 1, minWidth: 0 }}>
+          <CanvasTile draftOwner="play-tile-second" />
         </div>
-      ))}
+      ) : null}
     </div>
   );
 }

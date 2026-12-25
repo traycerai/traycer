@@ -23,6 +23,7 @@ import {
   type AppLogValue,
 } from "@/lib/logger";
 import { CloudEpicTasksRequestContextTimeoutError } from "@/lib/cloud-epic-tasks-query/request-context-timeout-error";
+import { UnaskedFirstPageReadError } from "@/lib/cloud-epic-tasks-query/unasked-first-page-read";
 import { CloudEpicTasksVerdictWithdrawnError } from "@/lib/cloud-epic-tasks-query/verdict-withdrawn-error";
 import { UnsupportedHistoryFilterError } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
@@ -280,7 +281,8 @@ export function createAppQueryClient(): QueryClient {
         // The History fetcher's two admission refusals are terminal for the
         // same reason as each other: a retry would start another full
         // request-context wait, or re-ask a store that will refuse the
-        // withdrawn verdict again. A lasting refusal (signed out, no access, a
+        // withdrawn verdict again. A list read nobody asked for has its reader's
+        // next read for a retry. A lasting refusal (signed out, no access, a
         // host that cannot serve the call) answers the same at once, so it
         // surfaces on its first answer too.
         retry: (failureCount, error) =>
@@ -288,6 +290,7 @@ export function createAppQueryClient(): QueryClient {
           !(error instanceof RetryableTransportError) &&
           !(error instanceof CloudEpicTasksRequestContextTimeoutError) &&
           !(error instanceof CloudEpicTasksVerdictWithdrawnError) &&
+          !(error instanceof UnaskedFirstPageReadError) &&
           !(error instanceof UnsupportedHistoryFilterError) &&
           failureCount < 1,
         refetchOnWindowFocus: false,
