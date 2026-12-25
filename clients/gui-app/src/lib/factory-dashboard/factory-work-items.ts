@@ -1,11 +1,10 @@
 import type {
   FactoryWorkItemKind,
-  HostWorkItemsListResponse,
-  WorkItemQuality,
+  FactoryWorkItemState,
+  HostWorkItemsListResponseV20,
   WorkItemStatus,
   WorkItemSummary,
 } from "@traycer/protocol/host/factory-dashboard";
-import { formatCount } from "@/lib/factory-dashboard/factory-metric-value";
 
 const KIND_NAMES: Readonly<Record<FactoryWorkItemKind, string>> = {
   pull_request: "Pull request",
@@ -31,32 +30,12 @@ const AGENT_KIND_NAMES: Readonly<
   person: "Person",
 };
 
-export interface WorkItemQualityBadge {
-  readonly label: string;
-  readonly variant: "destructive" | "warning" | "info" | "muted";
-}
-
-const QUALITY_BADGES: Readonly<
-  Record<Exclude<WorkItemQuality, "none">, WorkItemQualityBadge>
-> = {
-  confirmed_open: { label: "Defect open", variant: "destructive" },
-  reported: { label: "Reported", variant: "warning" },
-  resolved: { label: "Defect resolved", variant: "info" },
-  dismissed: { label: "Dismissed", variant: "muted" },
-};
-
 /** The item's kind, and its state unless it is simply delivered. */
 export function workItemSubtitle(item: WorkItemSummary): string {
   const status = STATUS_NAMES[item.status];
   return status === null
     ? KIND_NAMES[item.kind]
     : `${KIND_NAMES[item.kind]} · ${status}`;
-}
-
-export function workItemQualityBadge(
-  quality: WorkItemQuality,
-): WorkItemQualityBadge | null {
-  return quality === "none" ? null : QUALITY_BADGES[quality];
 }
 
 /** What produced the item, and whether it was another task. */
@@ -68,9 +47,46 @@ export function producerFallback(
   return AGENT_KIND_NAMES[item.producer.agentKind];
 }
 
-/** How many items the list holds, or that it shows the latest of more. */
-export function recentWorkCountLabel(data: HostWorkItemsListResponse): string {
-  const count = data.items.length;
-  if (data.nextCursor !== null) return `Latest ${formatCount(count)}`;
-  return `${formatCount(count)} ${count === 1 ? "item" : "items"}`;
+const DELIVERED_DAY_FORMAT = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+});
+
+/** The day an item was first delivered, as its reader's calendar has it. */
+export function formatDeliveredDay(at: number): string {
+  return DELIVERED_DAY_FORMAT.format(at);
+}
+
+export const NONE_EXPANDED: ReadonlySet<string> = new Set();
+
+/** The items whose history is open, with one opened or closed. */
+export function withExpanded(
+  expanded: ReadonlySet<string>,
+  itemId: string,
+  open: boolean,
+): ReadonlySet<string> {
+  const next = new Set(expanded);
+  if (open) next.add(itemId);
+  else next.delete(itemId);
+  return next;
+}
+
+type WorkCounts = NonNullable<HostWorkItemsListResponseV20["counts"]>;
+
+/** How many items a state has; `null` where the computer did not count. */
+export function workStateCount(
+  counts: WorkCounts | null,
+  state: FactoryWorkItemState | null,
+): number | null {
+  if (counts === null) return null;
+  switch (state) {
+    case null:
+      return counts.all;
+    case "revised":
+      return counts.revised;
+    case "open_defect":
+      return counts.openDefects;
+    case "fixed_defect":
+      return counts.fixedDefects;
+  }
 }

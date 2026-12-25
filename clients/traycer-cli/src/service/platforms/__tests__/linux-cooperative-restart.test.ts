@@ -20,7 +20,7 @@ import { SYSTEMD_TIMEOUT_STOP_SECONDS } from "../../spawn-edge-bounds";
 import { CLI_ERROR_CODES } from "../../../runner/errors";
 import type { ServiceController } from "../../index";
 
-describe("cooperative restart and a unit systemd relaunches itself", () => {
+describe("cooperative stops and the run of the unit they end", () => {
   type UnitState = {
     readonly activeState: string;
     readonly subState: string;
@@ -184,5 +184,66 @@ describe("cooperative restart and a unit systemd relaunches itself", () => {
     expect(stopped).toEqual({ forcedRecycle: false });
     await controller.relaunchAfterRestart(LABEL, stopped);
     expect(changes).toEqual(["start"]);
+  });
+
+  describe("a plain stop", () => {
+    const INACTIVE: UnitState = {
+      activeState: "inactive",
+      subState: "dead",
+      invocationId: "",
+    };
+
+    it.each([
+      { label: "is inactive", after: INACTIVE },
+      {
+        label: "is deactivating",
+        after: {
+          ...RUNNING_A,
+          activeState: "deactivating",
+          subState: "stop-sigterm",
+        },
+      },
+      { label: "waits to relaunch", after: RELAUNCH_WAITING },
+      { label: "runs another run", after: RUNNING_B },
+    ])("waits until the unit $label", async ({ after }) => {
+      const { controller, unit, changes } = unitController(
+        RUNNING_A,
+        RUNNING_A,
+      );
+
+      const stop = observe(controller.stop(LABEL, STOP_OPTIONS));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(stop.outcome).toBeNull();
+
+      unit.after = after;
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(stop.outcome).toBe("resolved");
+      expect(changes).toEqual([]);
+    });
+
+    it("returns at once when the unit is already inactive", async () => {
+      const { controller } = unitController(RUNNING_A, INACTIVE);
+
+      const stop = observe(controller.stop(LABEL, STOP_OPTIONS));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(stop.outcome).toBe("resolved");
+    });
+
+    it("fails at the deadline while the unit stays active", async () => {
+      const { controller } = unitController(RUNNING_A, RUNNING_A);
+
+      const stop = observe(controller.stop(LABEL, STOP_OPTIONS));
+      await vi.advanceTimersByTimeAsync(DEADLINE_MS - 1_000);
+      expect(stop.outcome).toBeNull();
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(stop.outcome).toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        message:
+          "The host stopped, but its background service did not finish stopping.",
+      });
+    });
   });
 });

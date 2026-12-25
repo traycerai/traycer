@@ -225,7 +225,10 @@ export function openKeyOnlyForm(connector: {
   readonly service: string;
   readonly name: string;
   readonly url: string;
+  /** How the saved connector signs in, null for a new one. */
+  readonly signIn: CustomConnectorSignInAnswer | null;
 }): CustomConnectorForm {
+  const headers = connector.signIn?.headerNames ?? [];
   return {
     ...EMPTY_FORM,
     mode: { kind: "key-only", service: connector.service },
@@ -244,7 +247,24 @@ export function openKeyOnlyForm(connector: {
     signInChosen: true,
     keySite: siteOf(connector.url),
     headerSite: siteOf(connector.url),
+    // Saved headers stay, and the key keeps its own header.
+    keyHeader: connector.signIn?.keyHeader ?? null,
+    headers: keptHeaders(headers),
+    nextHeaderId: headers.length,
   };
+}
+
+/** Saved headers as the form holds them: names, and no values. */
+function keptHeaders(
+  names: readonly string[],
+): readonly CustomConnectorHeader[] {
+  return names.map((name, id) => ({
+    id,
+    name,
+    value: "",
+    savedName: name,
+    kept: true,
+  }));
 }
 
 /** What the box holds of a saved connector. */
@@ -287,13 +307,7 @@ export function openEditForm(saved: SavedCustomConnector): CustomConnectorForm {
     keySite: siteOf(saved.url),
     headerSite: siteOf(saved.url),
     keyHeader: saved.signIn?.keyHeader ?? null,
-    headers: headers.map((name, id) => ({
-      id,
-      name,
-      value: "",
-      savedName: name,
-      kept: true,
-    })),
+    headers: keptHeaders(headers),
     nextHeaderId: headers.length,
   };
 }

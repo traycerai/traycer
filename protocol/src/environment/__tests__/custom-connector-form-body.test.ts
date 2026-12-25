@@ -446,6 +446,7 @@ it("gives a service that takes only a key its key as a released app does", () =>
     service: "Square",
     name: "square",
     url: "https://mcp.squareup.com/sse",
+    signIn: null,
   });
   expect(patchCredential(saved(typeKey(open, KEY)))).toStrictEqual({
     customHeaders: null,
@@ -454,6 +455,26 @@ it("gives a service that takes only a key its key as a released app does", () =>
   expect(
     patchCredential(saved(pickSavedSecret(open, OTHER_SECRET_ID))),
   ).toStrictEqual({ customHeaders: null, patSecretId: OTHER_SECRET_ID });
+});
+
+it("gives a key-only key the place of a saved header of its name, and keeps the rest", () => {
+  const open = openKeyOnlyForm({
+    service: "Square",
+    name: "square",
+    url: "https://mcp.squareup.com/sse",
+    signIn: {
+      signIn: "none",
+      keyHeader: null,
+      secret: null,
+      headerNames: ["Authorization", "X-Workspace"],
+    },
+  });
+  expect(patchCredential(saved(typeKey(open, KEY)))).toStrictEqual({
+    signIn: "key",
+    keyHeader: null,
+    pat: KEY,
+    customHeaderChanges: { set: {}, remove: ["Authorization"] },
+  });
 });
 
 it("tries nothing at an address that could not be reached", () => {

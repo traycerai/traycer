@@ -234,6 +234,14 @@ export function formatRelativeTimestamp(
   return formatShortDate(createdAt, now);
 }
 
+/** A time inside a sentence: "built just now", "built 4h ago", "built Mar 5". */
+export function relativeTimeInSentence(at: number, now: number): string {
+  const label = formatRelativeTimestamp(at, now);
+  return label === "Just now" || label === "Yesterday"
+    ? label.toLowerCase()
+    : label;
+}
+
 /**
  * "Mar 5", and "Mar 5, 2025" once the date is not in `now`'s year: past a few
  * weeks a bare month and day is as likely last year's as this one's.
