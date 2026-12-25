@@ -103,7 +103,7 @@ export function connectorGuestAction(
     )
       return "mark";
     if (
-      /^\/api\/connector-returns\/(?:launch|receive|return|callback)(?:\/|$)/.test(
+      /^\/api\/connector-returns\/(?:launch|receive|return|callback|linear-approval)(?:\/|$)/.test(
         path,
       )
     ) {
@@ -112,7 +112,12 @@ export function connectorGuestAction(
   }
   if (origin === dashboard || dashboardOrigins.includes(origin)) {
     const path = routePath(url.pathname);
-    if (path === "/connect/launch" || path === "/connect/return") return "deny";
+    if (
+      path === "/connect/launch" ||
+      path === "/connect/return" ||
+      path === "/linear/approve"
+    )
+      return "deny";
     if (path === "/github") {
       // Keep even misplaced handles out of history and transport. The
       // dashboard alone decides which returns it accepts.

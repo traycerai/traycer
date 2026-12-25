@@ -44,6 +44,8 @@ describe("connector guest callback policy", () => {
 
   it.each([
     "https://unrelated.example/api/connector-returns/launch?code=fixture",
+    "https://unrelated.example/api/connector-returns/linear-approval/open",
+    "https://unrelated.example/linear/approve#fixture",
     "https://dev.traycer.ai/connect/settings",
     "https://traycer.ai/github?tab=home",
     "https://traycer.ai/github#section",
@@ -141,6 +143,62 @@ describe("connector guest callback policy", () => {
     expect(isGuestCookie({ name: "connector-return-state" })).toBe(true);
   });
 
+  it.each([
+    [
+      "https://traycer.ai/linear/approve#fixture",
+      "https://traycer.ai/linear/approve",
+    ],
+    [
+      "https://dev.traycer.ai/linear/approve#fixture",
+      "https://dev.traycer.ai/linear/approve",
+    ],
+    [
+      "https://dev.traycer.ai/linear%2Fapprove#fixture",
+      "https://dev.traycer.ai/linear%2Fapprove",
+    ],
+    [
+      "https://authn.traycer.ai/api/connector-returns/linear-approval",
+      "https://authn.traycer.ai/api/connector-returns/linear-approval",
+    ],
+    [
+      "https://authn.traycer.ai/api/connector-returns/linear-approval/open",
+      "https://authn.traycer.ai/api/connector-returns/linear-approval/open",
+    ],
+    [
+      "https://authn.dev.traycer.ai/api/connector-returns/linear-approval/continue",
+      "https://authn.dev.traycer.ai/api/connector-returns/linear-approval/continue",
+    ],
+    [
+      "https://authn.dev.traycer.ai/api/connector-returns/linear-approval/receive?code=fixture",
+      "https://authn.dev.traycer.ai/api/connector-returns/linear-approval/receive",
+    ],
+    [
+      "http://localhost:5005/authn/api/connector-returns/linear-approval/open",
+      "http://localhost:5005/authn/api/connector-returns/linear-approval/open",
+    ],
+  ])(
+    "denies Linear admin approval routes and scrubs fragments: %s",
+    (url, expectedVisible) => {
+      expect(connectorGuestAction(url, CONFIGURED_DEV)).toBe("deny");
+      expect(refuseGuestTransport(url, CONFIGURED_DEV)).toBe(true);
+      expect(guestVisibleUrl(url, CONFIGURED_DEV)).toBe(expectedVisible);
+      expect(guestVisibleUrl(url, CONFIGURED_DEV)).not.toContain("fixture");
+    },
+  );
+
+  it("denies /linear/approve on a configured dashboard origin and scrubs its fragment", () => {
+    const deployment = {
+      authnBaseUrl: "http://localhost:5005",
+      cloudUiBaseUrl: "http://localhost:3000",
+    };
+    const url = "http://localhost:3000/linear/approve#fixture";
+    expect(connectorGuestAction(url, deployment)).toBe("deny");
+    expect(refuseGuestTransport(url, deployment)).toBe(true);
+    expect(guestVisibleUrl(url, deployment)).toBe(
+      "http://localhost:3000/linear/approve",
+    );
+  });
+
   it("scrubs callback URLs from CDP history and frame metadata", () => {
     const history: BrowserCdpResult = {
       kind: "cdpGetNavigationHistory",
@@ -153,11 +211,16 @@ describe("connector guest callback policy", () => {
         },
         {
           id: 2,
+          url: "https://dev.traycer.ai/linear/approve#fixture",
+          title: "fixture",
+        },
+        {
+          id: 3,
           url: "https://example.test/ordinary",
           title: "Ordinary page",
         },
       ],
-      currentIndex: 1,
+      currentIndex: 2,
     };
     const frames: BrowserCdpResult = {
       kind: "cdpGetFrameTree",
@@ -175,6 +238,10 @@ describe("connector guest callback policy", () => {
       entries: [
         {
           url: "https://authn.dev.traycer.ai/api/connector-returns/callback/jira",
+          title: "",
+        },
+        {
+          url: "https://dev.traycer.ai/linear/approve",
           title: "",
         },
         { url: "https://example.test/ordinary", title: "Ordinary page" },
