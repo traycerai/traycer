@@ -38,6 +38,10 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  openBotListening,
+  useBotSettingsDialogStore,
+} from "@/components/task-bots/bot-settings-dialog-store";
 import { savedChatAppearance } from "@/lib/task-bots/mascot-mark";
 import {
   placeRow,
@@ -729,6 +733,16 @@ describe("a bot's row for a server", () => {
     );
   });
 
+  it("holds the ways on from a trip while the window holds every control", async () => {
+    discordPage.attempt = waitingAtDiscord();
+    const { server } = discordWith([], []);
+    mount(server, { ...EDITABLE, saving: true });
+
+    await screen.findByRole("button", { name: "Having trouble?" });
+
+    expect(buttonNamed("Having trouble?").disabled).toBe(true);
+  });
+
   it("keeps the name a bot has in the server when it is allowed there", async () => {
     const refused = discordServer("1", "Alpha", [
       botThere({
@@ -994,6 +1008,23 @@ describe("what a bot hears in its servers", () => {
     });
     expect(option.getAttribute("aria-disabled")).toBe("true");
   });
+
+  it("opens for somebody who asks for it while the row is already there", async () => {
+    const { server } = discordWith(
+      [discordServer("1", "Alpha", [botThere({})])],
+      [],
+    );
+    server.state.places = placesPage({});
+    mount(server, EDITABLE);
+    await screen.findByRole("button", { name: "Discord settings" });
+
+    act(() =>
+      openBotListening(BOT.taskId, BOT.botChatId, "discord", document.body),
+    );
+
+    await screen.findByText("Everywhere");
+    useBotSettingsDialogStore.setState({ target: null });
+  });
 });
 
 describe("reading Discord", () => {
@@ -1013,5 +1044,19 @@ describe("reading Discord", () => {
 
     await screen.findByText("@Triage Bot · Alpha");
     expect(screen.queryByText("Couldn't load Discord.")).toBeNull();
+  });
+
+  it("keeps Retry pressed, with a spinner, while it reads again", async () => {
+    const { discord, server } = discordWith([], []);
+    discord.readFails = true;
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await screen.findByText("Couldn't load Discord.");
+
+    server.state.onDiscord = () => new Promise(() => undefined);
+    await user.click(buttonNamed("Retry"));
+
+    await waitFor(() => expect(buttonNamed("Retry").disabled).toBe(true));
+    expect(buttonNamed("Retry").childElementCount).toBeGreaterThan(0);
   });
 });

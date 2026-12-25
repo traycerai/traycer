@@ -169,6 +169,8 @@ export function DiscordTrip(props: {
           entering ? null : (
             <>
               <AttemptWaysOn
+                locked={false}
+                cancelLocked={false}
                 look="row"
                 view={view}
                 onEnterCode={() => setTyping(view.phase)}
@@ -187,6 +189,7 @@ export function DiscordTrip(props: {
       {entering ? (
         <ConnectorRowPanel>
           <ReturnCodeEntry
+            locked={false}
             look="row"
             view={view}
             name={NAME}

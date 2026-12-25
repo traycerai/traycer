@@ -236,10 +236,11 @@ export function useDiscordRows(args: {
     }
     connect.add(again(entry));
   };
-  const leave = async (entry: BotInDiscord): Promise<void> => {
-    if (trip !== null && isRowOf(entry, trip)) await connect.endTrip();
-    else if (entry === draft) connect.clear();
-    else await connect.remove(bot, entry.id);
+  const leave = async (entry: BotInDiscord): Promise<boolean> => {
+    if (trip !== null && isRowOf(entry, trip)) return connect.endTrip();
+    if (entry !== draft) return connect.remove(bot, entry.id);
+    connect.clear();
+    return true;
   };
 
   // Traycer hears nothing of a server that it has lost the connection to.
@@ -272,6 +273,7 @@ export function useDiscordRows(args: {
         state,
         name: entry.name,
         server: entry.server?.name ?? null,
+        serverId: entry.server?.serverId ?? null,
         hears:
           heard === undefined || pending === "remove"
             ? null
@@ -291,7 +293,7 @@ export function useDiscordRows(args: {
         busy,
         press: (pressed) => press(entry, pressed),
         addAs: (name) => connect.add(request(entry, name)),
-        leave: () => void leave(entry),
+        leave: () => leave(entry),
         anotherServer: (menu) => {
           if (servers.length === 0) {
             addTo(null);

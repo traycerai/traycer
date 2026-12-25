@@ -194,8 +194,7 @@ function OpenChannelRequest(
 }
 
 interface AlwaysAllow {
-  /** Null until it is known whether the bot may already. */
-  readonly save: (() => void) | null;
+  readonly save: () => void;
 }
 
 /**
@@ -204,7 +203,6 @@ interface AlwaysAllow {
  */
 function useAlwaysAllow(bot: ConnectorBotKey | null): AlwaysAllow | null {
   const { allow, rows, status } = useBotStanding(bot);
-  if (status === "loading") return { save: null };
   const allowed = rows.some(
     ({ provider, action }) =>
       provider === "discord" && action === CONNECTOR_SET_UP_ACTION,
@@ -331,9 +329,9 @@ function ChannelActions(props: {
           variant="outline"
           size="sm"
           className={REQUEST_TARGET}
-          disabled={locked || add === null || always.save === null}
+          disabled={locked || add === null}
           onClick={() => {
-            always.save?.();
+            always.save();
             add?.();
           }}
         >

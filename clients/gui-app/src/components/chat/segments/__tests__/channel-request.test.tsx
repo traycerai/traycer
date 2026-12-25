@@ -898,11 +898,15 @@ class StandingServer extends SlackChatServer {
   readonly saves: ConnectorStandingWrite[] = [];
   /** The next save doesn't go through. */
   refuses = false;
+  /** Whether the list of what may already be done is ever answered. */
+  unread = false;
 
   override send(
     request: BotConnectorSettingsRequest,
     origin: BotConnectorSignIn,
   ): Promise<BotConnectorSettingsResult> {
+    if (request.op === "standing.list" && this.unread)
+      return new Promise(() => undefined);
     if (request.op === "standing.list")
       return Promise.resolve({
         kind: "ok",
@@ -1101,6 +1105,47 @@ describe("a request to add the bot to a Discord server", () => {
       expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull(),
     );
     expect(button("Allow")).toBeDefined();
+  });
+
+  it("draws no Always allow before it knows whether the bot may join", async () => {
+    const server = discordServer("known");
+    server.unread = true;
+    mount(server, asksFor(ACME), CONVERSATION);
+
+    await waitFor(() => expect(button("Allow").disabled).toBe(false));
+    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+  });
+
+  it("tells two servers of one name apart", async () => {
+    mount(
+      discordServer("name-taken"),
+      asksFor({ id: "1003", name: ACME.name }),
+      CONVERSATION,
+    );
+
+    await waitFor(() => expect(button("Allow").disabled).toBe(false));
+    expect(screen.queryByText("Acme HQ already has @Reviewer")).toBeNull();
+  });
+
+  it("closes a cancelled request only once the bot is taken back", async () => {
+    const server = discordServer("full");
+    const answer = server.base.state.onDiscord;
+    if (answer === null) throw new Error("the bot has no Discord");
+    const removal = Promise.withResolvers<void>();
+    server.base.state.onDiscord = async (request) => {
+      if (request.op === "discord.remove") await removal.promise;
+      return answer(request);
+    };
+    mount(server, asksFor(ACME), CONVERSATION);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    await waitFor(() =>
+      expect(opsOf(server.base, "discord.remove")).toHaveLength(1),
+    );
+    expect(dismissals).toEqual([]);
+    act(() => removal.resolve());
+    await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
   });
 
   it("is dismissed by Not now, which adds nothing", async () => {
