@@ -103,6 +103,7 @@ import {
   retireDesktopDraftRunSelection,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import {
   draftRuntimeRegistry,
   type DraftSubmissionPlacement,
@@ -3622,7 +3623,14 @@ export function useLandingComposerActions(
       /** A stop that leaves the send to its driver: the person is told it is held. */
       const skipSettle = (step: string): void => {
         logLandingSendStop("settle-skipped", launchChecks(step));
-        if (desktop !== undefined) reportHeld("settle-skipped");
+        // A send that has ended, or that was cancelled, is not held.
+        const { sends } = usePendingSandboxSendStore.getState();
+        if (
+          desktop !== undefined &&
+          Object.hasOwn(sends, handed.sendId) &&
+          sends[handed.sendId].returnRequested === undefined
+        )
+          reportHeld("settle-skipped");
       };
       const toastSavedInDrafts = (draftId: string): void => {
         toast(returnedSandboxMessageLine(true), {

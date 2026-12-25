@@ -18,8 +18,9 @@ export function registerLandingSourceHolder(
 }
 
 /**
- * Whether a send took the Start page draft `draftId` as its message and has
- * neither delivered it nor given it back.
+ * Whether a send that took the Start page draft `draftId` as its message is
+ * still on record. Delivery does not end the record, and main has retired the
+ * draft by then.
  */
 export function landingDraftHeldBySend(draftId: string): boolean {
   return sourceHeld(draftId);
