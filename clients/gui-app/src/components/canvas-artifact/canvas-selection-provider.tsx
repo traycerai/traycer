@@ -97,7 +97,8 @@ const PAGE = "iframe, .react-flow, [data-canvas-drawing-layer]";
  * The element a comment is on, on the page as this view now shows it. `null`
  * for a drawn item, which draws its own outline, and where another element can
  * stand in its place since: only an element's own id outlasts a change made by
- * someone else.
+ * someone else, and of a page it does not show, as another artifact's, the view
+ * cannot tell whether there was one.
  */
 function commentedElement(
   { artifactId, selection }: AnchoredCommentDraft,
@@ -111,7 +112,7 @@ function commentedElement(
     artifactId === view.artifactId
       ? view.registry.get(selection.boardPath).sha256
       : null;
-  return followInsertedIds(selection, shown);
+  return shown === null ? null : followInsertedIds(selection, shown);
 }
 
 /**

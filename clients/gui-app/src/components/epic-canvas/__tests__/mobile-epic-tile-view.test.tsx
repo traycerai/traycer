@@ -988,22 +988,25 @@ describe("<MobileEpicTileView />", () => {
         way: "its side is closed",
         submitting: false,
         leave: closeSide,
+        slotAfter: undefined,
       },
       {
         unsent: "half written",
         way: "another preview takes the slot",
         submitting: false,
         leave: () => open("open-from-spec-1", spec(5)),
+        slotAfter: { instanceId: "inst-5", transient: true },
       },
       {
         unsent: "being saved",
         way: "its side is closed",
         submitting: true,
         leave: closeSide,
+        slotAfter: undefined,
       },
     ])(
       "keeps a transient second tile and the comment $unsent in it, unasked, when $way",
-      ({ submitting, leave }) => {
+      ({ submitting, leave, slotAfter }) => {
         const words = {
           type: "doc",
           content: [{ type: "text", text: "half" }],
@@ -1033,6 +1036,7 @@ describe("<MobileEpicTileView />", () => {
 
         leave();
 
+        expect(slot()).toEqual(slotAfter);
         expect(confirm).not.toHaveBeenCalled();
         expect(
           collectPanes(canvasOf().root).flatMap((pane) => pane.tabInstanceIds),

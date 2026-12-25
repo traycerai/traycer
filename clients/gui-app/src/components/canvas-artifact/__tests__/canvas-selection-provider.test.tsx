@@ -1710,6 +1710,68 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       },
     );
 
+    // Another artifact's view cannot tell whether someone changed the page the
+    // comment is on, so only an id says which element it was. The commented
+    // page is asked to target nothing it may no longer hold.
+    it.each([
+      { commented: "without an id", tid: null, selected: null, targets: [] },
+      {
+        commented: "with its own id",
+        tid: "t-a",
+        selected: "div.a",
+        targets: [{ tid: "t-a" }],
+      },
+    ])(
+      "selects $selected after Cancel to a pick in another artifact's view, for a comment on an element $commented",
+      async ({ tid, selected, targets }) => {
+        const { first, draftId } = await writingOnElement({
+          ...element("div.a"),
+          tid,
+        });
+        const otherArtifact = mountProvider("artifact-b");
+        readyToComment(otherArtifact);
+        const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+        serveChangedPage(first);
+        const target = vi.spyOn(first.host, "setTextSelectionTarget");
+
+        await pickIn(otherArtifact, { ...element("div.b"), marker: 2 });
+
+        expect(confirm).toHaveBeenCalledOnce();
+        // `null` lets go of the page's target.
+        expect(
+          target.mock.calls.flatMap(([asked]) =>
+            asked === null ? [] : [asked],
+          ),
+        ).toEqual(targets);
+        expect(selectedSelector()).toBe(selected);
+        expect(openDraft()).toMatchObject({ draftId, content: WORDS });
+      },
+    );
+
+    // A board out of view lets its page go, and with it what the view knows of
+    // the page's revision.
+    it("selects nothing after Cancel to a pick on another board while the commented board has no page", async () => {
+      const { first, draftId } = await writingOnElement(element("div.a"));
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      act(() => {
+        first.events().onServedSource?.(BOARD, null);
+        first.events().onBridge(BOARD, null);
+        first.events().onBridge(OTHER_BOARD, first.host);
+        first.events().onServedSource?.(OTHER_BOARD, SHA);
+        first.events().onFrame?.(OTHER_BOARD, document.createElement("iframe"));
+      });
+
+      await answer(first.pickOn(OTHER_BOARD), {
+        ...element("div.b"),
+        marker: 2,
+      });
+      await settle();
+
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(selectedSelector()).toBeNull();
+      expect(openDraft()).toMatchObject({ draftId, content: WORDS });
+    });
+
     it("answers a request to select the element again with a pick in the other pane", async () => {
       const { second, draftId } = await writingOnElement(element("div.a"));
       // What a failed save leaves on the box.
