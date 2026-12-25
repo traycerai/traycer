@@ -9,6 +9,8 @@ import {
   listConfigurationConnectorInstalls,
   listConfigurationConnectorProviders,
   readConfigurationSlackService,
+  cancelSentryAdminRequest,
+  renewSentryAdminRequest,
   startConfigurationConnectorInstall,
 } from "../configuration-connectors";
 import type { GithubConnectorSummary } from "@traycer/protocol/environment/connector-installs";
@@ -571,6 +573,13 @@ const serviceSnapshot = {
   install: installSnapshot,
 } as const;
 
+async function thrownBy(operation: Promise<unknown>): Promise<unknown> {
+  return operation.then(
+    () => null,
+    (error: unknown) => error,
+  );
+}
+
 function requestPath(url: string | undefined): string {
   return new URL(url ?? "https://invalid").pathname;
 }
@@ -956,4 +965,78 @@ describe("direct connector starts", () => {
       });
     },
   );
+});
+
+describe("a new link for the Sentry admin", () => {
+  const approval = {
+    url: "https://sentry.io/settings/acme/approve/",
+    endsAt: "2026-12-19T08:30:00.000Z",
+    yours: true,
+  };
+
+  it("is asked for with one POST and returned", async () => {
+    const { cloud, requests } = cloudReturning({
+      approval: { ...approval, later: true },
+      later: true,
+    });
+
+    await expect(
+      renewSentryAdminRequest(cloud, ENVIRONMENT_ID),
+    ).resolves.toEqual(approval);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe("POST");
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/sentry/request/renew`,
+    );
+    expect(requests[0]?.body).toEqual({});
+  });
+
+  it.each([
+    [403, "forbidden"],
+    [409, "invalid"],
+    [500, "unavailable"],
+  ])("reports a %i as %s", async (status, kind) => {
+    const { cloud } = cloudAnswering(status, { code: "not_waiting" });
+
+    const failure = await thrownBy(
+      renewSentryAdminRequest(cloud, ENVIRONMENT_ID),
+    );
+
+    expect(failure).toBeInstanceOf(EnvironmentCloudError);
+    expect(failure).toMatchObject({ kind });
+  });
+});
+
+describe("cancelling the request to a Sentry admin", () => {
+  it.each([
+    [200, {}],
+    [204, null],
+  ])("sends one POST and takes a %i", async (status, body) => {
+    const { cloud, requests } = cloudAnswering(status, body);
+
+    await cancelSentryAdminRequest(cloud, ENVIRONMENT_ID);
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe("POST");
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/sentry/request/cancel`,
+    );
+    expect(requests[0]?.body).toEqual({});
+  });
+
+  it.each([
+    [403, { kind: "forbidden" }],
+    [404, { kind: "invalid", message: "Couldn't cancel. Try again." }],
+    [500, { kind: "unavailable" }],
+  ])("reports a %i and sends nothing else", async (status, expected) => {
+    const { cloud, requests } = cloudAnswering(status, {});
+
+    const failure = await thrownBy(
+      cancelSentryAdminRequest(cloud, ENVIRONMENT_ID),
+    );
+
+    expect(failure).toBeInstanceOf(EnvironmentCloudError);
+    expect(failure).toMatchObject(expected);
+    expect(requests).toHaveLength(1);
+  });
 });
