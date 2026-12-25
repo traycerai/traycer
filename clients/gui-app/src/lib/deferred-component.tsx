@@ -110,7 +110,7 @@ export function deferredComponent<Props extends object>(
   };
 
   const useLoaded = (): boolean =>
-    useSyncExternalStore(subscribe, () => state.component !== null);
+    useSyncExternalStore(subscribe, snapshot).component !== null;
 
   const Component = (props: Props): ReactNode => {
     const current = useSyncExternalStore(subscribe, snapshot);
