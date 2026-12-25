@@ -1127,7 +1127,9 @@ one's **Changes** from the version saved before it, its **Script** and its
 **Builds**, whose foot says what they cost. A version whose builds are listed
 but which the settings no longer list is there too. **Use this version** selects
 the version's newest built image and is missing on the version in use, on one
-that never built and for a viewer, who also cannot read an earlier script.
+that never built and for a viewer, who also cannot read an earlier script. It
+saves that script again as the newest version, which History then shows, unless
+the person has picked another version meanwhile.
 **Fix with an agent** is offered for the saved script whose build failed. In a
 narrow box the list and the version are two steps.
 

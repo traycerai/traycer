@@ -188,10 +188,10 @@ function SetupSettingsBody(
           failed: rebuild.isError,
         }}
         useBuild={{
-          start: useBuild.mutate,
-          pendingBuildId: useBuild.isPending
-            ? useBuild.variables.buildId
-            : null,
+          start: (build, turnOnCount) =>
+            setup.history.goBack(build, () =>
+              useBuild.mutateAsync({ buildId: build.buildId, turnOnCount }),
+            ),
           failed: useBuild.isError,
         }}
         fix={fix}

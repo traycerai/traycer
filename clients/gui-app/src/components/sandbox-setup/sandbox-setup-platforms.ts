@@ -105,10 +105,11 @@ export function setupImageStatus(
   const outcome = build === undefined ? null : setupBuildOutcome(build);
   if (outcome === "queued" || outcome === "building")
     return { kind: "building", startedAt: build?.startedAt ?? null };
+  // Also a failed rebuild of the version in use, whose older image goes on.
+  if (outcome === "failed") return { kind: "failed" };
   if (approved.versionId !== running?.versionId) {
     if (platform.builds === null) return null;
-    if (outcome === "failed" || outcome === "cancelled")
-      return { kind: outcome };
+    if (outcome === "cancelled") return { kind: "cancelled" };
     // An approval is listed a moment before its build is.
     if (outcome !== "built") return { kind: "building", startedAt: null };
   }

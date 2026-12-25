@@ -6,7 +6,6 @@ import { MarkdownEditPreview } from "@/components/markdown-edit-preview";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { SandboxSetupFix } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
-import type { UseSetupBuildInput } from "@/hooks/sandbox-setup/use-sandbox-setup-build-actions";
 import type { SandboxSetupHistoryView } from "@/hooks/sandbox-setup/use-sandbox-setup-history-view";
 import { useSandboxSetupVersion } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { SandboxSetupTabReads } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
@@ -42,8 +41,7 @@ import { SandboxSetupScriptDiff } from "./sandbox-setup-script-row";
 import { SandboxSetupWorking } from "./sandbox-setup-version-card";
 
 export interface SandboxSetupUseBuild {
-  readonly start: (input: UseSetupBuildInput) => void;
-  readonly pendingBuildId: string | null;
+  readonly start: (build: SandboxSetupBuild, turnOnCount: number) => void;
   readonly failed: boolean;
 }
 
@@ -233,8 +231,7 @@ function ShownVersion(
 ) {
   const { platform, version, view, now, useBuild } = props;
   const { goBackTo, fixable, builds } = version;
-  const going =
-    goBackTo !== null && goBackTo.buildId === useBuild.pendingBuildId;
+  const going = goBackTo !== null && goBackTo.buildId === view.goingBackTo;
   const title =
     version.at === null
       ? historyClock(null)
@@ -261,13 +258,10 @@ function ShownVersion(
             type="button"
             variant="outline"
             size="sm"
-            disabled={useBuild.pendingBuildId !== null}
+            disabled={view.goingBackTo !== null}
             aria-busy={going}
             onClick={() =>
-              useBuild.start({
-                buildId: goBackTo.buildId,
-                turnOnCount: platform.settings.setup.turnOnCount,
-              })
+              useBuild.start(goBackTo, platform.settings.setup.turnOnCount)
             }
           >
             Use this version

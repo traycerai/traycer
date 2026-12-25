@@ -511,6 +511,66 @@ describe("sandbox setup Settings boundary", () => {
     client.clear();
   });
 
+  it.each([
+    { failureKind: "script", fixOffered: true },
+    { failureKind: "platform", fixOffered: false },
+  ])(
+    "shows a failed rebuild of the version in use after a $failureKind failure, its repositories unmarked",
+    async ({ failureKind, fixOffered }) => {
+      state.fixOpenerAvailable = true;
+      state.accountResponses.set("settings", {
+        status: 200,
+        body: {
+          ...approvedSettings,
+          approved: { ...approvedSettings.approved, script: "npm ci" },
+          running: {
+            versionId,
+            approvalNumber: 3,
+            buildNumber: 4,
+            heldLock: null,
+            repositories: sandboxSetupProposalStamp.repositories,
+          },
+        },
+      });
+      state.builds = [
+        proposalBuild({
+          versionId,
+          os: "linux",
+          turnOnCount: 4,
+          state: "failed",
+          failureKind,
+        }),
+        setupBuild({
+          buildId: "in-use",
+          versionId,
+          os: "linux",
+          buildNumber: 4,
+          approvalNumber: 3,
+        }),
+      ];
+      renderSettings(queryClient());
+
+      const box = within(
+        await screen.findByRole("region", { name: "Setup script" }),
+      );
+      expect(
+        await box.findByText(/^New sandboxes still use the image from /),
+      ).toBeTruthy();
+      expect(imageStatus()).toBe("Build failed");
+      expect(box.getByRole("button", { name: "Log" })).toBeTruthy();
+      expect(
+        box.queryByRole("button", { name: "Fix with an agent" }) !== null,
+      ).toBe(fixOffered);
+      const repositories = within(
+        screen.getByRole("region", { name: "Repositories" }),
+      );
+      expect(repositories.getAllByRole("listitem")).toHaveLength(
+        sandboxSetupProposalStamp.repositories.length,
+      );
+      expect(repositories.queryByText("Build failed")).toBeNull();
+    },
+  );
+
   const currentScript = "echo current";
 
   const editedScript = "echo new version";

@@ -1,6 +1,8 @@
 import { useState } from "react";
+import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import type { SandboxSetupOs } from "@/components/sandbox-setup/sandbox-setup-account";
 import type { PlatformSetupSettings } from "@/components/sandbox-setup/sandbox-setup-platforms";
+import { useWriteSlot } from "@/hooks/use-write-slot";
 import { sandboxSetupBuildAnchor } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 
@@ -16,6 +18,29 @@ export interface SandboxSetupHistoryView {
   readonly setPart: (part: SandboxSetupHistoryPart) => void;
   /** The person went on by themselves, so a link still waiting opens nothing. */
   readonly dropLink: () => void;
+  /**
+   * Sends one "Use this version" at a time. `send` answers with the id of the
+   * version it saved, or null where nothing was sent.
+   */
+  readonly goBack: (
+    build: SandboxSetupBuild,
+    send: () => Promise<string | null>,
+  ) => void;
+  /** The build a press went back to, until the version it saved is listed. */
+  readonly goingBackTo: string | null;
+}
+
+/** When the answers on screen were read. */
+export interface SandboxSetupReadTimes {
+  readonly settings: Readonly<Record<SandboxSetupOs, number>>;
+  readonly builds: number;
+}
+
+/** The version going back to `from` saved, until History lists it. */
+interface SavedAgain {
+  readonly from: SandboxSetupBuild;
+  readonly versionId: string;
+  readonly settledAt: number;
 }
 
 /** A link to a system's newest build, until the builds were read after it. */
@@ -48,12 +73,49 @@ function useBuildLink() {
 }
 
 /**
- * What the Setup tab's History shows, moved by a link to a build.
- * `buildsReadAt` is when the builds in `platforms` were read.
+ * One "Use this version", from its press until the settings list the version it
+ * saved, which `onListed` is told of during render. A settings read that
+ * answered since without that version ends it too.
  */
+function useGoingBack(
+  platforms: readonly PlatformSetupSettings[],
+  settingsReadAt: SandboxSetupReadTimes["settings"],
+  onListed: (from: SandboxSetupBuild, versionId: string) => void,
+) {
+  const slot = useWriteSlot<string>();
+  const [savedAgain, setSavedAgain] = useState<SavedAgain | null>(null);
+  if (savedAgain !== null) {
+    const { from, versionId, settledAt } = savedAgain;
+    const listed = platforms.some(
+      ({ target, settings }) =>
+        target.os === from.os &&
+        settings.history.some((saved) => saved.versionId === versionId),
+    );
+    if (listed || settingsReadAt[from.os] > settledAt) setSavedAgain(null);
+    if (listed) onListed(from, versionId);
+  }
+  return {
+    buildId: slot.holder ?? savedAgain?.from.buildId ?? null,
+    /** False while an earlier press is still out. */
+    start: (from: SandboxSetupBuild, send: () => Promise<string | null>) => {
+      const release = slot.take(from.buildId);
+      if (release === null) return false;
+      void send()
+        .then((versionId) => {
+          if (versionId !== null)
+            setSavedAgain({ from, versionId, settledAt: Date.now() });
+        })
+        .catch(() => undefined)
+        .finally(release);
+      return true;
+    },
+  };
+}
+
+/** What the Setup tab's History shows, moved by a link to a build. */
 export function useSandboxSetupHistoryView(
   platforms: readonly PlatformSetupSettings[],
-  buildsReadAt: number,
+  readAt: SandboxSetupReadTimes,
   selectOs: (os: SandboxSetupOs) => void,
 ): SandboxSetupHistoryView {
   const [open, setOpen] = useState(false);
@@ -64,7 +126,7 @@ export function useSandboxSetupHistoryView(
     platforms.find(({ target }) => target.os === link?.os)?.builds ?? null;
   if (link !== null && linkedBuilds !== null) {
     // A list from before the link can miss the build it names.
-    const readSince = buildsReadAt > link.requestedAt;
+    const readSince = readAt.builds > link.requestedAt;
     const newest = linkedBuilds.at(0);
     if (readSince || (newest !== undefined && !link.shown)) {
       setLink(readSince ? null : { ...link, shown: true });
@@ -76,7 +138,19 @@ export function useSandboxSetupHistoryView(
       }
     }
   }
+  const goingBack = useGoingBack(
+    platforms,
+    readAt.settings,
+    (from, versionId) => {
+      // A person who has turned to another version stays there.
+      if (pickedId === from.versionId) setPickedId(versionId);
+    },
+  );
   const dropLink = () => setLink(null);
+  const pick = (versionId: string | null) => {
+    dropLink();
+    setPickedId(versionId);
+  };
   return {
     open,
     toggle: () => {
@@ -86,15 +160,16 @@ export function useSandboxSetupHistoryView(
       setPart("changes");
     },
     pickedId,
-    pick: (versionId) => {
-      dropLink();
-      setPickedId(versionId);
-    },
+    pick,
     part,
     setPart: (next) => {
       dropLink();
       setPart(next);
     },
     dropLink,
+    goBack: (build, send) => {
+      if (goingBack.start(build, send)) pick(build.versionId);
+    },
+    goingBackTo: goingBack.buildId,
   };
 }

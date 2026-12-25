@@ -262,6 +262,70 @@ function buildRows(): HTMLElement[] {
   return within(box()).getAllByRole("listitem");
 }
 
+/** B in use above the older A, which the person is about to go back to. */
+const beforeGoingBack = [saved(B, TODAY_10, me), saved(A, TODAY_9, ada)];
+/** Going back to A saved it again as C. */
+const afterGoingBack = [saved(C, TODAY_11, me), ...beforeGoingBack];
+
+async function renderOlderVersion(): Promise<QueryClient> {
+  answerSettings(beforeGoingBack, B, true);
+  state.builds = [built(B, TODAY_10), built(A, TODAY_9)];
+  state.savedVersionId = C;
+  const client = queryClient();
+  renderSettings(client);
+  await openHistory();
+  pick(TODAY_9);
+  await screen.findByRole("button", { name: "Use this version" });
+  return client;
+}
+
+function useThisVersion(): HTMLButtonElement | null {
+  return screen.queryByRole<HTMLButtonElement>("button", {
+    name: "Use this version",
+  });
+}
+
+function pressUseThisVersion(): void {
+  fireEvent.click(screen.getByRole("button", { name: "Use this version" }));
+}
+
+/** Resolves once the press's write and the reads it waits on are over. */
+function pressSettles(client: QueryClient): Promise<void> {
+  return new Promise((resolve) => {
+    const unsubscribe = client.getMutationCache().subscribe(() => {
+      if (client.isMutating() > 0) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+/**
+ * Presses twice before the first press is drawn, with the Settings reads that
+ * follow held back.
+ */
+async function pressAndHoldReads(): Promise<void> {
+  state.heldOperations.add("settings");
+  const before = state.accountCalls.length;
+  const reading = callsReach(() => state.accountCalls.length > before);
+  await act(async () => {
+    pressUseThisVersion();
+    pressUseThisVersion();
+    await reading;
+  });
+}
+
+/** Answers both systems' held reads with the list that names C. */
+async function answerHeldReads(client: QueryClient): Promise<void> {
+  const settled = pressSettles(client);
+  const { status, body } = settingsAnswer(afterGoingBack, B, true);
+  await act(async () => {
+    for (const resolve of state.heldSettingsResolvers)
+      resolve({ status, text: JSON.stringify(body) });
+    await settled;
+  });
+}
+
 installSandboxSetupHooks();
 
 beforeEach(() => {
@@ -499,6 +563,69 @@ describe("the Setup script's History", () => {
     expect(versionRow(TODAY_9).getAttribute("aria-current")).toBe("true");
     expect(use()).toBeNull();
   });
+
+  it("stays busy until the version a press saved is listed, then shows it", async () => {
+    const client = await renderOlderVersion();
+    await pressAndHoldReads();
+
+    expect(useThisVersion()?.disabled).toBe(true);
+    expect(useThisVersion()?.getAttribute("aria-busy")).toBe("true");
+    await answerHeldReads(client);
+
+    expect(state.selectedBuilds).toHaveLength(1);
+    expect(shownVersion("Today", TODAY_11)).toBeTruthy();
+    expect(versionRow(TODAY_11).getAttribute("aria-current")).toBe("true");
+    expect(versionRow(TODAY_11).textContent).toContain("Building");
+    expect(useThisVersion()).toBeNull();
+  });
+
+  it("leaves a person on the version they pick while a press is out", async () => {
+    const client = await renderOlderVersion();
+    await pressAndHoldReads();
+
+    pick(TODAY_10);
+    await answerHeldReads(client);
+
+    expect(versionRow(TODAY_11).getAttribute("aria-current")).toBe("false");
+    expect(versionRow(TODAY_10).getAttribute("aria-current")).toBe("true");
+  });
+
+  it.each([
+    {
+      outcome: "frees the button on a version that list lacks",
+      history: beforeGoingBack,
+      shownAt: TODAY_9,
+      disabled: false,
+    },
+    {
+      outcome: "shows the saved version that list names",
+      history: afterGoingBack,
+      shownAt: TODAY_11,
+      disabled: null,
+    },
+  ])(
+    "stays busy after a failed read until a later one, which $outcome",
+    async ({ history, shownAt, disabled }) => {
+      const client = await renderOlderVersion();
+      state.accountResponses.set("settings", {
+        status: 500,
+        body: { statusCode: 500 },
+      });
+      const settled = pressSettles(client);
+      pressUseThisVersion();
+      await act(() => settled);
+
+      expect(useThisVersion()?.disabled).toBe(true);
+      expect(useThisVersion()?.getAttribute("aria-busy")).toBe("true");
+
+      vi.setSystemTime(NOW + 1_000);
+      answerSettings(history, B, true);
+      await refetchAndRender(client, {});
+
+      expect(versionRow(shownAt).getAttribute("aria-current")).toBe("true");
+      expect(useThisVersion()?.disabled ?? null).toBe(disabled);
+    },
+  );
 
   it("offers a fix only for the approved version whose script failed", async () => {
     state.fixOpenerAvailable = true;

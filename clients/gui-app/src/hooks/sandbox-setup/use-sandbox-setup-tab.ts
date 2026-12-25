@@ -131,7 +131,13 @@ export function useSandboxSetupTab(
         );
   const history = useSandboxSetupHistoryView(
     platforms,
-    buildsRead.dataUpdatedAt,
+    {
+      settings: {
+        linux: linuxRead.dataUpdatedAt,
+        windows: windowsRead.dataUpdatedAt,
+      },
+      builds: buildsRead.dataUpdatedAt,
+    },
     setSelectedOs,
   );
   const linuxStale = useStaleSince(linuxRead, isSandboxSetupOn(linuxRead.data));
