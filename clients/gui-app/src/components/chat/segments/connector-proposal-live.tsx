@@ -8,7 +8,11 @@ import {
   githubChoiceMatches,
   type GithubChoice,
 } from "@/components/settings/environment/connector-selection";
-import { useCanEditProposals } from "./trigger-proposal-context";
+import {
+  useCanDismissConnect,
+  useCanEditProposals,
+  useCanWriteBesideProposals,
+} from "./trigger-proposal-context";
 import {
   useLayoutEffect,
   useMemo,
@@ -90,6 +94,7 @@ import {
 } from "./proposal-card-text";
 import type { RenderProposalRequest } from "./request-shell";
 import { ConnectorProposalApproval } from "./connector-proposal-approval";
+import type { Offer } from "./answer-offer";
 import { ConnectorProposalCard } from "./connector-proposal-card";
 import { ConnectorProposalViewer } from "./connector-proposal-viewer";
 import {
@@ -232,6 +237,17 @@ function useTranscriptPlacement(
   };
 }
 
+/** Beside somebody else's request, a "Not now" that can't be sent is left out. */
+function offersDismiss(
+  reader: ProposalReader,
+  mayDismiss: boolean,
+  dismiss: ((request: ChatConnectorProposalRequest) => void) | undefined,
+  hostCanAct: boolean,
+): boolean {
+  const canSend = dismiss !== undefined || hostCanAct;
+  return mayDismiss && (reader === "answer" || canSend);
+}
+
 /** `hostCanAct`: the session's host is reachable and has the method. */
 function proposalDismissDisabled(
   busy: boolean,
@@ -358,7 +374,28 @@ function proposalPlacement(input: {
 }
 
 /**
- * `viewer`: the person may answer the bot, but not change the environment's
+ * `answer`: the bot's request is this person's to answer. `write`: they may
+ * write in the chat, whose request is somebody else's. `read`: neither.
+ */
+type ProposalReader = "answer" | "write" | "read";
+
+function useProposalReader(
+  session: ChatTileSessionValue | null,
+): ProposalReader {
+  const answers = useCanEditProposals();
+  const writes = useCanWriteBesideProposals();
+  if (session === null) return "read";
+  if (answers) return "answer";
+  return writes ? "write" : "read";
+}
+
+/** Somebody else's card says nothing until this person's rights are known. */
+function namesOnly(reader: ProposalReader, rightsKnown: boolean): boolean {
+  return reader === "read" || (reader === "write" && !rightsKnown);
+}
+
+/**
+ * `viewer`: the person may write in the chat, but not change the environment's
  * connectors. `read-only`: the card only names the service.
  */
 type ProposalAccess = "full" | "viewer" | "read-only";
@@ -368,6 +405,19 @@ function proposalAccess(readOnly: boolean, mayChange: boolean): ProposalAccess {
   return mayChange ? "full" : "viewer";
 }
 
+/**
+ * A refresh that fails takes the card away from no teammate: it stands on the
+ * last list. The owner's card says that connecting is unavailable instead.
+ */
+function proposalEnvironments(
+  reader: ProposalReader,
+  read: UseQueryResult<EnvironmentListResponseV11, HostRpcError>,
+) {
+  return read.isSuccess || reader === "write"
+    ? read.data?.environments
+    : undefined;
+}
+
 function proposalDestination(input: {
   readonly environmentId: string | null;
   readonly environments: UseQueryResult<
@@ -375,18 +425,16 @@ function proposalDestination(input: {
     HostRpcError
   >;
   readonly view: ProposalCardView;
-  readonly proposalReadOnly: boolean;
+  readonly reader: ProposalReader;
   readonly github: boolean;
   readonly restrictPersonal: boolean;
 }) {
   const { environmentId, environments, view } = input;
-  const descriptor = environments.isSuccess
-    ? environments.data.environments.find(
-        (item) => item.environmentId === environmentId,
-      )
-    : undefined;
+  const descriptor = proposalEnvironments(input.reader, environments)?.find(
+    (item) => item.environmentId === environmentId,
+  );
   const readOnly =
-    input.proposalReadOnly ||
+    namesOnly(input.reader, descriptor !== undefined) ||
     (input.github &&
       (!descriptor ||
         personalReadOnlyOnTeamComputer(
@@ -397,7 +445,7 @@ function proposalDestination(input: {
     descriptor === undefined ||
     mayChangeConfiguration(configurationRoleOf(descriptor));
   // The verdict needs the list, which is read again after a token refresh.
-  const settled = input.proposalReadOnly || !environments.isLoading;
+  const settled = input.reader === "read" || !environments.isLoading;
   const environmentLabel = descriptor?.label;
   const access = proposalAccess(readOnly, mayChange);
   const missingLabel =
@@ -500,6 +548,18 @@ function proposalWaitsFor(input: ProposalWait): "admin" | "teammate" | null {
 /** The card waits, so its own Connect and "Not now" are away. */
 function proposalWaiting(input: ProposalWait): boolean {
   return input.active || proposalWaitsFor(input) !== null;
+}
+
+/** Whether the card has a Connect: until its reads are in, it may. */
+function connectOffer(
+  view: ProposalCardView,
+  environment: ProposalEnvironmentRead,
+  services: ProposalServicesRead,
+): Offer {
+  if (view.kind === "connect") return "ready";
+  return environment.kind === "pending" || services.kind === "pending"
+    ? "waiting"
+    : "gone";
 }
 
 /** What stands under the card's title. */
@@ -617,9 +677,8 @@ function showsRepositoryCard(
 function useRepositoryReread(input: {
   readonly repository: ProposedRepository | undefined;
   readonly view: ProposalCardView;
-  /** The person may not act on the chat's proposals. */
-  readonly proposalReadOnly: boolean;
-  /** Nor, with that, change the environment's connectors. */
+  readonly reader: ProposalReader;
+  /** The person may not change the environment's connectors here. */
   readonly readOnly: boolean;
   readonly environmentId: string | null;
   readonly placement: Pick<HostPlacement, "failed" | "retry">;
@@ -632,7 +691,7 @@ function useRepositoryReread(input: {
   const queryClient = useQueryClient();
   const viewerId = useCloudChatViewerId();
   const shown =
-    !input.proposalReadOnly &&
+    input.reader === "answer" &&
     view.kind !== "hidden" &&
     showsRepositoryCard(input.repository, readOnly, view);
   const unread = placement.failed || environments.isError;
@@ -660,11 +719,18 @@ function renderRepositoryProposal(input: {
   readonly services: ProposalServicesRead;
   readonly renderedRead: ConnectorServicesRenderedContinuation | null;
   readonly waiting: boolean;
+  readonly connectOffer: Offer;
+  /** The connector list's first read is over, however it ended. */
+  readonly listAnswered: boolean;
   readonly dismissDisabled: boolean;
   readonly onDismiss: () => void;
   readonly tellReached: TellReached | null;
 }): ReactNode {
   const { repository } = input;
+  // The first read may still make this the card that connects GitHub, whose
+  // Connect lands where "Not now" stands here. A list that keeps failing is
+  // read again and again, and must not hold the button each time.
+  const undecided = input.connectOffer === "waiting" && !input.listAnswered;
   const row =
     input.services.kind === "success"
       ? input.services.connectors.find(
@@ -688,7 +754,10 @@ function renderRepositoryProposal(input: {
       dismiss={
         input.readOnly
           ? null
-          : { disabled: input.dismissDisabled, onDismiss: input.onDismiss }
+          : {
+              disabled: input.dismissDisabled || undecided,
+              onDismiss: input.onDismiss,
+            }
       }
       tellReached={input.tellReached}
     />
@@ -696,6 +765,8 @@ function renderRepositoryProposal(input: {
 }
 
 function proposalActions(input: {
+  readonly reader: ProposalReader;
+  readonly mayDismiss: boolean;
   readonly locked: boolean;
   readonly dismissPending: boolean;
   readonly connecting: boolean;
@@ -711,19 +782,23 @@ function proposalActions(input: {
 }) {
   const busy = input.locked || input.dismissPending || input.connecting;
   return {
-    dismissDisabled: proposalDismissDisabled(
-      busy,
-      input.session,
-      input.dismiss,
-      input.hostCanAct,
-    ),
+    dismissDisabled:
+      !input.mayDismiss ||
+      proposalDismissDisabled(
+        busy,
+        input.session,
+        input.dismiss,
+        input.hostCanAct,
+      ),
     // Not its own wait for the host: that would end the tries that follow.
-    addDisabled: proposalDismissDisabled(
-      input.locked,
-      input.session,
-      input.dismiss,
-      input.hostCanAdd,
-    ),
+    addDisabled:
+      input.reader !== "answer" ||
+      proposalDismissDisabled(
+        input.locked,
+        input.session,
+        input.dismiss,
+        input.hostCanAdd,
+      ),
     connectDisabled: proposalConnectDisabled(
       busy || input.active || !input.environmentLabel,
       input.view,
@@ -827,7 +902,8 @@ function LiveCard(
   props: ProposalProps & { readonly restrictPersonal: boolean },
 ) {
   const session = useChatTileSession();
-  const proposalReadOnly = !useCanEditProposals() || session === null;
+  const reader = useProposalReader(session);
+  const mayDismiss = useCanDismissConnect();
   const binding = useHostBinding();
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
@@ -873,7 +949,7 @@ function LiveCard(
       environmentId,
       environments,
       view,
-      proposalReadOnly,
+      reader,
       github: props.catalogueId === "github",
       restrictPersonal: props.restrictPersonal,
     });
@@ -882,7 +958,7 @@ function LiveCard(
   useRepositoryReread({
     repository: props.repository,
     view,
-    proposalReadOnly,
+    reader,
     readOnly: locked,
     environmentId,
     placement,
@@ -951,6 +1027,8 @@ function LiveCard(
     locked,
   });
   const { dismissDisabled, addDisabled, connectDisabled } = proposalActions({
+    reader,
+    mayDismiss,
     locked,
     dismissPending,
     connecting,
@@ -1047,16 +1125,20 @@ function LiveCard(
       : null;
   }
   const { repository, renderRequest } = props;
+  const offer = connectOffer(view, environment, services);
   if (showsRepositoryCard(repository, locked, view)) {
     return renderRepositoryProposal({
       blockId,
       repository,
       renderRequest,
-      readOnly: locked,
+      // To a teammate it is the title alone: the request isn't theirs.
+      readOnly: locked || reader !== "answer",
       environmentId,
       services,
       renderedRead,
       waiting: presentation.active,
+      connectOffer: offer,
+      listAnswered: connectorServices.isFetchedAfterMount,
       dismissDisabled,
       onDismiss,
       tellReached,
@@ -1097,7 +1179,8 @@ function LiveCard(
       waiting={proposalWaiting(wait)}
       connected={presentation.connected}
       dismissed={false}
-      showConnect={view.kind === "connect"}
+      connectOffer={offer}
+      showDismiss={offersDismiss(reader, mayDismiss, props.dismiss, hostCanAct)}
       reconnect={view.kind === "connect" ? view.reconnect : false}
       connectDisabled={connectDisabled}
       dismissDisabled={dismissDisabled}

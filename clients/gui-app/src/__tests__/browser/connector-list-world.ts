@@ -150,6 +150,7 @@ export class ConnectorListWorld {
   private readonly removed = new Set<number>();
   private readonly bots = new Map<string, number>();
   private readonly answers = new Map<string, AttemptAnswer>();
+  private onCode: (() => void) | null = null;
   /** Each attempt's provider, and what its status read answers once it ended. */
   private readonly attempts = new Map<string, string>();
   private readonly ended = new Map<string, Readonly<Record<string, unknown>>>();
@@ -245,6 +246,10 @@ export class ConnectorListWorld {
     this.change("sentry", { reason: SENTRY_APPROVAL_ENDED });
   }
 
+  receivesEvents(id: string): boolean {
+    return this.service(id).events === "connected";
+  }
+
   change(id: string, change: Partial<ServiceState>): void {
     Object.assign(this.service(id), change);
   }
@@ -266,6 +271,15 @@ export class ConnectorListWorld {
   finish(id: string, account: string, bots: number): void {
     this.connect(id, account, bots);
     this.end(id);
+  }
+
+  /** Takes any typed return code, which ends the attempt as `finish` does. */
+  takeCodes(id: string, account: string, bots: number): void {
+    this.answer("preview", {
+      kind: "result",
+      result: { kind: "preview", workspaceLabel: account },
+    });
+    this.onCode = () => this.finish(id, account, bots);
   }
 
   /** An attempt that an earlier opening of the page began. */
@@ -940,7 +954,7 @@ export class ConnectorListWorld {
       return unanswered(answer);
     if (operation === "relaunch") this.phase += 1;
     const result =
-      (operation === "status" ? this.ended.get(attemptId) : undefined) ??
+      this.endOf(operation, attemptId) ??
       answer?.result ??
       this.usualResult(operation, this.attempts.get(attemptId) ?? "mcp");
     this.follow(result, this.attempts.get(attemptId));
@@ -950,6 +964,15 @@ export class ConnectorListWorld {
       expiresAtMs: Date.now() + HOUR,
       result,
     });
+  }
+
+  private endOf(
+    operation: string,
+    attemptId: string,
+  ): Readonly<Record<string, unknown>> | undefined {
+    if (operation === "redeem") this.onCode?.();
+    else if (operation !== "status") return undefined;
+    return this.ended.get(attemptId);
   }
 
   /** Once Sentry's admin has to approve, the list's reads say so. */

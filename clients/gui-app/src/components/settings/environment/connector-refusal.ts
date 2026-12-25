@@ -58,10 +58,7 @@ const connectRefusals = new Map([
   ["connector_authority_changed", CONNECT_PERMISSION_REQUIRED],
   ["environment_action_forbidden", CONNECT_PERMISSION_REQUIRED],
   ["forbidden", CONNECT_PERMISSION_REQUIRED],
-  [
-    "environment_not_found",
-    "This environment is unavailable to you. Open an environment you can access and try again.",
-  ],
+  ["environment_not_found", "This environment is unavailable to you."],
   [
     "connector_install_changed",
     "This connection changed during setup. Return to Connectors and start again.",

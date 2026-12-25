@@ -817,6 +817,49 @@ describe("botConnectorSettingsViaHttp failures", () => {
     },
   );
 
+  it.each<{
+    readonly op: "bindings.create" | "bindings.update";
+    readonly code: string;
+    readonly expected: string;
+  }>([
+    {
+      op: "bindings.create",
+      code: "CONNECTOR_BINDING_DUPLICATE",
+      expected: "duplicate",
+    },
+    {
+      op: "bindings.update",
+      code: "CONNECTOR_BINDING_DUPLICATE",
+      expected: "duplicate",
+    },
+    {
+      op: "bindings.create",
+      code: "CONNECTOR_BINDING_CONFLICT",
+      expected: "unavailable",
+    },
+  ])("reads a 409 $code of $op as $expected", async ({ op, ...rest }) => {
+    const { transport } = transportAnswering(json(409, { code: rest.code }));
+
+    expect(await call(transport, { op, binding: BINDING_WRITE })).toEqual({
+      kind: rest.expected,
+    });
+  });
+
+  it.each([
+    { status: 400, code: "INVALID_REQUEST", expected: "not_found" },
+    { status: 400, code: "VALIDATION_FAILED", expected: "unavailable" },
+    { status: 500, code: "INVALID_REQUEST", expected: "unavailable" },
+  ])(
+    "reads a $status $code of the webhooks' list as $expected",
+    async ({ status, code, expected }) => {
+      const { transport } = transportAnswering(json(status, { code }));
+
+      expect(await call(transport, { op: "webhooks.list", bot: BOT })).toEqual({
+        kind: expected,
+      });
+    },
+  );
+
   it("reads a 409 CONNECTOR_NOT_CONNECTED as an install that is gone", async () => {
     const { transport } = transportAnswering(
       json(409, { code: "CONNECTOR_NOT_CONNECTED" }),

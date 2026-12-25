@@ -9,12 +9,21 @@ import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
 import {
+  BotWindowPlaceContext,
+  type BotWindowPlace,
+} from "@/components/task-bots/bot-window-place";
+import {
   closeBotSettings,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { ShowBotTaskContext } from "@/components/task-bots/bot-settings-leave";
 import { useUsageBotStatus } from "@/components/task-bots/use-usage-bot-status";
+import { PortalConcealmentProvider } from "@/components/ui/portal-concealment-context";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
+import {
+  useSettingsPresence,
+  type SettingsPresence,
+} from "@/hooks/settings/use-settings-presence";
 import { closeSystemOverlay } from "@/lib/settings-navigation";
 import { activateTabIntent, openEpicTabIntent } from "@/lib/tab-navigation";
 import { HeldTaskSession } from "./held-task-session";
@@ -28,7 +37,17 @@ interface HeldBot {
   readonly opening: number;
 }
 
-/** Draws the bot that was opened over this Settings page. */
+const OVER_SETTINGS: Record<SettingsPresence, BotWindowPlace> = {
+  shown: { over: "settings", closed: false, behind: false },
+  behind: { over: "settings", closed: false, behind: true },
+  closed: { over: "settings", closed: true, behind: false },
+};
+
+/**
+ * Draws the bot that was opened over Settings. Beside the app and not in
+ * Settings, which can be drawn anew or close: what the person has typed in the
+ * bot's window must outlive that.
+ */
 export function BotOverSettings(): ReactNode {
   const target = useBotSettingsDialogStore((state) => state.target);
   if (target?.holderId === undefined || target.botOwnerKey === undefined)
@@ -44,6 +63,7 @@ export function BotOverSettings(): ReactNode {
 
 function OpenedBot({ bot }: { readonly bot: HeldBot }): ReactNode {
   const { taskId, holderId, opening } = bot;
+  const settings = useSettingsPresence();
   const navigate = useNavigate();
   // The app behind Settings can be on any page, and a phone is on Settings' own.
   const showTask = (): void => {
@@ -59,23 +79,31 @@ function OpenedBot({ bot }: { readonly bot: HeldBot }): ReactNode {
     drawn.current = true;
     return () => {
       drawn.current = false;
-      // The bot closes with its Settings page. Strict Mode's replay draws it
-      // again before this runs.
+      // Strict Mode's replay draws it again before this runs.
       queueMicrotask(() => {
         if (!drawn.current) closeOpening(opening);
       });
     };
   }, [opening]);
+  const closed = settings === "closed";
   return (
-    <ShowBotTaskContext value={showTask}>
-      <HeldTaskSession taskId={taskId} holderId={holderId}>
-        <BotOnceReady bot={bot} />
-      </HeldTaskSession>
-    </ShowBotTaskContext>
+    <PortalConcealmentProvider value={settings === "behind"}>
+      <BotWindowPlaceContext value={OVER_SETTINGS[settings]}>
+        <ShowBotTaskContext value={showTask}>
+          <HeldTaskSession taskId={taskId} holderId={holderId}>
+            <BotOnceReady bot={bot} settingsClosed={closed} />
+          </HeldTaskSession>
+        </ShowBotTaskContext>
+      </BotWindowPlaceContext>
+    </PortalConcealmentProvider>
   );
 }
 
-function BotOnceReady({ bot }: { readonly bot: HeldBot }): ReactNode {
+function BotOnceReady(props: {
+  readonly bot: HeldBot;
+  readonly settingsClosed: boolean;
+}): ReactNode {
+  const { bot } = props;
   const status = useUsageBotStatus(bot);
   const { opening } = bot;
   // Once drawn, the window itself says what becomes of the bot.
@@ -91,6 +119,11 @@ function BotOnceReady({ bot }: { readonly bot: HeldBot }): ReactNode {
     toast("Couldn't open this bot");
     closeOpening(opening);
   }, [failed, opening]);
+  // Once drawn, the window asks about what it holds before it closes.
+  const unwanted = props.settingsClosed && !ready;
+  useEffect(() => {
+    if (unwanted) closeOpening(opening);
+  }, [unwanted, opening]);
   return ready ? <BotSettingsDialogMount epicId={bot.taskId} /> : null;
 }
 

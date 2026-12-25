@@ -18,6 +18,8 @@ export type TriggerChoice = { readonly value: string; readonly label: string };
 /** A filter whose choices never change. All of them ticked is no filter. */
 export type FixedChoices = {
   readonly source: "fixed";
+  /** The events it filters. */
+  readonly events: readonly string[];
   readonly all: string;
   readonly items: readonly TriggerChoice[];
 };
@@ -25,6 +27,8 @@ export type FixedChoices = {
 /** A filter whose choices the service lists, read under `scopeKind`. */
 export type ListedChoices = {
   readonly source: "listed";
+  /** The events it filters. */
+  readonly events: readonly string[];
   readonly scopeKind: string;
   /** The row that is no filter. */
   readonly any: string;
@@ -84,6 +88,7 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
       choices: {
         levels: {
           source: "fixed",
+          events: ["issue.created", "issue.regressed"],
           all: "All levels",
           items: [
             { value: "fatal", label: "Fatal" },
@@ -95,6 +100,7 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
         },
         rules: {
           source: "listed",
+          events: ["alert.triggered"],
           scopeKind: "alert",
           any: "Any rule",
           plural: "rules",
@@ -171,9 +177,11 @@ export function allPlacesLabel(descriptor: ConnectorBindingSchema): string {
 }
 
 export function triggerServiceForm(
-  provider: ConnectorProviderId,
+  provider: ConnectorProviderId | null,
 ): TriggerServiceForm {
-  return SERVICE_FORMS[provider] ?? PLAIN_FORM;
+  return (
+    (provider === null ? undefined : SERVICE_FORMS[provider]) ?? PLAIN_FORM
+  );
 }
 
 /**
@@ -201,10 +209,14 @@ export function withKnownChoices(
 type TriggerScalar = string | number | boolean | null;
 
 function knownValue(
-  { items }: FixedChoices,
+  choices: FixedChoices,
   value: TriggerScalar,
 ): TriggerScalar {
-  if (typeof value !== "string") return value;
-  const typed = value.trim().toLowerCase();
-  return items.find((item) => item.value === typed)?.value ?? value;
+  return typeof value === "string" ? knownChoice(choices, value) : value;
+}
+
+/** The value of the choice a typed entry means, or the entry as it is. */
+export function knownChoice({ items }: FixedChoices, entry: string): string {
+  const typed = entry.trim().toLowerCase();
+  return items.find((item) => item.value === typed)?.value ?? entry;
 }

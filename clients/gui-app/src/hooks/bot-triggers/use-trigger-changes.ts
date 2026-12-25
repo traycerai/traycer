@@ -1,4 +1,3 @@
-import { useState } from "react";
 import {
   useQueryClient,
   type Mutation,
@@ -29,6 +28,7 @@ import {
 } from "@/hooks/bot-triggers/bindings-cache";
 import { botBindingsQueryOptions } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
+import { createWindowKept } from "@/components/task-bots/window-kept";
 import { botConnectorMutationKeys } from "@/lib/query-keys";
 
 /** One press on what a bot listens to, sent as it is made. */
@@ -66,6 +66,8 @@ export interface TriggerChanges {
   readonly failed: ReadonlySet<string>;
 }
 
+const useKeptFailed = createWindowKept<ReadonlySet<string>>(new Set());
+
 /**
  * Changes a bot's triggers one press at a time. An answer goes into the bot's
  * bindings read, so every place that draws a trigger shows the same.
@@ -77,7 +79,7 @@ export function useTriggerChanges(bot: ConnectorBotKey): TriggerChanges {
   const pending = new Set(
     useMutationStateOf({ mutationKey, status: "pending" }, changedIds).flat(),
   );
-  const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
+  const [failed, setFailed] = useKeptFailed();
   return {
     pending,
     failed,

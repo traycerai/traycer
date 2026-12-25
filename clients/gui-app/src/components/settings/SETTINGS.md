@@ -2204,7 +2204,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       alias would redirect).
   - **Agents** (anchor `general-agents`, `data-testid="settings-general-agents"`):
     Prevent sleep while running, When you quit Traycer, Worktree branch prefix,
-    Agent feedback and Archive idle agents automatically. These were four groups of one setting each (Running
+    Agent feedback, Archive idle agents automatically, Ask before archiving a
+    bot and Ask before deleting a bot. The first five were four groups of one setting each (Running
     agents, When you quit Traycer, Worktrees, Experimental), which drew four
     headings and four borders around four settings. The rule now is the one
     under "Page shapes": a group holds at least two rows. Each row gates
@@ -2317,6 +2318,10 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       its in-flight save. The client never schedules archiving: the
       host's sweep does, and a task nothing holds open is swept when a host
       next opens it, which is why the copy makes no wall-clock promise.
+    - **Ask before archiving a bot** and **Ask before deleting a bot**
+      (`ask-before-bot-leaves-row.tsx`, store `bot-rules-list-store.ts`): the
+      way back from "Don't ask again" in those two windows. On by default, and
+      kept for each person on this device.
   - **Danger Zone** (`DangerZoneSection`, `SettingsGroup` with `tone:
 "danger"`, `data-testid="settings-danger-zone"`, kept last): **Local app state
     only** (reset tabs/layout/drafts/settings/view prefs + reload) - the one

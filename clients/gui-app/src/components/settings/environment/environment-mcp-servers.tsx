@@ -106,7 +106,6 @@ import {
   useConfigurationIsPersonal,
   useConfigurationSource,
 } from "./configuration-source";
-import { BotOverSettings } from "./bot-over-settings";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { StoppingBots } from "./connector-bots";
@@ -231,15 +230,7 @@ export function EnvironmentMcpServersPage(props: {
     />
   );
   if (props.visit !== undefined) return page;
-  return (
-    <>
-      <NewBotWindowHost>{page}</NewBotWindowHost>
-      {/* Beside the list, which is drawn anew when the sign-in is renewed: what
-          the person has typed in a bot's window must outlive that. A page the
-          window opens itself is a visit. */}
-      <BotOverSettings />
-    </>
-  );
+  return <NewBotWindowHost>{page}</NewBotWindowHost>;
 }
 
 /** An owner on GitHub has a request, and nobody here can take it further. */
@@ -2004,7 +1995,10 @@ function ConnectorVisitStep(props: {
   // press. Whatever stops that first start leaves the rest to the button.
   const startVisit = useEffectEvent(() => {
     if (!visit.claimStart()) return;
-    if (state.active || state.continueDisabled || awaitingApproval) return;
+    if (state.active || state.continueDisabled) return;
+    // An approval that is given is taken up by the service's own page.
+    const approved = connectorApprovalWait(service)?.phase === "approved";
+    if (awaitingApproval && !approved) return;
     press();
   });
   useEffect(() => {

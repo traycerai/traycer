@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import type {
@@ -326,6 +326,10 @@ export function renderLive(props: {
   readonly catalogueId?: string;
   readonly repository?: ProposedRepository;
   readonly canEdit?: boolean;
+  /** Whether the chat takes messages; what the person may edit unless given. */
+  readonly canWrite?: boolean;
+  /** Whether "Not now" is theirs; what the person may edit unless given. */
+  readonly canDismissConnect?: boolean;
   readonly viewer?: boolean;
   readonly hasSession?: boolean;
   readonly focusedSegment?: ToolSegment;
@@ -417,6 +421,8 @@ export function renderLive(props: {
             bot={null}
             hostId={HOST_ID}
             canEdit={shown.canEdit}
+            canWrite={props.canWrite ?? shown.canEdit}
+            canDismissConnect={props.canDismissConnect ?? shown.canEdit}
           >
             <ChatViewerContext value={shown.viewer}>
               <ChatTileSessionContext value={chatSession}>
@@ -740,6 +746,25 @@ export function holdConnect(environmentId: string): HeldConnect {
       return admitted;
     },
   };
+}
+
+/** The card's Connect, once it can be pressed: until its reads are in it waits. */
+export function pressableConnect(): Promise<HTMLButtonElement> {
+  return waitFor(() => {
+    const button = screen.getByRole<HTMLButtonElement>("button", {
+      name: /^Connect/,
+    });
+    expect(button.disabled).toBe(false);
+    return button;
+  });
+}
+
+/** While a read is out the card has its Connect, and nobody can press it. */
+export function expectConnectWaits(): void {
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: /^Connect/ })
+      .disabled,
+  ).toBe(true);
 }
 
 export function expectNoUrlOrReason(): void {

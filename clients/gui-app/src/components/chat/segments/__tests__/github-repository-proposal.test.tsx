@@ -1,6 +1,7 @@
 import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   CHAT_ID,
+  deferred,
   ENVIRONMENT_ID,
   EPIC_ID,
   HOST_ID,
@@ -22,7 +23,10 @@ import {
 } from "@/components/chat/segments/__tests__/connector-proposal-live-test-support";
 import { teamViewerDirectory } from "@/components/chat/segments/__tests__/connector-proposal-live-wire-test-support";
 import type { ProposedRepository } from "@/components/chat/segments/github-repository-proposal";
-import type { UnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
+import {
+  registerUnifiedConnectorConnect,
+  type UnifiedConnectorConnect,
+} from "@/components/chat/segments/connector-proposal-connect";
 import { githubAccount } from "@/components/settings/environment/__tests__/environment-connectors-support";
 import {
   installOwnEnvironmentTransport,
@@ -45,6 +49,7 @@ import type {
   ChatConnectorProposalResponse,
 } from "@traycer/protocol/host/chat/connector-proposal";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
 import {
   act,
   fireEvent,
@@ -224,6 +229,8 @@ describe("GitHub repository proposal card", () => {
       directory: proposalDirectory,
       accounts: [ACME_ACCOUNT],
       canEdit: true,
+      canWrite: true,
+      canDismissConnect: false,
       viewer: true,
     },
     {
@@ -231,6 +238,17 @@ describe("GitHub repository proposal card", () => {
       directory: proposalDirectory,
       accounts: [ACME_ACCOUNT],
       canEdit: false,
+      canWrite: false,
+      canDismissConnect: false,
+      viewer: false,
+    },
+    {
+      name: "a teammate who may write in the chat",
+      directory: proposalDirectory,
+      accounts: [ACME_ACCOUNT],
+      canEdit: false,
+      canWrite: true,
+      canDismissConnect: false,
       viewer: false,
     },
     {
@@ -238,6 +256,8 @@ describe("GitHub repository proposal card", () => {
       directory: teamViewerDirectory,
       accounts: [ACME_ACCOUNT],
       canEdit: true,
+      canWrite: true,
+      canDismissConnect: true,
       viewer: false,
     },
     {
@@ -245,6 +265,17 @@ describe("GitHub repository proposal card", () => {
       directory: teamViewerDirectory,
       accounts: [],
       canEdit: true,
+      canWrite: true,
+      canDismissConnect: true,
+      viewer: false,
+    },
+    {
+      name: "a teammate who may dismiss a Connect card",
+      directory: proposalDirectory,
+      accounts: [ACME_ACCOUNT],
+      canEdit: false,
+      canWrite: true,
+      canDismissConnect: true,
       viewer: false,
     },
   ])(
@@ -261,6 +292,8 @@ describe("GitHub repository proposal card", () => {
         catalogueId: "github",
         repository: ASKED_REPOSITORY,
         canEdit: access.canEdit,
+        canWrite: access.canWrite,
+        canDismissConnect: access.canDismissConnect,
         viewer: access.viewer,
       });
 
@@ -281,6 +314,61 @@ describe("GitHub repository proposal card", () => {
     },
   );
 
+  it("gives a teammate who may write in the chat the plain Connect card while no account is connected", async () => {
+    harness.servicesRoute = () => githubServices([]);
+    installReachTransport(proposalDirectory, () =>
+      jsonResponse(200, { reached: true }),
+    );
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: vi.fn<UnifiedConnectorConnect>(),
+      dismiss: vi.fn(),
+      catalogueId: "github",
+      repository: ASKED_REPOSITORY,
+      canEdit: false,
+      canWrite: true,
+    });
+
+    expect(
+      await screen.findByText(markedLine("Connect GitHub to Personal")),
+    ).toBeTruthy();
+    const connect = screen.getByRole("button", { name: "Connect" });
+    await waitFor(() => expect(connect).toHaveProperty("disabled", false));
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+  });
+
+  it("sends the dismissal once for a teammate who may press Not now on that Connect card", async () => {
+    harness.servicesRoute = () => githubServices([]);
+    installReachTransport(proposalDirectory, () =>
+      jsonResponse(200, { reached: true }),
+    );
+    const dismiss = vi.fn<(request: ChatConnectorProposalRequest) => void>();
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: vi.fn<UnifiedConnectorConnect>(),
+      dismiss,
+      catalogueId: "github",
+      repository: ASKED_REPOSITORY,
+      canEdit: false,
+      canWrite: true,
+      canDismissConnect: true,
+    });
+
+    expect(
+      await screen.findByText(markedLine("Connect GitHub to Personal")),
+    ).toBeTruthy();
+    const connect = screen.getByRole("button", { name: "Connect" });
+    await waitFor(() => expect(connect).toHaveProperty("disabled", false));
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+
+    expect(dismiss).toHaveBeenCalledExactlyOnceWith({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      blockId: "block-1",
+      action: "dismiss",
+    });
+  });
+
   it("shows the title and Not now without asking reach when the connector list cannot be read", async () => {
     harness.servicesRoute = () => jsonResponse(503, { code: "server_error" });
     const reachCalls = installReachTransport(proposalDirectory, () =>
@@ -300,13 +388,68 @@ describe("GitHub repository proposal card", () => {
       expect(harness.servicesCalls).toContain(ENVIRONMENT_ID),
     );
     await waitFor(() => expect(live.queryClient.isFetching()).toBe(0));
-    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Not now" })).toHaveProperty(
+      "disabled",
+      false,
+    );
     expect(
       screen.queryByRole("button", { name: "Change repositories" }),
     ).toBeNull();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expect(screen.queryByText("GitHub")).toBeNull();
     expect(reachCalls).toEqual([]);
+
+    // Read again, as a list that keeps failing is: only the first read holds it.
+    const again = deferred<Response>();
+    harness.servicesRoute = () => again.promise;
+    const reads = harness.servicesCalls.length;
+    act(() => {
+      void live.queryClient.invalidateQueries({ queryKey: scopeKey() });
+    });
+    await waitFor(() =>
+      expect(harness.servicesCalls.length).toBeGreaterThan(reads),
+    );
+    const notNow = screen.getByRole("button", { name: "Not now" });
+    expect(notNow).toHaveProperty("disabled", false);
+    fireEvent.click(notNow);
+    expect(dismiss).toHaveBeenCalledExactlyOnceWith({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      blockId: "block-1",
+      action: "dismiss",
+    });
+  });
+
+  it("holds Not now again while the list is first read after a renewed sign-in", async () => {
+    if (harness.runtime === null) {
+      throw new Error("auth runtime was not started");
+    }
+    const connected = () => githubServices([ACME_ACCOUNT]);
+    harness.servicesRoute = connected;
+    installReachTransport(proposalDirectory, () =>
+      jsonResponse(200, { reached: false }),
+    );
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: vi.fn<UnifiedConnectorConnect>(),
+      dismiss: vi.fn(),
+      catalogueId: "github",
+      repository: ASKED_REPOSITORY,
+    });
+    await screen.findByRole("button", { name: "Change repositories" });
+    const notNow = () => screen.getByRole("button", { name: "Not now" });
+    await waitFor(() => expect(notNow()).toHaveProperty("disabled", false));
+
+    const renewed = deferred<void>();
+    harness.servicesRoute = () => renewed.promise.then(connected);
+    const signedIn = harness.runtime;
+    await act(async () => {
+      await signInOwnEnvironmentAs(signedIn, VIEWER_ID, "user-1-rotated-token");
+    });
+    await waitFor(() => expect(notNow()).toHaveProperty("disabled", true));
+
+    renewed.resolve();
+    await waitFor(() => expect(notNow()).toHaveProperty("disabled", false));
   });
 
   it("asks again on every return to the app, without 'Change repositories' pressed, and stays open until GitHub reaches the repository", async () => {
@@ -846,14 +989,53 @@ describe("GitHub repository proposal card", () => {
   });
 
   describe("in a bot's conversation", () => {
-    function renderBotRepositoryProposal(
-      repository: ProposedRepository,
-      dismissed: boolean,
-    ): LiveRender {
-      harness.servicesRoute = () =>
-        githubServices([
-          githubAccount(1, { accountLogin: "acme", manageUrl: MANAGE_URL }),
-        ]);
+    /** The window's computer, and the chat's, which takes the card's presses. */
+    function botBinding(proposals: ChatConnectorProposalRequest[]) {
+      if (harness.runtime === null) {
+        throw new Error("auth runtime was not started");
+      }
+      const built = buildEnvironmentClient({
+        hostId: WINDOW_HOST,
+        handlers: {
+          "environment.status": () =>
+            environmentStatusFixture({ principal: { kind: "personal" } }),
+          "chat.connectorProposal": (params) => {
+            proposals.push(params);
+            return {
+              kind: "proposal",
+              proposal: {
+                catalogueId: "github",
+                reason: "Read billing.",
+                dismissed: true,
+                repository: ASKED_REPOSITORY,
+              },
+            };
+          },
+        },
+      });
+      built.hosts.set(HOST_ID, hostEntryFixture(HOST_ID));
+      recordNegotiatedHostMethods(WINDOW_HOST, [
+        "environment.status",
+        "chat.connectorProposal",
+      ]);
+      recordNegotiatedHostMethods(HOST_ID, ["chat.connectorProposal"]);
+      return {
+        ...harness.runtime.binding,
+        hostClient: built.spine,
+        hostId: WINDOW_HOST,
+      };
+    }
+
+    function renderBotRepositoryProposal(input: {
+      readonly repository: ProposedRepository;
+      readonly dismissed: boolean;
+      readonly accounts: Promise<readonly GithubConnectorAccount[]>;
+      readonly proposals: ChatConnectorProposalRequest[];
+      /** Whether GitHub already reaches the repository. */
+      readonly reached: boolean;
+    }): LiveRender {
+      const { repository, dismissed, accounts, proposals, reached } = input;
+      harness.servicesRoute = () => accounts.then(githubServices);
       harness.transport?.restore();
       harness.transport = installOwnEnvironmentTransport(
         (request) => {
@@ -863,7 +1045,7 @@ describe("GitHub repository proposal card", () => {
             request.method === "GET" &&
             request.url.pathname.endsWith(REACH_PATH_SUFFIX)
           ) {
-            return jsonResponse(200, { reached: true });
+            return jsonResponse(200, { reached });
           }
           if (
             request.url.pathname.endsWith("/hosts") &&
@@ -893,13 +1075,7 @@ describe("GitHub repository proposal card", () => {
         dismiss: undefined,
         transcriptHostId: WINDOW_HOST,
         focusedSegment: focusedRepositorySegment(repository, dismissed),
-        binding: placementBinding(
-          {
-            "environment.status": () =>
-              environmentStatusFixture({ principal: { kind: "personal" } }),
-          },
-          ["environment.status", "chat.connectorProposal"],
-        ),
+        binding: botBinding(proposals),
       });
     }
 
@@ -925,7 +1101,15 @@ describe("GitHub repository proposal card", () => {
     ])(
       "shows $verdict with the repository title on the closed row for $label",
       async ({ repository, dismissed, verdict }) => {
-        renderBotRepositoryProposal(repository, dismissed);
+        renderBotRepositoryProposal({
+          repository,
+          dismissed,
+          accounts: Promise.resolve([
+            githubAccount(1, { accountLogin: "acme", manageUrl: MANAGE_URL }),
+          ]),
+          proposals: [],
+          reached: true,
+        });
 
         const verdictNode = await screen.findByText(verdict);
         const card = verdictNode.closest<HTMLElement>(
@@ -939,5 +1123,61 @@ describe("GitHub repository proposal card", () => {
         expect(toggle.textContent).toContain("Add billing to acme");
       },
     );
+
+    /** The open card while GitHub's row is still being read: "Not now" waits. */
+    async function renderWhileReading() {
+      registerUnifiedConnectorConnect(() => Promise.resolve());
+      const read = deferred<readonly GithubConnectorAccount[]>();
+      const proposals: ChatConnectorProposalRequest[] = [];
+      const live = renderBotRepositoryProposal({
+        repository: ASKED_REPOSITORY,
+        dismissed: false,
+        accounts: read.promise,
+        proposals,
+        reached: false,
+      });
+      const notNow = await screen.findByRole("button", { name: "Not now" });
+      await waitFor(() => expect(harness.servicesCalls).not.toHaveLength(0));
+      expect(notNow).toHaveProperty("disabled", true);
+      fireEvent.click(notNow);
+      expect(live.queryClient.getMutationCache().getAll()).toHaveLength(0);
+      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+      return { live, proposals, release: read.resolve };
+    }
+
+    it("holds Not now while GitHub is read, then offers it beside Connect when no account is connected", async () => {
+      const { release } = await renderWhileReading();
+
+      release([]);
+
+      const connect = await screen.findByRole("button", { name: "Connect" });
+      await waitFor(() => expect(connect).toHaveProperty("disabled", false));
+      expect(screen.getByText(markedLine("Connect GitHub to Personal")));
+      expect(screen.getByRole("button", { name: "Not now" })).toHaveProperty(
+        "disabled",
+        false,
+      );
+    });
+
+    it("sends one dismissal from Not now once GitHub is read with the account connected", async () => {
+      const { proposals, release } = await renderWhileReading();
+
+      release([githubAccount(1, { accountLogin: "acme" })]);
+
+      await screen.findByRole("button", { name: "Change repositories" });
+      const notNow = screen.getByRole("button", { name: "Not now" });
+      await waitFor(() => expect(notNow).toHaveProperty("disabled", false));
+      fireEvent.click(notNow);
+
+      await waitFor(() =>
+        expect(proposals).toEqual([
+          expect.objectContaining({
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            action: "dismiss",
+          }),
+        ]),
+      );
+    });
   });
 });

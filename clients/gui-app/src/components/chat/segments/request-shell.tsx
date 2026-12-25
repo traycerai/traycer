@@ -111,7 +111,7 @@ export interface RequestSettledHead {
   readonly icon: LucideIcon;
   readonly tone: OutcomeTone;
   readonly verdict: string;
-  /** What it was about, cut to the row. */
+  /** What it was about, cut to the row unless it is a trigger. */
   readonly subject: ReactNode;
   /** Whether the subject is a command or a name, set in mono. */
   readonly mono: boolean;
@@ -235,6 +235,7 @@ function SettledShell(props: {
   const [open, setOpen] = useOpenedByFind(find, useState(false));
   const bodyId = useId();
   const Icon = settled.icon;
+  const trigger = props.kind === "Trigger" || props.kind === "Resume trigger";
   return (
     <section
       aria-label={props.label}
@@ -276,9 +277,7 @@ function SettledShell(props: {
               // A verdict that names who answered gives way to a long name.
               "max-w-2/3 shrink-0 truncate font-medium transition-colors",
               // The trigger notice spells out the verdict below the toggle.
-              (props.kind === "Trigger" || props.kind === "Resume trigger") &&
-                settled.notice !== null &&
-                "sr-only",
+              trigger && settled.notice !== null && "sr-only",
               open
                 ? "text-foreground"
                 : "text-foreground/80 group-hover/settled:text-foreground group-focus-within/settled:text-foreground",
@@ -293,7 +292,9 @@ function SettledShell(props: {
           ) : (
             <span
               className={cn(
-                "min-w-0 flex-1 truncate text-muted-foreground",
+                "min-w-0 flex-1 text-muted-foreground",
+                // What a trigger listens to ends with its filter: never cut.
+                trigger ? "wrap-anywhere" : "truncate",
                 settled.mono && "font-mono text-code-sm",
               )}
             >

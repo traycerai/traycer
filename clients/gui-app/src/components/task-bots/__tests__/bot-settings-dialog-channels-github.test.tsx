@@ -5,8 +5,8 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { userEvent } from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   WIRE_PHASE_ID,
   wireEnvelope,
@@ -24,12 +24,17 @@ import {
   CONNECT_ACCOUNT,
   descriptor,
   githubServer,
+  installKeyOf,
   OFF,
   offerTwoAccounts,
   pickAccount,
   returnFromGithub,
   setupGithubWorld,
 } from "@/components/task-bots/bot-channels/github/__tests__/github-channel-test-support";
+import {
+  GITHUB_EVENTS,
+  stored,
+} from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
 import {
   closeBotSettings,
@@ -158,6 +163,93 @@ describe("GitHub in BotSettingsDialog", () => {
     expect(opsOf(server, "mentions.update")).toEqual([]);
   });
 });
+
+describe("a trigger that couldn't be changed, in BotSettingsDialog", () => {
+  it("says nothing in GitHub's panel about a Remove that failed in Triggers", async () => {
+    const { server, user } = await openWithTrigger({});
+    const send = server.client.send.bind(server.client);
+    vi.spyOn(server.client, "send").mockImplementation((request, origin) =>
+      request.op === "bindings.remove"
+        ? Promise.resolve({ kind: "unavailable" })
+        : send(request, origin),
+    );
+    await user.click(screen.getByRole("tab", { name: /^Triggers/ }));
+    await user.click(await screen.findByTestId("bot-trigger-remove-b1"));
+    await screen.findByText("Couldn't save");
+
+    await user.click(screen.getByRole("tab", { name: "Channels" }));
+    const panel = await openGithubPanel(user);
+
+    await within(panel).findByRole("combobox", RUNNING);
+    expect(within(panel).queryByRole("alert")).toBeNull();
+  });
+
+  it("says a failed pause in GitHub's panel, and not once the panel was closed", async () => {
+    const { user } = await openWithTrigger({
+      bindingStateFailure: { kind: "unavailable" },
+    });
+    const panel = await openGithubPanel(user);
+    await user.click(await within(panel).findByRole("combobox", RUNNING));
+    await user.click(await screen.findByRole("option", { name: "Paused" }));
+    await within(panel).findByRole("alert");
+
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Listening in GitHub" }),
+      ).toBeNull(),
+    );
+    const again = await openGithubPanel(user);
+
+    await within(again).findByRole("combobox", RUNNING);
+    expect(within(again).queryByRole("alert")).toBeNull();
+  });
+});
+
+/** The trigger's own On and Paused in GitHub's panel. */
+const RUNNING = { name: /^New pull requests,/ };
+
+/** The bot's window on Channels, on GitHub with one trigger. */
+async function openWithTrigger(init: Parameters<typeof githubServer>[1]) {
+  world.openTask();
+  const server = githubServer([ACME], {
+    descriptors: [{ ...descriptor([ACME]), bindingSchema: GITHUB_EVENTS }],
+    bindings: [
+      stored({
+        id: "b1",
+        provider: "github",
+        installKey: installKeyOf(ACME),
+        scopeKey: "repo:1",
+        triggers: [{ kind: "pull_request_opened", parameters: {} }],
+      }),
+    ],
+    ...init,
+  });
+  const user = userEvent.setup();
+  await world.mountSurface(
+    <BotConnectorSettingsClientContext value={server.client}>
+      <EpicViewTabContext value="tab-1">
+        <TooltipProvider>
+          <BotSettingsDialogMount epicId={BOT.taskId} />
+        </TooltipProvider>
+      </EpicViewTabContext>
+    </BotConnectorSettingsClientContext>,
+    {},
+  );
+  act(() => {
+    openBotSettings(BOT.taskId, BOT.botChatId, null, null);
+  });
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("tab", { name: "Channels" }));
+  return { server, user };
+}
+
+async function openGithubPanel(user: UserEvent): Promise<HTMLElement> {
+  await user.click(
+    await screen.findByRole("button", { name: "GitHub settings" }),
+  );
+  return screen.findByRole("dialog", { name: "Listening in GitHub" });
+}
 
 /** The bot's window with its account list open again after a trip. */
 async function backInList(

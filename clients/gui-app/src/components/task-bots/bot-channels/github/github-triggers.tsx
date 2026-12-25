@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type {
   ConnectorBindingDetails,
   ConnectorBotKey,
@@ -99,6 +99,8 @@ function GithubTriggerRow(props: {
     )
     .join(", ");
   const { place, gone } = useTriggerPlace(bot, binding, account, props);
+  // This choice's own: `changes.failed` also names what failed in Triggers.
+  const [failed, setFailed] = useState(false);
   return (
     <li className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-2.5">
       <div className="min-w-0 flex-1">
@@ -122,9 +124,10 @@ function GithubTriggerRow(props: {
           binding={binding}
           changes={changes}
           locked={props.locked}
+          onFailed={setFailed}
         />
       ) : null}
-      {changes.failed.has(binding.id) ? (
+      {failed ? (
         <p role="alert" className="basis-full text-ui-xs text-destructive">
           {COPY.saveFailed}
         </p>
@@ -185,8 +188,10 @@ function RunningSelect(props: {
   readonly binding: ConnectorBindingDetails;
   readonly changes: TriggerChanges;
   readonly locked: boolean;
+  /** Whether the last pick couldn't be saved. */
+  readonly onFailed: (failed: boolean) => void;
 }): ReactNode {
-  const { binding, changes } = props;
+  const { binding, changes, onFailed } = props;
   const phone = useBotEditorSheet();
   // Holds the choice being saved, which is drawn until its save has settled.
   const slot = useWriteSlot<Running>();
@@ -197,11 +202,13 @@ function RunningSelect(props: {
     if (saving || picked === running) return;
     const release = slot.take(picked);
     if (release === null) return;
+    onFailed(false);
     void changes
       .applyTriggerChange({
         op: picked === "paused" ? "pause" : "resume",
         bindingIds: [binding.id],
       })
+      .then((answer) => onFailed(answer?.saved === false))
       .finally(release);
   }
   return (

@@ -6,7 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
 import { isTile } from "./connector-list-test-support";
 import {
@@ -177,6 +177,8 @@ describe("a key on the list's switch", () => {
     { key: "End", from: "Your connectors", part: "add" },
     { key: "ArrowLeft", from: "Add a connector", part: "yours" },
     { key: "Home", from: "Add a connector", part: "yours" },
+    { key: "PageUp", from: "Add a connector", part: "yours" },
+    { key: "PageDown", from: "Your connectors", part: "add" },
   ] as const)(
     "$key opens the part it moves to",
     async ({ key, from, part }) => {
@@ -513,19 +515,48 @@ describe("a press in the list that stands over a trip", () => {
 describe("a window over the list in the phone's drawer", () => {
   afterEach(() => {
     setPhoneLayoutOnly(false);
+    vi.restoreAllMocks();
   });
 
-  it("gives the focus to the open part's tab when its opener is out of sight", async () => {
+  it("never hands the focus back to an opener that is out of sight", async () => {
     setPhoneLayoutOnly(true);
-    await mount([CONNECTED], true);
-    await openAccountList();
+    // jsdom focuses what is out of sight, which a browser does not.
+    const focus: HTMLElement["focus"] = Reflect.get(
+      HTMLElement.prototype,
+      "focus",
+    );
+    const refused: HTMLElement[] = [];
+    vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(
+      function (this: HTMLElement, options) {
+        if (this.closest("[hidden]") === null) focus.call(this, options);
+        else refused.push(this);
+      },
+    );
+    const page = await mount([CONNECTED], true);
+    page.harness.cloudResponses.set(`GET ${GITHUB_ACCOUNT_PATHS.loss}`, () =>
+      json(200, {
+        login: "octocat",
+        accounts: ["octo-1"],
+        partial: [],
+        requests: [],
+        recognition: false,
+      }),
+    );
+    const menu = within(github()).getByRole("button", {
+      name: "More for GitHub",
+    });
+    menu.focus();
+    fireEvent.keyDown(menu, { key: "Enter" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Unlink octocat" }));
+    await screen.findByRole("dialog", { name: "Unlink octocat?" });
     press("Add a connector");
 
     await userEvent.keyboard("{Escape}");
 
-    await waitFor(() => expect(list()).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() =>
       expect(document.activeElement).toBe(tab("Add a connector")),
     );
+    expect(refused).not.toContain(menu);
   });
 });
