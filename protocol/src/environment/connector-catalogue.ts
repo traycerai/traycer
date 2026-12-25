@@ -356,9 +356,8 @@ export const CONNECTOR_SERVICE_ONLY_CATALOGUE: readonly ConnectorServiceOnlyEntr
   (["discord", "telegram", "teams", "webhook"] as const).map((id) => ({
     id,
     name: connectorProviderLabel(id),
-    ...(id === "webhook" || id === "telegram"
-      ? { connectScope: "bot", category: null }
-      : { connectScope: "environment", category: "Productivity" }),
+    connectScope: id === "webhook" || id === "telegram" ? "bot" : "environment",
+    category: id === "webhook" ? null : "Productivity",
   }));
 
 /** The direct-install provider behind each catalogue id that has one. */

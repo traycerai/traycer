@@ -135,10 +135,18 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       }
       if (
         selection.selectionVersion !== undefined ||
-        selection.githubLinkId !== undefined ||
-        part === "person"
+        selection.githubLinkId !== undefined
       )
         return false;
+      if (part === "person") {
+        // Slack's own page says who a person is in the connected workspace.
+        return (
+          catalogueId === "slack" &&
+          serverId === null &&
+          offer.events === "connected" &&
+          actionSnapshot.install !== null
+        );
+      }
       const combined =
         catalogueId === "slack" &&
         offer.tools !== null &&
@@ -609,7 +617,10 @@ export type ConnectorReturnOutcomeAnswer = z.infer<
 >;
 
 const destinations = {
-  slack: { origin: "https://slack.com", path: /^\/oauth\/v2\/authorize$/ },
+  slack: {
+    origin: "https://slack.com",
+    path: /^\/(?:oauth\/v2|openid\/connect)\/authorize$/,
+  },
   discord: { origin: "https://discord.com", path: /^\/oauth2\/authorize$/ },
   linear: { origin: "https://linear.app", path: /^\/oauth\/authorize$/ },
   gitlab: { origin: "https://gitlab.com", path: /^\/oauth\/authorize$/ },

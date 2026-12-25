@@ -6,8 +6,8 @@
  * launches that predate the listener. Capacitor can report a launch through
  * both paths and return it again when the WebView is recreated.
  *
- * Connector returns, and the places the website opens, share this one launch
- * read and have their own brokers.
+ * Connector returns and links to a place in this app share this one launch read
+ * and have their own brokers.
  * Sign-in input is parsed by the shared `parseLinkLoginInput`, never by
  * hand: it already owns every accepted payload shape, and it is what makes a
  * non-payload URL fall out silently. That silence is deliberate — this flow is
@@ -29,7 +29,7 @@ import type {
   LinkLoginDeepLinkDelivery,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
-import type { MobileConnectorAppLinks } from "./connector-app-links";
+import type { MobileAppLinks } from "./app-links";
 import type { MobileConnectorReturns } from "./connector-returns";
 
 /**
@@ -79,18 +79,19 @@ export class MobileLinkLoginDeepLinks implements ILinkLoginDeepLinkSource {
    */
   start(
     connectorReturns: MobileConnectorReturns | null,
-    connectorAppLinks: MobileConnectorAppLinks | null,
+    appLinks: MobileAppLinks | null,
   ): void {
     if (this.started) return;
     this.started = true;
-    const route = (url: string, launch: boolean): void => {
-      if (connectorReturns?.offer(url)) return;
-      if (connectorAppLinks?.offer(url, launch)) return;
+    const route = (url: string, arrival: "launch" | "open"): void => {
+      if (connectorReturns?.offer(url) || appLinks?.offer(url, arrival)) {
+        return;
+      }
       this.offer(url);
     };
     void this.plugin
       .addListener("appUrlOpen", (event) => {
-        route(event.url, false);
+        route(event.url, "open");
       })
       .catch(() => {
         console.warn("[mobile] appUrlOpen listener failed");
@@ -99,7 +100,7 @@ export class MobileLinkLoginDeepLinks implements ILinkLoginDeepLinkSource {
       .getLaunchUrl()
       .then((launch) => {
         if (launch !== undefined) {
-          route(launch.url, true);
+          route(launch.url, "launch");
         }
       })
       .catch(() => {

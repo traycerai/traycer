@@ -10,7 +10,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LinkLoginDeepLinkDelivery } from "@traycer-clients/shared/platform/runner-host";
-import { MobileConnectorAppLinks } from "../src/connector-app-links";
+import { MobileAppLinks } from "../src/app-links";
 import { MobileConnectorReturns } from "../src/connector-returns";
 import {
   CONNECTOR_RETURN_CONFIG,
@@ -114,7 +114,7 @@ describe("MobileLinkLoginDeepLinks", () => {
     window.localStorage.clear();
     const url = `${CONNECTOR_RETURN_SCHEME}://connect/telegram/ticket_0123456789-abcdef`;
     const app = fakeApp(url);
-    const appLinks = new MobileConnectorAppLinks(CONNECTOR_RETURN_SCHEME);
+    const appLinks = new MobileAppLinks(CONNECTOR_RETURN_SCHEME, vi.fn());
     const offer = vi.spyOn(appLinks, "offer");
     const receiveLink = vi.fn();
     appLinks.onConnectorAppLink(receiveLink);
@@ -128,8 +128,8 @@ describe("MobileLinkLoginDeepLinks", () => {
 
     // The launch read is marked as one; a press while running is not.
     expect(offer.mock.calls).toEqual([
-      [url, true],
-      [url, false],
+      [url, "launch"],
+      [url, "open"],
     ]);
     expect(receiveLink).toHaveBeenCalledWith({
       kind: "telegram-ticket",
@@ -141,7 +141,7 @@ describe("MobileLinkLoginDeepLinks", () => {
   it("keeps a connector return away from the places the website opens", async () => {
     const app = fakeApp(undefined);
     const returns = new MobileConnectorReturns(CONNECTOR_RETURN_CONFIG);
-    const appLinks = new MobileConnectorAppLinks(CONNECTOR_RETURN_SCHEME);
+    const appLinks = new MobileAppLinks(CONNECTOR_RETURN_SCHEME, vi.fn());
     const offer = vi.spyOn(appLinks, "offer");
     const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
     deepLinks.start(returns, appLinks);

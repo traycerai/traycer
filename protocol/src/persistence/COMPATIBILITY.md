@@ -1028,3 +1028,23 @@ set of fields and states. Extending it needs a new minor, frozen stream
 leaves and a reader floor on affected publications, because a 1.27 reader
 rejects unknown fields or states in this known block. Preserve the
 standalone-card refinement when extending a live leaf with `.safeExtend()`.
+
+### Conversations outside Traycer (chat-sync 1.28)
+
+A tool block may carry `connectorPost` (the post the call made in a service,
+and whether it arrived), `connectorLine` (a quiet line, such as a changed
+listening level) and `answersEvent` (the outside message the call answers); a
+text or question block may carry `answersEvent` too. An external message may carry its `place`, a `note` of what happened there,
+the `event` a trigger brought and `ended`. A request stamp may carry `change`,
+`listening` and `answersEvent`, a settlement `byName`, a connector proposal
+`channel`, and a trigger proposal `to` and `heldBecause`.
+
+`chat.subscribe` 1.71 carries them. Every line through 1.70 keeps its frozen
+tool, text and question leaves, blocks and events, and outbound projection
+removes the three keys for them. The other keys sit on objects those lines'
+readers already strip unknown keys from, so nothing is frozen or removed for
+them. A key whose value a reader does not know reads as absent.
+
+No new reader floor: an older chat-sync reader keeps the raw block, and an
+external message keeps the floor of 1.22. The deferred trigger proposal, which
+is closed, is unchanged.

@@ -276,7 +276,7 @@ import type {
   SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
 import type { MobileAuthSheet } from "./auth-sheet";
-import type { MobileConnectorAppLinks } from "./connector-app-links";
+import type { MobileAppLinks } from "./app-links";
 import type { MobileConnectorReturns } from "./connector-returns";
 import { MobileConnectorReturnStore } from "./connector-return-store";
 import type { MobileVoiceAudio } from "./voice-audio";
@@ -443,7 +443,7 @@ export interface MobileRunnerHostOptions {
    */
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
   readonly connectorReturns: MobileConnectorReturns | null;
-  readonly connectorAppLinks: MobileConnectorAppLinks | null;
+  readonly connectorAppLinks: MobileAppLinks | null;
   /**
    * Native save route for everything the GUI exports (artifact markdown, the
    * usage image, a Mermaid PNG, a chat image), or `null` where the plugins it
@@ -583,7 +583,7 @@ export class MobileRunnerHost implements IRunnerHost {
   readonly deviceDescriber: IDeviceDescriber | null;
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
   private readonly connectorReturns: MobileConnectorReturns | null;
-  private readonly connectorAppLinks: MobileConnectorAppLinks | null;
+  private readonly connectorAppLinks: MobileAppLinks | null;
   readonly connectorReturnStore: ConnectorReturnStore;
   readonly deviceFlow: MobileDeviceFlowHost;
   private readonly authSheet: MobileAuthSheet | null;
