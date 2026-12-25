@@ -11,6 +11,9 @@
  *
  * Identity rules that prevent remounts:
  * - every child is keyed by its node id (stable across reorder/resize),
+ * - a lone root pane is drawn as the only child of a group, so it keeps its
+ *   parent and key when a pane is added beside it and when that pane goes
+ *   (a pane that moves to another depth of the tree still remounts),
  * - groups never store sizes (a resize commit changes only
  *   `sizesByGroupId`, so `root` and every node in it keep identity),
  * - `SplitNodeView` is memoized, so a structural change re-renders only the
@@ -21,6 +24,7 @@ import { Fragment, memo, use, type ComponentType } from "react";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import type {
   SizesByGroupId,
+  TileGroup,
   TileLayoutNode,
   TilePane,
 } from "@/stores/epics/canvas/tile-tree";
@@ -47,12 +51,23 @@ export function SplitContainer(props: SplitContainerProps) {
   if (props.root === null) return null;
   return (
     <SplitNodeView
-      node={props.root}
+      node={rootAsGroup(props.root)}
       sizesByGroupId={props.sizesByGroupId}
       PaneComponent={props.PaneComponent}
       onResizeGroup={props.onResizeGroup}
     />
   );
+}
+
+/** For drawing only: the stored tree never holds a group of one. */
+function rootAsGroup(root: TileLayoutNode): TileGroup {
+  if (root.kind === "group") return root;
+  return {
+    kind: "group",
+    id: root.id,
+    direction: "horizontal",
+    children: [root],
+  };
 }
 
 interface SplitNodeViewProps {
