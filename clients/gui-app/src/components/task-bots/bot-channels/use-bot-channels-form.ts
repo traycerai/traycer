@@ -46,6 +46,7 @@ import {
   type BotChannelUpdate,
 } from "@/hooks/bot-connectors/use-bot-channel-update-mutation";
 import { useBotChannelsQuery } from "@/hooks/bot-connectors/use-bot-channels-query";
+import { isKnownOnGitlab } from "@/hooks/bot-connectors/use-bot-gitlab";
 import { useSlackChannelBindingsQuery } from "@/hooks/bot-connectors/use-slack-channel-bindings-query";
 import {
   useSlackChannelOptionsQuery,
@@ -198,8 +199,8 @@ export interface BotChannelsForm {
   readonly revert: () => void;
   /**
    * The picture Profile's Save sends once the host holds the look as `saved`:
-   * while the bot is live on Slack, the saved look's when the stored one does
-   * not show it.
+   * while the bot is on Slack or GitLab, the saved look's when the stored one
+   * does not show it.
    */
   readonly sendPicture: (saved: SavedBotLook) => Promise<void>;
 }
@@ -520,8 +521,10 @@ export function useBotChannelsForm(args: {
         renameRefusal: current.renameRefusal,
       })),
     sendPicture: async (saved) => {
-      const onSlack = (): boolean => slackIsOn(queryClient, viewer, bot);
-      if (canEdit && onSlack()) await sendPicture(saved, onSlack);
+      const shown = (): boolean =>
+        slackIsOn(queryClient, viewer, bot) ||
+        isKnownOnGitlab(queryClient, viewer, bot);
+      if (canEdit && shown()) await sendPicture(saved, shown);
     },
   };
 }

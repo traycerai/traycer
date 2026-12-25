@@ -187,6 +187,10 @@ export class GitlabBotsClient implements BotConnectorSettingsClient {
   /** How many bots are on GitLab; null answers no usage read. */
   bots: number | null;
   readonly sent: BotConnectorSettingsRequest[] = [];
+  /** Answers what is asked about a bot's picture; null: a server without it. */
+  pictures:
+    | ((request: BotConnectorSettingsRequest) => BotConnectorSettingsResult)
+    | null = null;
   /** What GitLab is to a bot that isn't on it yet. */
   connection: GitlabBotResponse["connection"] = GITLAB_CONNECTED;
   /** The picked bot, once it is on GitLab. */
@@ -231,6 +235,8 @@ export class GitlabBotsClient implements BotConnectorSettingsClient {
           gitlab: { connection: this.connection, bot: this.bot },
         },
       });
+    if (request.op.startsWith("picture.") && this.pictures !== null)
+      return Promise.resolve(this.pictures(request));
     if (request.op !== "usage.list")
       return Promise.resolve({ kind: "not_found" });
     return this.usageHeld.then(() => this.usage());

@@ -68,7 +68,7 @@ function showsSettings(
 }
 
 /**
- * Gives a bot that was put on Slack before pictures were sent its picture,
+ * Gives a bot that is on Slack or GitLab without a picture its picture,
  * once per sign-in, when its row first shows. While the bot's settings are
  * open their Save sends it, and a picture named under them would move the
  * version they save against, so this waits for them to close, and asks again

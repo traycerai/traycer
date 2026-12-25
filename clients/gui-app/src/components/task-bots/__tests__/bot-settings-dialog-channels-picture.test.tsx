@@ -28,12 +28,17 @@ import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-pict
 import {
   DISABLED_SLACK,
   ENABLED_SLACK,
+  gitlabBot,
   STAMP,
   storedPicture,
   createServer,
   opsOf,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  GITLAB_EVENTS,
+  onGitlab,
+} from "@/components/task-bots/bot-channels/gitlab/__tests__/gitlab-test-support";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import {
   MASCOT_DEFAULT_COLORS,
@@ -228,6 +233,24 @@ describe("the picture a Save of a changed look sends", () => {
 
   it("stages and names the new look for a bot with its own Slack app", async () => {
     const server = newServer({ slackApp: OWN_APP, bindings: [] });
+    const user = userEvent.setup();
+    const dialog = await openReady(server, true);
+
+    await pickOtherMascot(user, dialog);
+    await user.click(saveButton());
+
+    await landed();
+    expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
+    expect(server.state.picture.pictureId).toBe("picture-1");
+  });
+
+  it("stages and names the new look for a bot that is only on GitLab", async () => {
+    const server = newServer({
+      channels: [DISABLED_SLACK],
+      bindings: [],
+      descriptors: [GITLAB_EVENTS],
+      gitlab: onGitlab(gitlabBot({})),
+    });
     const user = userEvent.setup();
     const dialog = await openReady(server, true);
 
