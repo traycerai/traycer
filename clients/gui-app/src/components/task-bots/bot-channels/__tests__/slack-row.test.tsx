@@ -274,6 +274,29 @@ describe("a Connect that fails", () => {
     expect(screen.queryByText(CONNECT_FAILED)).toBeNull();
   });
 
+  it("ends it on the server too on Dismiss, which may go on with it", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: NONE,
+      chatServices: [slackService({})],
+      onSlackAppConnect: () => ({ kind: "unavailable" }),
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await user.click(await findTile());
+    await screen.findByText(CONNECT_FAILED);
+
+    await user.click(buttonNamed("Dismiss"));
+
+    expect(await findTile()).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([
+      {
+        op: "chat-services.update",
+        write: { ...BOT, provider: "slack", action: "dismiss" },
+      },
+    ]);
+  });
+
   it("says nothing when the app was made all the same", async () => {
     const server = createServer({
       channels: [DISABLED_SLACK],

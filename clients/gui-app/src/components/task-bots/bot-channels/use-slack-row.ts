@@ -71,16 +71,18 @@ export function slackIn(
   return services?.find(({ provider }) => provider === "slack") ?? null;
 }
 
+/** Whether ✕ has something to end on the server, which goes on with an Add that failed. */
 function knownToServer(
   service: ChatService | null,
-  refusal: BotSlackApp["refusal"],
+  { refusal, failed }: Pick<BotSlackApp, "refusal" | "failed">,
 ): boolean {
   return (
     service !== null &&
     (service.waiting !== null ||
       service.removed ||
       service.organisationWide ||
-      refusal === "admin_denied")
+      refusal === "admin_denied" ||
+      failed === "connect")
   );
 }
 
@@ -152,6 +154,7 @@ export function useSlackRow(args: {
     app,
     open: page.attempt,
     refusal: slackApp.refusal,
+    failed: slackApp.failed,
     service,
   };
   const latest = useRef(facts);
@@ -163,7 +166,7 @@ export function useSlackRow(args: {
   const clearAfterAttempt = async (hadTrip: boolean): Promise<boolean> => {
     setNoPage(false);
     chat.reset();
-    const { app: currentApp, refusal, service: latestService } = latest.current;
+    const { app: currentApp, service: latestService } = latest.current;
     if (
       currentApp !== undefined &&
       "installKey" in currentApp &&
@@ -175,7 +178,7 @@ export function useSlackRow(args: {
     const currentService = hadTrip
       ? slackIn((await services.refetch()).data)
       : latestService;
-    if (knownToServer(currentService, refusal)) {
+    if (knownToServer(currentService, latest.current)) {
       const ok = await chat
         .mutateAsync({ provider: "slack", action: "dismiss" })
         .then(

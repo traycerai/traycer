@@ -390,6 +390,33 @@ describe("a request to add the bot to Slack", () => {
     expectFoundOnce(segment);
   });
 
+  it("ends an Add that failed on the server, then dismisses the request on ✕", async () => {
+    const server = new SlackChatServer(NONE);
+    server.base.state.onSlackAppConnect = () => ({ kind: "unavailable" });
+    mount(server, proposal("slack", ASKED, false), CONVERSATION);
+    await waitFor(() => expect(button("Add to Slack").disabled).toBe(false));
+    fireEvent.click(button("Add to Slack"));
+    await screen.findByText("Couldn't connect.");
+
+    fireEvent.click(button("Cancel"));
+
+    await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
+    expect(
+      server.serviceRequests.filter(({ op }) => op === "chat-services.update"),
+    ).toEqual([
+      {
+        op: "chat-services.update",
+        write: {
+          taskId: EPIC_ID,
+          botOwnerKey: VIEWER,
+          botChatId: BOT_ID,
+          provider: "slack",
+          action: "dismiss",
+        },
+      },
+    ]);
+  });
+
   it("says Waiting for approval, with the request to copy and Slack's page", async () => {
     const server = new SlackChatServer({
       state: "waiting",
