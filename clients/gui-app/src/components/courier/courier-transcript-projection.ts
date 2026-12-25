@@ -432,17 +432,43 @@ function joinedExchangeRows(
     // of nothing but sends) stood between runs; the line keeps it there.
     next: withOpeningExchange(next, exchange, taken, kept === null),
   };
-  lineSources.set(rows.next, [...rowsNamedOn(previous), previous]);
+  lineSources.set(lineAt(rows.next, 0), {
+    line: lineAt(previous, -1),
+    row: previous,
+  });
   exchangeJoins.set(next, { previous, rows });
   return rows;
 }
 
-/** By a row whose first line took in others: the rows those stood in. */
-const lineSources = new WeakMap<ChatMessage, ReadonlyArray<ChatMessage>>();
+/** What draws a line: a message another chat sent, or a turn's segment. */
+type DrawnLine = ChatMessage | MessageSegment;
+
+/**
+ * By a line that took in an earlier one: that line, and the row it ended.
+ * Held by the line and not its row, so a row that later gives its last line
+ * away keeps the sources of the line it still opens with. One link for each
+ * join, as a long run joins row by row.
+ */
+const lineSources = new WeakMap<
+  DrawnLine,
+  { readonly line: DrawnLine; readonly row: ChatMessage }
+>();
 
 /** The earlier rows that `row` draws names of, on the line it opens with. */
 export function rowsNamedOn(row: ChatMessage): ReadonlyArray<ChatMessage> {
-  return lineSources.get(row) ?? [];
+  const rows: ChatMessage[] = [];
+  let source = lineSources.get(lineAt(row, 0));
+  while (source !== undefined) {
+    rows.push(source.row);
+    source = lineSources.get(source.line);
+  }
+  return rows;
+}
+
+/** The first or the last line of `row`; a message is its own line. */
+function lineAt(row: ChatMessage, index: 0 | -1): DrawnLine {
+  const segment = row.role === "user" ? undefined : row.segments.at(index);
+  return segment ?? row;
 }
 
 /** The rows a join drew, held while the row before it is the same. */
