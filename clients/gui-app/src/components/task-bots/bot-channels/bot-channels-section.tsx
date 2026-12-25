@@ -752,10 +752,10 @@ function ChannelList(
     teamsApp: form.teamsApp,
     bot: form.bot,
     named: form.named,
-    canEdit: form.canEdit,
+    // Nothing is offered or sent until the server has said this person may.
+    canEdit: form.canEdit && chatsRead,
     removalsOnly: sandboxRemoved,
     everythingIn: chatListening.teams.everythingIn,
-    answered: false,
     openedPanel: listsTeams ? "add" : null,
     onOpenPanel: () =>
       mentions.leave(() => {
@@ -926,7 +926,7 @@ function ChannelList(
   }
   useAskedSlackAdd(slack, form, chatsRead && !locked);
   function ownTeams(): ListedService | AddableService | null {
-    if (!form.teamsApp.own) return null;
+    if (!chatsRead || !form.teamsApp.own) return null;
     if (!teamsRowShown(teams))
       return teams.add === null
         ? null

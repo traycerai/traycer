@@ -25,7 +25,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
+import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { cn } from "@/lib/utils";
 import { BotEditorOverlay } from "../bot-editor-overlay";
 import type { ChannelRowMenu, ChannelService } from "./channel-row";
@@ -79,6 +81,8 @@ export function ServiceRow(props: {
   const { menu, provider, status } = props;
   const statusId = useId();
   const name = connectorProviderLabel(provider);
+  const line = useStatusLine(status);
+  const [hovered, setHovered] = useState(false);
   return (
     <div
       data-service={provider}
@@ -99,28 +103,40 @@ export function ServiceRow(props: {
           {name}
         </span>
       ) : (
-        <button
-          type="button"
-          data-check-mention=""
-          className="flex min-w-0 items-center gap-1 text-left text-ui-sm font-medium text-foreground outline-none after:absolute after:inset-0 after:rounded-lg hover:after:bg-foreground/5 focus-visible:after:ring-2 focus-visible:after:ring-ring aria-expanded:after:bg-foreground/6"
-          aria-label={`${name} settings`}
-          aria-describedby={statusId}
-          aria-expanded={menu.expanded}
-          ref={menu.expanded ? menu.setAnchor : undefined}
-          disabled={menu.disabled}
-          onClick={menu.onPress}
+        // This button lies over the status line, so it says a cut line whole.
+        // The label never changes to none, which would remount the button.
+        <TooltipWrapper
+          label={line.whole}
+          open={hovered ? line.cut : false}
+          onOpenChange={setHovered}
+          side="top"
+          sideOffset={undefined}
+          align="start"
         >
-          <span className="truncate">{name}</span>
-          <ChevronRight
-            aria-hidden
-            className="size-3.5 shrink-0 text-muted-foreground"
-          />
-        </button>
+          <button
+            type="button"
+            data-check-mention=""
+            className="flex min-w-0 items-center gap-1 text-left text-ui-sm font-medium text-foreground outline-none after:absolute after:inset-0 after:rounded-lg hover:after:bg-foreground/5 focus-visible:after:ring-2 focus-visible:after:ring-ring aria-expanded:after:bg-foreground/6"
+            aria-label={`${name} settings`}
+            aria-describedby={statusId}
+            aria-expanded={menu.expanded}
+            ref={menu.expanded ? menu.setAnchor : undefined}
+            disabled={menu.disabled}
+            onClick={menu.onPress}
+          >
+            <span className="truncate">{name}</span>
+            <ChevronRight
+              aria-hidden
+              className="size-3.5 shrink-0 text-muted-foreground"
+            />
+          </button>
+        </TooltipWrapper>
       )}
-      <ServiceStatusLine
+      <StatusLine
         id={statusId}
         status={status}
         className="col-start-2"
+        line={line}
       />
       {/* Only the controls are above the row's button, not the gaps between. */}
       <div className="col-start-3 row-span-2 row-start-1 flex items-center gap-2 empty:hidden sm:gap-3 [&_:is(a,button)]:relative">
@@ -133,13 +149,46 @@ export function ServiceRow(props: {
   );
 }
 
-/** How a service stands with the bot, in one line. */
-export function ServiceStatusLine(props: {
+/** A status that has a detail, as measured on screen. */
+interface StatusLineMeasure {
+  readonly whole: string;
+  /** Some of `whole` is cut off where it is drawn. */
+  readonly cut: boolean;
+  readonly measureText: (element: HTMLElement | null) => void;
+  readonly measureDetail: (element: HTMLElement | null) => void;
+}
+
+function useStatusLine(status: ServiceRowStatus): StatusLineMeasure {
+  const detail = status.detail ?? "";
+  const { ref: measureText, isTruncated: textCut } =
+    useIsTextTruncated<HTMLElement>(status.text);
+  const { ref: measureDetail, isTruncated: detailCut } =
+    useIsTextTruncated<HTMLElement>(detail);
+  return {
+    whole: `${status.text}${detail}`,
+    cut: status.detail !== undefined && (textCut || detailCut),
+    measureText,
+    measureDetail,
+  };
+}
+
+interface ServiceStatusLineProps {
   readonly id: string | undefined;
   readonly status: ServiceRowStatus;
   readonly className: string;
-}): ReactNode {
+}
+
+/** How a service stands with the bot, in one line. */
+export function ServiceStatusLine(props: ServiceStatusLineProps): ReactNode {
+  const line = useStatusLine(props.status);
+  return <StatusLine {...props} line={line} />;
+}
+
+function StatusLine(
+  props: ServiceStatusLineProps & { readonly line: StatusLineMeasure },
+): ReactNode {
   const { status } = props;
+  const { whole, cut, measureText, measureDetail } = props.line;
   const StatusIcon = STATUS_ICONS[status.tone];
   return (
     <span
@@ -164,15 +213,28 @@ export function ServiceStatusLine(props: {
       {status.detail === undefined ? (
         <span className="min-w-0 wrap-anywhere">{status.text}</span>
       ) : (
-        <span className="flex min-w-0 flex-1">
-          {/* The name gives way before the detail does. */}
-          <span className="min-w-10 max-w-max flex-1 truncate text-foreground">
-            {status.text}
+        <TooltipWrapper
+          label={cut ? whole : null}
+          side="top"
+          sideOffset={undefined}
+          align="start"
+        >
+          <span className="flex min-w-0 flex-1">
+            {/* The name gives way before the detail does. */}
+            <span
+              ref={measureText}
+              className="min-w-10 max-w-max flex-1 truncate text-foreground"
+            >
+              {status.text}
+            </span>
+            <span
+              ref={measureDetail}
+              className="min-w-0 truncate whitespace-pre"
+            >
+              {status.detail}
+            </span>
           </span>
-          <span className="min-w-0 truncate whitespace-pre">
-            {status.detail}
-          </span>
-        </span>
+        </TooltipWrapper>
       )}
     </span>
   );

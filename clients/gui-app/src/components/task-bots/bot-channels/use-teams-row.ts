@@ -28,6 +28,7 @@ import {
   endTeamsAdding,
   useTeamsAdding,
 } from "@/stores/task-bots/teams-adding-store";
+import { useBotServiceNeedsStore } from "@/stores/task-bots/bot-service-needs-store";
 import {
   fitsTeams,
   teamsRow,
@@ -87,11 +88,6 @@ type TeamsRowControlArgs = {
   readonly removalsOnly: boolean;
   /** Channels where the bot hears everything, for the connected status line. */
   readonly everythingIn: readonly string[];
-  /**
-   * An administrator has answered for the bot, so it has a row even where
-   * nobody pressed Teams for it in this app.
-   */
-  readonly answered: boolean;
   /** The list of teams that is open from the start. */
   readonly openedPanel: TeamsPanelKind | null;
   readonly onOpenPanel: () => void;
@@ -99,6 +95,21 @@ type TeamsRowControlArgs = {
   readonly onPick: (() => void) | null;
   readonly onRename: () => void;
 };
+
+/**
+ * An administrator said yes or no, and a person has to go on. The bot then has
+ * a row even where nobody pressed Teams for it in this app.
+ */
+function useAdminAnswered(bot: ConnectorBotKey): boolean {
+  return useBotServiceNeedsStore(({ byTask }) =>
+    (byTask.get(bot.taskId) ?? []).some(
+      ({ chatId, provider, reason }) =>
+        chatId === bot.botChatId &&
+        provider === "teams" &&
+        (reason === "approved" || reason === "turned_down"),
+    ),
+  );
+}
 
 /** Whether Teams has a row here, instead of being a service to add. */
 export function teamsRowShown(teams: TeamsRowControl): boolean {
@@ -327,6 +338,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
   const { teamsApp, bot, named, canEdit, removalsOnly } = args;
   const { pending, failed, query } = teamsApp;
   const app = ownState(teamsApp);
+  const answered = useAdminAnswered(bot);
   const { environmentId, environment, adding, begin, leave } =
     useBotEnvironment(args);
   const mayAdd = canEdit && !removalsOnly;
@@ -356,7 +368,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
     canEdit,
     removalsOnly,
     adding: adding || (asking && !mayAdd),
-    answered: args.answered,
+    answered,
     pending,
     failed,
     refusalSeen,

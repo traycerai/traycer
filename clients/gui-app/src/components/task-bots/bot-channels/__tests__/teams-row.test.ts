@@ -500,7 +500,8 @@ describe("a bot's Teams row", () => {
         "primary",
         { kind: "write", write: { op: "submit" } },
       ],
-      wayOut: ["Cancel", LEAVE],
+      // Nobody is adding the bot here, so ✕ would have nothing to stop.
+      wayOut: null,
       request: false,
     });
   });
