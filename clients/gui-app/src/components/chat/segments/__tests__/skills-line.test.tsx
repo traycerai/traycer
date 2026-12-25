@@ -167,6 +167,28 @@ function settleInStore(
     );
 }
 
+/** A second change to `notes` that the bot proposed and accepted, and what History says of it. */
+const LATER_DECISION = {
+  cards: [
+    cardOf(
+      "traycer_save_skill",
+      change({ skillId: "notes", version: "notes-proposed-2", waiting: true }),
+    ),
+    cardOf(
+      "traycer_reconcile_skill",
+      change({ skillId: "notes", version: "notes-settled-2" }),
+    ),
+  ],
+  history: [
+    historyVersion({
+      version: "notes-proposed-2",
+      shared: false,
+      decided: "accepted",
+    }),
+    historyVersion({ version: "notes-settled-2", settled: SETTLED.accepted }),
+  ],
+};
+
 /**
  * A store in which `waits` and `waits-too` have a change waiting, one to
  * `refused` was declined, and one to `replaced` gave way to another undecided.
@@ -254,6 +276,15 @@ describe("what a skills line says", () => {
       "settles its own proposal on something else",
       [proposed, settling("notes")],
       "merged",
+      "Updated notes",
+    ],
+    [
+      "accepts for the other environments what is live in its own",
+      [
+        cardOf("traycer_save_skill", { ...proposal("notes"), waiting: false }),
+        settling("notes"),
+      ],
+      "accepted",
       "Updated notes",
     ],
     [
@@ -348,36 +379,44 @@ describe("what a skills line says", () => {
     await waitFor(() => expect(shell.callsTo("history")).not.toHaveLength(0));
     await waitFor(() => expect(saidBy(region("line"))).toBe("Updated notes"));
 
-    shell.histories.get("notes")?.push(
-      historyVersion({
-        version: "notes-proposed-2",
-        shared: false,
-        decided: "accepted",
-      }),
-      historyVersion({ version: "notes-settled-2", settled: SETTLED.accepted }),
-    );
-    view.rerender(
-      chat([
-        ...first,
-        cardOf(
-          "traycer_save_skill",
-          change({
-            skillId: "notes",
-            version: "notes-proposed-2",
-            waiting: true,
-          }),
-        ),
-        cardOf(
-          "traycer_reconcile_skill",
-          change({ skillId: "notes", version: "notes-settled-2" }),
-        ),
-      ]),
-    );
+    shell.histories.get("notes")?.push(...LATER_DECISION.history);
+    view.rerender(chat([...first, ...LATER_DECISION.cards]));
 
     await waitFor(() =>
       expect(saidBy(region("line"))).toBe("Updated notes 2 times"),
     );
   });
+
+  it.each([
+    ["says it", "Updated notes 2 times"],
+    ["lacks it too", "Updated notes, proposed another change"],
+  ])(
+    "asks History once more for a decision made while it was being read, whether the second answer %s",
+    async (secondAnswer, words) => {
+      const shell = new SkillStoreShell();
+      settleInStore(shell, "notes", "accepted");
+      const releaseFirst = shell.hold("history");
+      const harness = prepareHarness(shell);
+      const chat = (cards: readonly ToolSegment[]): ReactNode => (
+        <harness.Wrapper>{lineOf("line", drawnTurn(cards))}</harness.Wrapper>
+      );
+      const first = [proposed, settling("notes")];
+      const view = render(chat(first));
+      await waitFor(() => expect(shell.callsTo("history")).toHaveLength(1));
+
+      view.rerender(chat([...first, ...LATER_DECISION.cards]));
+      releaseFirst();
+      const releaseSecond = shell.hold("history");
+      await waitFor(() => expect(shell.callsTo("history")).toHaveLength(2));
+      if (secondAnswer === "says it")
+        shell.histories.get("notes")?.push(...LATER_DECISION.history);
+      releaseSecond();
+
+      await whenHistoryDrawn(shell, harness);
+      expect(saidBy(region("line"))).toBe(words);
+      expect(shell.callsTo("history")).toHaveLength(2);
+    },
+  );
 
   it("does not count a removal the bot took back as an update", () => {
     mountInChat(
@@ -734,6 +773,36 @@ describe("the menu of a skills line that counts several", () => {
 
     await waitFor(() => expect(listed(menu).reviewable).toEqual([second]));
     expect(listed(menu).skills).toEqual(before);
+  });
+
+  it("puts the skills that come while it is open last, in the order they come", async () => {
+    const user = userEvent.setup();
+    const harness = prepareHarness(new SkillStoreShell());
+    const chat = (skillIds: readonly string[]): ReactNode => (
+      <harness.Wrapper>
+        {line(
+          "line",
+          skillIds.map((skillId) => change({ skillId })),
+        )}
+      </harness.Wrapper>
+    );
+    const view = render(chat(["notes", "refused"]));
+    await user.click(
+      await screen.findByRole("button", { name: "Show these 2 skills" }),
+    );
+    const menu = screen.getByRole("menu");
+    const before = listed(menu).skills;
+
+    view.rerender(chat(["notes", "refused", "guide"]));
+    expect(listed(menu).skills).toEqual([...before, "guide"]);
+
+    view.rerender(chat(["notes", "refused", "guide", "waits", "waits-too"]));
+    expect(listed(menu).skills).toEqual([
+      ...before,
+      "guide",
+      "waits",
+      "waits-too",
+    ]);
   });
 
   it("says of a skill the store answers about while the menu is open that it waits", async () => {

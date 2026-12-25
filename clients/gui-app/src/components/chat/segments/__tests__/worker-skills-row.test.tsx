@@ -24,6 +24,7 @@ import type { TeamPageHarness } from "@/components/settings/environment/__tests_
 import {
   historyVersion,
   listedSkill,
+  mountSkillsPageBesideChat,
   SIGNED_IN_USER,
   SkillStoreShell,
   unmountSkillsPage,
@@ -37,6 +38,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import type { WorkerSkillChange } from "@/lib/skill-store/skill-store-answers";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   resetSettingsOpenIntentForTests,
   useSettingsOpenIntentStore,
@@ -62,11 +64,21 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
   useNavigate: () => vi.fn(),
 }));
 
+vi.mock("@/components/diff/diff-content-primitive", async () => {
+  const { DiffStandIn, DiffFrameStandIn } =
+    await import("@/components/settings/skill-store/__tests__/diff-stand-in");
+  return {
+    DiffContentFrame: DiffFrameStandIn,
+    DiffContentPrimitive: DiffStandIn,
+  };
+});
+
 afterEach(() => {
   vi.unstubAllGlobals();
   unmountSkillsPage();
   coolAllEpics();
   resetSettingsOpenIntentForTests();
+  useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
   canvas.openTile.mockClear();
 });
 
@@ -620,6 +632,46 @@ describe("the row with the keyboard", () => {
       expect(screen.queryByRole("menu")).toBeNull();
     }
   });
+
+  it.each(["2 workers", "Show these 2 skills"])(
+    "has the focus back on “%s” when the skill opened from its list is closed, and opens nothing at a later Escape",
+    async (name) => {
+      const user = userEvent.setup();
+      const shell = storeWaitingOn(["plan"], true);
+      shell.addVersion("plan-v1", { "SKILL.md": "now\n" }, {});
+      shell.addVersion("plan-proposed", { "SKILL.md": "proposed\n" }, {});
+      mountSkillsPageBesideChat(
+        shell,
+        "admin",
+        detailed(
+          turnWith(
+            [],
+            [updated("reword", 1, "notes"), proposed("tidy", 2, "plan")],
+          ),
+        ),
+      );
+      await screen.findByRole("table", { name: "Skills" });
+      await within(onlyRow()).findByRole("button", { name: "Review" });
+      const button = within(onlyRow()).getByRole("button", { name });
+      const openList = async (): Promise<HTMLElement> => {
+        act(() => button.focus());
+        await user.keyboard("{Enter}");
+        return screen.findByRole("menu");
+      };
+
+      await user.click(within(await openList()).getByText("plan"));
+      await screen.findByRole("dialog", { name: "plan" });
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(document.activeElement).toBe(button));
+      expect(screen.queryByRole("dialog")).toBeNull();
+
+      await openList();
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(document.activeElement).toBe(button));
+      expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
 
   it("stops at who and at what, and nowhere else", async () => {
     const user = userEvent.setup();
