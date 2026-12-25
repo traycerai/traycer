@@ -29,11 +29,6 @@ const chatServiceWaitingSchema = lazySchema(() =>
     for: z.enum(["workspace", "first_bot", "bot"]),
     /** A person said, or the service told us, that it was turned down. */
     turnedDown: z.boolean(),
-    /**
-     * "Finish in Slack". Null for the workspace's own wait, where the app starts
-     * Connect again, and for a wait that ends by itself.
-     */
-    finishUrl: httpsUrl.nullable(),
   }),
 );
 

@@ -77,7 +77,7 @@ function waitingFor(
   more: Partial<NonNullable<ChatService["waiting"]>>,
 ): ChatService {
   return service({
-    waiting: { for: wait, turnedDown: false, finishUrl: null, ...more },
+    waiting: { for: wait, turnedDown: false, ...more },
   });
 }
 
@@ -220,7 +220,7 @@ describe("slackRowState", () => {
         app: WAITING,
         service: service({
           requestText: "Please approve",
-          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+          waiting: { for: "workspace", turnedDown: false },
         }),
         pressFailed: true,
       },
@@ -237,7 +237,7 @@ describe("slackRowState", () => {
         app: WAITING,
         service: service({
           requestText: "Please approve",
-          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+          waiting: { for: "workspace", turnedDown: false },
         }),
         noPage: true,
       },
@@ -263,7 +263,7 @@ describe("slackRowState", () => {
         app: WAITING,
         service: service({
           requestText: "Please approve",
-          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+          waiting: { for: "workspace", turnedDown: false },
         }),
       },
       "Waiting for approval | Copy request, Finish in Slack | Cancel | turned_down",
@@ -275,7 +275,7 @@ describe("slackRowState", () => {
         attempt: ATTEMPT,
         service: service({
           requestText: "Please approve",
-          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+          waiting: { for: "workspace", turnedDown: false },
         }),
       },
       "Waiting for Slack |  | Cancel | ",
@@ -294,11 +294,9 @@ describe("slackRowState", () => {
       "Waiting for approval of @Reviewer |  | Cancel | ",
     ],
     [
-      "waiting with a page to finish on",
-      {
-        service: waitingFor("bot", { finishUrl: "https://slack.com/x" }),
-      },
-      "Waiting for approval | Finish in Slack | Cancel | ",
+      "waiting where they approve every bot",
+      { service: waitingFor("bot", {}) },
+      "Waiting for approval |  | Cancel | ",
     ],
     [
       "turned down",
@@ -419,7 +417,7 @@ describe("slackRowState", () => {
       attempt: ATTEMPT,
       service: service({
         requestText: "Please approve",
-        waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+        waiting: { for: "workspace", turnedDown: false },
       }),
     };
 

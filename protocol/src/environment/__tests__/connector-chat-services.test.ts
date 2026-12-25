@@ -16,7 +16,6 @@ const SERVICE: ChatService = {
   waiting: {
     for: "workspace",
     turnedDown: false,
-    finishUrl: "https://slack.com/finish",
   },
   permissions: null,
   pausedSince: null,
@@ -88,17 +87,8 @@ describe("reading a bot's chat services", () => {
     expect(bot.services).toEqual([{ ...SERVICE, everything: ["", "#eng"] }]);
   });
 
-  it("refuses a finishUrl that is not https", () => {
-    const answer = {
-      service: {
-        ...SERVICE,
-        waiting: {
-          ...SERVICE.waiting,
-          finishUrl: "http://slack.com/finish",
-        },
-      },
-      openUrl: null,
-    };
+  it("refuses an openUrl that is not https", () => {
+    const answer = { service: SERVICE, openUrl: "http://slack.com/finish" };
 
     expect(chatServiceAnswerReaderSchema.safeParse(answer).success).toBe(false);
   });

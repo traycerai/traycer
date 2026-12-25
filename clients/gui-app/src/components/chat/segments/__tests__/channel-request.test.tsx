@@ -424,7 +424,7 @@ describe("a request to add the bot to Slack", () => {
     });
     server.service = {
       ...server.service,
-      waiting: { for: "bot", turnedDown: false, finishUrl: PAGE },
+      waiting: { for: "workspace", turnedDown: false },
       requestText: "Please approve Reviewer.",
     };
     const segment = proposal("slack", ASKED, false);
@@ -465,7 +465,7 @@ describe("a request to add the bot to Slack", () => {
     });
     server.service = {
       ...server.service,
-      waiting: { for: "bot", turnedDown: false, finishUrl: null },
+      waiting: { for: "bot", turnedDown: false },
     };
     mount(server, proposal("slack", ASKED, false), CONVERSATION);
     await screen.findByText("Waiting for approval");
@@ -488,7 +488,7 @@ describe("a request to add the bot to Slack", () => {
     server.base.state.onSlackAppDisconnect = () => ({ kind: "unavailable" });
     server.service = {
       ...server.service,
-      waiting: { for: "bot", turnedDown: false, finishUrl: PAGE },
+      waiting: { for: "workspace", turnedDown: false },
     };
     mount(server, proposal("slack", ASKED, false), CONVERSATION);
     await screen.findByText("Waiting for approval");
@@ -523,7 +523,7 @@ describe("a request to add the bot to Slack", () => {
     const server = new SlackChatServer(NONE);
     server.service = {
       ...server.service,
-      waiting: { for: "workspace", turnedDown: true, finishUrl: null },
+      waiting: { for: "workspace", turnedDown: true },
     };
     server.onUpdate = () => ({ kind: "unavailable" });
     mount(server, proposal("slack", ASKED, false), CONVERSATION);
@@ -569,7 +569,7 @@ describe("a request to add the bot to Slack", () => {
     });
     server.service = {
       ...server.service,
-      waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+      waiting: { for: "workspace", turnedDown: false },
     };
     slackPage.attempt = openAttempt;
     slackPage.onCancel = () => {
@@ -604,7 +604,7 @@ describe("a request to add the bot to Slack", () => {
     await waitFor(() => expect(slackPage.trips).toHaveLength(1));
     server.service = {
       ...server.service,
-      waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+      waiting: { for: "workspace", turnedDown: false },
     };
 
     fireEvent.click(button("Cancel"));

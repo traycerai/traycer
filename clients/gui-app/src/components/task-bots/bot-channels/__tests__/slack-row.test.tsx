@@ -502,7 +502,7 @@ describe("a Connect that needs Slack's own page", () => {
       slackApp: NONE,
       chatServices: [
         slackService({
-          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+          waiting: { for: "workspace", turnedDown: false },
           requestText: "Please approve",
         }),
       ],
@@ -641,7 +641,7 @@ describe("a Connect that needs Slack's own page", () => {
   });
 
   const WORKSPACE_WAIT = slackService({
-    waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+    waiting: { for: "workspace", turnedDown: false },
     requestText: "Please approve",
   });
 
@@ -1028,7 +1028,7 @@ describe("the presses that go to chat-services", () => {
       slackApp: { state: "waiting", installKey: INSTALL_KEY },
       chatServices: [
         slackService({
-          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+          waiting: { for: "workspace", turnedDown: false },
         }),
       ],
     });
@@ -1059,7 +1059,7 @@ describe("the presses that go to chat-services", () => {
       chatServiceUpdateFailure: { kind: "unavailable" },
       chatServices: [
         slackService({
-          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+          waiting: { for: "workspace", turnedDown: false },
           requestText: "Please approve",
         }),
       ],
@@ -1123,7 +1123,7 @@ describe("Add again and Try again when somebody has to connect Slack first", () 
       {
         slackApp: NONE,
         facts: {
-          waiting: { for: "workspace", turnedDown: true, finishUrl: null },
+          waiting: { for: "workspace", turnedDown: true },
           whoCanConnect: "Dana Reed",
         },
         button: "Try again",
@@ -1135,7 +1135,7 @@ describe("Add again and Try again when somebody has to connect Slack first", () 
       {
         slackApp: NONE,
         facts: {
-          waiting: { for: "workspace", turnedDown: true, finishUrl: null },
+          waiting: { for: "workspace", turnedDown: true },
           reconnect: true,
         },
         button: "Try again",
@@ -1427,7 +1427,7 @@ describe("✕ on a row the server remembers without an install", () => {
     ],
     [
       "Cancel",
-      { waiting: { for: "workspace", turnedDown: false, finishUrl: null } },
+      { waiting: { for: "workspace", turnedDown: false } },
       "Waiting for approval",
     ],
   ])("is %s, and tells chat-services", async (name, facts, line) => {

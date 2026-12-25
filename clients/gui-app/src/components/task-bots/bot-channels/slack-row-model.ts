@@ -253,7 +253,7 @@ function awaitingAdmins(facts: SlackRowFacts): SlackRowState {
       },
       [
         ...copyRequest(service),
-        ...(ownPage || (wait !== null && wait.finishUrl !== null)
+        ...(ownPage
           ? [button("finish", "Finish in Slack", "other_in_slack")]
           : []),
       ],

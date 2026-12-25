@@ -45,11 +45,10 @@ export interface SlackRow {
   readonly remove: () => Promise<void>;
 }
 
-/** The page of Slack's that a press opens, as the last reads gave it. */
+/** The page of Slack's that a press opens, as the last read gave it. */
 function pageOf(
   pressed: SlackRowPress,
   app: SlackAppState | undefined,
-  service: ChatService | null,
 ): string | null {
   switch (pressed) {
     case "manage_apps":
@@ -58,8 +57,6 @@ function pageOf(
       return app?.state === "install" ? app.url : null;
     case "open":
       return app?.state === "connected" ? app.openUrl : null;
-    case "finish":
-      return service?.waiting?.finishUrl ?? null;
     default:
       return null;
   }
@@ -296,7 +293,7 @@ export function useSlackRow(args: {
       });
   };
   const press: SlackRow["press"] = (pressed) => {
-    const url = pageOf(pressed, app, service);
+    const url = pageOf(pressed, app);
     if (url !== null) {
       void openLink(url, "auth", null);
       return;

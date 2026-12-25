@@ -402,7 +402,7 @@ function service(): ChatService {
   if (ASK_STATE === "approval") {
     return {
       ...base,
-      waiting: { for: "bot", turnedDown: false, finishUrl: SLACK_PAGE },
+      waiting: { for: "bot", turnedDown: false },
       requestText: "Please approve Reviewer.",
     };
   }
