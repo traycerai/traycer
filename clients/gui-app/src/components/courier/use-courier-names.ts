@@ -13,7 +13,7 @@ import {
 import { courierPeerNameIn } from "@/components/courier/courier-peer-name";
 import { threadChipWords } from "@/components/courier/courier-thread-chip-words";
 import { courierDocumentTitleIn } from "@/components/courier/use-courier-document-display";
-import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
+import { exchangePeersSelector } from "@/components/courier/use-courier-exchange-peers";
 import { mentionNamesFromOpenTasks } from "@/hooks/composer/use-mention-names-in-text";
 import {
   threadPreviewLine,
@@ -56,7 +56,6 @@ export function useCourierNames(): () => CourierNames {
   const openTask = useMaybeOpenEpicHandle();
   const indexSession = useArtifactIndexSession();
   const scope = useCourierChatScope();
-  const peers = useCourierExchangePeers();
   return useCallback(() => {
     const task = openTask === null ? null : openTask.store.getState();
     const ofChat = (chatId: string): string => courierPeerNameIn(task, chatId);
@@ -74,10 +73,17 @@ export function useCourierNames(): () => CourierNames {
           courierDocumentDisplayInput(document),
         ),
       idsNamed: ({ query, matchCase }) => {
-        if (query.trim().length < NAME_SEARCH_MIN_CHARS) return [];
+        if (
+          task === null ||
+          scope === null ||
+          query.trim().length < NAME_SEARCH_MIN_CHARS
+        )
+          return [];
+        const peersIn = exchangePeersSelector(scope.chatId, scope.botChatId);
+        const peers = peersIn(task);
         const isFound = (name: string): boolean =>
           findTextMatches(searchableLine(name), query, matchCase).length > 0;
-        const newestFirst = Object.values(task?.chats.byId ?? {}).toSorted(
+        const newestFirst = Object.values(task.chats.byId).toSorted(
           (left, right) => right.updatedAt - left.updatedAt,
         );
         const ids = newestFirst.flatMap(({ id, anchorMessageId = "" }) => {
@@ -93,7 +99,7 @@ export function useCourierNames(): () => CourierNames {
           .slice(0, CHAT_FIND_MAX_IDS);
       },
     };
-  }, [indexSession, openTask, peers, scope]);
+  }, [indexSession, openTask, scope]);
 }
 
 function threadWordsAt(
