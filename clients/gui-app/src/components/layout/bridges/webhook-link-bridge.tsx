@@ -40,7 +40,7 @@ function OpenedLink(props: {
 }): null {
   const { link, onHandled } = props;
   const named = link.environmentId;
-  const list = useEnvironmentListQuery(named !== null);
+  const list = useEnvironmentListQuery(named !== null ? "at-once" : false);
   const environment = list.data?.environments.find(
     ({ environmentId }) => environmentId === named,
   );

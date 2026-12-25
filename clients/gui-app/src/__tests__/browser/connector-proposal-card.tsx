@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
   ConnectorAttemptRecord,
@@ -39,6 +40,10 @@ import {
 } from "./connector-list-world";
 import { ConnectorPageRunner } from "./connector-page-runner";
 import { createPageQueryClient } from "./page-query-client";
+
+// One function for every scene: a new one would build the sign-in again.
+const NO_REMOTE_HOSTS: RemoteHostFetcher = () =>
+  Promise.resolve({ kind: "hosts", entries: [] });
 
 type ProposalScene =
   | "chat-1"
@@ -343,7 +348,7 @@ export function ConnectorProposalFixture(): ReactNode {
           messengerFactory={messengerFactory}
           invalidator={null}
           requestId={null}
-          remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
+          remoteFetcher={NO_REMOTE_HOSTS}
           fallback={null}
         >
           <TooltipProvider>

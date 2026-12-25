@@ -295,6 +295,7 @@ export interface LiveRender {
   replacePrimaryBlock(blockId: string): void;
   unmount(): void;
   unmountPrimary(): void;
+  mountPrimary(): void;
 }
 
 export function renderLive(props: {
@@ -461,6 +462,10 @@ export function renderLive(props: {
     },
     unmountPrimary(): void {
       shown.primary = false;
+      rendered.rerender(tree());
+    },
+    mountPrimary(): void {
+      shown.primary = true;
       rendered.rerender(tree());
     },
   };
