@@ -31,32 +31,62 @@ function awaitsTelegram(
   );
 }
 
+/** What the server answers of a bot's channels, as every reader holds it. */
+export interface BotChannelsRead {
+  readonly channels: ReadonlyArray<BotChannel>;
+  /** The server takes this person's changes, as far as it has said. */
+  readonly mayChange: boolean;
+}
+
 function botChannelsQueryOptions(
   viewer: BotConnectorViewer,
   bot: ConnectorBotKey,
   telegramPressed: boolean,
 ) {
   const { userId } = viewer;
-  return queryOptions<ReadonlyArray<BotChannel>>({
+  return queryOptions<BotChannelsRead>({
     queryKey: botConnectorQueryKeys.channels(viewer, bot),
     meta: signInReadMeta(userId, null),
-    queryFn: async () =>
-      (await sendBotConnectorRead(viewer, { op: "channels.list", bot }))
-        .channels,
+    queryFn: async () => {
+      const { channels, mayChange } = await sendBotConnectorRead(viewer, {
+        op: "channels.list",
+        bot,
+      });
+      return { channels, mayChange: mayChange ?? true };
+    },
     enabled: viewer.ready,
     retry: retryBotConnectorRead,
-    staleTime: (query) => (awaitsTelegram(query.state.data) ? 0 : 60 * 1_000),
+    staleTime: (query) =>
+      awaitsTelegram(query.state.data?.channels) ? 0 : 60 * 1_000,
     // Telegram's Connect is confirmed in Telegram, outside this window: keep
     // polling while the person is in Telegram or on their phone, and read
     // again when the window or mobile shell comes back.
     refetchOnWindowFocus: (query) =>
-      awaitsTelegram(query.state.data) ? "always" : false,
+      awaitsTelegram(query.state.data?.channels) ? "always" : false,
     refetchInterval: (query) =>
-      telegramPressed && awaitsTelegram(query.state.data)
+      telegramPressed && awaitsTelegram(query.state.data?.channels)
         ? TELEGRAM_CLAIM_POLL_MS
         : false,
     refetchIntervalInBackground: true,
   });
+}
+
+function channelsOf({ channels }: BotChannelsRead): ReadonlyArray<BotChannel> {
+  return channels;
+}
+
+/**
+ * Whether the server takes this person's changes to the bot's channels. It
+ * reads nothing itself: `useBotChannelsQuery` does, and until that answers,
+ * or where the server doesn't say, this is true.
+ */
+export function useMayChangeBotChannels(bot: ConnectorBotKey): boolean {
+  const { data } = useQuery({
+    ...botChannelsQueryOptions(useBotConnectorViewer(), bot, false),
+    enabled: false,
+    select: ({ mayChange }) => mayChange,
+  });
+  return data ?? true;
 }
 
 /**
@@ -71,9 +101,10 @@ export function useBotChannelsQuery(
 ): UseQueryResult<ReadonlyArray<BotChannel>> {
   const viewer = useBotConnectorViewer();
   const runner = use(RunnerHostContext);
-  const result = useQuery(
-    botChannelsQueryOptions(viewer, bot, telegramPressed),
-  );
+  const result = useQuery({
+    ...botChannelsQueryOptions(viewer, bot, telegramPressed),
+    select: channelsOf,
+  });
   const waiting = viewer.ready && awaitsTelegram(result.data);
   const { refetch } = result;
 

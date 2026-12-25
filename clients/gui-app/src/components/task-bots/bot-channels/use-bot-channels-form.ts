@@ -50,7 +50,11 @@ import {
   useBotChannelUpdateMutation,
   type BotChannelUpdate,
 } from "@/hooks/bot-connectors/use-bot-channel-update-mutation";
-import { useBotChannelsQuery } from "@/hooks/bot-connectors/use-bot-channels-query";
+import {
+  useBotChannelsQuery,
+  useMayChangeBotChannels,
+  type BotChannelsRead,
+} from "@/hooks/bot-connectors/use-bot-channels-query";
 import { useSlackChannelBindingsQuery } from "@/hooks/bot-connectors/use-slack-channel-bindings-query";
 import {
   useSlackChannelOptionsQuery,
@@ -332,7 +336,8 @@ export function useBotChannelsForm(args: {
 }): BotChannelsForm {
   const { bot } = args;
   const viewer = useBotConnectorViewer();
-  const canEdit = mayEdit(args.canEdit, viewer);
+  const mayChange = useMayChangeBotChannels(bot);
+  const canEdit = mayEdit(args.canEdit, viewer) && mayChange;
   const queryClient = useQueryClient();
   const stamp = botDraftStamp(bot, viewer);
   const claim = useClaimableChannels(bot, stamp, viewer, canEdit);
@@ -577,12 +582,12 @@ function slackIsOn(
   viewer: BotConnectorViewer,
   bot: ConnectorBotKey,
 ): boolean {
-  const channels = queryClient.getQueryState<ReadonlyArray<BotChannel>>(
+  const read = queryClient.getQueryState<BotChannelsRead>(
     botConnectorQueryKeys.channels(viewer, bot),
   );
   return (
-    channels?.status === "success" &&
-    connectedSlack(channels.data)?.enabled === true
+    read?.status === "success" &&
+    connectedSlack(read.data?.channels)?.enabled === true
   );
 }
 
@@ -1080,10 +1085,11 @@ function channelWrites(
       write: async () => {
         const origin = liveSignIn(viewer.client, viewer.signIn);
         if (origin === null) return false;
-        const live = context.queryClient.getQueryData<readonly BotChannel[]>(
+        const live = context.queryClient.getQueryData<BotChannelsRead>(
           channelsKey(context),
         );
-        if (connectedSlack(live)?.installKey !== draft.installKey) return false;
+        if (connectedSlack(live?.channels)?.installKey !== draft.installKey)
+          return false;
         const removed = await Promise.all(
           stored.removals.map((call) => landed(call, origin)),
         );
@@ -1125,7 +1131,7 @@ function connectedSlackRead(
     return undefined;
   }
   return connectedSlack(
-    queryClient.getQueryData<ReadonlyArray<BotChannel>>(key),
+    queryClient.getQueryData<BotChannelsRead>(key)?.channels,
   );
 }
 
@@ -1136,8 +1142,10 @@ function holdChannelsAnswer(
   const key = channelsKey(context);
   const state = context.queryClient.getQueryState(key);
   if (state?.status !== "success" || state.isInvalidated) return false;
-  context.queryClient.setQueryData<ReadonlyArray<BotChannel>>(key, (current) =>
-    current === undefined ? current : change(current),
+  context.queryClient.setQueryData<BotChannelsRead>(key, (current) =>
+    current === undefined
+      ? current
+      : { ...current, channels: change(current.channels) },
   );
   return true;
 }
@@ -1388,11 +1396,11 @@ function installWrites(
     const change = edits[index];
     const { viewer, queryClient } = context;
     if (liveSignIn(viewer.client, viewer.signIn) === null) return false;
-    const current = queryClient.getQueryData<readonly BotChannel[]>(
+    const current = queryClient.getQueryData<BotChannelsRead>(
       channelsKey(context),
     );
     if (
-      !current?.some(
+      !current?.channels.some(
         (entry) =>
           entry.provider === change.provider &&
           entry.state === "connected" &&
