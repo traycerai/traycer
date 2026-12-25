@@ -208,6 +208,32 @@ function isDisabled(element: HTMLElement): boolean {
   );
 }
 
+function artifactCheckboxInView(view: HTMLElement): HTMLInputElement {
+  const checkbox = within(view).getByTestId("epic-sidebar-select-a-1");
+  if (!(checkbox instanceof HTMLInputElement)) {
+    throw new Error("the artifact row checkbox is not an input");
+  }
+  return checkbox;
+}
+
+function expectOnlyViewBSelected(viewA: HTMLElement, viewB: HTMLElement): void {
+  expect(
+    within(viewB).getByTestId("epic-sidebar-artifact-selection-count")
+      .textContent,
+  ).toBe("1 selected");
+  expect(artifactCheckboxInView(viewB).checked).toBe(true);
+  expect(
+    within(viewA).getByTestId("epic-sidebar-artifact-selection-count")
+      .textContent,
+  ).toBe("0 selected");
+  expect(artifactCheckboxInView(viewA).checked).toBe(false);
+  expect(
+    isDisabled(
+      within(viewA).getByTestId("epic-sidebar-delete-selected-artifacts"),
+    ),
+  ).toBe(true);
+}
+
 /** What a computer that serves the checked delete negotiated. */
 const CHECKED_COMPUTER = ["epic.index.deleteSubtree", "epic.deleteArtifact"];
 
@@ -245,6 +271,24 @@ afterEach(() => {
 });
 
 describe("the Artifacts header's Delete on the index lane", () => {
+  it("keeps a row-label click scoped when both artifact trees are visible", async () => {
+    const user = userEvent.setup();
+    renderArtifactSections();
+    const viewA = screen.getByTestId("artifact-view-a");
+    const viewB = screen.getByTestId("artifact-view-b");
+
+    await within(viewA).findByText("Spec one");
+    await within(viewB).findByText("Spec one");
+    await chooseSelectArtifactsInView(viewA);
+    await chooseSelectArtifactsInView(viewB);
+    expect(artifactCheckboxInView(viewA).checked).toBe(false);
+    expect(artifactCheckboxInView(viewB).checked).toBe(false);
+
+    await user.click(within(viewB).getByText("Spec one", { exact: true }));
+
+    expectOnlyViewBSelected(viewA, viewB);
+  });
+
   it("keeps a row-label click scoped to its artifact view", async () => {
     const user = userEvent.setup();
     renderArtifactSections();
@@ -255,26 +299,10 @@ describe("the Artifacts header's Delete on the index lane", () => {
     await user.type(search, "no-matching-artifact-title");
     await chooseSelectArtifactsInView(viewB);
 
+    expect(artifactCheckboxInView(viewA).checked).toBe(false);
     await user.click(within(viewB).getByText("Spec one", { exact: true }));
 
-    expect(
-      within(viewB).getByTestId("epic-sidebar-artifact-selection-count")
-        .textContent,
-    ).toBe("1 selected");
-    const checkboxInB = within(viewB).getByTestId("epic-sidebar-select-a-1");
-    if (!(checkboxInB instanceof HTMLInputElement)) {
-      throw new Error("the B row checkbox is not an input");
-    }
-    expect(checkboxInB.checked).toBe(true);
-    expect(
-      within(viewA).getByTestId("epic-sidebar-artifact-selection-count")
-        .textContent,
-    ).toBe("0 selected");
-    expect(
-      isDisabled(
-        within(viewA).getByTestId("epic-sidebar-delete-selected-artifacts"),
-      ),
-    ).toBe(true);
+    expectOnlyViewBSelected(viewA, viewB);
   });
 
   it("keeps Select all disabled when another tab filters the task's tree", async () => {
