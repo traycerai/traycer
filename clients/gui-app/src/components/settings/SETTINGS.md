@@ -1099,9 +1099,9 @@ Sandboxes (`sandboxes`) has three tabs. The page opens on the list, **Your
 sandboxes** or **{team}'s sandboxes**, whose badge counts every listed row. A
 link to a row, or a search result on a tab, selects its tab first
 (`panels/sandboxes-tab-state.ts`); a link to the retired Machine setup selects
-**Setup**. A notification about a setup with no chat to open opens **Setup**, at
-the newest build of the system that failed or at the proposal's **Review**, and
-one about a setup the person no longer has opens the list
+**Setup**. A notification about a setup with no chat to open opens **Setup**, with
+**History** at the newest build of the system that failed, or at the proposal's
+**Review**, and one about a setup the person no longer has opens the list
 (`hooks/sandboxes/use-apply-requested-sandboxes-configuration.ts`). Every tab
 stays mounted, so a row's result and an unsaved edit survive a look at another
 tab; picking another configuration or leaving the page drops them. The tab, the
@@ -1118,6 +1118,30 @@ script there is unsaved. On **Defaults**, editors see the **Size**, **Suspend
 when idle for** and **Destroy when asleep for** rows with **Save defaults**;
 viewers see the same rows read-only. Viewers see the named editors and admins,
 with loading, failure and retry states, plus **Members**.
+
+On **Setup**, **Setup script** is one box of a fixed height with a tab per
+system. Its header says what became of the script's image and holds **History**
+and the script's menu (**Rebuild image**, **Set up with an agent**). **History**
+opens in the same box and **Back to script** closes it; an unsaved script stays.
+It lists the system's saved versions by day, newest first, and shows the picked
+one's **Changes** from the version saved before it, its **Script** and its
+**Builds**, whose foot says what they cost. A version whose builds are listed
+but which the settings no longer list is there too. **Use this version** selects
+the version's newest built image and is missing on the version in use, on one
+that never built and for a viewer, who also cannot read an earlier script. It
+saves that script again as the newest version, which History then shows, unless
+the person has picked another version meanwhile.
+**Fix with an agent** is offered for the saved script whose build failed. In a
+narrow box the list and the version are two steps.
+
+The tab's reads run by themselves, and one that fails says nothing while an
+answer is on screen. After two minutes without a good answer for the system on
+screen, or for the builds, the box's foot says how old that answer is, with
+**Try again**, which reads at once; when that fails too, the next read follows 5
+seconds later. Where there is nothing to show yet, the error and **Retry** stand
+in its place: in the box for a system's script, and under **Builds** for its
+builds, whose failure holds nothing else back. A repository's row says only what
+is not usual: **Adding**, **Removing**, **Waiting** or **Build failed**.
 
 Above the list, a strip answers what is awake and what it costs (an empty
 Personal list that cost nothing today has none): **Awake now**; **Costing**, the
