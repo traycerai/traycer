@@ -431,16 +431,17 @@ function rowSettlements(
 }
 
 /**
- * Whether a row the list holds is another person's message. A line saying what
- * happened in a place outside is nobody's.
+ * Whether a row the list holds is another person's message, or the divider of
+ * a fold that holds one. A line saying what happened in a place outside is
+ * nobody's.
  */
-function isOtherPersonRow(
+function holdsOtherPersonMessage(
   row: TranscriptListRow,
   authorship: Authorship,
 ): boolean {
+  if (row.kind !== "hydrated" || row.model.role !== "user") return false;
+  if (row.outsideFold?.head?.written === true) return true;
   return (
-    row.kind === "hydrated" &&
-    row.model.role === "user" &&
     !isExternalNoteLine(row.model) &&
     personSide(row.model, authorship) !== "you"
   );
@@ -568,7 +569,7 @@ function isGroupChat(
   return (
     context.group ||
     context.authors !== null ||
-    rows.some((row) => isOtherPersonRow(row, authorship))
+    rows.some((row) => holdsOtherPersonMessage(row, authorship))
   );
 }
 
