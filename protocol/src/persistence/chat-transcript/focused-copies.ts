@@ -1860,6 +1860,8 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
       const copy: Every<ExternalPayload> = {
         kind: "external",
         content: richTextCopy(payload.content),
+        // A copy shares what its row shows.
+        before: undefined,
         // The row draws its sender, place and time, and what happened there.
         sender,
         replyable: false,
@@ -1941,6 +1943,7 @@ function neutralPayload(
       const copy: Every<ExternalPayload> = {
         kind: "external",
         content,
+        before: undefined,
         sender,
         replyable: false,
         late: false,
