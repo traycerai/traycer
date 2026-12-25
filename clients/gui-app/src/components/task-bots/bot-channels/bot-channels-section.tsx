@@ -6,7 +6,6 @@ import {
   type ReactNode,
 } from "react";
 import { Check, ChevronDown, ChevronRight, Copy, Plus, X } from "lucide-react";
-import { connectorBotWhoCanMessageSchema } from "@traycer/protocol/environment/connector-bot-audience";
 import type {
   BotChannel,
   BotChannelProvider,
@@ -14,7 +13,6 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import {
-  AUDIENCE_LABELS,
   BOT_CHANNELS_COPY,
   SLACK_REFUSAL_COPY,
 } from "@/components/task-bots/bot-channels/bot-channels-copy";
@@ -43,13 +41,6 @@ import {
   InputGroupText,
 } from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { BotConnectorSettingsError } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { BotEditorOverlay } from "../bot-editor-overlay";
 import { useRenamedBotMentionsQuery } from "@/hooks/bot-connectors/use-renamed-bot-mentions-query";
@@ -288,50 +279,6 @@ function TriggerCheckbox(props: {
       />
       <Label htmlFor={id}>{props.label}</Label>
     </span>
-  );
-}
-
-function AudienceField(props: {
-  readonly form: BotChannelsForm;
-  readonly locked: boolean;
-}): ReactNode {
-  const { form } = props;
-  const labelId = useId();
-  const value = form.audienceValue;
-  const failed =
-    form.audienceRead === "outage" ? (
-      <LoadFailed
-        fetching={form.audienceFetching}
-        onRetry={form.retryAudience}
-      />
-    ) : null;
-  if (value === null) return failed;
-  return (
-    <div className="flex flex-col gap-1.5">
-      <span id={labelId} className="text-ui-sm font-medium text-foreground">
-        {BOT_CHANNELS_COPY.audience}
-      </span>
-      <Select
-        value={value}
-        disabled={props.locked}
-        onValueChange={(next) => {
-          const parsed = connectorBotWhoCanMessageSchema.safeParse(next);
-          if (parsed.success) form.setAudience(parsed.data);
-        }}
-      >
-        <SelectTrigger aria-labelledby={labelId} size="sm">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {form.audienceChoices.map((audience) => (
-            <SelectItem key={audience} value={audience}>
-              {AUDIENCE_LABELS[audience]}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      {failed}
-    </div>
   );
 }
 
@@ -883,7 +830,6 @@ function ChannelList(
           title={<ChannelTitle provider={mentions.active.provider} />}
         />
       ) : null}
-      {chatsRead ? <AudienceField form={form} locked={locked} /> : null}
       {active === undefined ? null : (
         <ChannelSheet
           key={active.provider}
